@@ -247,6 +247,16 @@ and their tags form a hand-made table:
   store-specific page, for human reviewers.
 - **Multiple values** (`;`-separated) compare as sets; we add ATP's value to OSM's set rather than replacing the set
   when OSM has more than one.
+- **Per spider**, phone, fax and email values make edits only if the spider's values agree with OSM often enough on
+  matched pairs (`Gate` in `src/pipeline/edits/contact.rs`, from the `tags` of `spider-stats`; decided 2026-11-28 in
+  [#1042](https://github.com/brawer/osmdiffs/issues/1042)). A spider needs at least 10 pairs with a value on both sides
+  and half of them agreeing; otherwise it proposes no edits of that family, neither on modifies nor on creates. Fax
+  numbers follow the phone numbers, which aren't compared on their own. Websites have no gate: a store page against
+  OSM's home page of the brand counts as differing, which is most differing websites and what the edits are for. On the
+  2026-11-23 file, 166 of the 2,349 spiders with enough pairs fail for `phone`, such as `volksbank_raiffeisenbank_de` (0
+  of 778 agree), `fedex` (9%) and `pepco` (5%), keeping out up to 61,393 phones missing in OSM; 1,409 spiders with too few
+  pairs keep out up to 45,089 more. For `email`, 43 of 375 fail, and 773 have too few pairs, with up to 50,557 emails missing in
+  OSM.
 
 ### Modify: Wikidata IDs
 

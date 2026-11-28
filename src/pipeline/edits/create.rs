@@ -766,6 +766,7 @@ pub(crate) struct CreateContext<'a> {
     pub nondescript: &'a Nondescript,
     pub shared_osm_values: &'a HashSet<String>,
     pub opening_hours: &'a opening_hours::Gate,
+    pub contacts: &'a contact::Gate,
     pub spiders: &'a SpiderGate,
     pub deletion_candidates: &'a DeletionCandidates,
     pub positions: &'a Positions,
@@ -1697,12 +1698,14 @@ fn create(members: &[&Candidate], ctx: &CreateContext) -> std::result::Result<Ed
     let contacts: Vec<contact::ContactSource> = members
         .iter()
         .map(|c| contact::ContactSource {
+            spider: &c.source.spider,
             tags: &c.source.tags,
         })
         .collect();
     for change in contact::contact_changes(
         &empty,
         &contacts,
+        ctx.contacts,
         ctx.nondescript,
         ctx.shared_osm_values,
         Some(point),
@@ -1817,6 +1820,7 @@ mod tests {
                 nondescript: &nondescript,
                 shared_osm_values: &HashSet::new(),
                 opening_hours: &opening_hours::Gate::trusting(&["bakery"]),
+                contacts: &contact::Gate::open_to_all(),
                 spiders: &SpiderGate::trusting(&spiders),
                 deletion_candidates: deletions,
                 positions: &positions,
@@ -1842,6 +1846,7 @@ mod tests {
             nondescript: &nondescript,
             shared_osm_values: &HashSet::new(),
             opening_hours: &opening_hours::Gate::trusting(&["bakery"]),
+            contacts: &contact::Gate::open_to_all(),
             spiders: &SpiderGate::trusting(&spiders),
             deletion_candidates: &deletions,
             positions: &positions,
@@ -2126,6 +2131,7 @@ mod tests {
                 nondescript: &nondescript,
                 shared_osm_values: &HashSet::new(),
                 opening_hours: &opening_hours::Gate::default(),
+                contacts: &contact::Gate::default(),
                 spiders: &SpiderGate::default(),
                 deletion_candidates: &DeletionCandidates::default(),
                 positions: &positions,
@@ -2430,6 +2436,7 @@ mod tests {
                 nondescript: &nondescript,
                 shared_osm_values: &HashSet::new(),
                 opening_hours: &opening_hours::Gate::trusting(&["starbucks"]),
+                contacts: &contact::Gate::open_to_all(),
                 spiders: &SpiderGate::trusting(&["starbucks"]),
                 deletion_candidates: &DeletionCandidates::default(),
                 positions: &positions,

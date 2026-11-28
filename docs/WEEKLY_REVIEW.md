@@ -56,9 +56,18 @@ jq -c 'select(.level == "WARN" and (.message | startswith("spider_"))) | [.messa
 | `spider_creates: spider lists places twice` | the spider writes some features twice, a few meters apart, as `bp` did in Switzerland | Its doubles are already left out of creates (`twin`). File an issue at AllThePlaces if there is none. |
 | `spider_creates: spider's creates jumped since last week` | the spider gained features, changed its kinds, or its positions got good enough; or conflate stopped matching them | Look at five of its new places (step 4). If conflate stopped matching, the spider's `same` count in `spider-stats.parquet` dropped too. |
 | `spider_creates: spider's names changed since last week` | the spider switched between real names and internal labels | Look at a few of its names in `conflated.parquet`. |
+| `spider_hours_contacts: share of features with the tag dropped` | for `tag`, the share of the spider's rows with a value is half of last week's or less (`previous`, `current`, over `previous_of` and `current_of` rows): the parser broke at the source or the page layout changed, or the spider gained many features without the tag, as `staples` did | Look at a few of its features without the tag on their source pages. If the source has the values, file an issue at AllThePlaces. |
+| `spider_hours_contacts: share of unparsed values jumped` | the share of `tag` values that don't parse rose by 20 points or more: the output format changed, such as local phone numbers or a new hours syntax | Look at a few unparsed values (`values` in `spider-stats.parquet`, or the features in `conflated.parquet`), and file an issue at AllThePlaces. |
+| `spider_hours_contacts: agreement with OSM dropped` | on matched pairs, the share of `opening_hours` or `phone` values that agree with OpenStreetMap dropped by 20 points or more (over `previous_of` and `current_of` pairs): days or time zones shifted, the hours of a drive-through for the restaurant, as `wendys` gives, or phones swapped between branches | Compare five of its differing pairs with the source pages. The gates of the edits step may already leave the spider out; see the next rows. |
+| `spider_hours_contacts: most common value took over` | the share of `tag` values that are the spider's most common one rose by 20 points or more, or past 90%: one schedule or one head-office phone on every branch, as `amplifon` did | Look up the most common value; if the source gives it only as a fallback, file an issue at AllThePlaces. |
+| `spider_hours_contacts: spider no longer passes an edits gate` | the spider's `opening_hours`, `phone` or `email` (`gate`) passed the gate of the edits step last week and fails it this week (`verdict` `fail` or `template`), so it makes no such edits this week | Nothing for the pipeline. Find the cause as for the rows above; the gates are in `src/pipeline/edits/opening_hours.rs` and `contact.rs`. |
 
 The `spider_creates: review` record sums them up, with `compared_with_last_week`
-false if last week's file had no create counts.
+false if last week's file had no create counts. The
+`spider_hours_contacts: review` record does the same for the
+`spider_hours_contacts` warnings, and `make_edits: spiders allowed to
+edit opening_hours` and `make_edits: spiders allowed to edit contacts`
+count how many spiders pass each gate.
 
 ## 3. Compare the edits with last week
 
