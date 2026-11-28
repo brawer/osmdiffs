@@ -74,7 +74,7 @@ use deletion::{AtpCoverage, Candidate, Reason, deletion_reason, local_keys, plac
 use diagnostics::{Diagnostics, Missing};
 use local_coverage::{LocalCoverage, LocalKey, MIN_LOCAL_SHARE};
 use located_in::{
-    Host, charging_station_host, department_brands, enclosing_host, find_departments,
+    Host, charging_station_host, counter_host, department_brands, enclosing_host, find_departments,
     located_in_tag, mall_host, post_partner_host,
 };
 use s2_util::MergedCellRanges;
@@ -363,7 +363,8 @@ fn produce_rows(
     // missing.
     let missing_silenced: Mutex<HashSet<u64>> = Mutex::new(HashSet::new());
     let matched = MatchedSet::new(osm.index.len());
-    // Shopping malls that some ATP feature is `located_in`. The mall
+    // Shopping malls, and convenience stores or fuel stations with a
+    // counter, that some ATP feature is `located_in`. The mall
     // exists, so it is no deletion candidate, but no ATP feature
     // matched it, so it doesn't count as matched for local coverage:
     // an AEON mall hosting a shop says nothing about whether ATP covers
@@ -407,21 +408,25 @@ fn produce_rows(
     let send_unmatched = |atp: &Place, host: Option<&Host>, report_missing: bool| -> Result<bool> {
         let mut found = None;
         if let Some(host) = host {
-            found = find_host(atp, host, osm)?.map(|r| (r, host.rule()));
+            found = find_host(atp, host, osm)?.map(|r| (r, host.clone()));
         }
-        // A feature that would be missing may still be in a mall.
-        if found.is_none()
-            && report_missing
-            && let Some(mall) = mall_host(atp)
-        {
-            found = find_host(atp, &mall, osm)?.map(|r| (r, mall.rule()));
+        // A feature that would be missing may still be a counter in a
+        // convenience store or fuel station, or in a mall.
+        if found.is_none() && report_missing {
+            for fallback in [counter_host(atp), mall_host(atp)].into_iter().flatten() {
+                if let Some(r) = find_host(atp, &fallback, osm)? {
+                    found = Some((r, fallback));
+                    break;
+                }
+            }
         }
-        if let Some((r, rule)) = found {
+        if let Some((r, host)) = found {
+            let rule = host.rule();
             // The host exists, whether or not ATP has it.
-            if rule == "mall" {
-                mall_hosts.insert(r);
-            } else {
+            if host.counts_as_matched() {
                 matched.insert(r);
+            } else {
+                mall_hosts.insert(r);
             }
             located_in_rows.fetch_add(1, Ordering::Relaxed);
             let similar = similar::nearest_similar(atp, Some(r), osm)?;
@@ -1134,6 +1139,19 @@ fn find_host(atp: &Place, host: &Host, osm: &OsmFeatures) -> Result<Option<Local
                 continue;
             };
             let ll = s2::latlng::LatLng::from_degrees(centroid.y(), centroid.x());
+            // A counter's host must contain it, or its outline or node
+            // be very close.
+            if let Some(outline_meters) = host.outline_meters() {
+                let meters = meters_to_geometry(&point, &geometry);
+                if meters.is_none_or(|m| m > outline_meters) {
+                    continue;
+                }
+                let d = meters.unwrap_or_default() / 6_371_000.0;
+                if best.is_none_or(|(b, _)| d < b) {
+                    best = Some((d, r));
+                }
+                continue;
+            }
             let node_meters = host.enclosing_or_node_meters();
             let encloses = (host.prefers_enclosing() || node_meters.is_some())
                 && geo::Contains::contains(&geometry, &point);
@@ -1160,6 +1178,21 @@ fn find_host(atp: &Place, host: &Host, osm: &OsmFeatures) -> Result<Option<Local
         }
     }
     Ok(best.map(|(_, r)| r))
+}
+
+/// The distance from `point` to `geometry` in meters: 0 inside an area,
+/// else to the closest point of its outline, or of a line or node.
+fn meters_to_geometry(point: &geo::Point, geometry: &geo::Geometry) -> Option<f64> {
+    use geo::{ClosestPoint, Contains, Distance, Haversine};
+    if geometry.contains(point) {
+        return Some(0.0);
+    }
+    match geometry.closest_point(point) {
+        geo::Closest::Intersection(q) | geo::Closest::SinglePoint(q) => {
+            Some(Haversine.distance(*point, q))
+        }
+        geo::Closest::Indeterminate => None,
+    }
 }
 
 fn send_row(
@@ -1584,6 +1617,53 @@ mod find_host_tests {
         assert_eq!(find(1000.0)?, Some(22));
         assert_eq!(find(2000.0)?, None);
         assert_eq!(find(3000.0)?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn test_find_counter() -> Result<()> {
+        // https://github.com/brawer/osmdiffs/issues/1074
+        let dir = tempfile::tempdir()?;
+        let fuel: &[(&str, &str)] = &[("amenity", "fuel"), ("name", "Exxon")];
+        let shop: &[(&str, &str)] = &[("shop", "convenience"), ("name", "Poppy Market")];
+        let osm = build_osm(
+            dir.path(),
+            &[
+                // A fuel station whose centroid is 60 m from the counter.
+                (fuel, square(-60.0, -60.0, 120.0)),
+                // A convenience store 4 m east of the counter.
+                (shop, square(1004.0, -10.0, 20.0)),
+                // One 10 m east, and a node 3 m away.
+                (shop, square(2010.0, -10.0, 20.0)),
+                (shop, geo::Point::from(at(3000.0, 3.0)).into()),
+                // A supermarket around the counter, which is no host.
+                (&[("shop", "supermarket")], square(3990.0, -10.0, 20.0)),
+                // A fuel station of the counter's own brand.
+                (
+                    &[("amenity", "fuel"), ("name", "Krispy Krunchy Chicken")],
+                    square(4990.0, -10.0, 20.0),
+                ),
+            ],
+        )?;
+        let find = |east| -> Result<Option<u64>> {
+            let atp = place(
+                &[
+                    ("amenity", "fast_food"),
+                    ("name", "Krispy Krunchy Chicken"),
+                    ("brand:wikidata", "Q65087447"),
+                ],
+                at(east, 0.0),
+            );
+            let host = counter_host(&atp).expect("a counter host");
+            assert!(!host.counts_as_matched());
+            Ok(osm_id(&osm, find_host(&atp, &host, &osm)?))
+        };
+        assert_eq!(find(0.0)?, Some(2));
+        assert_eq!(find(1000.0)?, Some(12));
+        assert_eq!(find(2000.0)?, None);
+        assert_eq!(find(3000.0)?, Some(32));
+        assert_eq!(find(4000.0)?, None);
+        assert_eq!(find(5000.0)?, None);
         Ok(())
     }
 }

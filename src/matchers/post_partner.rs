@@ -1,7 +1,9 @@
 //! Postal partners: a postal or parcel counter inside another business,
 //! such as a DHL counter in a kiosk or a FedEx counter in a Walgreens.
 //! AllThePlaces lists them as features of their own, with
-//! `post_office=post_partner` and no other kind than `amenity=yes`;
+//! `post_office=post_partner` and no other kind than `amenity=yes`,
+//! or as an `amenity=post_office` inside another business
+//! ([is_post_partner]);
 //! OpenStreetMap puts the tags on the host instead, such as
 //! `shop=kiosk` with `post_office=post_partner` and
 //! `post_office:brand=DHL`. So an ATP partner matches:
@@ -159,22 +161,43 @@ const LEGAL_FORMS: &[&str] = &[
     "ag", "co", "ek", "gmbh", "inc", "kg", "llc", "ltd", "ohg", "sa", "sarl",
 ];
 
+/// Names of AllThePlaces post offices that are counters inside another
+/// store, which [is_post_partner] takes for partners even without
+/// `located_in`. The `fedex` spider lists its ShipSite counters in
+/// Office Depot and OfficeMax stores as `amenity=post_office`, a few
+/// without `located_in`; see
+/// [brawer/osmdiffs#1074](https://github.com/brawer/osmdiffs/issues/1074).
+const COUNTER_POST_OFFICE_NAMES: &[&str] = &["FedEx ShipSite"];
+
 /// Whether `place` is a postal partner that this module matches: it has
 /// `post_office=post_partner` and nothing else that says what it is,
 /// such as `amenity=yes`. A partner that ATP lists as a store, such as
 /// `shop=convenience` for a Lawson, is the store, and the POI matcher
-/// takes it.
+/// takes it. An `amenity=post_office` without another `post_office`
+/// value is a partner too if it is `located_in` another business, or
+/// has a name of [COUNTER_POST_OFFICE_NAMES]: a counter in a store,
+/// such as a FedEx ShipSite in an Office Depot, is no place of its own
+/// to add to OSM; see
+/// [brawer/osmdiffs#1074](https://github.com/brawer/osmdiffs/issues/1074).
 pub(crate) fn is_post_partner<'a>(tags: impl Iterator<Item = (&'a str, &'a str)>) -> bool {
-    let mut partner = false;
+    let (mut partner, mut other, mut post_office, mut counter) = (false, false, false, false);
     let mut mask = MatchMask::default();
     for (k, v) in tags {
-        if k == "post_office" {
-            partner |= v == "post_partner";
-        } else {
-            mask.add_tag(k, v);
+        match (k, v) {
+            ("post_office", "post_partner") => partner = true,
+            ("post_office", _) => other = true,
+            ("amenity", "post_office") => post_office = true,
+            ("located_in" | "located_in:wikidata", _) => counter = true,
+            ("name", name) if COUNTER_POST_OFFICE_NAMES.contains(&name) => counter = true,
+            _ => mask.add_tag(k, v),
         }
     }
-    partner && mask.is_empty()
+    mask.is_empty()
+        && if post_office {
+            counter && !other
+        } else {
+            partner
+        }
 }
 
 /// Whether the OSM feature with `tags` is a postal partner, or may be
@@ -634,6 +657,66 @@ mod tests {
             [("amenity", "yes"), ("post_office", "bureau")].into_iter()
         ));
         assert!(PostPartnerMatcher::for_place(&place("s", &[("shop", "kiosk")])).is_none());
+    }
+
+    #[test]
+    fn test_is_post_partner_counter_post_office() {
+        // https://github.com/brawer/osmdiffs/issues/1074
+        let shipsite = [
+            ("amenity", "post_office"),
+            ("brand", "FedEx"),
+            ("brand:wikidata", "Q459477"),
+            ("name", "FedEx ShipSite"),
+            ("located_in", "Office Depot"),
+        ];
+        assert!(is_post_partner(shipsite.iter().copied()));
+        assert!(is_post_partner(shipsite[..4].iter().copied()));
+        assert!(is_post_partner(
+            [
+                ("amenity", "post_office"),
+                ("located_in:wikidata", "Q1337797")
+            ]
+            .into_iter()
+        ));
+        assert!(is_post_partner(
+            [
+                ("amenity", "post_office"),
+                ("post_office", "post_partner"),
+                ("located_in", "Walgreens"),
+            ]
+            .into_iter()
+        ));
+        // A post office of its own.
+        assert!(!is_post_partner(
+            [("amenity", "post_office"), ("name", "FedEx Ship Center")].into_iter()
+        ));
+        assert!(!is_post_partner(
+            [("amenity", "post_office"), ("post_office", "post_partner")].into_iter()
+        ));
+        assert!(!is_post_partner(
+            [
+                ("amenity", "post_office"),
+                ("post_office", "bureau"),
+                ("located_in", "Office Depot"),
+            ]
+            .into_iter()
+        ));
+        // A store with a post office isn't a partner of this module.
+        assert!(!is_post_partner(
+            [
+                ("amenity", "post_office"),
+                ("shop", "copyshop"),
+                ("located_in", "Office Depot"),
+            ]
+            .into_iter()
+        ));
+
+        // Its host is the store, by `located_in`.
+        let h = host(&shipsite).expect("a host");
+        assert!(h.agrees([("shop", "stationery"), ("name", "Office Depot")].into_iter()));
+        assert_eq!(host(&shipsite[..4]), None);
+        let brand = PostalBrand::of_atp("fedex", shipsite.iter().copied());
+        assert_eq!(brand.name.as_deref(), Some("FedEx"));
     }
 
     #[test]

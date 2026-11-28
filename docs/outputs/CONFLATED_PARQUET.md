@@ -144,9 +144,11 @@ the matching.
   such as a pharmacy inside a supermarket, and OpenStreetMap has no
   feature of its own for it. `osm` is the host, so this row says where
   to add it. Never use its tags for editing the host. The exception
-  is a postal partner (`post_office=post_partner`), a postal counter
-  that OpenStreetMap maps with `post_office` tags on its host; see
-  rule `post_partner`.
+  is a postal partner (`post_office=post_partner`, or an
+  `amenity=post_office` that is `located_in` another business, such
+  as a FedEx ShipSite in an Office Depot), a postal counter that
+  OpenStreetMap maps with `post_office` tags on its host; see rule
+  `post_partner`.
 - `missing_in_osm`: nothing in OpenStreetMap matched the AllThePlaces
   feature (`osm` is null).
 - `deletion_candidate`: nothing in AllThePlaces matched the
@@ -184,6 +186,7 @@ scores lower than one matched by its ID, even when both are right.
 | `located_in` | `post_partner` | a postal partner, such as a DHL counter in a kiosk, in the OSM store whose name ATP gives, within 100 m; the edits add the `post_office` tags to the store |
 | `located_in` | `charging_station` | a charge point that OSM doesn't map on its own, in the OSM charging station that contains it or is within 50 m |
 | `located_in` | `mall` | a shop, restaurant, hotel or school that nothing matched and that has no other host in OSM, inside an OSM shopping mall (`shop=mall`), or within 30 m of a mall mapped as a node, unless the mall has the feature's `brand:wikidata`, its `name` or `brand` begins with the feature's, or it has another category that agrees with the feature's, as when OSM tags a store or post office as a mall. A mall with tenants is never a deletion candidate |
+| `located_in` | `counter` | a fast-food restaurant or café that nothing matched and that has no other host in OSM, inside an OSM convenience store (`shop=convenience`) or fuel station (`amenity=fuel`), or within 5 m of its outline or node, unless the store has the feature's `brand:wikidata` or its `name` or `brand` begins with the feature's; brands such as Krispy Krunchy Chicken sell from counters in such stores. Tried before `mall`. A store with a counter is never a deletion candidate |
 | `deletion_candidate` | `wikidata` | brand, network or operator by Wikidata ID |
 | `deletion_candidate` | `name` | brand, network or operator by name |
 | `deletion_candidate` | `swiss_transit_id` | Swiss stop whose ID the register doesn't know |
