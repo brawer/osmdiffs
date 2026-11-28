@@ -30,6 +30,12 @@
 //!   mall (`shop=mall`), or within [MALL_NODE_METERS] of a mall that OSM
 //!   maps as a node; see [mall_host]. This is only tried when the
 //!   feature has no other host in OSM.
+//! - A fast-food restaurant or café ([COUNTER_CATEGORIES]) that nothing
+//!   matched, inside an OSM convenience store or fuel station
+//!   ([COUNTER_HOST_CATEGORIES]), or within [COUNTER_METERS] of one;
+//!   see [counter_host]. Brands such as Krispy Krunchy Chicken sell
+//!   from counters in such stores. This is tried before a mall, and
+//!   only when the feature has no other host in OSM.
 //!
 //! See `docs/notes/2026-11-09-departments.md` and
 //! `docs/notes/2026-11-28-mall-tenants.md`.
@@ -181,6 +187,30 @@ const MALL_TENANTS: MatchMask = MatchMask(
 /// shops.
 pub(super) const MALL_SEARCH_METERS: f64 = 500.0;
 
+/// Main categories of ATP features that may be a counter inside a
+/// [COUNTER_HOST_CATEGORIES] store; see [counter_host].
+const COUNTER_CATEGORIES: &[&str] = &["amenity=fast_food", "amenity=cafe"];
+
+/// Main categories of OSM features that host [COUNTER_CATEGORIES]
+/// counters, such as the Krispy Krunchy Chicken counters in US
+/// convenience stores and fuel stations; see
+/// [brawer/osmdiffs#1074](https://github.com/brawer/osmdiffs/issues/1074).
+const COUNTER_HOST_CATEGORIES: &[&str] = &["shop=convenience", "amenity=fuel"];
+
+/// How far from the outline of a convenience store or fuel station, or
+/// from one that OSM maps as a node, a counter may be. In a sample of
+/// Krispy Krunchy Chicken creates, those next to such a store were 3–4
+/// m from its building. Farther out, a restaurant is more likely a
+/// place of its own next door, and the edits would move it into the
+/// host's outline.
+pub(super) const COUNTER_METERS: f64 = 5.0;
+
+/// How far from an ATP feature we look for the centroid of a
+/// convenience store or fuel station that may host it. The OSM index
+/// only knows an area by its centroid, and a fuel station's forecourt
+/// can be large.
+pub(super) const COUNTER_SEARCH_METERS: f64 = 150.0;
+
 /// S2 level for grouping features in [find_departments], about 1 km.
 const GROUP_LEVEL: u64 = 13;
 
@@ -227,6 +257,15 @@ pub(super) enum Host {
         names: Vec<String>,
         categories: Vec<String>,
     },
+    /// The convenience store or fuel station ([COUNTER_HOST_CATEGORIES])
+    /// that a fast-food restaurant or café that nothing matched sells
+    /// from, unless the store has one of these `brand:wikidata` IDs or
+    /// a `name` or `brand` like one of these normalized `names`, those
+    /// of the ATP feature; see [counter_host].
+    Counter {
+        brands: Vec<u64>,
+        names: Vec<String>,
+    },
 }
 
 impl Host {
@@ -239,6 +278,7 @@ impl Host {
             Host::ChargingStation => "charging_station",
             Host::PostPartner(_) => "post_partner",
             Host::Mall { .. } => "mall",
+            Host::Counter { .. } => "counter",
         }
     }
 
@@ -264,6 +304,16 @@ impl Host {
                 mask.add_tag("shop", "mall");
                 mask
             }
+            Host::Counter { .. } => {
+                let mut mask = MatchMask::default();
+                for (k, v) in COUNTER_HOST_CATEGORIES
+                    .iter()
+                    .filter_map(|c| c.split_once('='))
+                {
+                    mask.add_tag(k, v);
+                }
+                mask
+            }
         }
     }
 
@@ -274,6 +324,7 @@ impl Host {
             Host::ChargingStation => CHARGING_STATION_METERS,
             Host::PostPartner(_) => post_partner::HOST_METERS,
             Host::Mall { .. } => MALL_SEARCH_METERS,
+            Host::Counter { .. } => COUNTER_SEARCH_METERS,
             _ => HOST_SEARCH_METERS,
         }
     }
@@ -296,6 +347,22 @@ impl Host {
     /// near it: [MALL_NODE_METERS] for a mall, `None` for the others.
     pub(super) fn enclosing_or_node_meters(&self) -> Option<f64> {
         matches!(self, Host::Mall { .. }).then_some(MALL_NODE_METERS)
+    }
+
+    /// How far the host's geometry, its outline or its node, may be
+    /// from the ATP feature, if it must contain the feature or be that
+    /// close: [COUNTER_METERS] for a counter, `None` for the others.
+    pub(super) fn outline_meters(&self) -> Option<f64> {
+        matches!(self, Host::Counter { .. }).then_some(COUNTER_METERS)
+    }
+
+    /// Whether the host counts as matched, so that it is no deletion
+    /// candidate and counts for local coverage. A mall or fuel station
+    /// with a tenant exists, but says nothing about whether ATP covers
+    /// its own brand's features nearby. Conflation keeps it out of the
+    /// deletion candidates another way.
+    pub(super) fn counts_as_matched(&self) -> bool {
+        !matches!(self, Host::Mall { .. } | Host::Counter { .. })
     }
 
     /// Whether the OSM feature with `tags` is the host. A host is never
@@ -364,6 +431,15 @@ impl Host {
                         .map(|(_, v)| normalize_name(v))
                         .any(|v| names.iter().any(|n| same_business_name(&v, n)))
             }
+            Host::Counter { brands, names } => {
+                main_category(tags.clone()).is_some_and(|c| {
+                    category_values(&c).any(|c| COUNTER_HOST_CATEGORIES.contains(&c.as_str()))
+                }) && !brand_ids(tags.clone()).any(|id| brands.contains(&id))
+                    && !tags
+                        .filter(|(k, _)| is_name_key(k))
+                        .map(|(_, v)| normalize_name(v))
+                        .any(|v| names.iter().any(|n| same_business_name(&v, n)))
+            }
         }
     }
 
@@ -389,8 +465,9 @@ impl Host {
             // The partner matcher only takes OSM partners of its brand,
             // and its host may be one already.
             Host::PostPartner(_) => false,
-            // A mall is only looked for once nothing matched.
-            Host::Mall { .. } => false,
+            // A mall or counter host is only looked for once nothing
+            // matched.
+            Host::Mall { .. } | Host::Counter { .. } => false,
         }
     }
 }
@@ -447,6 +524,33 @@ pub(super) fn mall_host(place: &Place) -> Option<Host> {
         brands: brand_ids(tags()).collect(),
         names,
         categories: categories(tags()),
+    })
+}
+
+/// The host of an ATP fast-food restaurant or café ([COUNTER_CATEGORIES])
+/// that nothing matched and that has no other host in OSM: the
+/// convenience store or fuel station it sells from, if OSM has one
+/// that contains it or is within [COUNTER_METERS]; see [Host::Counter].
+/// The `krispy_krunchy_chicken_us` spider lists counters in such
+/// stores, which would otherwise become creates of their own; see
+/// [brawer/osmdiffs#1074](https://github.com/brawer/osmdiffs/issues/1074).
+/// `None` for anything else, and for a postal partner.
+pub(super) fn counter_host(place: &Place) -> Option<Host> {
+    let tags = || place.tags.iter().map(|(k, v)| (k.as_str(), v.as_str()));
+    if post_partner::is_post_partner(tags()) {
+        return None;
+    }
+    main_category(tags()).filter(|c| COUNTER_CATEGORIES.contains(&c.as_str()))?;
+    let mut names: Vec<String> = tags()
+        .filter(|(k, _)| is_name_key(k))
+        .map(|(_, v)| normalize_name(v))
+        .filter(|n| !n.is_empty())
+        .collect();
+    names.sort();
+    names.dedup();
+    Some(Host::Counter {
+        brands: brand_ids(tags()).collect(),
+        names,
     })
 }
 
@@ -727,6 +831,61 @@ mod tests {
         assert!(merchant.is_host([("shop", "supermarket"), ("name", "REWE")].into_iter()));
         assert!(!merchant.is_host([("shop", "supermarket"), ("name", "REWE City")].into_iter()));
         assert!(!merchant.is_host([("shop", "supermarket"), ("name", "Rewel")].into_iter()));
+    }
+
+    #[test]
+    fn test_counter_host() {
+        // https://github.com/brawer/osmdiffs/issues/1074
+        let place = |tags: &[(&str, &str)]| {
+            let mut mask = MatchMask::default();
+            for (k, v) in tags {
+                mask.add_tag(k, v);
+            }
+            let coord = geo::Coord { x: -90.0, y: 30.0 };
+            Place::new(
+                &coord,
+                "krispy_krunchy_chicken_us".to_string(),
+                mask,
+                tags.iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
+                &geo::Point::from(coord).into(),
+                crate::utils::UtcTimestamp(
+                    time::UtcDateTime::from_unix_timestamp(1_770_000_000).unwrap(),
+                ),
+            )
+            .unwrap()
+        };
+        let kkc = place(&[
+            ("amenity", "fast_food"),
+            ("name", "Krispy Krunchy Chicken"),
+            ("brand", "Krispy Krunchy Chicken"),
+            ("brand:wikidata", "Q65087447"),
+        ]);
+        let host = counter_host(&kkc).expect("a counter host");
+        assert_eq!(host.rule(), "counter");
+        assert!(!host.counts_as_matched());
+        assert!(host.mask().intersects(&MatchMask::SHOP));
+        assert!(host.mask().intersects(&MatchMask::FUEL));
+        let is_host = |tags: &[(&'static str, &'static str)]| host.is_host(tags.iter().copied());
+        assert!(is_host(&[("shop", "convenience"), ("name", "Quick Mart")]));
+        assert!(is_host(&[("amenity", "fuel"), ("brand", "Exxon")]));
+        assert!(is_host(&[("shop", "convenience;gas")]));
+        assert!(!is_host(&[("shop", "supermarket")]));
+        assert!(!is_host(&[("amenity", "fast_food")]));
+        assert!(!is_host(&[
+            ("amenity", "fuel"),
+            ("name", "Krispy Krunchy Chicken Express")
+        ]));
+        assert!(!is_host(&[
+            ("shop", "convenience"),
+            ("brand:wikidata", "Q65087447")
+        ]));
+        assert!(!host.excludes([("shop", "convenience")].into_iter()));
+
+        assert!(counter_host(&place(&[("amenity", "cafe"), ("name", "Café")])).is_some());
+        assert_eq!(counter_host(&place(&[("amenity", "restaurant")])), None);
+        assert_eq!(counter_host(&place(&[("shop", "convenience")])), None);
     }
 
     #[test]
