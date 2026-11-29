@@ -1109,6 +1109,7 @@ fn assert_edits_by_key(workdir: &Path) -> Result<()> {
             assert_eq!(collection["type"], "FeatureCollection");
             let features = collection["features"].as_array().context("features")?;
             assert_eq!(features.len() as u64, entry["edits"], "{kind}/{key}");
+            assert!(entry.get("bbox").is_none(), "{entry}");
             for f in features {
                 let mut props: Vec<&str> = f["properties"]
                     .as_object()
@@ -1123,7 +1124,7 @@ fn assert_edits_by_key(workdir: &Path) -> Result<()> {
                     "{f}"
                 );
                 let [x, y] = [0, 1].map(|i| f["geometry"]["coordinates"][i].as_f64().unwrap());
-                let bbox = &entry["bbox"];
+                let bbox = &collection["bbox"];
                 assert!(bbox[0].as_f64().unwrap() <= x && x <= bbox[2].as_f64().unwrap());
                 assert!(bbox[1].as_f64().unwrap() <= y && y <= bbox[3].as_f64().unwrap());
                 if kind == "spider" {

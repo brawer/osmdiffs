@@ -696,9 +696,12 @@ fetch away.
   deflated GeoJSON FeatureCollection per AllThePlaces spider and per
   Wikidata ID in `brand:`/`operator:`/`network:wikidata`, behind an
   `index.json` with each key's byte range, so that the map's filtered
-  mode can fetch one key with a range request. The ZIP is written by
-  hand, since the index must know where the other entries' data
-  starts. See
+  mode can fetch one key with a range request. One compact record per
+  edit and key goes through an external sort by entry and row, so
+  memory stays at the sort's buffer (64 MB) plus one entry being
+  deflated; entries go to a temporary file, and a key whose data
+  equals an earlier key's shares it. The ZIP is written by hand, since
+  the index must know where the other entries' data starts. See
   [`docs/outputs/EDITS_TILES.md`](outputs/EDITS_TILES.md#edits-by-keyzip).
 - **`upload_conflated` / `upload_conflated_tiles` / `upload_spider_stats` / `upload_edits` / `upload_edits_tiles` / `upload_edits_by_key`**
   ([`src/pipeline/upload.rs`](../src/pipeline/upload.rs)) — push the

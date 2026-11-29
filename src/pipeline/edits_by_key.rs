@@ -14,11 +14,23 @@
 //! key of each Wikidata ID in `brand:wikidata`, `operator:wikidata` or
 //! `network:wikidata` before or after the edit.
 //!
+//! Memory doesn't grow with the edits. The scan writes one compact
+//! record per edit and key to an external sort, keyed by the entry's
+//! path and the edit's row, so that the records of each entry come out
+//! together and in the order of `edits.parquet`, which is sorted along
+//! a Hilbert curve. Each entry is then deflated on its own, in one
+//! buffer, and appended to a temporary data file. A key whose data
+//! comes out the same as an earlier key's, as for a spider that is the
+//! only one with edits for its brand, isn't stored again: the index
+//! points it at the earlier key's data.
+//!
 //! The ZIP is written here rather than with a crate, since the index
 //! must know where every other entry's data starts. Its own length
 //! depends on those offsets, so [`write_archive`] pads the local header
-//! of `index.json` until the two agree.
+//! of `index.json` until the two agree, and then copies the data file
+//! behind it.
 
+use super::edits::spill::Spill;
 use super::edits_tiles::{EditTileRow, read_edit};
 use super::id_presets::Presets;
 use super::tiles::round_importance;
@@ -29,10 +41,11 @@ use flate2::write::DeflateEncoder;
 use indicatif::MultiProgress;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, json};
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::fs::{File, rename};
-use std::io::{BufWriter, Write};
+use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -50,75 +63,85 @@ const DOS_DATE: u16 = (1 << 5) | 1;
 /// Length of a local file header without its name and extra field.
 const LOCAL_HEADER_LEN: usize = 30;
 
-/// One key of the archive: a spider or a Wikidata ID.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-enum Key {
-    Spider(String),
-    Wikidata(String),
+/// How many bytes of records the external sort buffers at a time.
+const SPILL_BYTES: usize = super::EXTERNAL_SORT_CHUNK_BYTES / 8;
+
+/// A key with more edits than this gets a warning in the log. The plan
+/// expects the browser to render a key of up to about 200,000 edits,
+/// and a key past that to need tiles of its own.
+const WARN_EDITS_PER_KEY: u64 = 100_000;
+
+/// The two kinds of keys, as named in `index.json` and in the entries'
+/// paths.
+const KINDS: [&str; 2] = ["spider", "wikidata"];
+
+/// What the external sort holds for an edit in one key: just what goes
+/// into the key's feature.
+#[derive(Debug, Serialize, Deserialize)]
+struct KeyEdit {
+    id: String,
+    action: String,
+    topics: String,
+    icon: String,
+    importance: f64,
+    x: f64,
+    y: f64,
 }
 
-impl Key {
-    /// The entry's name in the archive.
-    fn entry_name(&self) -> String {
-        match self {
-            Key::Spider(spider) => format!("spider/{spider}.geojson"),
-            Key::Wikidata(qid) => format!("wikidata/{qid}.geojson"),
+impl KeyEdit {
+    fn of(edit: &EditTileRow) -> Self {
+        Self {
+            id: edit.id.clone(),
+            action: edit.action.clone(),
+            topics: edit.topics.join(";"),
+            icon: edit.icon.clone(),
+            importance: round_importance(edit.importance),
+            x: edit.point.x(),
+            y: edit.point.y(),
         }
+    }
+
+    /// The edit's feature in its key's FeatureCollection: its point,
+    /// with `id`, `action`, `topics` (joined with `;`), `icon` and
+    /// `importance` (rounded to two decimals), as in the detail of
+    /// `edits.pmtiles`.
+    fn feature_json(&self) -> String {
+        json!({
+            "type": "Feature",
+            "geometry": {"type": "Point", "coordinates": [self.x, self.y]},
+            "properties": {
+                "id": self.id,
+                "action": self.action,
+                "topics": self.topics,
+                "icon": self.icon,
+                "importance": self.importance,
+            },
+        })
+        .to_string()
     }
 }
 
-/// The edits of one key, as indexes into the features of all edits, and
-/// their bounding box.
+/// One key of the archive, for `index.json`.
 #[derive(Debug)]
-struct KeyEdits {
-    edits: Vec<u32>,
-    /// West, south, east, north.
-    bbox: [f64; 4],
-}
-
-impl KeyEdits {
-    fn new() -> Self {
-        Self {
-            edits: Vec::new(),
-            bbox: [f64::INFINITY, f64::INFINITY, -f64::INFINITY, -f64::INFINITY],
-        }
-    }
-
-    fn add(&mut self, edit: u32, point: geo::Point<f64>) {
-        self.edits.push(edit);
-        let [w, s, e, n] = &mut self.bbox;
-        *w = w.min(point.x());
-        *s = s.min(point.y());
-        *e = e.max(point.x());
-        *n = n.max(point.y());
-    }
-}
-
-/// A deflated entry of the archive.
-struct Entry {
+struct IndexedKey {
+    /// One of [`KINDS`].
+    kind: &'static str,
+    /// The spider or Wikidata ID.
     name: String,
-    deflated: Vec<u8>,
-    crc32: u32,
-    inflated_len: usize,
+    edits: u64,
+    /// Which of the stored entries holds the key's data; another key's,
+    /// if the data came out the same.
+    entry: usize,
 }
 
-impl Entry {
-    fn deflate(name: String, data: &[u8]) -> Result<Self> {
-        let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
-        encoder.write_all(data)?;
-        Ok(Self::from_deflated(name, encoder.finish()?, data))
-    }
-
-    fn from_deflated(name: String, deflated: Vec<u8>, data: &[u8]) -> Self {
-        let mut crc = flate2::Crc::new();
-        crc.update(data);
-        Self {
-            name,
-            deflated,
-            crc32: crc.sum(),
-            inflated_len: data.len(),
-        }
-    }
+/// An entry whose deflated data is in the data file, in the order of
+/// the entries.
+#[derive(Debug)]
+struct StoredEntry {
+    name: String,
+    crc32: u32,
+    deflated_len: usize,
+    inflated_len: usize,
 }
 
 /// Scans `edits.parquet` once and writes `edits-by-key.zip` into
@@ -142,79 +165,210 @@ pub fn build_edits_by_key(
     let num_rows = builder.metadata().file_metadata().num_rows() as u64;
     let progress_bar = make_progress_bar(progress, "edits-by-key", num_rows, "edits");
 
-    // Each edit's feature, serialized once, and the edits of each key.
-    let mut features: Vec<String> = Vec::with_capacity(num_rows as usize);
-    let mut keys: BTreeMap<Key, KeyEdits> = BTreeMap::new();
+    // One record per edit and key, sorted by the key's entry and then
+    // the edit's row.
+    let mut spill: Spill<(String, u64), KeyEdit> = Spill::new(workdir, "by-key", SPILL_BYTES)?;
+    let mut row_number = 0u64;
     for batch in builder.build()? {
         let batch = batch?;
-        let rows: Vec<(String, Vec<Key>, geo::Point<f64>)> = (0..batch.num_rows())
+        let rows: Vec<(Vec<String>, KeyEdit)> = (0..batch.num_rows())
             .into_par_iter()
             .map(|row| {
                 let edit = read_edit(&batch, row, &presets)
                     .with_context(|| format!("could not read edit in row {row} of batch"))?;
-                Ok((feature_json(&edit), edit_keys(&edit), edit.point))
+                Ok((entry_names(&edit), KeyEdit::of(&edit)))
             })
             .collect::<Result<_>>()?;
-        for (feature, edit_keys, point) in rows {
-            let index = u32::try_from(features.len()).context("too many edits")?;
-            features.push(feature);
-            for key in edit_keys {
-                keys.entry(key)
-                    .or_insert_with(KeyEdits::new)
-                    .add(index, point);
+        for (names, key_edit) in rows {
+            for name in names {
+                spill.push((name, row_number), &key_edit)?;
             }
+            row_number += 1;
         }
         progress_bar.inc(batch.num_rows() as u64);
     }
+    let num_key_edits = spill.len();
 
-    let keys: Vec<(Key, KeyEdits)> = keys.into_iter().collect();
-    let entries: Vec<Entry> = keys
-        .par_iter()
-        .map(|(key, key_edits)| deflate_collection(key.entry_name(), &features, &key_edits.edits))
-        .collect::<Result<_>>()?;
-    drop(features);
+    // Deflate the entries one at a time into a temporary data file.
+    let mut data_file = tempfile::Builder::new()
+        .prefix("edits-by-key-data-")
+        .tempfile_in(workdir)?;
+    let mut data = BufWriter::with_capacity(1 << 20, data_file.as_file_mut());
+    let mut keys: Vec<IndexedKey> = Vec::new();
+    let mut stored: Vec<StoredEntry> = Vec::new();
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut sorted = spill.sorted()?;
+    let mut pending = sorted.next().transpose()?;
+    while let Some(((name, _), first)) = pending.take() {
+        let mut collection = Collection::new();
+        collection.add(&first);
+        pending = loop {
+            match sorted.next().transpose()? {
+                Some(((next, _), key_edit)) if next == name => collection.add(&key_edit),
+                other => break other,
+            }
+        };
+
+        let (kind, key) = split_entry_name(&name)?;
+        if collection.edits > WARN_EDITS_PER_KEY {
+            log::warn!(
+                kind = kind,
+                key = key,
+                edits = collection.edits;
+                "build_edits_by_key: a key has more edits than a browser may render well"
+            );
+        }
+        let num_edits = collection.edits;
+        let (deflated, crc32, inflated_len) = collection.finish()?;
+        let digest = crate::utils::sha256_hex(&deflated);
+        let entry = match seen.get(&digest) {
+            Some(&entry) => entry,
+            None => {
+                data.write_all(&deflated)?;
+                stored.push(StoredEntry {
+                    name: name.clone(),
+                    crc32,
+                    deflated_len: deflated.len(),
+                    inflated_len,
+                });
+                seen.insert(digest, stored.len() - 1);
+                stored.len() - 1
+            }
+        };
+        keys.push(IndexedKey {
+            kind,
+            name: key.to_string(),
+            edits: num_edits,
+            entry,
+        });
+    }
+    drop(sorted);
+    data.flush()?;
+    drop(data);
 
     let mut tmp = out.clone();
     tmp.add_extension("tmp");
     let mut writer = BufWriter::with_capacity(1 << 20, File::create(&tmp)?);
-    let num_bytes = write_archive(&mut writer, &keys, &entries)?;
+    let data_file = data_file.as_file_mut();
+    data_file.seek(SeekFrom::Start(0))?;
+    let num_bytes = write_archive(
+        &mut writer,
+        &keys,
+        &stored,
+        &mut BufReader::with_capacity(1 << 20, data_file),
+    )?;
     writer.flush()?;
     drop(writer);
     rename(&tmp, &out)?;
 
-    let num_entries: usize = keys.iter().map(|(_, k)| k.edits.len()).sum();
+    let num_shared = keys.len() - stored.len();
     progress_bar.finish_with_message(format!(
-        "{} keys, {num_entries} entries, {num_bytes} bytes",
+        "{} keys, {num_shared} sharing data, {num_bytes} bytes",
         keys.len()
     ));
     log::info!(
         elapsed_seconds = start.elapsed().as_secs_f64(),
         edits = num_rows,
         keys = keys.len(),
-        spiders = keys.iter().filter(|(k, _)| matches!(k, Key::Spider(_))).count(),
-        key_entries = num_entries,
+        spiders = keys.iter().filter(|k| k.kind == KINDS[0]).count(),
+        keys_sharing_data = num_shared,
+        key_edits = num_key_edits,
         bytes = num_bytes;
         "build_edits_by_key: done"
     );
     Ok(out)
 }
 
-/// The keys an edit belongs to: the spiders of its `sources` and its
-/// Wikidata IDs. Spiders whose names couldn't be a file name are left
-/// out; AllThePlaces names spiders with lowercase letters, digits and
-/// `_`.
-fn edit_keys(edit: &EditTileRow) -> Vec<Key> {
-    let mut keys: Vec<Key> = edit
+/// One FeatureCollection, deflated as its features come in.
+struct Collection {
+    encoder: DeflateEncoder<Vec<u8>>,
+    crc: flate2::Crc,
+    edits: u64,
+    /// West, south, east, north.
+    bbox: [f64; 4],
+}
+
+impl Collection {
+    fn new() -> Self {
+        let mut collection = Self {
+            encoder: DeflateEncoder::new(Vec::new(), Compression::best()),
+            crc: flate2::Crc::new(),
+            edits: 0,
+            bbox: [f64::INFINITY, f64::INFINITY, -f64::INFINITY, -f64::INFINITY],
+        };
+        collection.write(br#"{"type":"FeatureCollection","features":["#);
+        collection
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        self.crc.update(bytes);
+        // Writing to a `Vec` can't fail.
+        self.encoder
+            .write_all(bytes)
+            .expect("deflating into memory");
+    }
+
+    fn add(&mut self, edit: &KeyEdit) {
+        if self.edits > 0 {
+            self.write(b",");
+        }
+        self.write(edit.feature_json().as_bytes());
+        self.edits += 1;
+        let [w, s, e, n] = &mut self.bbox;
+        *w = w.min(edit.x);
+        *s = s.min(edit.y);
+        *e = e.max(edit.x);
+        *n = n.max(edit.y);
+    }
+
+    /// The deflated data, its CRC-32 and its inflated length. The
+    /// collection's `bbox` comes after its features, since it is known
+    /// only then.
+    fn finish(mut self) -> Result<(Vec<u8>, u32, usize)> {
+        let tail = format!("],\"bbox\":{}}}", json!(self.bbox));
+        self.write(tail.as_bytes());
+        let (crc32, len) = (self.crc.sum(), self.crc.amount() as usize);
+        Ok((self.encoder.finish()?, crc32, len))
+    }
+}
+
+/// The paths of the entries an edit belongs to: one for each spider of
+/// its `sources`, and one for each of its Wikidata IDs. Spiders whose
+/// names couldn't be a file name are left out; AllThePlaces names
+/// spiders with lowercase letters, digits and `_`.
+fn entry_names(edit: &EditTileRow) -> Vec<String> {
+    let mut spiders: Vec<&str> = edit
         .sources
         .iter()
         .filter_map(|source| source["spider"].as_str())
         .filter(|spider| is_spider_name(spider))
-        .map(|spider| Key::Spider(spider.to_string()))
-        .chain(edit.wikidata.iter().cloned().map(Key::Wikidata))
         .collect();
-    keys.sort_unstable();
-    keys.dedup();
-    keys
+    spiders.sort_unstable();
+    spiders.dedup();
+    spiders
+        .into_iter()
+        .map(|spider| format!("spider/{spider}.geojson"))
+        .chain(
+            edit.wikidata
+                .iter()
+                .map(|qid| format!("wikidata/{qid}.geojson")),
+        )
+        .collect()
+}
+
+/// The kind and key of an entry's path, such as `("spider", "denner_ch")`
+/// for `spider/denner_ch.geojson`.
+fn split_entry_name(name: &str) -> Result<(&'static str, &str)> {
+    for kind in KINDS {
+        if let Some(key) = name
+            .strip_prefix(kind)
+            .and_then(|rest| rest.strip_prefix('/'))
+            .and_then(|rest| rest.strip_suffix(".geojson"))
+        {
+            return Ok((kind, key));
+        }
+    }
+    bail!("unexpected entry {name:?}")
 }
 
 fn is_spider_name(s: &str) -> bool {
@@ -223,96 +377,75 @@ fn is_spider_name(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-/// An edit's feature in its key's FeatureCollection: its point, with
-/// `id`, `action`, `topics` (joined with `;`), `icon` and `importance`
-/// (rounded to two decimals), as in the detail of `edits.pmtiles`.
-fn feature_json(edit: &EditTileRow) -> String {
-    json!({
-        "type": "Feature",
-        "geometry": {
-            "type": "Point",
-            "coordinates": [edit.point.x(), edit.point.y()],
-        },
-        "properties": {
-            "id": edit.id,
-            "action": edit.action,
-            "topics": edit.topics.join(";"),
-            "icon": edit.icon,
-            "importance": round_importance(edit.importance),
-        },
-    })
-    .to_string()
+/// Where the deflated data of each of `stored` starts, if the first
+/// local header after `index.json` starts at `first_header`.
+fn data_offsets(stored: &[StoredEntry], first_header: usize) -> Vec<usize> {
+    let mut header = first_header;
+    stored
+        .iter()
+        .map(|entry| {
+            let data = header + LOCAL_HEADER_LEN + entry.name.len();
+            header = data + entry.deflated_len;
+            data
+        })
+        .collect()
 }
 
-/// The deflated FeatureCollection of the features at `edits`.
-fn deflate_collection(name: String, features: &[String], edits: &[u32]) -> Result<Entry> {
-    let mut data = Vec::with_capacity(48 + edits.len() * 130);
-    data.extend_from_slice(br#"{"type":"FeatureCollection","features":["#);
-    for (i, &edit) in edits.iter().enumerate() {
-        if i > 0 {
-            data.push(b',');
-        }
-        data.extend_from_slice(features[edit as usize].as_bytes());
+/// The text of `index.json`: for each key, the offset and length of its
+/// deflated data in the file, and its number of edits.
+fn index_json(keys: &[IndexedKey], stored: &[StoredEntry], offsets: &[usize]) -> String {
+    let mut kinds: [Map<String, serde_json::Value>; 2] = Default::default();
+    for key in keys {
+        let i = KINDS.iter().position(|k| *k == key.kind).unwrap_or(0);
+        kinds[i].insert(
+            key.name.clone(),
+            json!({
+                "offset": offsets[key.entry],
+                "length": stored[key.entry].deflated_len,
+                "edits": key.edits,
+            }),
+        );
     }
-    data.extend_from_slice(b"]}");
-    Entry::deflate(name, &data)
-}
-
-/// The text of `index.json`, if the deflated data of the first key
-/// starts at `first_data_offset`: for each key, the offset and length
-/// of its deflated data in the file, its number of edits and its
-/// bounding box.
-fn index_json(keys: &[(Key, KeyEdits)], entries: &[Entry], first_data_offset: usize) -> String {
-    let (mut spiders, mut wikidata) = (Map::new(), Map::new());
-    let mut header_offset = first_data_offset - LOCAL_HEADER_LEN - entries[0].name.len();
-    for ((key, key_edits), entry) in keys.iter().zip(entries) {
-        let offset = header_offset + LOCAL_HEADER_LEN + entry.name.len();
-        header_offset = offset + entry.deflated.len();
-        let value = json!({
-            "offset": offset,
-            "length": entry.deflated.len(),
-            "edits": key_edits.edits.len(),
-            "bbox": key_edits.bbox,
-        });
-        match key {
-            Key::Spider(spider) => spiders.insert(spider.clone(), value),
-            Key::Wikidata(qid) => wikidata.insert(qid.clone(), value),
-        };
-    }
+    let [spiders, wikidata] = kinds;
     json!({"spider": spiders, "wikidata": wikidata}).to_string()
 }
 
-/// Writes the archive: `index.json`, the `entries` of `keys` in order,
-/// and the central directory. Returns the number of bytes written.
-fn write_archive(w: &mut impl Write, keys: &[(Key, KeyEdits)], entries: &[Entry]) -> Result<u64> {
-    ensure!(keys.len() == entries.len());
-    if entries.len() + 1 > usize::from(u16::MAX) {
-        bail!("{} keys are too many for a ZIP without ZIP64", keys.len());
+fn deflate(data: &[u8]) -> Result<Vec<u8>> {
+    let mut encoder = DeflateEncoder::new(Vec::new(), Compression::best());
+    encoder.write_all(data)?;
+    Ok(encoder.finish()?)
+}
+
+/// Writes the archive: `index.json`, the `stored` entries in order with
+/// their deflated data from `data`, and the central directory. Returns
+/// the number of bytes written.
+fn write_archive(
+    w: &mut impl Write,
+    keys: &[IndexedKey],
+    stored: &[StoredEntry],
+    data: &mut impl Read,
+) -> Result<u64> {
+    if stored.len() + 1 > usize::from(u16::MAX) {
+        bail!(
+            "{} entries are too many for a ZIP without ZIP64",
+            stored.len()
+        );
     }
 
     // Where the first key's data starts depends on the length of the
     // deflated index, which depends on where the first key's data
     // starts. Guess, deflate, and pad the index's local header with an
-    // extra field where the index came out shorter than guessed; the
-    // guess only grows, so this ends.
+    // extra field where the index came out shorter than guessed.
     let index_header_len = LOCAL_HEADER_LEN + INDEX_NAME.len();
     let mut guess = 0;
-    let (index, padding) = loop {
-        let first_data_offset = index_header_len
-            + guess
-            + entries
-                .first()
-                .map_or(0, |e| LOCAL_HEADER_LEN + e.name.len());
-        let text = if entries.is_empty() {
-            json!({"spider": {}, "wikidata": {}}).to_string()
-        } else {
-            index_json(keys, entries, first_data_offset)
-        };
-        let index = Entry::deflate(INDEX_NAME.to_string(), text.as_bytes())?;
-        let len = index.deflated.len();
+    let (index_text, index, padding) = loop {
+        let offsets = data_offsets(stored, index_header_len + guess);
+        let text = index_json(keys, stored, &offsets);
+        let index = deflate(text.as_bytes())?;
+        let len = index.len();
         // An extra field takes at least its 4 header bytes.
         if len == guess || len + 4 <= guess {
-            break (index, guess - len);
+            break (text, index, guess - len);
         }
         // The guess grows with every round, and the index's length
         // only by a digit now and then, so the guess catches up.
@@ -321,7 +454,13 @@ fn write_archive(w: &mut impl Write, keys: &[(Key, KeyEdits)], entries: &[Entry]
 
     let mut offset: u64 = 0;
     let mut central = Vec::new();
-    let mut write_entry = |w: &mut dyn Write, entry: &Entry, padding: usize| -> Result<()> {
+    let mut write_header = |w: &mut dyn Write,
+                            name: &str,
+                            crc32: u32,
+                            deflated_len: usize,
+                            inflated_len: usize,
+                            padding: usize|
+     -> Result<()> {
         let mut extra = Vec::new();
         if padding > 0 {
             extra.extend_from_slice(&PADDING_EXTRA_ID.to_le_bytes());
@@ -329,32 +468,25 @@ fn write_archive(w: &mut impl Write, keys: &[(Key, KeyEdits)], entries: &[Entry]
             extra.resize(padding, 0);
         }
         let header_offset = u32::try_from(offset).context("archive too large for a ZIP")?;
-        let deflated_len = u32::try_from(entry.deflated.len()).context("entry too large")?;
-        let inflated_len = u32::try_from(entry.inflated_len).context("entry too large")?;
-        let name_len = u16::try_from(entry.name.len())?;
+        let deflated_len_u32 = u32::try_from(deflated_len).context("entry too large")?;
+        let inflated_len = u32::try_from(inflated_len).context("entry too large")?;
+        let name_len = u16::try_from(name.len())?;
 
-        let mut local = Vec::with_capacity(LOCAL_HEADER_LEN + entry.name.len() + extra.len());
+        let mut local = Vec::with_capacity(LOCAL_HEADER_LEN + name.len() + extra.len());
         local.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
-        common_header(
-            &mut local,
-            entry.crc32,
-            deflated_len,
-            inflated_len,
-            name_len,
-        );
+        common_header(&mut local, crc32, deflated_len_u32, inflated_len, name_len);
         local.extend_from_slice(&u16::try_from(extra.len())?.to_le_bytes());
-        local.extend_from_slice(entry.name.as_bytes());
+        local.extend_from_slice(name.as_bytes());
         local.extend_from_slice(&extra);
         w.write_all(&local)?;
-        w.write_all(&entry.deflated)?;
-        offset += (local.len() + entry.deflated.len()) as u64;
+        offset += (local.len() + deflated_len) as u64;
 
         central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
         central.extend_from_slice(&20u16.to_le_bytes()); // version made by
         common_header(
             &mut central,
-            entry.crc32,
-            deflated_len,
+            crc32,
+            deflated_len_u32,
             inflated_len,
             name_len,
         );
@@ -364,16 +496,40 @@ fn write_archive(w: &mut impl Write, keys: &[(Key, KeyEdits)], entries: &[Entry]
         central.extend_from_slice(&0u16.to_le_bytes()); // internal attributes
         central.extend_from_slice(&0u32.to_le_bytes()); // external attributes
         central.extend_from_slice(&header_offset.to_le_bytes());
-        central.extend_from_slice(entry.name.as_bytes());
+        central.extend_from_slice(name.as_bytes());
         Ok(())
     };
-    write_entry(w, &index, padding)?;
-    for entry in entries {
-        write_entry(w, entry, 0)?;
+
+    let mut crc = flate2::Crc::new();
+    crc.update(index_text.as_bytes());
+    write_header(
+        w,
+        INDEX_NAME,
+        crc.sum(),
+        index.len(),
+        index_text.len(),
+        padding,
+    )?;
+    w.write_all(&index)?;
+    for entry in stored {
+        write_header(
+            w,
+            &entry.name,
+            entry.crc32,
+            entry.deflated_len,
+            entry.inflated_len,
+            0,
+        )?;
+        let copied = std::io::copy(&mut data.take(entry.deflated_len as u64), w)?;
+        ensure!(
+            copied == entry.deflated_len as u64,
+            "data file ended in {}",
+            entry.name
+        );
     }
 
     let central_offset = u32::try_from(offset).context("archive too large for a ZIP")?;
-    let num_entries = u16::try_from(entries.len() + 1)?;
+    let num_entries = u16::try_from(stored.len() + 1)?;
     w.write_all(&central)?;
     let mut end = Vec::with_capacity(22);
     end.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
@@ -409,7 +565,6 @@ mod tests {
     use super::*;
     use flate2::read::DeflateDecoder;
     use serde_json::Value;
-    use std::io::Read;
 
     fn inflate(data: &[u8]) -> Result<Vec<u8>> {
         let mut out = Vec::new();
@@ -436,90 +591,132 @@ mod tests {
         Ok(serde_json::from_slice(&inflate(&zip[start..start + len])?)?)
     }
 
-    fn archive(keys: Vec<(Key, Vec<geo::Point<f64>>)>) -> Result<Vec<u8>> {
-        let mut features = Vec::new();
-        let mut with_edits = Vec::new();
-        for (key, points) in keys {
-            let mut key_edits = KeyEdits::new();
-            for p in points {
-                let i = features.len() as u32;
-                features.push(format!(
-                    r#"{{"type":"Feature","geometry":{{"type":"Point","coordinates":[{},{}]}},"properties":{{"id":"e{i}"}}}}"#,
-                    p.x(),
-                    p.y()
-                ));
-                key_edits.add(i, p);
-            }
-            with_edits.push((key, key_edits));
+    /// The FeatureCollection of `key` in `index`.
+    fn read_key(zip: &[u8], key: &Value) -> Result<Value> {
+        let offset = key["offset"].as_u64().expect("offset") as usize;
+        let len = key["length"].as_u64().expect("length") as usize;
+        Ok(serde_json::from_slice(&inflate(
+            &zip[offset..offset + len],
+        )?)?)
+    }
+
+    fn edit(id: &str, x: f64, y: f64) -> KeyEdit {
+        KeyEdit {
+            id: id.to_string(),
+            action: "modify".to_string(),
+            topics: "contact".to_string(),
+            icon: String::new(),
+            importance: 0.5,
+            x,
+            y,
         }
-        let entries = with_edits
-            .iter()
-            .map(|(k, e)| deflate_collection(k.entry_name(), &features, &e.edits))
-            .collect::<Result<Vec<_>>>()?;
+    }
+
+    /// An archive of `entries`, built the way [`build_edits_by_key`]
+    /// does from the sorted records, with the same dedup.
+    fn archive(entries: Vec<(&str, Vec<KeyEdit>)>) -> Result<Vec<u8>> {
+        let (mut keys, mut stored, mut data) = (Vec::new(), Vec::new(), Vec::new());
+        let mut seen = HashMap::new();
+        for (name, edits) in entries {
+            let mut collection = Collection::new();
+            for e in &edits {
+                collection.add(e);
+            }
+            let num_edits = collection.edits;
+            let (deflated, crc32, inflated_len) = collection.finish()?;
+            let entry = *seen.entry(deflated.clone()).or_insert_with(|| {
+                data.extend_from_slice(&deflated);
+                stored.push(StoredEntry {
+                    name: name.to_string(),
+                    crc32,
+                    deflated_len: deflated.len(),
+                    inflated_len,
+                });
+                stored.len() - 1
+            });
+            let (kind, key) = split_entry_name(name)?;
+            keys.push(IndexedKey {
+                kind,
+                name: key.to_string(),
+                edits: num_edits,
+                entry,
+            });
+        }
         let mut zip = Vec::new();
-        let len = write_archive(&mut zip, &with_edits, &entries)?;
+        let len = write_archive(&mut zip, &keys, &stored, &mut data.as_slice())?;
         assert_eq!(len as usize, zip.len());
         Ok(zip)
     }
 
     #[test]
     fn index_points_at_entries() -> Result<()> {
-        let mut keys = vec![
+        let mut entries = vec![
             (
-                Key::Spider("denner_ch".to_string()),
-                vec![geo::point!(x: 8.5, y: 47.4), geo::point!(x: 7.4, y: 46.9)],
+                "spider/denner_ch.geojson".to_string(),
+                vec![edit("a", 8.5, 47.4), edit("b", 7.4, 46.9)],
             ),
             (
-                Key::Wikidata("Q680727".to_string()),
-                vec![geo::point!(x: 8.1, y: 47.0)],
+                "wikidata/Q680727.geojson".to_string(),
+                vec![edit("c", 8.1, 47.0)],
             ),
         ];
         // Enough keys that the offsets in the index take more digits
         // than a first guess allows for.
         for i in 0..300 {
-            keys.push((
-                Key::Wikidata(format!("Q{}", 1000 + i)),
-                vec![geo::point!(x: f64::from(i) / 10.0, y: 1.0)],
+            entries.push((
+                format!("wikidata/Q{}.geojson", 1000 + i),
+                vec![edit(&format!("e{i}"), f64::from(i) / 10.0, 1.0)],
             ));
         }
-        keys.sort_by(|a, b| a.0.cmp(&b.0));
-        let zip = archive(keys)?;
+        let zip = archive(
+            entries
+                .into_iter()
+                .map(|(name, edits)| (&*name.leak(), edits))
+                .collect(),
+        )?;
         let index = read_index(&zip)?;
         assert_eq!(index["wikidata"].as_object().map(Map::len), Some(301));
 
         let denner = &index["spider"]["denner_ch"];
         assert_eq!(denner["edits"], 2);
-        assert_eq!(denner["bbox"], json!([7.4, 46.9, 8.5, 47.4]));
-        let (offset, len) = (
-            denner["offset"].as_u64().expect("offset") as usize,
-            denner["length"].as_u64().expect("length") as usize,
-        );
-        let collection: Value = serde_json::from_slice(&inflate(&zip[offset..offset + len])?)?;
+        assert!(denner.get("bbox").is_none(), "{denner}");
+        let collection = read_key(&zip, denner)?;
         assert_eq!(collection["type"], "FeatureCollection");
+        assert_eq!(collection["bbox"], json!([7.4, 46.9, 8.5, 47.4]));
         assert_eq!(
             collection["features"][1]["geometry"]["coordinates"],
             json!([7.4, 46.9])
         );
+        assert_eq!(collection["features"][1]["properties"]["id"], "b");
 
-        let migros = &index["wikidata"]["Q680727"];
-        let offset = migros["offset"].as_u64().expect("offset") as usize;
-        let len = migros["length"].as_u64().expect("length") as usize;
-        let collection: Value = serde_json::from_slice(&inflate(&zip[offset..offset + len])?)?;
-        assert_eq!(collection["features"].as_array().map(Vec::len), Some(1));
+        let migros = read_key(&zip, &index["wikidata"]["Q680727"])?;
+        assert_eq!(migros["features"].as_array().map(Vec::len), Some(1));
+        Ok(())
+    }
+
+    #[test]
+    fn same_data_is_stored_once() -> Result<()> {
+        let zip = archive(vec![
+            ("spider/a.geojson", vec![edit("x", 1.0, 2.0)]),
+            ("spider/b.geojson", vec![edit("y", 1.0, 2.0)]),
+            ("wikidata/Q1.geojson", vec![edit("x", 1.0, 2.0)]),
+        ])?;
+        let index = read_index(&zip)?;
+        let (a, q1) = (&index["spider"]["a"], &index["wikidata"]["Q1"]);
+        assert_eq!(a, q1);
+        assert_ne!(a["offset"], index["spider"]["b"]["offset"]);
+        assert_eq!(read_key(&zip, q1)?["features"][0]["properties"]["id"], "x");
+        // Only the stored entries are in the central directory.
+        let end = zip.len() - 22;
+        assert_eq!(u16_at(&zip, end + 10), 3);
         Ok(())
     }
 
     #[test]
     fn central_directory_lists_every_entry() -> Result<()> {
         let zip = archive(vec![
-            (
-                Key::Spider("a".to_string()),
-                vec![geo::point!(x: 1.0, y: 2.0)],
-            ),
-            (
-                Key::Wikidata("Q1".to_string()),
-                vec![geo::point!(x: 3.0, y: 4.0)],
-            ),
+            ("spider/a.geojson", vec![edit("x", 1.0, 2.0)]),
+            ("wikidata/Q1.geojson", vec![edit("y", 3.0, 4.0)]),
         ])?;
         let end = zip.len() - 22;
         assert_eq!(u32_at(&zip, end), 0x0605_4b50);
@@ -549,6 +746,17 @@ mod tests {
     fn empty_archive() -> Result<()> {
         let zip = archive(Vec::new())?;
         assert_eq!(read_index(&zip)?, json!({"spider": {}, "wikidata": {}}));
+        Ok(())
+    }
+
+    #[test]
+    fn test_split_entry_name() -> Result<()> {
+        assert_eq!(
+            split_entry_name("spider/denner_ch.geojson")?,
+            ("spider", "denner_ch")
+        );
+        assert_eq!(split_entry_name("wikidata/Q1.geojson")?, ("wikidata", "Q1"));
+        assert!(split_entry_name("other/x.geojson").is_err());
         Ok(())
     }
 

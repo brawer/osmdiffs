@@ -136,7 +136,7 @@ IDs it adds, a modify for those OpenStreetMap has and those it adds. A
 list such as `Q1;Q2` counts for each ID.
 
 The archive is a standard ZIP, so `unzip -l` lists it and `unzip -p`
-prints an entry. Every entry is deflated:
+prints an entry. Every entry is deflated, at the highest level:
 
 - `index.json`, always the first entry: an object with `spider` and
   `wikidata`, each mapping a key (such as `denner_ch` or `Q680727`) to
@@ -144,12 +144,19 @@ prints an entry. Every entry is deflated:
     is the data itself, past the entry's local header.
   - `length` — the length of the deflated data in bytes.
   - `edits` — the number of edits.
-  - `bbox` — `[west, south, east, north]` of the edits, in degrees.
 - `spider/<spider>.geojson` and `wikidata/<Q-ID>.geojson`, in the
   order of the index: a GeoJSON FeatureCollection with one point per
   edit, at the same spot as in the tiles, with `id`, `action`,
   `topics` (joined with `;`), `icon` and `importance`, as in
-  [the detail](#z1314-the-detail).
+  [the detail](#z1314-the-detail), and in the order of
+  `edits.parquet`. Its `bbox`, `[west, south, east, north]` in degrees,
+  comes after the features.
+
+A key whose file would be the same as an earlier key's, as for a
+spider that is the only one with edits for its brand, isn't stored
+again: the index gives it the earlier key's `offset` and `length`, and
+the ZIP lists it under the earlier key's name only. A key with more
+than 100,000 edits gets a warning in the pipeline's log.
 
 A browser needs no ZIP library, nor the central directory at the end
 of the file. Fetch the start of the file with a range request: its
