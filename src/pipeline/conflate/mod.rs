@@ -74,8 +74,8 @@ use deletion::{AtpCoverage, Candidate, Reason, deletion_reason, local_keys, plac
 use diagnostics::{Diagnostics, Missing};
 use local_coverage::{LocalCoverage, LocalKey, MIN_LOCAL_SHARE};
 use located_in::{
-    Host, charging_station_host, counter_host, department_brands, enclosing_host, find_departments,
-    located_in_tag, mall_host, post_partner_host,
+    Host, atm_bank_host, charging_station_host, counter_host, department_brands, enclosing_host,
+    find_departments, located_in_tag, mall_host, mapped_atm, post_partner_host, service_host,
 };
 use s2_util::MergedCellRanges;
 use writer::{MatchInfo, ParquetRow, ParquetWriter};
@@ -389,6 +389,8 @@ fn produce_rows(
     let host_of = |ordinal: u64, atp: &Place| {
         // A partner's `located_in` is for its own rules.
         post_partner_host(atp)
+            // Likewise an ATM's or agent's.
+            .or_else(|| service_host(atp))
             .or_else(|| located_in_tag(atp))
             .or_else(|| departments.get(&ordinal).cloned())
             .or_else(|| {
@@ -401,14 +403,28 @@ fn produce_rows(
             .or_else(|| charging_station_host(atp))
     };
     let located_in_rows = AtomicU64::new(0);
+    let mapped_atms = AtomicU64::new(0);
     // Sends the row of an ATP feature without a match, and returns
     // whether it is `missing_in_osm`, rather than `located_in`. With
     // `report_missing` false, only a `located_in` row goes out; see
     // [crate::matchers::Matcher::reports_located_in].
     let send_unmatched = |atp: &Place, host: Option<&Host>, report_missing: bool| -> Result<bool> {
+        // An ATM that OSM maps a little farther away has no host.
+        if let Some(probe) = mapped_atm(atp)
+            && find_host(atp, &probe, osm)?.is_some()
+        {
+            mapped_atms.fetch_add(1, Ordering::Relaxed);
+            return Ok(false);
+        }
         let mut found = None;
         if let Some(host) = host {
             found = find_host(atp, host, osm)?.map(|r| (r, host.clone()));
+        }
+        // An ATM without another host may be in a bank of its brand.
+        if found.is_none()
+            && let Some(bank) = atm_bank_host(atp)
+        {
+            found = find_host(atp, &bank, osm)?.map(|r| (r, bank));
         }
         // A feature that would be missing may still be a counter in a
         // convenience store or fuel station, or in a mall.
@@ -425,7 +441,7 @@ fn produce_rows(
             // The host exists, whether or not ATP has it.
             if host.counts_as_matched() {
                 matched.insert(r);
-            } else {
+            } else if host.keeps_from_deletion() {
                 mall_hosts.insert(r);
             }
             located_in_rows.fetch_add(1, Ordering::Relaxed);
@@ -807,6 +823,7 @@ fn produce_rows(
         exclusive_atp_features = num_exclusive,
         exclusive_bytes = exclusive_bytes,
         located_in_rows = located_in_rows.load(Ordering::Relaxed),
+        mapped_atms = mapped_atms.load(Ordering::Relaxed),
         exclusive_matched = assigned.values().filter(|m| m.is_some()).count();
         "conflate.match: done"
     );
@@ -1106,6 +1123,30 @@ fn is_colocated(e: &ExclusiveCandidates, s2_cell_id: u64) -> bool {
 /// distance 0 if [Host::prefers_enclosing] or
 /// [Host::enclosing_or_node_meters]; with the latter, only an area that
 /// contains `atp`, or a node that close, counts.
+/// Whether a postal partner, ATM or money transfer agent would be
+/// `located_in` an OSM host, as in `send_unmatched`; for
+/// [diagnostics::chance_pairs].
+fn has_service_host(atp: &Place, osm: &OsmFeatures) -> Result<bool> {
+    if let Some(probe) = mapped_atm(atp)
+        && find_host(atp, &probe, osm)?.is_some()
+    {
+        return Ok(false);
+    }
+    for host in [
+        post_partner_host(atp),
+        service_host(atp),
+        atm_bank_host(atp),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if find_host(atp, &host, osm)?.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn find_host(atp: &Place, host: &Host, osm: &OsmFeatures) -> Result<Option<LocalFeatureRef>> {
     let coverer = s2::region::RegionCoverer {
         max_cells: 16,

@@ -234,6 +234,7 @@ pub(super) fn nearest_similar(
     let atp_categories = categories(atp_tags());
     let words = tag_words(atp_tags());
     let atp_address = address_words(atp_tags());
+    let atp_is_atm = atp_tags().any(|(k, v)| k == "amenity" && v == "atm");
     if atp_categories.is_empty() && words.is_empty() {
         return Ok(Vec::new());
     }
@@ -261,6 +262,12 @@ pub(super) fn nearest_similar(
             };
             let osm_categories = categories(candidate.tags());
             if osm_categories.is_empty() {
+                continue;
+            }
+            // An ATM is never like a bank or shop: a Sparkasse ATM
+            // doesn't mean that OSM has the Sparkasse office next to it.
+            // OSM ATMs are only in the index for the ATM matcher.
+            if !atp_is_atm && osm_categories.iter().all(|c| c == "amenity=atm") {
                 continue;
             }
             let by_category = atp_categories

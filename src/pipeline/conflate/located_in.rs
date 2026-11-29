@@ -23,6 +23,12 @@
 //! - A postal partner (`post_office=post_partner`) that OSM doesn't map
 //!   as a partner yet, in the OSM store whose name ATP gives, within
 //!   [crate::matchers::post_partner::HOST_METERS]; see [post_partner_host].
+//! - An ATM or money transfer agent that OSM doesn't map on its own,
+//!   in the OSM store or bank whose name or brand ATP gives, within
+//!   [crate::matchers::host_service::HOST_METERS], or for an ATM, in a
+//!   bank of its own brand within
+//!   [crate::matchers::host_service::BANK_METERS]; see [service_host]
+//!   and [atm_bank_host].
 //! - A charge point (`man_made=charge_point`) that OSM doesn't map on
 //!   its own, in the OSM charging station that contains it or is within
 //!   [CHARGING_STATION_METERS]; see [charging_station_host].
@@ -41,6 +47,7 @@
 //! `docs/notes/2026-11-28-mall-tenants.md`.
 
 use crate::matchers::category::{categories, categories_agree, main_category};
+use crate::matchers::host_service::{self, Service, ServiceBrand, ServiceHost};
 use crate::matchers::post_partner::{self, PartnerHost, PostalBrand};
 use crate::matchers::{MatchMask, normalize_name, parse_wikidata_ids};
 use crate::places::{Place, PlaceReader};
@@ -124,6 +131,8 @@ const NAMED_HOST_CATEGORIES: &[&str] = &[
 /// `located_in` unnamed trolley bays, and a France Pare-Brise in an ADA
 /// car rental; see
 /// [brawer/osmdiffs#968](https://github.com/brawer/osmdiffs/issues/968).
+/// In Massachusetts, a Western Union agent was in a `shop=vacant` that
+/// still had the name of the Walgreens it used to be.
 const NOT_HOST_CATEGORIES: &[&str] = &[
     "amenity=atm",
     "amenity=bicycle_parking",
@@ -142,6 +151,7 @@ const NOT_HOST_CATEGORIES: &[&str] = &[
     "amenity=vending_machine",
     "amenity=waste_basket",
     "amenity=waste_disposal",
+    "shop=vacant",
 ];
 
 /// A department and its host must be at most this far apart. Spiders
@@ -242,6 +252,16 @@ pub(super) enum Host {
     /// The store that a postal partner is in, by the name that ATP
     /// gives for it; see [crate::matchers::post_partner].
     PostPartner(PartnerHost),
+    /// The store or bank that an ATM or money transfer agent is in, by
+    /// the host's name or brand that ATP gives; see
+    /// [crate::matchers::host_service].
+    Service(ServiceHost),
+    /// The bank of an ATM's own brand, which OSM tags `atm=yes`.
+    AtmBank(ServiceBrand),
+    /// An OSM ATM that may be an ATP ATM's own, farther than the
+    /// service matcher looks; never sent as a host, see
+    /// [mapped_atm].
+    MappedAtm(ServiceBrand),
     /// The shopping mall (`shop=mall`) around an ATP feature that
     /// nothing matched, unless the mall has one of these
     /// `brand:wikidata` IDs, or a `name` or `brand` like one of these
@@ -277,6 +297,9 @@ impl Host {
             Host::LocatedIn { .. } => "located_in",
             Host::ChargingStation => "charging_station",
             Host::PostPartner(_) => "post_partner",
+            Host::Service(_) => "service",
+            Host::AtmBank(_) => "atm_bank",
+            Host::MappedAtm(_) => "mapped_atm",
             Host::Mall { .. } => "mall",
             Host::Counter { .. } => "counter",
         }
@@ -293,7 +316,17 @@ impl Host {
                 mask
             }
             // The host may be anything, such as a fuel station.
-            Host::LocatedIn { .. } | Host::PostPartner(_) => MatchMask(u16::MAX),
+            Host::LocatedIn { .. } | Host::PostPartner(_) | Host::Service(_) => MatchMask(u16::MAX),
+            Host::AtmBank(_) => {
+                let mut mask = MatchMask::default();
+                mask.add_tag("amenity", "bank");
+                mask
+            }
+            Host::MappedAtm(_) => {
+                let mut mask = MatchMask::default();
+                mask.add_tag("amenity", "atm");
+                mask
+            }
             Host::ChargingStation => {
                 let mut mask = MatchMask::default();
                 mask.add_tag("amenity", "charging_station");
@@ -323,6 +356,8 @@ impl Host {
         match self {
             Host::ChargingStation => CHARGING_STATION_METERS,
             Host::PostPartner(_) => post_partner::HOST_METERS,
+            Host::Service(_) => host_service::HOST_METERS,
+            Host::AtmBank(_) | Host::MappedAtm(_) => host_service::BANK_METERS,
             Host::Mall { .. } => MALL_SEARCH_METERS,
             Host::Counter { .. } => COUNTER_SEARCH_METERS,
             _ => HOST_SEARCH_METERS,
@@ -339,7 +374,14 @@ impl Host {
     /// Whether the host must really be within [Host::search_meters],
     /// not just in the cells that cover that circle.
     pub(super) fn is_strict_radius(&self) -> bool {
-        matches!(self, Host::ChargingStation | Host::PostPartner(_))
+        matches!(
+            self,
+            Host::ChargingStation
+                | Host::PostPartner(_)
+                | Host::Service(_)
+                | Host::AtmBank(_)
+                | Host::MappedAtm(_)
+        )
     }
 
     /// How far a host mapped as a node may be from the ATP feature, if
@@ -359,10 +401,30 @@ impl Host {
     /// Whether the host counts as matched, so that it is no deletion
     /// candidate and counts for local coverage. A mall or fuel station
     /// with a tenant exists, but says nothing about whether ATP covers
-    /// its own brand's features nearby. Conflation keeps it out of the
-    /// deletion candidates another way.
+    /// its own brand's features nearby, and nor does a store or bank
+    /// with an ATM or money transfer agent: in Berlin, Commerzbank ATMs
+    /// in their banks raised the brand's local share, and made eight
+    /// other Commerzbank banks deletion candidates. Conflation keeps it out of the
+    /// deletion candidates another way, unless [Self::keeps_from_deletion]
+    /// says otherwise.
     pub(super) fn counts_as_matched(&self) -> bool {
-        !matches!(self, Host::Mall { .. } | Host::Counter { .. })
+        !matches!(
+            self,
+            Host::Mall { .. }
+                | Host::Counter { .. }
+                | Host::Service(_)
+                | Host::AtmBank(_)
+                | Host::MappedAtm(_)
+        )
+    }
+
+    /// Whether the host is kept out of the deletion candidates, even if
+    /// it doesn't count as matched. A bank with an ATM of its brand
+    /// isn't: in Massachusetts, 26 Bank of America banks that the bank
+    /// spider no longer lists have a `Walk-Up ATM | Gloucester Harbor
+    /// Remote` or the like, an ATM without a branch.
+    pub(super) fn keeps_from_deletion(&self) -> bool {
+        !matches!(self, Host::AtmBank(_))
     }
 
     /// Whether the OSM feature with `tags` is the host. A host is never
@@ -413,6 +475,25 @@ impl Host {
             Host::PostPartner(host) => {
                 let category = main_category(tags.clone());
                 category.is_some_and(|c| !is_not_host_category(&c)) && host.agrees(tags)
+            }
+            // Not a mall: `atm=yes` or `money_transfer` on a whole
+            // mall would say nothing about where in it the service is.
+            // In Geneva, an agent named `MONEY & COM PRAILLE` took the
+            // mall La Praille.
+            Host::Service(host) => {
+                let category = main_category(tags.clone());
+                category.is_some_and(|c| {
+                    !is_not_host_category(&c) && !category_values(&c).any(|c| c == "shop=mall")
+                }) && host.agrees(tags)
+            }
+            Host::AtmBank(brand) => {
+                main_category(tags.clone())
+                    .is_some_and(|c| category_values(&c).any(|c| c == "amenity=bank"))
+                    && brand.shares(&ServiceBrand::of_osm(tags))
+            }
+            Host::MappedAtm(brand) => {
+                main_category(tags.clone()).as_deref() == Some("amenity=atm")
+                    && brand.agrees(&ServiceBrand::of_osm(tags))
             }
             Host::Mall {
                 brands,
@@ -465,6 +546,9 @@ impl Host {
             // The partner matcher only takes OSM partners of its brand,
             // and its host may be one already.
             Host::PostPartner(_) => false,
+            // The service matcher only takes OSM ATMs and agents, and
+            // hosts that already name the agent's network.
+            Host::Service(_) | Host::AtmBank(_) | Host::MappedAtm(_) => false,
             // A mall or counter host is only looked for once nothing
             // matched.
             Host::Mall { .. } | Host::Counter { .. } => false,
@@ -493,6 +577,40 @@ pub(super) fn post_partner_host(place: &Place) -> Option<Host> {
     PartnerHost::of_atp(tags(), &brand).map(Host::PostPartner)
 }
 
+/// The host of an ATM or money transfer agent, if ATP names one;
+/// `None` for anything else; see [crate::matchers::host_service].
+pub(super) fn service_host(place: &Place) -> Option<Host> {
+    let tags = || place.tags.iter().map(|(k, v)| (k.as_str(), v.as_str()));
+    let service = host_service::service_of(tags())?;
+    ServiceHost::of_atp(&place.spider, service, tags()).map(Host::Service)
+}
+
+/// For an ATM that has no other host in OSM, the bank of its own brand
+/// close by, which OSM tags `atm=yes` rather than mapping the ATM;
+/// `None` for anything else, and for an ATM without a brand.
+pub(super) fn atm_bank_host(place: &Place) -> Option<Host> {
+    let tags = || place.tags.iter().map(|(k, v)| (k.as_str(), v.as_str()));
+    if host_service::service_of(tags()) != Some(Service::Atm) {
+        return None;
+    }
+    let brand = ServiceBrand::of_atp(tags());
+    (brand != ServiceBrand::default()).then_some(Host::AtmBank(brand))
+}
+
+/// For an ATM, what an OSM ATM of its brand, or without a brand, looks
+/// like within [host_service::BANK_METERS]; `None` for anything else.
+/// If OSM has one, the ATM gets no host: OSM already maps it, if
+/// farther than the service matcher's
+/// [host_service::SAME_METERS], and `atm=yes` on the bank or store
+/// next to it would map it twice.
+pub(super) fn mapped_atm(place: &Place) -> Option<Host> {
+    let tags = || place.tags.iter().map(|(k, v)| (k.as_str(), v.as_str()));
+    if host_service::service_of(tags()) != Some(Service::Atm) {
+        return None;
+    }
+    Some(Host::MappedAtm(ServiceBrand::of_atp(tags())))
+}
+
 /// The host of an ATP feature that nothing matched and that has no
 /// other host in OSM: the shopping mall it is in, if OSM has one; see
 /// [Host::Mall]. Shops that ATP names after their mall, such as
@@ -501,14 +619,15 @@ pub(super) fn post_partner_host(place: &Place) -> Option<Host> {
 /// similar; see
 /// [brawer/osmdiffs#1067](https://github.com/brawer/osmdiffs/issues/1067).
 /// Only for a shop, restaurant, hotel or school ([MALL_TENANTS]), and
-/// `None` for a mall itself and for a postal partner, whose host gets
-/// its tags in the edits. Street furniture, such as post boxes, parcel
+/// `None` for a mall itself and for a postal partner, ATM or money
+/// transfer agent, whose host gets its tags in the edits. Street furniture, such as post boxes, parcel
 /// lockers and bike-share docks, often stands in a mall's car park or
 /// at its doors, and a transit stop or charging station is no tenant.
 pub(super) fn mall_host(place: &Place) -> Option<Host> {
     let tags = || place.tags.iter().map(|(k, v)| (k.as_str(), v.as_str()));
     if !place.mask.intersects(&MALL_TENANTS)
         || post_partner::is_post_partner(tags())
+        || host_service::service_of(tags()).is_some()
         || tags().any(|(k, v)| k == "shop" && v == "mall")
     {
         return None;
@@ -1131,6 +1250,76 @@ mod tests {
         );
         let station = place(&[("amenity", "charging_station")], MatchMask::FUEL);
         assert_eq!(charging_station_host(&station), None);
+    }
+
+    #[test]
+    fn test_service_host() {
+        let place = |spider: &str, tags: &[(&str, &str)]| {
+            let coord = geo::Coord { x: 6.14, y: 46.2 };
+            let mut mask = MatchMask::default();
+            for (k, v) in tags {
+                mask.add_tag(k, v);
+            }
+            Place::new(
+                &coord,
+                spider.to_string(),
+                mask,
+                tags.iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
+                &geo::Point::from(coord).into(),
+                crate::utils::UtcTimestamp(
+                    time::UtcDateTime::from_unix_timestamp(1_770_000_000).unwrap(),
+                ),
+            )
+            .unwrap()
+        };
+        let agent = place(
+            "moneygram",
+            &[
+                ("amenity", "money_transfer"),
+                ("brand", "MoneyGram"),
+                ("name", "MoneyGram"),
+                ("branch", "MONEY & COM PRAILLE"),
+            ],
+        );
+        let host = service_host(&agent).expect("a host");
+        assert_eq!(host.rule(), "service");
+        assert!(
+            host.is_host([("shop", "mobile_phone"), ("name", "Money & Com Praille")].into_iter())
+        );
+        // Never a mall, an ATM or a vacant shop.
+        assert!(!host.is_host([("shop", "mall"), ("name", "Money & Com Praille")].into_iter()));
+        assert!(!host.is_host([("amenity", "atm"), ("name", "Money & Com Praille")].into_iter()));
+        assert!(!host.is_host([("shop", "vacant"), ("name", "Money & Com Praille")].into_iter()));
+        assert_eq!(atm_bank_host(&agent), None);
+        assert_eq!(mapped_atm(&agent), None);
+
+        let atm = place(
+            "deutsche_bank_de",
+            &[
+                ("amenity", "atm"),
+                ("brand", "Deutsche Bank"),
+                ("brand:wikidata", "Q66048"),
+                ("name", "Deutsche Bank Geldautomat"),
+            ],
+        );
+        assert_eq!(service_host(&atm), None);
+        // An OSM ATM of its brand, or without one, may be its own.
+        let mapped = mapped_atm(&atm).expect("a probe");
+        assert!(mapped.is_host([("amenity", "atm"), ("brand:wikidata", "Q66048")].into_iter()));
+        assert!(mapped.is_host([("amenity", "atm")].into_iter()));
+        assert!(!mapped.is_host([("amenity", "atm"), ("brand", "Commerzbank")].into_iter()));
+        assert!(!mapped.is_host([("amenity", "bank"), ("brand:wikidata", "Q66048")].into_iter()));
+        let bank = atm_bank_host(&atm).expect("a bank host");
+        assert_eq!(bank.rule(), "atm_bank");
+        assert!(bank.is_host([("amenity", "bank"), ("brand:wikidata", "Q66048")].into_iter()));
+        assert!(bank.is_host([("amenity", "bank"), ("name", "Deutsche Bank")].into_iter()));
+        assert!(!bank.is_host([("amenity", "bank"), ("name", "Commerzbank")].into_iter()));
+        // A bank without a name or brand doesn't say it is Deutsche Bank's.
+        assert!(!bank.is_host([("amenity", "bank")].into_iter()));
+        assert!(!bank.is_host([("shop", "supermarket"), ("name", "Deutsche Bank")].into_iter()));
+        assert_eq!(atm_bank_host(&place("s", &[("amenity", "atm")])), None);
     }
 
     #[test]

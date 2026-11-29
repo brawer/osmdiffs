@@ -687,10 +687,15 @@ fn row_info(batch: &RecordBatch, row: usize) -> Result<RowInfo> {
         hasher.finish()
     };
 
+    // An ATM's or money transfer agent's hours don't count for its
+    // spider's opening hours: they differ from the bank's or store's
+    // they belong to, and the edits suggest none for them; see
+    // [crate::matchers::host_service].
+    let service = crate::matchers::host_service::service_of(atp_tag_refs()).is_some();
     let mut tags = Vec::new();
     if relation == Relation::Same {
         for (i, name) in compared_tags().enumerate() {
-            if !has_compared_tag(name, atp_tag_refs()) {
+            if !has_compared_tag(name, atp_tag_refs()) || (service && name == "opening_hours") {
                 continue;
             }
             let state = if agreeing.iter().any(|a| a == name) {
@@ -748,7 +753,7 @@ fn row_info(batch: &RecordBatch, row: usize) -> Result<RowInfo> {
         tags,
         values,
         opening_hours: atp_tag_refs()
-            .find(|(k, _)| *k == "opening_hours")
+            .find(|(k, _)| *k == "opening_hours" && !service)
             .map(|(_, v)| v.to_string()),
         osm_ref,
         offset,

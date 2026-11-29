@@ -248,7 +248,8 @@ fn shifted(atp: &Place, seed: u64) -> Place {
 
 /// Moves a sample of about [CHANCE_SAMPLE] features of each spider by
 /// [CHANCE_SHIFT_METERS], and counts how many of them still match an
-/// OSM feature. Those matches are by chance, so their share estimates
+/// OSM feature. For a postal partner, ATM or money transfer agent,
+/// whose only other row is `located_in`, a host counts as a match too. Those matches are by chance, so their share estimates
 /// how many of the spider's matches may be wrong. It overstates it, as
 /// in the real matching a true partner usually takes the feature
 /// first; see `docs/notes/2026-11-05-infrastructure-matching.md`.
@@ -308,6 +309,9 @@ pub(super) fn chance_pairs(
                             return Ok(Some(true));
                         }
                     }
+                }
+                if !matcher.reports_missing() && matcher.reports_located_in() {
+                    return Ok(Some(super::has_service_host(&moved, osm)?));
                 }
                 Ok(Some(false))
             })

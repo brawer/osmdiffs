@@ -373,6 +373,23 @@ impl PartnerHost {
                 name
             }
         };
+        PartnerHost::from_words(name, tags)
+    }
+
+    /// The host named `name` of an ATP feature with `tags`, such as the
+    /// store that ATP names for an ATM or a money transfer agent; see
+    /// [crate::matchers::host_service].
+    pub(crate) fn named<'a>(
+        name: &str,
+        tags: impl Iterator<Item = (&'a str, &'a str)>,
+    ) -> Option<PartnerHost> {
+        PartnerHost::from_words(name_words(name), tags)
+    }
+
+    fn from_words<'a>(
+        name: Vec<String>,
+        tags: impl Iterator<Item = (&'a str, &'a str)>,
+    ) -> Option<PartnerHost> {
         if name.is_empty() {
             return None;
         }

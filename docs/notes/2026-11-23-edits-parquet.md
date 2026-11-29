@@ -170,8 +170,8 @@ and their tags form a hand-made table:
 
 | ATP kind | Tag on the host | Separate feature instead when |
 | --- | --- | --- |
-| `amenity=money_transfer` (Western Union, MoneyGram agents) | `money_transfer=western_union` / `moneygram` | never |
-| `amenity=atm` in a bank of the same brand | `atm=yes` | OSM has an `amenity=atm` of that brand or operator within 30 m |
+| `amenity=money_transfer` (Western Union, MoneyGram agents; since [#1046](2026-11-29-atms-money-transfer.md)) | `money_transfer=western_union` / `moneygram` | OSM maps the agent as an `amenity=money_transfer` of the network (then the agent is `same` as it) |
+| `amenity=atm` in a store that ATP names, or in a bank of the same brand (since [#1046](2026-11-29-atms-money-transfer.md)) | `atm=yes` | OSM has an `amenity=atm` of that brand, or without a brand, within 50 m |
 | Postal partner (`post_office=post_partner`, matched since [#1031](https://github.com/brawer/osmdiffs/issues/1031)) | `post_office=post_partner`, `post_office:brand` and `post_office:brand:wikidata` | OSM maps the counter as an `amenity=post_office` of the network (then the partner is `same` as that office) |
 
 - **No edit** when the host already has the tag, or OSM has a separate feature for the service nearby (the right-hand

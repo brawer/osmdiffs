@@ -66,7 +66,7 @@ pub(in crate::pipeline) struct SpiderCounts {
     pub no_kind: u64,
 
     /// Features left out because they have a kind, but no matcher
-    /// handles it, such as `amenity=atm`. `spider-stats` counts them
+    /// handles it, such as `amenity=payment_centre`. `spider-stats` counts them
     /// under `no_matcher`, together with the features that are written
     /// but don't get a row.
     pub unknown_kind: u64,

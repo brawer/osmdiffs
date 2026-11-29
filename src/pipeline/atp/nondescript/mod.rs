@@ -130,11 +130,15 @@ pub struct Sighting {
 /// the same place yields two identical sightings, which doesn't change
 /// any rectangle. A postal partner gives none: its contacts are often
 /// those of the post office it belongs to, and would make that office's
-/// phone nondescript; see [crate::matchers::post_partner].
+/// phone nondescript; see [crate::matchers::post_partner]. Nor does an
+/// ATM or a money transfer agent, which often has its host's or bank's
+/// phone; see [crate::matchers::host_service].
 pub fn sightings(place: &Place) -> Vec<Sighting> {
     let mut result = Vec::new();
     let tags = place.tags.iter().map(|(k, v)| (k.as_str(), v.as_str()));
-    if crate::matchers::post_partner::is_post_partner(tags) {
+    if crate::matchers::post_partner::is_post_partner(tags.clone())
+        || crate::matchers::host_service::service_of(tags).is_some()
+    {
         return result;
     }
     for (key, value) in &place.tags {
