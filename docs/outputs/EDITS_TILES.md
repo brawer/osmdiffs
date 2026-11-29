@@ -149,8 +149,12 @@ prints an entry. Every entry is deflated, at the highest level:
   edit, at the same spot as in the tiles, with `id`, `action`,
   `topics` (joined with `;`), `icon` and `importance`, as in
   [the detail](#z1314-the-detail), and in the order of
-  `edits.parquet`. Its `bbox`, `[west, south, east, north]` in degrees,
-  comes after the features.
+  `edits.parquet`. Like the GeoJSON of AllThePlaces, it has one
+  feature per line. The first line has `type` and `bbox`,
+  `[west, south, east, north]` in degrees. For edits on both sides of
+  the antimeridian, such as in Fiji, `west` is greater than `east`, as
+  [RFC 7946](https://www.rfc-editor.org/rfc/rfc7946#section-5.2)
+  says.
 
 A key whose file would be the same as an earlier key's, as for a
 spider that is the only one with edits for its brand, isn't stored
