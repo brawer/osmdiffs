@@ -101,20 +101,23 @@ impl PostPartnerEditSuggester {
 }
 
 /// Whether `key` is a service tag of a host: the `post_office` tags of
-/// this module, or `atm` and `money_transfer`; see
-/// [super::host_service].
+/// this module, or `atm`, `atm:operator`, `atm:network` and
+/// `money_transfer`; see [super::host_service].
 fn is_service_key(key: &str) -> bool {
     key == "post_office"
         || key.starts_with("post_office:")
         || key == "atm"
+        || key == "atm:operator"
+        || key == "atm:network"
         || key == "money_transfer"
 }
 
 /// The topic of a change of the service tag `key`: `post_partner`,
-/// `atm` or `money_transfer`.
+/// `atm` (also for `atm:operator` and `atm:network`) or
+/// `money_transfer`.
 pub(crate) fn service_topic(key: &str) -> &'static str {
     match key {
-        "atm" => "atm",
+        "atm" | "atm:operator" | "atm:network" => "atm",
         "money_transfer" => "money_transfer",
         _ => "post_partner",
     }
@@ -125,14 +128,18 @@ pub(crate) fn service_topic(key: &str) -> &'static str {
 /// edit alone, the first that has any, so that two ATP features never
 /// mix their opening hours. The service tags add up, since several
 /// partners or agents may be in one store: `Hermes;DHL` and
-/// `Hermes;DPD` give `Hermes;DHL;DPD`, and `moneygram` and
-/// `western_union` give `moneygram;western_union`. If the brands and
-/// their Wikidata IDs no longer line up, the IDs are left out.
+/// `Hermes;DPD` give `Hermes;DHL;DPD`, `moneygram` and
+/// `western_union` give `moneygram;western_union`, and the ATMs of
+/// Citibank and BMO in one CVS give `atm:operator=Citibank;BMO`. If
+/// the brands and their Wikidata IDs no longer line up, the IDs are
+/// left out.
 pub(crate) fn merge_edits(tags: &mut Vec<(String, String)>, other: Vec<(String, String)>) {
-    const LISTS: [&str; 3] = [
+    const LISTS: [&str; 5] = [
         "post_office:brand",
         "post_office:brand:wikidata",
         "money_transfer",
+        "atm:operator",
+        "atm:network",
     ];
     let is_postal = is_service_key;
     let has_other = tags.iter().any(|(k, _)| !is_postal(k));
@@ -342,6 +349,14 @@ mod tests {
                 ("phone", "+49 30 1234567")
             ])
         );
+        // The ATMs of two banks in one store.
+        let mut c = tags(&[("atm", "yes"), ("atm:operator", "BMO")]);
+        merge_edits(
+            &mut c,
+            tags(&[("atm", "yes"), ("atm:operator", "Citibank")]),
+        );
+        merge_edits(&mut c, tags(&[("atm", "yes"), ("atm:operator", "BMO")]));
+        assert_eq!(c, tags(&[("atm", "yes"), ("atm:operator", "BMO;Citibank")]));
     }
 
     #[test]

@@ -49,6 +49,8 @@ pub(super) fn is_rule_key(key: &str) -> bool {
             | "addr:country"
     ) || key == "post_office"
         || key == "atm"
+        || key == "atm:operator"
+        || key == "atm:network"
         || key == "money_transfer"
         || key.starts_with("post_office:")
         || key == "heritage:website"
@@ -245,7 +247,11 @@ fn first_pass_row(
                 .unwrap_or_default(),
         )
     } else if service {
-        Some(host_service::service_tags(&atp_tags, &osm_tags))
+        Some(host_service::service_tags(
+            &atp_tags,
+            rule.as_deref(),
+            &osm_tags,
+        ))
     } else {
         None
     };
