@@ -268,7 +268,7 @@ We filed these spider bugs upstream:
   `amenity=atm` with `currency:XBT=yes`, which the [Cryptocurrency](https://wiki.openstreetmap.org/wiki/Key:currency:XBT)
   wiki page recommends for any place that accepts bitcoin. Nothing suggests `atm=yes` on a host. Matching them to
   such OSM nodes is [#1083](https://github.com/brawer/osmdiffs/issues/1083).
-- **`atm:*` keys** such as `atm:operator`, whose meaning isn't documented.
+- **`atm:*` keys** such as `atm:operator`, whose meaning isn't documented. Suggesting `atm:operator` on stores that host another bank's ATM is a follow-up: [#1085](https://github.com/brawer/osmdiffs/issues/1085).
 - **Removing tags.** A store whose ATM or agent ATP no longer lists could lose `atm=yes` or a `money_transfer` value.
   But ATP's lists are incomplete for most hosts, and OSM's `atm=yes` doesn't say whose ATM it is.
 - **MoneyGram in India.** Of the 9,990 agents, many of them Muthoot Finance branches, only one in Karnataka found its
