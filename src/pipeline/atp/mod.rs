@@ -742,6 +742,14 @@ fn make_place(
         has_kind |= crate::matchers::is_kind_key(&key);
         tags.push((key, value));
     }
+    let spider = spider.unwrap_or_else(|| spider_name.to_string());
+    // ATMs we don't match yet, such as lottery booths and bitcoin ATMs.
+    if crate::matchers::host_service::is_skipped_atm(
+        &spider,
+        tags.iter().map(|(k, v)| (k.as_str(), v.as_str())),
+    ) {
+        mask = MatchMask::default();
+    }
     if mask.is_empty() {
         return Err(if has_kind {
             Skip::UnknownKind
@@ -753,7 +761,7 @@ fn make_place(
     // for `Place::new` to reject.
     Place::new(
         &coord,
-        spider.unwrap_or_else(|| spider_name.to_string()),
+        spider,
         mask,
         tags,
         &shape,
@@ -996,7 +1004,7 @@ mod tests {
         );
         assert_eq!(make(point, "null").err(), Some(Skip::NoKind));
         assert_eq!(
-            make(point, r#"{"amenity":"atm"}"#).err(),
+            make(point, r#"{"amenity":"payment_centre"}"#).err(),
             Some(Skip::UnknownKind)
         );
         // Without `@spider`, the file names the spider.
@@ -1366,7 +1374,7 @@ mod tests {
         let feature = r#"{"type":"Feature","geometry":{"type":"Point","coordinates":[8.5,47.4]},"properties":{"@spider":"s","shop":"bakery"}}"#;
         let no_geometry = r#"{"type":"Feature","geometry":null,"properties":{"@spider":"s"}}"#;
         let no_kind = r#"{"type":"Feature","geometry":{"type":"Point","coordinates":[8.5,47.4]},"properties":{"@spider":"s","ref":"7"}}"#;
-        let atm = r#"{"type":"Feature","geometry":{"type":"Point","coordinates":[8.5,47.4]},"properties":{"@spider":"s","amenity":"atm"}}"#;
+        let atm = r#"{"type":"Feature","geometry":{"type":"Point","coordinates":[8.5,47.4]},"properties":{"@spider":"s","amenity":"payment_centre"}}"#;
         let file = |attrs: &str| {
             format!(
                 "{{\"type\":\"FeatureCollection\",\"dataset_attributes\":{{\"@spider\":\"s\",\"spider:collection_time\":\"2026-11-01T00:00:00\",{attrs}}},\"features\":[\n{feature},\n{no_geometry},\n{no_kind},\n{atm},\n{feature}\n]}}\n"

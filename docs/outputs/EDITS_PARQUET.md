@@ -33,6 +33,10 @@ four topics:
   [Opening hours](#opening-hours).
 - `post_partner`: the service tags of a shop that has a postal
   counter, such as `post_office=post_partner` and `post_office:brand`.
+- `atm`: `atm=yes` on a bank or shop that has an ATM.
+- `money_transfer`: `money_transfer=*` on a shop that has a money
+  transfer agent, such as `western_union` or `moneygram`, added with
+  `;` to the networks OpenStreetMap already has.
 
 A new element has the topic `new_poi`; see
 [New places](#new-places). It covers places that people visit, such
@@ -55,7 +59,7 @@ above, for tools that never read this page.
 ```text
 id            UTF8                 non-null, stable across weeks (see below)
 action        UTF8                 non-null: "modify" | "create"
-topics        LIST<UTF8>           non-null: "contact", "wikidata", "opening_hours", "post_partner", "new_poi"
+topics        LIST<UTF8>           non-null: "contact", "wikidata", "opening_hours", "post_partner", "atm", "money_transfer", "new_poi"
 
 osm           STRUCT               nullable; null only for creates, which don't exist yet
   type        UTF8                 non-null: "node" | "way" | "relation"

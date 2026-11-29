@@ -2,6 +2,7 @@
 //! [super].
 
 use super::create::{self, Candidate, DeletionCandidates, HostFeature, MatchedSites, Positions};
+use super::host_service::{self, has_service_edits};
 use super::post_partner::{PostPartnerEditSuggester, has_partner_edits};
 use super::spill::Spill;
 use super::writer::{Edit, OsmSide, RelationMember};
@@ -21,7 +22,7 @@ use indicatif::ProgressBar;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs::File;
 use std::path::Path;
 
@@ -47,6 +48,8 @@ pub(super) fn is_rule_key(key: &str) -> bool {
             | "ref"
             | "addr:country"
     ) || key == "post_office"
+        || key == "atm"
+        || key == "money_transfer"
         || key.starts_with("post_office:")
         || key == "heritage:website"
         || key == "opening_hours"
@@ -88,8 +91,9 @@ enum FirstPassRow {
     Modify(Box<ModifyRow>),
     /// An ATP feature without an OSM feature of its own.
     Create(Box<Candidate>),
-    /// A deletion candidate with a `brand:wikidata`, at a position.
-    Deletion(String, (f64, f64)),
+    /// A deletion candidate, and its `brand:wikidata` and position if
+    /// it has both.
+    Deletion((String, u64), Option<(String, (f64, f64))>),
 }
 
 /// A row that matched an OSM feature, as the first pass needs it.
@@ -126,6 +130,10 @@ pub(super) struct FirstPass {
     /// The ATP features that may become creates.
     pub candidates: CandidateSpill,
     pub deletion_candidates: DeletionCandidates,
+    /// The OSM features that are deletion candidates. A bank can be one
+    /// and still have a `located_in` row of an ATM of its brand, which
+    /// ATP lists after the branch has closed; it gets no edits.
+    pub deleted: HashSet<(String, u64)>,
     pub positions: Positions,
     pub matched_sites: MatchedSites,
     /// Candidates left out in the first pass, counted with the others;
@@ -166,20 +174,20 @@ fn similar_m(evidence: &StructArray, row: usize) -> Result<(Option<f32>, Option<
     Ok(found)
 }
 
-/// The deletion candidate in `row`, if it has a `brand:wikidata`.
+/// The deletion candidate in `row`.
 fn deletion_row(
     batch: &RecordBatch,
     osm: &StructArray,
     row: usize,
 ) -> Result<Option<FirstPassRow>> {
+    let key = (get_string(osm, "type", row)?, get_u64(osm, "id", row)?);
     let tags = get_tags(osm, "tags", row)?;
-    let Some(brand) = get_tag(&tags, "brand:wikidata") else {
-        return Ok(None);
+    let brand = match get_tag(&tags, "brand:wikidata") {
+        Some(brand) => centroid(&get_binary(batch, "osm_geometry", row)?)
+            .map(|position| (brand.to_string(), position)),
+        None => None,
     };
-    let Some(position) = centroid(&get_binary(batch, "osm_geometry", row)?) else {
-        return Ok(None);
-    };
-    Ok(Some(FirstPassRow::Deletion(brand.to_string(), position)))
+    Ok(Some(FirstPassRow::Deletion(key, brand)))
 }
 
 fn first_pass_row(
@@ -214,21 +222,33 @@ fn first_pass_row(
     {
         return Ok(None);
     }
+    let osm_tags = if osm.is_valid(row) {
+        Some(get_tags(osm, "tags", row)?)
+    } else {
+        None
+    };
     let partner = has_partner_edits(&atp_tags, &relation);
-    if relation == "missing_in_osm" || (relation == "located_in" && !partner) {
+    // An ATM or money transfer agent, in its host: service tags only.
+    let service = has_service_edits(&atp_tags, &relation, osm_tags.as_deref());
+    if relation == "missing_in_osm" || (relation == "located_in" && !partner && !service) {
         // A tenant inside its host becomes a create, never an edit of
         // the host.
         return create_row(batch, row, spider, relation, rule, atp_tags);
     }
-    if osm.is_null(row) {
+    let Some(osm_tags) = osm_tags else {
         return Ok(None);
-    }
-    let osm_tags = get_tags(osm, "tags", row)?;
-    let partner_tags = partner.then(|| {
-        PostPartnerEditSuggester::new(&spider, &atp_tags)
-            .suggest_edit(&osm_tags)
-            .unwrap_or_default()
-    });
+    };
+    let service_tags = if partner {
+        Some(
+            PostPartnerEditSuggester::new(&spider, &atp_tags)
+                .suggest_edit(&osm_tags)
+                .unwrap_or_default(),
+        )
+    } else if service {
+        Some(host_service::service_tags(&atp_tags, &osm_tags))
+    } else {
+        None
+    };
     let source_url = get_tag(&atp_tags, "website")
         .or_else(|| get_tag(&atp_tags, "contact:website"))
         .map(str::to_string)
@@ -245,7 +265,7 @@ fn first_pass_row(
         importance: get_f32(batch, "importance", row)?,
         atp_point: centroid(&get_binary(batch, "atp_geometry", row)?),
         tags: rule_tags(&atp_tags),
-        partner_tags,
+        service_tags,
     };
     Ok(Some(FirstPassRow::Modify(Box::new(ModifyRow {
         key: (get_string(osm, "type", row)?, get_u64(osm, "id", row)?),
@@ -319,7 +339,7 @@ fn create_row(
         importance: get_f32(batch, "importance", row)?,
         atp_point: Some(point),
         tags: atp_tags,
-        partner_tags: None,
+        service_tags: None,
     };
     let (similar_m, similar_name_m) = similar_m(evidence, row)?;
     Ok(Some(FirstPassRow::Create(Box::new(Candidate {
@@ -348,6 +368,7 @@ pub(super) fn first_pass(
         modifies: Spill::new(workdir, "modifies", budget)?,
         candidates: Spill::new(workdir, "candidates", budget)?,
         deletion_candidates: Default::default(),
+        deleted: Default::default(),
         positions: Default::default(),
         matched_sites: Default::default(),
         early_skips: Default::default(),
@@ -373,7 +394,15 @@ pub(super) fn first_pass(
                         position,
                         source,
                     } = *m;
+                    // An ATM or agent that OSM maps says nothing about
+                    // whether its bank or host is mapped: in Berlin, a
+                    // matched Sparkasse ATM held back the create of the
+                    // Sparkasse office next to it.
                     if source.relation == "same"
+                        && crate::matchers::host_service::service_of(
+                            source.tags.iter().map(|(k, v)| (k.as_str(), v.as_str())),
+                        )
+                        .is_none()
                         && let Some(point) = source.atp_point
                         && let Some(category) = super::create::create_category(&source.tags)
                     {
@@ -401,8 +430,11 @@ pub(super) fn first_pass(
                             .push((ordered(candidate.point.1), row_index), &candidate)?,
                     }
                 }
-                FirstPassRow::Deletion(brand, position) => {
-                    pass.deletion_candidates.add(&brand, position);
+                FirstPassRow::Deletion(key, brand) => {
+                    if let Some((brand, position)) = brand {
+                        pass.deletion_candidates.add(&brand, position);
+                    }
+                    pass.deleted.insert(key);
                 }
             }
         }

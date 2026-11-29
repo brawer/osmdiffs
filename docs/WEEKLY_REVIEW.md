@@ -80,7 +80,7 @@ jq -c 'select(.message | startswith("make_edits")) | [.message, .fields]' pipeli
 ```
 
 Compare `edits`, the topic counts (`contact`, `wikidata`,
-`opening_hours`, `post_partner`, `new_poi`) and the `skipped_*` counts
+`opening_hours`, `post_partner`, `atm`, `money_transfer`, `new_poi`) and the `skipped_*` counts
 with last week's log. They change by a few percent from week to week.
 A change by a quarter or more, on any of them, needs an explanation:
 a code change, a new spider, or a spider that broke.

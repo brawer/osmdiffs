@@ -8,7 +8,8 @@
 //! matched: contact tags ([contact]), the Wikidata IDs of brands,
 //! operators and networks ([wikidata]), opening hours
 //! ([opening_hours]), and the service tags of postal partners
-//! ([post_partner]).
+//! ([post_partner]), ATMs and money transfer agents ([host_service])
+//! on their hosts.
 //!
 //! It reads `conflated.parquet` twice, and keeps in memory only the
 //! statistics over all rows that the rules need, not the rows
@@ -37,6 +38,7 @@
 mod agreement;
 mod contact;
 pub(crate) mod create;
+mod host_service;
 mod opening_hours;
 mod post_partner;
 mod read;
@@ -155,9 +157,11 @@ pub(crate) struct Source {
     pub atp_point: Option<(f64, f64)>,
     /// The ATP tags that the rules read; see [read::is_rule_key].
     pub tags: Tags,
-    /// For a postal partner, the `post_office` tags it would set on
-    /// the OSM feature; see [post_partner::has_partner_edits].
-    pub partner_tags: Option<Tags>,
+    /// For a postal partner, ATM or money transfer agent, the service
+    /// tags it would set on the OSM feature, such as `post_office` or
+    /// `atm=yes`; see [post_partner::has_partner_edits] and
+    /// [host_service::has_service_edits].
+    pub service_tags: Option<Tags>,
 }
 
 impl Source {
@@ -250,7 +254,7 @@ pub(crate) fn decide(element: &mut Element, ctx: &RuleContext) -> Option<Decisio
     let business: Vec<&Source> = element
         .sources
         .iter()
-        .filter(|s| s.partner_tags.is_none() && s.relation == "same")
+        .filter(|s| s.service_tags.is_none() && s.relation == "same")
         .collect();
     // A registry's page about a place isn't the place's website; see
     // [contact::heritage_changes].
@@ -311,8 +315,13 @@ pub(crate) fn decide(element: &mut Element, ctx: &RuleContext) -> Option<Decisio
         decision.topics.push("wikidata");
         decision.changes.extend(changes);
     }
+    // No hours for an ATM or money transfer agent: ATP often gives the
+    // hours of the bank or store, where OSM's ATM is `24/7`, and
+    // MoneyGram gives closed days as `00:00-24:00`; see [host_service]
+    // and https://github.com/alltheplaces/alltheplaces/issues/20892.
     let hours_sources: Vec<(&str, &Tags)> = business
         .iter()
+        .filter(|s| !host_service::is_service(&s.tags))
         .map(|s| (s.spider.as_str(), &s.tags))
         .collect();
     let changes = opening_hours::opening_hours_changes(
@@ -326,12 +335,13 @@ pub(crate) fn decide(element: &mut Element, ctx: &RuleContext) -> Option<Decisio
         decision.changes.extend(changes);
     }
 
-    // A postal partner, in its host or on its own: service tags only.
+    // A postal partner, ATM or money transfer agent, in its host or on
+    // its own: service tags only.
     let mut partner: Option<Tags> = None;
     for tags in element
         .sources
         .iter()
-        .filter_map(|s| s.partner_tags.clone())
+        .filter_map(|s| s.service_tags.clone())
     {
         match &mut partner {
             None => partner = Some(tags),
@@ -339,9 +349,12 @@ pub(crate) fn decide(element: &mut Element, ctx: &RuleContext) -> Option<Decisio
         }
     }
     let changes = post_partner::partner_changes(osm, partner.unwrap_or_default());
-    if !changes.is_empty() {
-        decision.topics.push("post_partner");
-        decision.changes.extend(changes);
+    for change in changes {
+        let topic = post_partner::service_topic(&change.key);
+        if !decision.topics.contains(&topic) {
+            decision.topics.push(topic);
+        }
+        decision.changes.push(change);
     }
 
     if decision.changes.is_empty() {
@@ -447,7 +460,7 @@ fn shared_values(
             g.element
                 .sources
                 .into_iter()
-                .filter(|s| s.partner_tags.is_none())
+                .filter(|s| s.service_tags.is_none())
                 .flat_map(|s| contact::email_addresses(&s.tags))
                 .map(|e| (e, 1))
                 .collect::<Vec<_>>()
@@ -519,6 +532,7 @@ pub fn make_edits(
         modifies,
         candidates,
         deletion_candidates,
+        deleted,
         positions,
         matched_sites,
         early_skips,
@@ -556,6 +570,9 @@ pub fn make_edits(
         let results: Vec<(u64, read::DecidedElement)> = chunk
             .into_par_iter()
             .filter_map(|mut g| {
+                if deleted.contains(&g.key) {
+                    return None;
+                }
                 let decision = decide(&mut g.element, &ctx)?;
                 Some((
                     g.first_row,
@@ -646,6 +663,8 @@ pub fn make_edits(
         wikidata = stats.topic("wikidata"),
         opening_hours = stats.topic("opening_hours"),
         post_partner = stats.topic("post_partner"),
+        atm = stats.topic("atm"),
+        money_transfer = stats.topic("money_transfer"),
         new_poi = stats.topic("new_poi"),
         bytes_written = std::fs::metadata(&out)?.len();
         "make_edits: done"
@@ -701,7 +720,7 @@ mod tests {
                     ],
                 ),
                 Source {
-                    partner_tags: Some(tags(&[("post_office", "post_partner")])),
+                    service_tags: Some(tags(&[("post_office", "post_partner")])),
                     ..source("dhl", "located_in", &[])
                 },
             ],
@@ -735,7 +754,7 @@ mod tests {
         let mut element = Element {
             tags: tags(&[("shop", "kiosk"), ("post_office", "post_partner")]),
             sources: vec![Source {
-                partner_tags: Some(Vec::new()),
+                service_tags: Some(Vec::new()),
                 ..source("dhl", "same", &[("phone", "+49 30 1234567")])
             }],
             ..Element::default()

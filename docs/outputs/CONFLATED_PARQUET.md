@@ -148,7 +148,10 @@ the matching.
   `amenity=post_office` that is `located_in` another business, such
   as a FedEx ShipSite in an Office Depot), a postal counter that
   OpenStreetMap maps with `post_office` tags on its host; see rule
-  `post_partner`.
+  `post_partner`. Likewise an ATM (`amenity=atm`) or a money transfer
+  agent (`amenity=money_transfer`), which OpenStreetMap maps as
+  `atm=yes` or `money_transfer=*` on its host; see rules `service`
+  and `atm_bank`.
 - `missing_in_osm`: nothing in OpenStreetMap matched the AllThePlaces
   feature (`osm` is null).
 - `deletion_candidate`: nothing in AllThePlaces matched the
@@ -181,9 +184,13 @@ scores lower than one matched by its ID, even when both are right.
 | `same` | `kind` | street furniture of the same kind close by |
 | `same` | `post_partner` | postal partner: an OSM `post_office=post_partner` (or `amenity=post_office`) of the same postal brand within 30 m |
 | `same` | `post_partner_name` | postal partner: an OSM partner of the same postal brand that is also the host by name, within 100 m |
+| `same` | `atm` | ATM: an OSM `amenity=atm` whose `brand`, `operator` or `network` (or else `name`) agrees, within 30 m |
+| `same` | `money_transfer` | money transfer agent: an OSM `amenity=money_transfer` of the same network, or a feature whose `money_transfer` names the network, within 100 m |
 | `located_in` | `department` | a department of a store of the same brand, such as a Publix pharmacy in a Publix supermarket |
 | `located_in` | `located_in` | the host named by the `located_in` or `located_in:wikidata` tags, such as a Starbucks in a Target |
 | `located_in` | `post_partner` | a postal partner, such as a DHL counter in a kiosk, in the OSM store whose name ATP gives, within 100 m; the edits add the `post_office` tags to the store |
+| `located_in` | `service` | an ATM or money transfer agent in the OSM store or bank that ATP names, by `located_in:wikidata`, `located_in`, an agent's `name`, or for some spiders the `branch`, within 100 m; the edits add `atm=yes` or `money_transfer=*` to the host. The host is no deletion candidate, but doesn't count for local coverage |
+| `located_in` | `atm_bank` | an ATM without another host, in an OSM `amenity=bank` of its own bank within 50 m; the edits add `atm=yes`. The bank may still be a deletion candidate, since banks close and keep the ATM; then it gets no edits. An ATM gets neither host if OSM has an `amenity=atm` of its brand, or without one, within 50 m |
 | `located_in` | `charging_station` | a charge point that OSM doesn't map on its own, in the OSM charging station that contains it or is within 50 m |
 | `located_in` | `mall` | a shop, restaurant, hotel or school that nothing matched and that has no other host in OSM, inside an OSM shopping mall (`shop=mall`), or within 30 m of a mall mapped as a node, unless the mall has the feature's `brand:wikidata`, its `name` or `brand` begins with the feature's, or it has another category that agrees with the feature's, as when OSM tags a store or post office as a mall. A mall with tenants is never a deletion candidate |
 | `located_in` | `counter` | a fast-food restaurant or café that nothing matched and that has no other host in OSM, inside an OSM convenience store (`shop=convenience`) or fuel station (`amenity=fuel`), or within 5 m of its outline or node, unless the store has the feature's `brand:wikidata` or its `name` or `brand` begins with the feature's; brands such as Krispy Krunchy Chicken sell from counters in such stores. Tried before `mall`. A store with a counter is never a deletion candidate |

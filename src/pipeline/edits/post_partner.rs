@@ -100,17 +100,41 @@ impl PostPartnerEditSuggester {
     }
 }
 
+/// Whether `key` is a service tag of a host: the `post_office` tags of
+/// this module, or `atm` and `money_transfer`; see
+/// [super::host_service].
+fn is_service_key(key: &str) -> bool {
+    key == "post_office"
+        || key.starts_with("post_office:")
+        || key == "atm"
+        || key == "money_transfer"
+}
+
+/// The topic of a change of the service tag `key`: `post_partner`,
+/// `atm` or `money_transfer`.
+pub(crate) fn service_topic(key: &str) -> &'static str {
+    match key {
+        "atm" => "atm",
+        "money_transfer" => "money_transfer",
+        _ => "post_partner",
+    }
+}
+
 /// Adds the tags of another edit for the same OSM feature to `tags`.
 /// As before postal partners got edits, the other tags come from one
 /// edit alone, the first that has any, so that two ATP features never
-/// mix their opening hours. The `post_office` tags of
-/// this module add up, since several partners may be in
-/// one store: `Hermes;DHL` and `Hermes;DPD` give `Hermes;DHL;DPD`. If
-/// the brands and their Wikidata IDs no longer line up, the IDs are
-/// left out.
+/// mix their opening hours. The service tags add up, since several
+/// partners or agents may be in one store: `Hermes;DHL` and
+/// `Hermes;DPD` give `Hermes;DHL;DPD`, and `moneygram` and
+/// `western_union` give `moneygram;western_union`. If the brands and
+/// their Wikidata IDs no longer line up, the IDs are left out.
 pub(crate) fn merge_edits(tags: &mut Vec<(String, String)>, other: Vec<(String, String)>) {
-    const LISTS: [&str; 2] = ["post_office:brand", "post_office:brand:wikidata"];
-    let is_postal = |key: &str| key == "post_office" || key.starts_with("post_office:");
+    const LISTS: [&str; 3] = [
+        "post_office:brand",
+        "post_office:brand:wikidata",
+        "money_transfer",
+    ];
+    let is_postal = is_service_key;
     let has_other = tags.iter().any(|(k, _)| !is_postal(k));
     for (key, value) in other {
         if !is_postal(&key) {

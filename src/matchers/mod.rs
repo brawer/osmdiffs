@@ -16,6 +16,7 @@ pub mod brand_names;
 pub mod category;
 pub mod contact;
 pub(crate) mod former_brands;
+pub(crate) mod host_service;
 mod infrastructure_matcher;
 pub(crate) mod official_id;
 mod poi_matcher;
@@ -165,6 +166,10 @@ impl MatchMask {
     pub fn add_tag(&mut self, key: &str, value: &str) {
         self.0 |= match (key, value) {
             ("amenity", "arts_centre") => Self::SHOP.0,
+            // Matched by [host_service], which needs the bit so that
+            // `import_atp` keeps ATMs; an OSM ATM is no deletion
+            // candidate, since `infrastructure_kind` doesn't know it.
+            ("amenity", "atm") => Self::STREET_FURNITURE.0,
             ("amenity", "bank") => Self::SHOP.0,
             ("amenity", "bar") => Self::RESTAURANT.0,
             ("amenity", "biergarten") => Self::RESTAURANT.0,
@@ -372,7 +377,7 @@ impl MatchMask {
 /// feature whose [MatchMask] is empty as `no_kind` if it has none of
 /// them, and as `unknown_kind` otherwise, so that we can tell features
 /// that say nothing about what they are, such as address lists, from
-/// kinds we don't match yet, such as `amenity=atm`.
+/// kinds we don't match yet, such as `amenity=payment_centre`.
 pub fn is_kind_key(key: &str) -> bool {
     matches!(
         key,
@@ -640,6 +645,10 @@ pub fn create_matcher<'a>(
     // Before the POI matcher, which would take a partner's host name
     // for its own.
     if let Some(matcher) = post_partner::PostPartnerMatcher::for_place(place) {
+        Some(Box::new(matcher))
+    } else if let Some(matcher) = host_service::ServiceMatcher::for_place(place) {
+        // Before the POI matcher too, which would take a Western Union
+        // agent's host name for its own.
         Some(Box::new(matcher))
     } else if let Some(matcher) =
         poi_matcher::PoiMatcher::for_place(place, nondescript, brand_domains, nsi)

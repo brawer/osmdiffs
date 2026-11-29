@@ -102,9 +102,12 @@ impl BrandDomainsBuilder {
     /// Counts the feature with `tags`. A postal partner doesn't count:
     /// it links the postal network's website, such as `royalmail.com`
     /// for a corner shop, which would make the network's domain look
-    /// shared with other brands; see [super::post_partner].
+    /// shared with other brands; see [super::post_partner]. Nor does an
+    /// ATM or a money transfer agent, for the same reason.
     pub fn add<'a>(&mut self, tags: impl Iterator<Item = (&'a str, &'a str)> + Clone) {
-        if super::post_partner::is_post_partner(tags.clone()) {
+        if super::post_partner::is_post_partner(tags.clone())
+            || super::host_service::service_of(tags.clone()).is_some()
+        {
             return;
         }
         let domains = website_domains(tags.clone());
