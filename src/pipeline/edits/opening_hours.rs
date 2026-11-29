@@ -26,7 +26,7 @@
 //! matched pairs, and that don't give one schedule for every branch,
 //! make edits; see [Gate].
 
-use super::{Change, Reason, Tags};
+use super::{Change, Reason, Tags, Verdict};
 use crate::utils::opening_hours::{
     Difference, Exception, Schedule, days_as_written, format_times, format_week, split,
     week_difference,
@@ -76,37 +76,17 @@ impl Gate {
 
     /// Reads the opening-hours agreement of each spider.
     pub(crate) fn open(spider_stats: &Path) -> Result<Gate> {
-        let file =
-            File::open(spider_stats).with_context(|| format!("could not open {spider_stats:?}"))?;
-        let reader = ParquetRecordBatchReaderBuilder::try_new(file)?.build()?;
         let mut gate = Gate::default();
         let (mut passed, mut failed, mut too_few, mut template) = (0u64, 0u64, 0u64, 0u64);
-        for batch in reader {
-            let batch = batch?;
-            let spiders = batch
-                .column_by_name("spider")
-                .and_then(|c| c.as_any().downcast_ref::<StringArray>())
-                .context("no column spider")?;
-            let tags = batch
-                .column_by_name("tags")
-                .and_then(|c| c.as_any().downcast_ref::<ListArray>())
-                .context("no column tags")?;
-            let top_share = batch
-                .column_by_name("opening_hours_top_share")
-                .and_then(|c| c.as_any().downcast_ref::<Float32Array>())
-                .context("no column opening_hours_top_share")?;
-            for row in 0..batch.num_rows() {
-                let mut counts = opening_hours_counts(&tags.value(row))?;
-                counts.top_share = top_share.is_valid(row).then(|| top_share.value(row));
-                match counts.verdict() {
-                    Verdict::Pass => {
-                        passed += 1;
-                        gate.trusted.insert(spiders.value(row).to_string());
-                    }
-                    Verdict::Fail => failed += 1,
-                    Verdict::TooFew => too_few += 1,
-                    Verdict::Template => template += 1,
+        for (spider, verdict) in verdicts(spider_stats)? {
+            match verdict {
+                Verdict::Pass => {
+                    passed += 1;
+                    gate.trusted.insert(spider);
                 }
+                Verdict::Fail => failed += 1,
+                Verdict::TooFew => too_few += 1,
+                Verdict::Template => template += 1,
             }
         }
         log::info!(
@@ -127,6 +107,36 @@ impl Gate {
     }
 }
 
+/// The [Gate]'s verdict on each spider of `spider_stats`, a
+/// `spider-stats.parquet` file, in the order of the file.
+pub(super) fn verdicts(spider_stats: &Path) -> Result<Vec<(String, Verdict)>> {
+    let file =
+        File::open(spider_stats).with_context(|| format!("could not open {spider_stats:?}"))?;
+    let reader = ParquetRecordBatchReaderBuilder::try_new(file)?.build()?;
+    let mut out = Vec::new();
+    for batch in reader {
+        let batch = batch?;
+        let spiders = batch
+            .column_by_name("spider")
+            .and_then(|c| c.as_any().downcast_ref::<StringArray>())
+            .context("no column spider")?;
+        let tags = batch
+            .column_by_name("tags")
+            .and_then(|c| c.as_any().downcast_ref::<ListArray>())
+            .context("no column tags")?;
+        let top_share = batch
+            .column_by_name("opening_hours_top_share")
+            .and_then(|c| c.as_any().downcast_ref::<Float32Array>())
+            .context("no column opening_hours_top_share")?;
+        for row in 0..batch.num_rows() {
+            let mut counts = opening_hours_counts(&tags.value(row))?;
+            counts.top_share = top_share.is_valid(row).then(|| top_share.value(row));
+            out.push((spiders.value(row).to_string(), counts.verdict()));
+        }
+    }
+    Ok(out)
+}
+
 /// How a spider's `opening_hours` compare with OSM's on matched pairs.
 #[derive(Debug, Default, PartialEq)]
 pub(super) struct Counts {
@@ -137,14 +147,6 @@ pub(super) struct Counts {
     /// `opening_hours_top_share`: how many of the spider's features
     /// with opening hours have its most common value.
     pub top_share: Option<f32>,
-}
-
-#[derive(Debug, PartialEq)]
-pub(super) enum Verdict {
-    Pass,
-    Fail,
-    TooFew,
-    Template,
 }
 
 impl Counts {

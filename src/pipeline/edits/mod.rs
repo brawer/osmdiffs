@@ -197,6 +197,45 @@ pub(crate) struct RuleContext<'a> {
     pub opening_hours: &'a opening_hours::Gate,
 }
 
+/// What [opening_hours::Gate] says about one spider.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) enum Verdict {
+    /// Agrees with OSM often enough on matched pairs.
+    Pass,
+    /// Disagrees with OSM too often.
+    Fail,
+    /// Has too few matched pairs to judge.
+    TooFew,
+    /// Gives one value for nearly every feature.
+    Template,
+}
+
+impl Verdict {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Verdict::Pass => "pass",
+            Verdict::Fail => "fail",
+            Verdict::TooFew => "too_few",
+            Verdict::Template => "template",
+        }
+    }
+}
+
+/// The verdicts of the gates on each spider of a `spider-stats.parquet`
+/// file, by spider and gate; so far only `opening_hours`, since
+/// contacts have no gate (see "Modify: contact tags" in
+/// `docs/notes/2026-11-23-edits-parquet.md`). For
+/// `spider_hours_contacts`, which compares them with last week's.
+pub(crate) fn gate_verdicts(
+    spider_stats: &Path,
+) -> Result<std::collections::BTreeMap<(String, &'static str), Verdict>> {
+    let mut out = std::collections::BTreeMap::new();
+    for (spider, verdict) in opening_hours::verdicts(spider_stats)? {
+        out.insert((spider, "opening_hours"), verdict);
+    }
+    Ok(out)
+}
+
 /// Decides the edit for one OSM feature, or `None` if there is
 /// nothing to change. Sources are taken in a fixed order (spider, then
 /// ATP ref), so the same input always gives the same edit.

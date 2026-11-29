@@ -644,6 +644,18 @@ fetch away.
   rate, (`same` + `located_in`) / `rows`, dropped by 20 points or more
   from at least 100 rows. Without last week's file, it logs that and
   goes on.
+- **`review_spider_hours_contacts`**
+  ([`src/pipeline/spider_hours_contacts.rs`](../src/pipeline/spider_hours_contacts.rs))
+  — compares the opening hours and contacts of each spider with last
+  week's ([#1042](https://github.com/brawer/osmdiffs/issues/1042)),
+  and logs one WARN line per spider whose share of features with
+  `opening_hours`, `phone`, `email` or `website` halved, whose share
+  of values that don't parse rose by 20 points, whose agreement with
+  OSM on `opening_hours` or `phone` dropped by 20 points, or whose most
+  common value rose by 20 points or past 90%, and per spider that
+  passed the opening-hours gate of `make_edits` last week and fails
+  it this week. One
+  INFO line `spider_hours_contacts: review` sums them up.
 - **`make_edits`**
   ([`src/pipeline/edits/`](../src/pipeline/edits/)) — reads
   `conflated.parquet` and writes `edits.parquet`, one row per
@@ -652,7 +664,9 @@ fetch away.
   and the service tags of postal partners
   ([plan](notes/2026-11-23-edits-parquet.md)). It skips spiders whose
   run looks broken against last week's `spider-stats.parquet` (the
-  same tests as `summarize_spider_churn`). Two passes over
+  same tests as `summarize_spider_churn`), and per spider the opening
+  hours that disagree with OpenStreetMap too often on matched pairs
+  (the gate in `opening_hours.rs`). Two passes over
   `conflated.parquet`: the first decides the changes from the columns
   the rules need, the second reads the full OSM side of the elements
   that get an edit. See

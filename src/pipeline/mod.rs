@@ -54,6 +54,7 @@ mod provenance;
 mod qrank;
 mod spider_churn;
 mod spider_creates;
+mod spider_hours_contacts;
 mod spider_stats;
 
 // Only these re-exported at the pipeline level (rather than making all
@@ -389,6 +390,12 @@ fn run_pipeline_steps(
     // What changed since last week, for whoever reviews the run (#1020).
     run_step("summarize_spider_churn", || {
         spider_churn::summarize(&spider_stats, previous_spider_stats, workdir);
+        Ok(())
+    })?;
+    // Opening hours and contacts that changed as in a broken spider
+    // (#1042).
+    run_step("review_spider_hours_contacts", || {
+        spider_hours_contacts::review(&spider_stats, previous_spider_stats, workdir);
         Ok(())
     })?;
     // Proposed edits, leaving out spiders that look broken this week.
