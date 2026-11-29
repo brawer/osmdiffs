@@ -118,7 +118,8 @@ station.
 - **Not similar.** An OSM ATM doesn't count as a `similar_osm` feature for a bank. In the first run, Sparkasse ATMs
   held back the creates of Sparkasse offices next to them.
 - **Left out on import:**
-  - The 7,607 `takarakuji_jp` "ATMs", which are lottery booths (OSM `shop=lottery`).
+  - The 7,607 `takarakuji_jp` "ATMs", which are lottery booths (OSM `shop=lottery`;
+    [alltheplaces#20893](https://github.com/alltheplaces/alltheplaces/issues/20893)).
   - Bitcoin ATMs, which have `currency:XBT=yes` or another cryptocurrency. They take cash for coins and pay none
     out, so `atm=yes` on their host would mislead. A cash ATM never matches an OSM bitcoin ATM either.
 
@@ -133,7 +134,8 @@ The edits only add the service's tag to the host, never a create and never the h
   normalized, or else from a table by `brand:wikidata`, since `moneygram` gives no tag. If the host lists other
   networks, the value is appended, as in `western_union;moneygram`. A host with `money_transfer=yes` or `no` keeps it.
 - **No opening hours, phones or websites** from an ATM or agent, either for its host or for an OSM ATM it is `same` as.
-  ATP's ATM hours are often the bank lobby's or a 24/7 placeholder, and MoneyGram's are broken (see below). Services
+  ATP's ATM hours are often the bank lobby's or a 24/7 placeholder, and MoneyGram's are broken
+  ([alltheplaces#20892](https://github.com/alltheplaces/alltheplaces/issues/20892)). Services
   also stay out of the spider statistics for opening hours, so their 24/7 values don't make a bank spider's real hours
   look like placeholders. The first run lost the hours of 391 Deutsche Bank creates in Berlin this way.
 - The edits of several services on one host are merged with its other edits, so a kiosk that hosts a DHL counter and a
@@ -238,18 +240,24 @@ always has the same ATM.
 
 ## Bugs in ATP
 
-These spider bugs are written up for upstream in `atp-bug-reports/`:
+We filed these spider bugs upstream:
 
-- **`moneygram`** has 7,770 of 12,884 features with a day at `00:00-24:00`. It also cuts 5,932 `branch` values at 40
-  characters, as in `HANDY ZENTRUM 2 - BERLIN - CASH AND DEBI`, and could give the host as `located_in`.
-- **`takarakuji_jp`** tags 7,607 lottery booths as `amenity=atm`.
-- **`aeon_bank_jp`** gives 1,673 Mizuho ATMs the Aeon brand, and has 162 branches with a `<br>`.
-- **`commerzbank_de`** leaks internal fields (`barriere_type`, `cash_register`, `vault`, `cashback`, `cashgroup`). Its
-  hours are mornings only: 102 of 106 close at 13 or 14.
-- **`volksbank_raiffeisenbank_de`** has a raw `services` dict. 12,332 of its 17,280 phones aren't in international
-  format.
-- **`kasikorn_bank_th`** puts the English page into `website:th`, for all 10,211 features.
-- **`western_union`** probably skips the last page of each search (`range(2, total_pages)`).
+- [alltheplaces#20892](https://github.com/alltheplaces/alltheplaces/issues/20892), **`moneygram`**: 7,770 of 12,884
+  features have a day at `00:00-24:00`, where the agent is most likely closed. 5,932 `branch` values are cut at 40
+  characters, as in `HANDY ZENTRUM 2 - BERLIN - CASH AND DEBI`. The spider could give the host as `located_in`.
+- [alltheplaces#20893](https://github.com/alltheplaces/alltheplaces/issues/20893), **`takarakuji_jp`**: 7,607 lottery
+  outlets are bare `amenity=atm`.
+- [alltheplaces#20894](https://github.com/alltheplaces/alltheplaces/issues/20894), **`aeon_bank_jp`**: 1,673 Mizuho
+  ATMs carry the Aeon Bank brand, and 162 branches contain a `<br>`.
+- [alltheplaces#20895](https://github.com/alltheplaces/alltheplaces/issues/20895), **`commerzbank_de`**: internal fields
+  (`barriere_type`, `cash_register`, `vault`, `cashback`, `cashgroup`) leak into the tags. The hours cover mornings
+  only: 102 of 106 close at 13 or 14.
+- [alltheplaces#20896](https://github.com/alltheplaces/alltheplaces/issues/20896), **`volksbank_raiffeisenbank_de`**: a
+  raw `services` object is in every feature. 12,332 of the 17,280 phones lack an area code.
+- [alltheplaces#20897](https://github.com/alltheplaces/alltheplaces/issues/20897), **`kasikorn_bank_th`**: `website:th`
+  holds the English page, for all 10,211 features.
+- [alltheplaces#20898](https://github.com/alltheplaces/alltheplaces/issues/20898), **`western_union`**: the spider
+  probably skips the last page of each search (`range(2, total_pages)`).
 
 ## What we left out
 

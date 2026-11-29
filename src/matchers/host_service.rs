@@ -72,7 +72,8 @@ impl Service {
 
 /// Spiders whose `amenity=atm` features aren't ATMs. `takarakuji_jp`
 /// lists the shops and booths that sell Japan's national lottery
-/// tickets, which OSM tags `shop=lottery`.
+/// tickets, which OSM tags `shop=lottery`; see
+/// [alltheplaces#20893](https://github.com/alltheplaces/alltheplaces/issues/20893).
 const NOT_ATM_SPIDERS: &[&str] = &["takarakuji_jp"];
 
 /// Currencies of cryptocurrency ATMs, as in `currency:XBT=yes`. Such
@@ -105,7 +106,9 @@ fn is_crypto_atm<'a>(mut tags: impl Iterator<Item = (&'a str, &'a str)>) -> bool
 /// Spiders whose `branch` is the name of the store that hosts the ATM,
 /// such as `セブン-イレブン　府中白糸台店` for a Seven Bank ATM or
 /// `ファミリーマート東温志津川` for an E-net one. For `moneygram`, the
-/// branch is the agent's business name, then ` - ` and its city.
+/// branch is the agent's business name, then ` - ` and its city, cut
+/// at 40 characters; see
+/// [alltheplaces#20892](https://github.com/alltheplaces/alltheplaces/issues/20892).
 const BRANCH_HOST_SPIDERS: &[&str] = &["seven_bank_jp", "enet_jp", "aeon_bank_jp", "moneygram"];
 
 /// The `money_transfer` values for networks whose spider gives no
@@ -405,7 +408,8 @@ impl ServiceHost {
 /// The host's name in the `branch` of a [BRANCH_HOST_SPIDERS] spider:
 /// for `moneygram`, the part before ` - `, since the branch is
 /// `FORTUNA-LEBENSMITTEL - WEIMAR`; for `aeon_bank_jp`, the part after
-/// the last `<br>`, as in `イオン銀行 イオンのほけん相談<br>イオンモール津田沼店`.
+/// the last `<br>`, as in `イオン銀行 イオンのほけん相談<br>イオンモール津田沼店`
+/// ([alltheplaces#20894](https://github.com/alltheplaces/alltheplaces/issues/20894)).
 fn branch_host_name(spider: &str, branch: &str) -> Option<String> {
     let name = match spider {
         "moneygram" => branch.split(" - ").next().unwrap_or(branch),

@@ -317,8 +317,8 @@ pub(crate) fn decide(element: &mut Element, ctx: &RuleContext) -> Option<Decisio
     }
     // No hours for an ATM or money transfer agent: ATP often gives the
     // hours of the bank or store, where OSM's ATM is `24/7`, and
-    // MoneyGram gives closed days as `00:00-24:00`; see
-    // [host_service].
+    // MoneyGram gives closed days as `00:00-24:00`; see [host_service]
+    // and https://github.com/alltheplaces/alltheplaces/issues/20892.
     let hours_sources: Vec<(&str, &Tags)> = business
         .iter()
         .filter(|s| !host_service::is_service(&s.tags))
