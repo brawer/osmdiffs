@@ -193,6 +193,7 @@ fn test_pipeline() -> Result<()> {
         "conflated.pmtiles was not produced"
     );
     assert_edits_tile_layers(workdir.path())?;
+    assert_edits_by_key(workdir.path())?;
     assert!(
         workdir.path().join("edits.pmtiles").exists(),
         "edits.pmtiles was not produced"
@@ -235,7 +236,8 @@ fn assert_publish_artifacts(workdir: &Path) -> Result<()> {
 
     let resources = manifest["resources"].as_array().context("no resources")?;
     // conflated + bom + conflated-tiles + spider-stats + edits + edits-tiles
-    assert_eq!(resources.len(), 6, "manifest resources: {resources:#?}");
+    // + edits-by-key
+    assert_eq!(resources.len(), 7, "manifest resources: {resources:#?}");
     // Resource name -> the workdir file it was uploaded from (the local
     // copies keep their undated names; only the S3 key and the manifest
     // path carry the date+hash).
@@ -246,6 +248,7 @@ fn assert_publish_artifacts(workdir: &Path) -> Result<()> {
         "spider-stats" => "spider-stats.published.parquet",
         "edits" => "edits.parquet",
         "edits-tiles" => "edits.pmtiles",
+        "edits-by-key" => "edits-by-key.zip",
         "bom" => "", // exists under its manifest path
         other => panic!("unexpected resource {other}"),
     };
@@ -602,6 +605,7 @@ fn test_kept_workdir_rebuilds_after_newer_osm() -> Result<()> {
         "edits.parquet",
         "edits.jsonl",
         "edits.pmtiles",
+        "edits-by-key.zip",
     ] {
         assert!(first.contains_key(name), "{name} was not produced");
     }
@@ -1077,6 +1081,77 @@ fn assert_edits_parquet(path: &Path) -> Result<()> {
 /// One overview point per edit in `edits.parquet`, with few
 /// properties, and one detail point per edit with everything a mapper
 /// needs, plus `link` lines.
+/// Checks `edits-by-key.zip` the way the webapp reads it: `index.json`
+/// from the local header at the start of the file, and each key's
+/// deflated data at the offset the index gives.
+fn assert_edits_by_key(workdir: &Path) -> Result<()> {
+    use std::io::Read;
+    let zip = std::fs::read(workdir.join("edits-by-key.zip"))?;
+    let u16_at = |at: usize| usize::from(u16::from_le_bytes([zip[at], zip[at + 1]]));
+    let u32_at = |at: usize| u32::from_le_bytes(zip[at..at + 4].try_into().unwrap()) as usize;
+    let inflate = |data: &[u8]| -> Result<serde_json::Value> {
+        let mut out = Vec::new();
+        flate2::read::DeflateDecoder::new(data).read_to_end(&mut out)?;
+        Ok(serde_json::from_slice(&out)?)
+    };
+    assert_eq!(u32_at(0), 0x0403_4b50, "not a ZIP");
+    assert_eq!(&zip[30..30 + u16_at(26)], b"index.json");
+    let start = 30 + u16_at(26) + u16_at(28);
+    let index = inflate(&zip[start..start + u32_at(18)])?;
+
+    let mut edits_in_spiders = std::collections::BTreeSet::new();
+    for (kind, keys) in index.as_object().context("index")? {
+        for (key, entry) in keys.as_object().context("keys")? {
+            let offset = entry["offset"].as_u64().context("offset")? as usize;
+            let len = entry["length"].as_u64().context("length")? as usize;
+            let collection =
+                inflate(&zip[offset..offset + len]).with_context(|| format!("{kind}/{key}"))?;
+            assert_eq!(collection["type"], "FeatureCollection");
+            let features = collection["features"].as_array().context("features")?;
+            assert_eq!(features.len() as u64, entry["edits"], "{kind}/{key}");
+            for f in features {
+                let mut props: Vec<&str> = f["properties"]
+                    .as_object()
+                    .context("properties")?
+                    .keys()
+                    .map(String::as_str)
+                    .collect();
+                props.sort();
+                assert_eq!(
+                    props,
+                    ["action", "icon", "id", "importance", "topics"],
+                    "{f}"
+                );
+                let [x, y] = [0, 1].map(|i| f["geometry"]["coordinates"][i].as_f64().unwrap());
+                let bbox = &entry["bbox"];
+                assert!(bbox[0].as_f64().unwrap() <= x && x <= bbox[2].as_f64().unwrap());
+                assert!(bbox[1].as_f64().unwrap() <= y && y <= bbox[3].as_f64().unwrap());
+                if kind == "spider" {
+                    edits_in_spiders.insert(f["properties"]["id"].as_str().unwrap().to_string());
+                }
+            }
+        }
+    }
+    // Every edit has a source, so every edit is in a spider's key.
+    let num_edits = {
+        use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+        let file = std::fs::File::open(workdir.join("edits.parquet"))?;
+        ParquetRecordBatchReaderBuilder::try_new(file)?
+            .metadata()
+            .file_metadata()
+            .num_rows() as usize
+    };
+    assert_eq!(edits_in_spiders.len(), num_edits);
+    assert!(
+        !index["wikidata"]
+            .as_object()
+            .context("wikidata")?
+            .is_empty(),
+        "{index}"
+    );
+    Ok(())
+}
+
 fn assert_edits_tile_layers(workdir: &Path) -> Result<()> {
     let read_features = |name: &str| -> Result<Vec<serde_json::Value>> {
         let path = workdir.join(name);

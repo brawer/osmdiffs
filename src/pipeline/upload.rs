@@ -416,6 +416,19 @@ const EDITS_TILES: Publish = Publish {
     sha512: false,
 };
 
+const EDITS_BY_KEY: Publish = Publish {
+    name: "edits-by-key",
+    stem: "edits-by-key",
+    ext: "zip",
+    title: "edits-by-key.zip \u{2014} edits.parquet by spider and Wikidata ID, as GeoJSON",
+    description: "Visualization aid for the map of the proposed edits. Not a data product; \
+        structure may change, or production may stop, without notice.",
+    format: "zip",
+    mediatype: "application/zip",
+    describes: None,
+    sha512: false,
+};
+
 const SPIDER_STATS: Publish = Publish {
     name: "spider-stats",
     stem: "spider-stats",
@@ -480,6 +493,14 @@ pub fn upload_edits_tiles(
     progress: &MultiProgress,
 ) -> Result<PublishedFile> {
     publish(&EDITS_TILES, tiles, date, progress)
+}
+
+pub fn upload_edits_by_key(
+    archive: &Path,
+    date: &str,
+    progress: &MultiProgress,
+) -> Result<PublishedFile> {
+    publish(&EDITS_BY_KEY, archive, date, progress)
 }
 
 pub fn upload_spider_stats(

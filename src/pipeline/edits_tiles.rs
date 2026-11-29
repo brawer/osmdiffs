@@ -56,29 +56,33 @@ pub struct EditsLayers {
     pub detail: TileLayer,
 }
 
-/// One decoded row of `edits.parquet`, with what the tiles need.
+/// One decoded row of `edits.parquet`, with what the tiles and
+/// `edits-by-key.zip` (see `pipeline::edits_by_key`) need.
 #[derive(Debug)]
-struct EditTileRow {
-    id: String,
-    action: String,
-    topics: Vec<String>,
+pub(super) struct EditTileRow {
+    pub(super) id: String,
+    pub(super) action: String,
+    pub(super) topics: Vec<String>,
     /// The Maki or Temaki icon of the place after the edit; see
     /// `pipeline::id_presets`. Empty if no preset with one matches.
-    /// until the pipeline matches id-tagging-schema presets.
-    icon: String,
-    importance: f32,
+    pub(super) icon: String,
+    pub(super) importance: f32,
     /// `osm.type`, `osm.id` and `osm.modified.version`; `None` for a
     /// create.
     osm: Option<(String, u64, u32)>,
     changes: Vec<Value>,
-    sources: Vec<Value>,
+    pub(super) sources: Vec<Value>,
     warnings: Vec<String>,
     /// `host.type`, `host.id` and `host.name`, for a create inside
     /// another place.
     host: Option<(String, u64, Option<String>)>,
+    /// The Wikidata IDs in `brand:wikidata`, `operator:wikidata` or
+    /// `network:wikidata` before or after the edit, sorted and without
+    /// duplicates; see [`wikidata_ids`].
+    pub(super) wikidata: Vec<String>,
     /// Where the edit is drawn: the node, or a point on the surface of
-    /// the way or relation.
-    point: geo::Point<f64>,
+    /// the way or relation, rounded to 1e-7 degrees.
+    pub(super) point: geo::Point<f64>,
     /// The centroid of `atp_geometry`, if any.
     atp_point: Option<geo::Point<f64>>,
 }
@@ -254,7 +258,7 @@ pub fn extract_edits_layers(
 }
 
 /// Decodes `row` of a batch of `edits.parquet`.
-fn read_edit(batch: &RecordBatch, row: usize, presets: &Presets) -> Result<EditTileRow> {
+pub(super) fn read_edit(batch: &RecordBatch, row: usize, presets: &Presets) -> Result<EditTileRow> {
     let osm_struct = column::<StructArray>(batch, "osm")?;
     let (osm, osm_tags) = if osm_struct.is_null(row) {
         (None, Vec::new())
@@ -276,9 +280,9 @@ fn read_edit(batch: &RecordBatch, row: usize, presets: &Presets) -> Result<EditT
         Some((osm_type, _, _)) => Geometry::of_osm_type(osm_type),
         None => Geometry::Point,
     };
-    let icon = presets
-        .icon(&tags_after(osm_tags, &changes), geometry_kind)
-        .to_string();
+    let after = tags_after(osm_tags.clone(), &changes);
+    let icon = presets.icon(&after, geometry_kind).to_string();
+    let wikidata = wikidata_ids(&osm_tags, &after);
     let host = column::<StructArray>(batch, "host")?;
     let host = if host.is_null(row) {
         None
@@ -322,6 +326,7 @@ fn read_edit(batch: &RecordBatch, row: usize, presets: &Presets) -> Result<EditT
         sources: read_sources(column::<ListArray>(batch, "sources")?, row)?,
         warnings: string_list(column::<ListArray>(batch, "warnings")?, row)?,
         host,
+        wikidata,
         point: round_point(point),
         atp_point: atp_point.map(round_point),
     })
@@ -340,6 +345,35 @@ fn tags_after(mut tags: Vec<(String, String)>, changes: &[Value]) -> Vec<(String
         }
     }
     tags
+}
+
+/// The tag keys whose Wikidata IDs make an edit part of a key in
+/// `edits-by-key.zip`.
+const WIKIDATA_KEYS: [&str; 3] = ["brand:wikidata", "operator:wikidata", "network:wikidata"];
+
+/// The Wikidata IDs in [`WIKIDATA_KEYS`] of `before` or `after`, sorted
+/// and without duplicates. A list like `Q1;Q2` counts for each ID, and
+/// values that aren't Q-IDs are left out.
+fn wikidata_ids(before: &[(String, String)], after: &[(String, String)]) -> Vec<String> {
+    let mut ids: Vec<String> = before
+        .iter()
+        .chain(after)
+        .filter(|(key, _)| WIKIDATA_KEYS.contains(&key.as_str()))
+        .flat_map(|(_, value)| value.split(';'))
+        .map(str::trim)
+        .filter(|id| is_qid(id))
+        .map(str::to_string)
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
+
+/// Whether `s` is a Wikidata item ID, such as `Q42`.
+fn is_qid(s: &str) -> bool {
+    s.strip_prefix('Q').is_some_and(|digits| {
+        !digits.is_empty() && !digits.starts_with('0') && digits.bytes().all(|b| b.is_ascii_digit())
+    })
 }
 
 /// The `changes` of `row`, each as `{"key", "old", "new", "reason"}`,
@@ -471,6 +505,7 @@ mod tests {
             })],
             warnings: vec!["replaces_email".to_string()],
             host: None,
+            wikidata: Vec::new(),
             point: geo::point!(x: 8.5, y: 47.4),
             atp_point: Some(geo::point!(x: 8.5, y: 47.4001)),
         }
@@ -559,6 +594,22 @@ mod tests {
                 ("name".to_string(), "Avec".to_string()),
             ]
         );
+    }
+
+    #[test]
+    fn test_wikidata_ids() {
+        let tag = |k: &str, v: &str| (k.to_string(), v.to_string());
+        let before = [
+            tag("brand:wikidata", "Q2;Q1"),
+            tag("operator:wikidata", " Q7 "),
+            tag("subject:wikidata", "Q9"),
+        ];
+        let after = [
+            tag("brand:wikidata", "Q1"),
+            tag("network:wikidata", "Q3;Q03;X;Q"),
+        ];
+        assert_eq!(wikidata_ids(&before, &after), ["Q1", "Q2", "Q3", "Q7"]);
+        assert!(wikidata_ids(&[], &[]).is_empty());
     }
 
     #[test]
