@@ -74,10 +74,16 @@
 //!                          are its LocalFeatureRef (position in feature
 //!                          storage)
 //! ```
+//!
+//! Members (`out` with an added `.members` extension): a
+//! [U64Set](crate::tables::U64Set) of the feature ids (same encoding as
+//! `Feature.id`) of indexed features that are used by some way or
+//! relation in OpenStreetMap, including ways and relations that are not
+//! in the index themselves. See [OsmFeatureIndex::is_member].
 
 use crate::matchers::MatchMask;
 use crate::pipeline::EXTERNAL_SORT_CHUNK_BYTES;
-use crate::tables::{Feature, FeatureToIndex, StringPool};
+use crate::tables::{Feature, FeatureToIndex, StringPool, U64Set};
 use crate::utils::countries::{self, Country};
 use anyhow::{Context, Result};
 use deepsize::DeepSizeOf;
@@ -163,6 +169,8 @@ pub struct OsmFeatureIndex<'a> {
     _inverted_index_mmap: Mmap,
     coverage_cell_ids: &'a [u64],
     packed: &'a [u64],
+
+    members: U64Set,
 }
 
 /// One item [OsmFeatureIndex::create]'s pass 1 external-sorts by
@@ -199,6 +207,13 @@ impl<'a> OsmFeatureIndex<'a> {
         p
     }
 
+    /// Path of the members file that accompanies `out`/`path`.
+    pub(crate) fn members_path(path: &Path) -> PathBuf {
+        let mut p = PathBuf::from(path);
+        p.add_extension("members");
+        p
+    }
+
     /// Writes files at `path` that [OsmFeatureIndex::exists] accepts
     /// but that can't be opened, for tests that only check whether an
     /// index is there.
@@ -206,10 +221,11 @@ impl<'a> OsmFeatureIndex<'a> {
     pub(crate) fn write_stub_for_test(path: &Path) -> Result<()> {
         std::fs::write(path, FEATURES_FILE_SIGNATURE)?;
         std::fs::write(Self::inverted_index_path(path), b"")?;
+        std::fs::write(Self::members_path(path), b"")?;
         Ok(())
     }
 
-    /// Whether both files an `OsmFeatureIndex` at `path` needs already
+    /// Whether all files an `OsmFeatureIndex` at `path` needs already
     /// exist, in the current format -- for callers that memoize an
     /// expensive build step behind an existence check rather than
     /// reopening unconditionally. An index in an older format counts as
@@ -219,10 +235,25 @@ impl<'a> OsmFeatureIndex<'a> {
         let current = File::open(path)
             .and_then(|mut f| f.read_exact(&mut signature))
             .is_ok_and(|_| &signature == FEATURES_FILE_SIGNATURE);
-        current && Self::inverted_index_path(path).exists()
+        current && Self::inverted_index_path(path).exists() && Self::members_path(path).exists()
+    }
+
+    /// Builds an `OsmFeatureIndex` from `fti`, which may be in any order,
+    /// with no features marked as members of a way or relation. See
+    /// [OsmFeatureIndex::create_with_members]. Only used by tests, which
+    /// mostly don't care about membership.
+    #[cfg(test)]
+    pub fn create(
+        fti: impl Iterator<Item = FeatureToIndex>,
+        workdir: &Path,
+        out: &Path,
+    ) -> Result<OsmFeatureIndex<'a>> {
+        Self::create_with_members(fti, std::iter::empty(), workdir, out)
     }
 
     /// Builds an `OsmFeatureIndex` from `fti`, which may be in any order.
+    /// `members` are the feature ids that [OsmFeatureIndex::is_member]
+    /// answers `true` for, in any order and possibly with duplicates.
     ///
     /// Two passes, since a feature's [LocalFeatureRef] is only known once
     /// the first pass's sort (by `centroid_s2_cell_id`, for storage
@@ -236,12 +267,19 @@ impl<'a> OsmFeatureIndex<'a> {
     ///    file for pass 2.
     /// 2. External-sort the spooled tuples by `coverage_cell_id`, and
     ///    write the inverted-index arrays.
-    pub fn create(
+    pub fn create_with_members(
         fti: impl Iterator<Item = FeatureToIndex>,
+        members: impl Iterator<Item = u64>,
         workdir: &Path,
         out: &Path,
     ) -> Result<OsmFeatureIndex<'a>> {
         let create_start = Instant::now();
+        let members = U64Set::create(
+            members,
+            workdir,
+            &Self::members_path(out),
+            EXTERNAL_SORT_CHUNK_BYTES,
+        )?;
         let inverted_index_path = Self::inverted_index_path(out);
         let pass2_spool_path = {
             let mut p = PathBuf::from(out);
@@ -339,7 +377,8 @@ impl<'a> OsmFeatureIndex<'a> {
             feature_count = feature_count,
             inverted_index_entries = inverted_index_entries,
             features_bytes = features_bytes,
-            inverted_index_bytes = inverted_index_bytes;
+            inverted_index_bytes = inverted_index_bytes,
+            members_count = members.len();
             "OsmFeatureIndex::create: done"
         );
 
@@ -464,6 +503,7 @@ impl<'a> OsmFeatureIndex<'a> {
             _inverted_index_mmap: inverted_index_mmap,
             coverage_cell_ids,
             packed,
+            members: U64Set::open(&Self::members_path(path))?,
         })
     }
 
@@ -478,14 +518,32 @@ impl<'a> OsmFeatureIndex<'a> {
         self.entries_count == 0
     }
 
-    /// The later of the two backing files' modification times. Backed by
-    /// two mmap'd files (feature storage + inverted index), so there's no
-    /// single path to report; this is what a staleness check (see
-    /// `conflate`) actually needs.
+    /// The latest of the backing files' modification times. Backed by
+    /// three mmap'd files (feature storage, inverted index, members), so
+    /// there's no single path to report; this is what a staleness check
+    /// (see `conflate`) actually needs.
     pub fn modified(&self) -> Result<SystemTime> {
         let a = self.features_file.metadata()?.modified()?;
         let b = self.inverted_index_file.metadata()?.modified()?;
-        Ok(a.max(b))
+        let c = self.members.modified()?;
+        Ok(a.max(b).max(c))
+    }
+
+    /// Whether the indexed feature `feature_id` (`osm_id * 10 + {1,2,3}`
+    /// for {node,way,relation}, see [OsmFeatureIndex::feature_id]) is
+    /// used by any way or relation in OpenStreetMap: a node that is a
+    /// vertex of some way or a member of some relation, or a way or
+    /// relation that is a member of some relation. Such a feature can't
+    /// simply be deleted.
+    ///
+    /// The answer covers every way and relation in the planet, including
+    /// those that pruning dropped from the index, such as a road that
+    /// passes through a shop's node. It is only meaningful for features
+    /// in this index: for any other feature, the answer may be `false`
+    /// even though it is used.
+    #[allow(unused)] // Groundwork for suggesting deletions, see #1044.
+    pub fn is_member(&self, feature_id: u64) -> bool {
+        self.members.contains(feature_id)
     }
 
     /// Returns every feature whose `coverage_s2_cell_id` includes a cell
@@ -1101,17 +1159,25 @@ mod tests {
     }
 
     #[test]
-    fn modified_reflects_both_backing_files() {
+    fn modified_reflects_all_backing_files() {
         let (dir, index) = build(vec![fti(1, 1, &[1], MatchMask::SHOP.0)]);
         let modified = index.modified().expect("modified");
         let out = dir.path().join("osm-features.index");
         let inverted = OsmFeatureIndex::inverted_index_path(&out);
         let features_modified = std::fs::metadata(&out).unwrap().modified().unwrap();
         let inverted_modified = std::fs::metadata(&inverted).unwrap().modified().unwrap();
-        // Whichever of the two files was written last (the inverted
-        // index, since create() writes it in a second pass, after the
-        // feature storage) -- not necessarily the feature storage file.
-        assert_eq!(modified, features_modified.max(inverted_modified));
+        let members = OsmFeatureIndex::members_path(&out);
+        let members_modified = std::fs::metadata(&members).unwrap().modified().unwrap();
+        // Whichever of the files was written last (the inverted index,
+        // since create() writes it in a second pass, after the members
+        // and the feature storage) -- not necessarily the feature
+        // storage file.
+        assert_eq!(
+            modified,
+            features_modified
+                .max(inverted_modified)
+                .max(members_modified)
+        );
     }
 
     #[test]
@@ -1170,7 +1236,7 @@ mod tests {
     }
 
     #[test]
-    fn exists_requires_both_files() {
+    fn exists_requires_all_files() {
         let dir = TempDir::new().expect("tempdir");
         let out = dir.path().join("osm-features.index");
         assert!(!OsmFeatureIndex::exists(&out));
@@ -1183,8 +1249,48 @@ mod tests {
         .expect("create");
         assert!(OsmFeatureIndex::exists(&out));
 
+        // Missing just the members file should report false.
+        let members = OsmFeatureIndex::members_path(&out);
+        let members_bytes = std::fs::read(&members).expect("read");
+        std::fs::remove_file(&members).expect("remove");
+        assert!(!OsmFeatureIndex::exists(&out));
+        std::fs::write(&members, members_bytes).expect("write");
+        assert!(OsmFeatureIndex::exists(&out));
+
         // Missing just the inverted-index half should still report false.
         std::fs::remove_file(OsmFeatureIndex::inverted_index_path(&out)).expect("remove");
         assert!(!OsmFeatureIndex::exists(&out));
+    }
+
+    #[test]
+    fn is_member() {
+        let dir = TempDir::new().expect("tempdir");
+        let out = dir.path().join("osm-features.index");
+        let index = OsmFeatureIndex::create_with_members(
+            vec![
+                fti(11, 1, &[1], MatchMask::SHOP.0),
+                fti(21, 2, &[2], MatchMask::SHOP.0),
+                fti(32, 3, &[3], MatchMask::SHOP.0),
+            ]
+            .into_iter(),
+            [32, 11, 32].into_iter(),
+            dir.path(),
+            &out,
+        )
+        .expect("create_with_members");
+        assert!(index.is_member(11));
+        assert!(!index.is_member(21));
+        assert!(index.is_member(32));
+
+        let reopened = OsmFeatureIndex::open(&out).expect("open");
+        assert!(reopened.is_member(11));
+        assert!(!reopened.is_member(21));
+        assert!(reopened.is_member(32));
+    }
+
+    #[test]
+    fn create_marks_no_members() {
+        let (_dir, index) = build(vec![fti(11, 1, &[1], MatchMask::SHOP.0)]);
+        assert!(!index.is_member(11));
     }
 }

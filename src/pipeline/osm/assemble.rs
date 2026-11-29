@@ -6,8 +6,9 @@ use crate::{
     pipeline::osm::id_tagging_schema::is_area,
     pipeline::{EXTERNAL_SORT_CHUNK_BYTES, earliest_modified},
     tables::{
-        BlobTable, CoordTable, Feature, FeatureToIndex, GeometryStore, GeometryTable, RecordReader,
-        RecordWriter, RelationMember, StringCounts, StringPool,
+        BlobTable, CoordTable, FastU64Lookup, Feature, FeatureToIndex, GeometryStore,
+        GeometryTable, RecordReader, RecordWriter, RelationMember, StringCounts, StringPool,
+        U64Set,
     },
 };
 use anyhow::{Ok, Result};
@@ -35,6 +36,15 @@ pub struct Assembly<'a> {
     pub ways: RecordReader,
     pub leaf_relations: RecordReader,
     pub super_relations: RecordReader,
+
+    /// Encoded feature IDs of kept nodes that are used by any way in
+    /// OpenStreetMap, whether or not that way was kept. See [assemble_ways].
+    pub way_nodes: U64Set,
+
+    /// Encoded feature IDs of kept nodes, ways and relations that are
+    /// members of any relation in OpenStreetMap, whether or not that
+    /// relation was kept. See [assemble_leaf_relations].
+    pub relation_members: U64Set,
 }
 
 pub fn assemble<'a>(
@@ -62,6 +72,8 @@ pub fn assemble<'a>(
         ways: ways.ways,
         leaf_relations: leaf_relations.leaf_relations,
         super_relations,
+        way_nodes: ways.way_nodes,
+        relation_members: leaf_relations.members,
     })
 }
 
@@ -222,6 +234,10 @@ fn assemble_nodes(
 struct AssembledWays<'a> {
     ways: RecordReader,
     ways_in_relations: GeometryTable<'a>,
+
+    /// Encoded feature IDs of kept nodes that are used by any way,
+    /// including ways that got pruned away.
+    way_nodes: U64Set,
 }
 
 fn assemble_ways<'a>(
@@ -233,18 +249,21 @@ fn assemble_ways<'a>(
 ) -> Result<AssembledWays<'a>> {
     let out_path = workdir.join("osm-assemble.ways");
     let ways_in_relations_path = workdir.join("osm-assemble.ways.geometry");
-    if out_path.exists() && ways_in_relations_path.exists() {
+    let way_nodes_path = workdir.join("osm-assemble.way-nodes");
+    if out_path.exists() && ways_in_relations_path.exists() && way_nodes_path.exists() {
         let input_modified = osm
             .modified()?
+            .max(prunings.keep_nodes.modified()?)
             .max(prunings.keep_ways.modified()?)
             .max(prunings.relation_members.modified()?)
             .max(prunings.coords.modified()?)
             .max(strings.modified()?);
-        let output_paths: [&Path; 2] = [&out_path, &ways_in_relations_path];
+        let output_paths: [&Path; 3] = [&out_path, &ways_in_relations_path, &way_nodes_path];
         if earliest_modified(&output_paths)? >= input_modified {
             return Ok(AssembledWays {
                 ways: RecordReader::open(&out_path)?,
                 ways_in_relations: GeometryTable::open(&ways_in_relations_path)?,
+                way_nodes: U64Set::open(&way_nodes_path)?,
             });
         }
     }
@@ -256,12 +275,18 @@ fn assemble_ways<'a>(
         "blobs → features, geometries",
     );
     let feature_count = AtomicU64::new(0);
+    // Every node reference of every way in the planet, about 11 billion,
+    // gets looked up in this set, so it needs the faster lookup.
+    let keep_nodes = prunings.keep_nodes.fast_lookup();
+    let mut way_nodes: Option<U64Set> = None;
     thread::scope(|s| {
         let progress_bar = &progress_bar;
+        let keep_nodes = &keep_nodes;
         let num_workers = usize::from(thread::available_parallelism()?);
         let (blob_tx, blob_rx) = sync_channel::<Blob>(num_workers);
         let (feature_tx, feature_rx) = sync_channel::<Vec<u8>>(1024);
         let (geometry_tx, geometry_rx) = sync_channel::<(u64, Geometry)>(1024);
+        let (way_node_tx, way_node_rx) = sync_channel::<u64>(64 * 1024);
         let producer = s.spawn(|| osm.send_way_blobs(blob_tx));
         let consumer = s.spawn(move || {
             blob_rx.into_iter().par_bridge().try_for_each(|blob| {
@@ -269,6 +294,17 @@ fn assemble_ways<'a>(
                 let block = PrimitiveBlock::parse(&data);
                 for primitive in block.primitives() {
                     if let Primitive::Way(way) = primitive {
+                        // A kept node used by this way can't simply be
+                        // deleted, even if the way itself gets pruned.
+                        for node_id in way.refs() {
+                            if node_id > 0 && keep_nodes.contains(node_id as u64) {
+                                way_node_tx.send(encode_feature_id(
+                                    RelationMemberType::Node,
+                                    node_id as u64,
+                                ))?;
+                            }
+                        }
+
                         let feature_id = encode_feature_id(RelationMemberType::Way, way.id);
                         let is_interesting = prunings.keep_ways.contains(way.id);
                         let is_relation_member = prunings.relation_members.contains(feature_id);
@@ -351,19 +387,35 @@ fn assemble_ways<'a>(
             Ok(())
         });
 
-        // Sole external sort in this scope (feature_writer above is a
-        // plain RecordWriter), so it gets the full chunk-size budget.
+        // geometry_writer and way_nodes_writer each run their own external
+        // sort concurrently in this scope (feature_writer above is a plain
+        // RecordWriter) -- split the chunk-size budget between the two so
+        // their combined peak memory stays within one
+        // EXTERNAL_SORT_CHUNK_BYTES, not double it.
+        const CONCURRENT_SORTS: usize = 2;
         let geometry_writer = s.spawn(|| {
             GeometryTable::create(
                 geometry_rx.into_iter(),
                 workdir,
                 &ways_in_relations_path,
-                EXTERNAL_SORT_CHUNK_BYTES,
+                EXTERNAL_SORT_CHUNK_BYTES / CONCURRENT_SORTS,
             )
+        });
+        let way_nodes_writer = s.spawn(|| {
+            way_nodes = Some(U64Set::create(
+                way_node_rx.into_iter(),
+                workdir,
+                &way_nodes_path,
+                EXTERNAL_SORT_CHUNK_BYTES / CONCURRENT_SORTS,
+            )?);
+            Ok(())
         });
 
         feature_writer.join().expect("panic in feature_writer")?;
         geometry_writer.join().expect("panic in geometry_writer")?;
+        way_nodes_writer
+            .join()
+            .expect("panic in way_nodes_writer")?;
         consumer.join().expect("panic in consumer")?;
         producer.join().expect("panic in producer")?;
         Ok(())
@@ -372,11 +424,13 @@ fn assemble_ways<'a>(
     let result = AssembledWays {
         ways: RecordReader::open(&out_path)?,
         ways_in_relations: GeometryTable::open(&ways_in_relations_path)?,
+        way_nodes: way_nodes.expect("way_nodes"),
     };
     progress_bar.finish_with_message(format!(
-        "{} features, {} geometries",
+        "{} features, {} geometries, {} nodes in ways",
         feature_count.load(Ordering::SeqCst),
-        result.ways_in_relations.len()
+        result.ways_in_relations.len(),
+        result.way_nodes.len(),
     ));
     Ok(result)
 }
@@ -395,6 +449,10 @@ struct AssembledLeafRelations<'a> {
     /// have geometry (or anything derived from geometry, such as
     /// s2 cell coverage). Keyed by osm_id of the relation.
     super_relations: BlobTable<'a>,
+
+    /// Encoded feature IDs of kept nodes, ways and relations that are
+    /// members of any relation, including relations that got pruned away.
+    members: U64Set,
 }
 
 /// Whether a closed way with `way_members_count` raw node refs (counting
@@ -421,27 +479,33 @@ fn assemble_leaf_relations<'a>(
     let leaf_relations_path = workdir.join("osm-assemble.leaf-relations");
     let leaf_relations_geometry_path = workdir.join("osm-assemble.leaf-relations.geometry");
     let super_relations_path = workdir.join("osm-assemble.leaf-relations.super-relations");
+    let members_path = workdir.join("osm-assemble.relation-members");
     if leaf_relations_path.exists()
         && leaf_relations_geometry_path.exists()
         && super_relations_path.exists()
+        && members_path.exists()
     {
         let input_modified = osm
             .modified()?
+            .max(prunings.keep_nodes.modified()?)
+            .max(prunings.keep_ways.modified()?)
             .max(prunings.keep_relations.modified()?)
             .max(prunings.relation_members.modified()?)
             .max(prunings.coords.modified()?)
             .max(strings.modified()?)
             .max(ways.ways_in_relations.modified()?);
-        let output_paths: [&Path; 3] = [
+        let output_paths: [&Path; 4] = [
             &leaf_relations_path,
             &leaf_relations_geometry_path,
             &super_relations_path,
+            &members_path,
         ];
         if earliest_modified(&output_paths)? >= input_modified {
             return Ok(AssembledLeafRelations {
                 leaf_relations: RecordReader::open(&leaf_relations_path)?,
                 leaf_relations_geometry: GeometryTable::open(&leaf_relations_geometry_path)?,
                 super_relations: BlobTable::open(&super_relations_path)?,
+                members: U64Set::open(&members_path)?,
             });
         }
     }
@@ -457,13 +521,17 @@ fn assemble_leaf_relations<'a>(
 
     let mut leaf_geometry: Option<GeometryTable> = None;
     let mut super_relations: Option<BlobTable> = None;
+    let mut members: Option<U64Set> = None;
+    let keep_nodes = prunings.keep_nodes.fast_lookup();
     thread::scope(|s| {
         let progress_bar = &progress_bar;
+        let keep_nodes = &keep_nodes;
         let num_workers = usize::from(thread::available_parallelism()?);
         let (blob_tx, blob_rx) = sync_channel::<Blob>(num_workers);
         let (feature_tx, feature_rx) = sync_channel::<Vec<u8>>(1024);
         let (geometry_tx, geometry_rx) = sync_channel::<(u64, Geometry)>(512);
         let (super_rel_tx, super_rel_rx) = sync_channel::<(u64, Vec<u8>)>(512);
+        let (member_tx, member_rx) = sync_channel::<u64>(64 * 1024);
         let producer = s.spawn(|| osm.send_relation_blobs(blob_tx));
 
         let consumer = s.spawn(move || {
@@ -472,6 +540,16 @@ fn assemble_leaf_relations<'a>(
                 let block = PrimitiveBlock::parse(&data);
                 for primitive in block.primitives() {
                     if let Primitive::Relation(relation) = primitive {
+                        // A kept feature in this relation can't simply be
+                        // deleted, even if the relation itself gets pruned.
+                        for (_role, member_id, member_type) in relation.members() {
+                            if let Some(id) =
+                                kept_feature_id(prunings, keep_nodes, member_type, member_id)
+                            {
+                                member_tx.send(id)?;
+                            }
+                        }
+
                         let feature_id =
                             encode_feature_id(RelationMemberType::Relation, relation.id);
                         let is_interesting = prunings.keep_relations.contains(relation.id);
@@ -538,12 +616,12 @@ fn assemble_leaf_relations<'a>(
             Ok(())
         });
 
-        // super_rel_writer and leaf_geometry_writer each run their own
-        // external sort concurrently in this scope (leaf_rel_writer above
-        // is a plain RecordWriter, not a sort) -- split the chunk-size
-        // budget between the two so their combined peak memory stays
-        // within one EXTERNAL_SORT_CHUNK_BYTES, not double it.
-        const CONCURRENT_SORTS: usize = 2;
+        // super_rel_writer, leaf_geometry_writer and members_writer each
+        // run their own external sort concurrently in this scope
+        // (leaf_rel_writer above is a plain RecordWriter, not a sort) --
+        // split the chunk-size budget three ways so their combined peak
+        // memory stays within one EXTERNAL_SORT_CHUNK_BYTES, not triple it.
+        const CONCURRENT_SORTS: usize = 3;
         let super_rel_writer = s.spawn(|| {
             super_relations = Some(BlobTable::create(
                 super_rel_rx.into_iter(),
@@ -564,7 +642,18 @@ fn assemble_leaf_relations<'a>(
             Ok(())
         });
 
+        let members_writer = s.spawn(|| {
+            members = Some(U64Set::create(
+                member_rx.into_iter(),
+                workdir,
+                &members_path,
+                EXTERNAL_SORT_CHUNK_BYTES / CONCURRENT_SORTS,
+            )?);
+            Ok(())
+        });
+
         leaf_rel_writer.join().expect("panic in leaf_rel_writer")?;
+        members_writer.join().expect("panic in members_writer")?;
         super_rel_writer
             .join()
             .expect("panic in super_rel_writer")?;
@@ -579,19 +668,42 @@ fn assemble_leaf_relations<'a>(
     let leaf_relations = RecordReader::open(&leaf_relations_path)?;
     let leaf_relations_geometry = leaf_geometry.expect("leaf_relations_geometry");
     let super_relations = super_relations.expect("super_relations");
+    let members = members.expect("members");
 
     progress_bar.finish_with_message(format!(
-        "{} leaf-rels, {} leaf-rel geometries, {} super-rels",
+        "{} leaf-rels, {} leaf-rel geometries, {} super-rels, {} relation members",
         leaf_relations_count.load(Ordering::SeqCst),
         leaf_relations_geometry.len(),
         super_relations.len(),
+        members.len(),
     ));
 
     Ok(AssembledLeafRelations {
         leaf_relations,
         leaf_relations_geometry,
         super_relations,
+        members,
     })
+}
+
+/// The encoded feature ID of `(member_type, id)` if pruning kept that
+/// feature, so that it may end up in the index; `None` otherwise. Kept is
+/// a superset of indexed (a kept feature can still be dropped, e.g. for
+/// lack of geometry), which is fine for the membership sets: they only
+/// get asked about indexed features.
+fn kept_feature_id(
+    prunings: &Prunings,
+    keep_nodes: &FastU64Lookup<'_>,
+    member_type: RelationMemberType,
+    id: u64,
+) -> Option<u64> {
+    let kept = match member_type {
+        RelationMemberType::Node => keep_nodes.contains(id),
+        RelationMemberType::Way => prunings.keep_ways.contains(id),
+        RelationMemberType::Relation => prunings.keep_relations.contains(id),
+    };
+    let feature_id = encode_feature_id(member_type, id);
+    (kept || prunings.relation_members.contains(feature_id)).then_some(feature_id)
 }
 
 fn assemble_super_relations(
@@ -1052,6 +1164,96 @@ mod tests {
 
         let nodes = assemble_nodes(&mut reader, &prunings, &strings, &progress, workdir.path())?;
         assert_eq!(nodes.len(), real_count);
+
+        Ok(())
+    }
+
+    /// Reads every way (`ways = true`) or relation of `reader`, in a
+    /// single thread, and calls `f` on each.
+    fn for_each_primitive(
+        reader: &mut BlobReader<File>,
+        ways: bool,
+        mut f: impl FnMut(&Primitive<'_>),
+    ) -> Result<()> {
+        let (tx, rx) = sync_channel::<Blob>(16);
+        thread::scope(|s| {
+            let producer = s.spawn(|| {
+                if ways {
+                    reader.send_way_blobs(tx)
+                } else {
+                    reader.send_relation_blobs(tx)
+                }
+            });
+            for blob in rx {
+                let data = blob.into_data();
+                for primitive in PrimitiveBlock::parse(&data).primitives() {
+                    f(&primitive);
+                }
+            }
+            producer.join().expect("panic in producer")
+        })
+    }
+
+    /// Checks the membership sets of [Assembly] against a brute-force
+    /// computation over every way and relation in the test extract.
+    #[test]
+    fn assemble_finds_members_of_pruned_containers() -> Result<()> {
+        let workdir = TempDir::new()?;
+        let mut file = File::open(test_data_path("zugerland.osm.pbf"))?;
+        let mut reader = BlobReader::open(&mut file)?;
+        let progress = MultiProgress::new();
+        let prunings = Prunings::create(&mut reader, &progress, workdir.path())?;
+        let assembly = assemble(&mut reader, &prunings, &progress, workdir.path())?;
+
+        let mut way_nodes = std::collections::BTreeSet::new();
+        let mut nodes_of_pruned_ways = 0;
+        for_each_primitive(&mut reader, true, |p| {
+            if let Primitive::Way(way) = p {
+                let way_pruned = !prunings.keep_ways.contains(way.id);
+                for node_id in way.refs().filter(|&n| n > 0).map(|n| n as u64) {
+                    if prunings.keep_nodes.contains(node_id) {
+                        way_nodes.insert(encode_feature_id(RelationMemberType::Node, node_id));
+                        if way_pruned {
+                            nodes_of_pruned_ways += 1;
+                        }
+                    }
+                }
+            }
+        })?;
+        assert_eq!(
+            assembly.way_nodes.iter().collect::<Vec<u64>>(),
+            way_nodes.into_iter().collect::<Vec<u64>>()
+        );
+        assert!(nodes_of_pruned_ways > 0, "test data should exercise this");
+
+        let mut members = std::collections::BTreeSet::new();
+        for_each_primitive(&mut reader, false, |p| {
+            if let Primitive::Relation(rel) = p {
+                for (_role, id, member_type) in rel.members() {
+                    let feature_id = encode_feature_id(member_type.clone(), id);
+                    let kept = match member_type {
+                        RelationMemberType::Node => prunings.keep_nodes.contains(id),
+                        RelationMemberType::Way => prunings.keep_ways.contains(id),
+                        RelationMemberType::Relation => prunings.keep_relations.contains(id),
+                    };
+                    if kept || prunings.relation_members.contains(feature_id) {
+                        members.insert(feature_id);
+                    }
+                }
+            }
+        })?;
+        assert_eq!(
+            assembly.relation_members.iter().collect::<Vec<u64>>(),
+            members.into_iter().collect::<Vec<u64>>()
+        );
+        for t in [RelationMemberType::Node, RelationMemberType::Way] {
+            let found = assembly
+                .relation_members
+                .iter()
+                .filter_map(decode_feature_id)
+                .any(|(member_type, _)| member_type == t);
+            assert!(found, "test data should have a {t:?} in a relation");
+        }
 
         Ok(())
     }
