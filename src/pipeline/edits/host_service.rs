@@ -57,6 +57,7 @@ pub(crate) fn has_service_edits(
 ///   host's other networks, as in `moneygram;western_union`. A host
 ///   with `money_transfer=yes` or `no` keeps it.
 pub(crate) fn service_tags(
+    spider: &str,
     atp_tags: &[(String, String)],
     rule: Option<&str>,
     osm_tags: &[(String, String)],
@@ -79,7 +80,7 @@ pub(crate) fn service_tags(
                 Some("yes") => {}
                 Some(_) => return Vec::new(),
             }
-            if rule == Some("service") {
+            if rule == Some("service") && !PARTNER_ATM_SPIDERS.contains(&spider) {
                 tags.extend(atm_owner_tags(atp_tags, osm_tags));
             }
             tags
@@ -101,6 +102,38 @@ pub(crate) fn service_tags(
     }
 }
 
+/// Spiders whose ATMs in stores are mostly the partner ATMs where the
+/// bank's customers pay no fee, not the bank's own, so they say
+/// nothing about whose ATM it is. Of the 37,411 `bmo_us` ATMs with a
+/// `located_in` in ATP of 2026-11-14, 28,837 are at the same position
+/// (to 4 decimals) as a `citi` ATM, and 23,613 as an `allpoint` ATM;
+/// so are 22,287 of the 39,414 `citi` ones. In Massachusetts, both
+/// spiders put exactly 333 ATMs in a CVS, 173 in a 7-Eleven and 78 in
+/// a Speedway, and `citi` names some `ATM 7ELEVEN-FCTI`, after the
+/// company that runs them. `atm=yes` from them is still right.
+const PARTNER_ATM_SPIDERS: &[&str] = &["bmo_us", "citi"];
+
+/// Leaves out `atm:operator` or `atm:network` from all of `edits`, the
+/// service tags of the ATP features in one host, if they don't give
+/// the same value. Two banks rarely both have an ATM in one store:
+/// mostly, both list the same partner ATM, and then neither operates
+/// it. A human should look.
+pub(crate) fn drop_disagreeing_owners(edits: &mut [Tags]) {
+    for key in ["atm:operator", "atm:network"] {
+        let mut values = edits
+            .iter()
+            .flat_map(|tags| tags.iter())
+            .filter(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str());
+        let first = values.next();
+        if first.is_some_and(|first| values.any(|v| v != first)) {
+            for tags in edits.iter_mut() {
+                tags.retain(|(k, _)| k != key);
+            }
+        }
+    }
+}
+
 /// Whose ATM it is, for an ATP ATM with `atp_tags` in a host with
 /// `osm_tags`, as OSM tags it on the host:
 ///
@@ -111,7 +144,8 @@ pub(crate) fn service_tags(
 ///   `MoneyPass`: a surcharge-free network whose ATMs another company
 ///   operates.
 ///
-/// Each only if the host has none, since OSM may know better. Nothing
+/// Each only if the host has none, since OSM may know better; and
+/// only if all ATMs in the host agree, see [drop_disagreeing_owners]. Nothing
 /// if the host has `atm` other than `yes`, or is of the ATM's own
 /// brand, such as an Aeon Bank branch with an Aeon Bank ATM: there,
 /// `atm:operator` would only repeat the host's `operator`. No
@@ -206,12 +240,17 @@ mod tests {
     fn test_atm() {
         let atm = tags(SEVEN_BANK);
         assert_eq!(
-            service_tags(&atm, Some("atm_bank"), &tags(&[("shop", "convenience")])),
+            service_tags(
+                "x",
+                &atm,
+                Some("atm_bank"),
+                &tags(&[("shop", "convenience")])
+            ),
             tags(&[("atm", "yes")])
         );
         for value in ["yes", "no", "separate"] {
             let osm = tags(&[("shop", "convenience"), ("atm", value)]);
-            assert!(service_tags(&atm, Some("atm_bank"), &osm).is_empty());
+            assert!(service_tags("x", &atm, Some("atm_bank"), &osm).is_empty());
         }
     }
 
@@ -225,33 +264,33 @@ mod tests {
             ("brand:wikidata", "Q259340"),
         ]);
         assert_eq!(
-            service_tags(&atm, Some("service"), &store),
+            service_tags("x", &atm, Some("service"), &store),
             tags(&[("atm", "yes"), ("atm:operator", "セブン銀行")])
         );
         // A host with `atm=yes` but no operator.
         let mut with_atm = store.clone();
         with_atm.push(("atm".to_string(), "yes".to_string()));
         assert_eq!(
-            service_tags(&atm, Some("service"), &with_atm),
+            service_tags("x", &atm, Some("service"), &with_atm),
             tags(&[("atm:operator", "セブン銀行")])
         );
         // OSM knows the operator already, or says there is no ATM.
         let mut known = with_atm.clone();
         known.push(("atm:operator".to_string(), "Seven Bank".to_string()));
-        assert!(service_tags(&atm, Some("service"), &known).is_empty());
+        assert!(service_tags("x", &atm, Some("service"), &known).is_empty());
         for value in ["no", "separate"] {
             let mut osm = store.clone();
             osm.push(("atm".to_string(), value.to_string()));
-            assert!(service_tags(&atm, Some("service"), &osm).is_empty());
+            assert!(service_tags("x", &atm, Some("service"), &osm).is_empty());
         }
         // A bank's own ATM repeats the bank's operator.
         let bank = tags(&[("amenity", "bank"), ("brand", "セブン銀行")]);
         assert_eq!(
-            service_tags(&atm, Some("atm_bank"), &bank),
+            service_tags("x", &atm, Some("atm_bank"), &bank),
             tags(&[("atm", "yes")])
         );
         assert_eq!(
-            service_tags(&atm, Some("service"), &bank),
+            service_tags("x", &atm, Some("service"), &bank),
             tags(&[("atm", "yes")])
         );
         let aeon_bank = tags(&[
@@ -265,8 +304,51 @@ mod tests {
             ("brand:wikidata", "Q11286327"),
         ]);
         assert_eq!(
-            service_tags(&aeon_atm, Some("service"), &aeon_bank),
+            service_tags("x", &aeon_atm, Some("service"), &aeon_bank),
             tags(&[("atm", "yes")])
+        );
+    }
+
+    #[test]
+    fn test_partner_atm_spiders() {
+        let citi = tags(&[
+            ("amenity", "atm"),
+            ("brand", "Citibank"),
+            ("located_in", "CVS Pharmacy"),
+        ]);
+        let cvs = tags(&[("shop", "chemist"), ("brand", "CVS Pharmacy")]);
+        assert_eq!(
+            service_tags("citi", &citi, Some("service"), &cvs),
+            tags(&[("atm", "yes")])
+        );
+        assert_eq!(
+            service_tags("santander_us", &citi, Some("service"), &cvs),
+            tags(&[("atm", "yes"), ("atm:operator", "Citibank")])
+        );
+    }
+
+    #[test]
+    fn test_drop_disagreeing_owners() {
+        let santander = tags(&[("atm", "yes"), ("atm:operator", "Santander")]);
+        let mut same = vec![
+            santander.clone(),
+            santander.clone(),
+            tags(&[("atm", "yes")]),
+        ];
+        drop_disagreeing_owners(&mut same);
+        assert_eq!(same[0], santander);
+        assert_eq!(same[1], santander);
+        let mut two = vec![
+            santander.clone(),
+            tags(&[("atm:operator", "TD Bank"), ("atm:network", "Allpoint")]),
+        ];
+        drop_disagreeing_owners(&mut two);
+        assert_eq!(
+            two,
+            [
+                tags(&[("atm", "yes")]),
+                tags(&[("atm:network", "Allpoint")])
+            ]
         );
     }
 
@@ -329,22 +411,22 @@ mod tests {
             t
         };
         assert_eq!(
-            service_tags(&wu, Some("service"), &store(None)),
+            service_tags("x", &wu, Some("service"), &store(None)),
             tags(&[("money_transfer", "western_union")])
         );
         // MoneyGram's spider gives no `money_transfer`.
         assert_eq!(
-            service_tags(&mg, Some("service"), &store(None)),
+            service_tags("x", &mg, Some("service"), &store(None)),
             tags(&[("money_transfer", "moneygram")])
         );
         assert_eq!(
-            service_tags(&mg, Some("service"), &store(Some("western_union"))),
+            service_tags("x", &mg, Some("service"), &store(Some("western_union"))),
             tags(&[("money_transfer", "western_union;moneygram")])
         );
-        assert!(service_tags(&wu, Some("service"), &store(Some("Western Union"))).is_empty());
-        assert!(service_tags(&mg, Some("service"), &store(Some("ria;money_gram"))).is_empty());
-        assert!(service_tags(&wu, Some("service"), &store(Some("yes"))).is_empty());
+        assert!(service_tags("x", &wu, Some("service"), &store(Some("Western Union"))).is_empty());
+        assert!(service_tags("x", &mg, Some("service"), &store(Some("ria;money_gram"))).is_empty());
+        assert!(service_tags("x", &wu, Some("service"), &store(Some("yes"))).is_empty());
         let unknown = tags(&[("amenity", "money_transfer"), ("brand", "Ria")]);
-        assert!(service_tags(&unknown, Some("service"), &store(None)).is_empty());
+        assert!(service_tags("x", &unknown, Some("service"), &store(None)).is_empty());
     }
 }

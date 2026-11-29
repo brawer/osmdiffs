@@ -248,6 +248,7 @@ fn first_pass_row(
         )
     } else if service {
         Some(host_service::service_tags(
+            &spider,
             &atp_tags,
             rule.as_deref(),
             &osm_tags,

@@ -129,17 +129,15 @@ pub(crate) fn service_topic(key: &str) -> &'static str {
 /// mix their opening hours. The service tags add up, since several
 /// partners or agents may be in one store: `Hermes;DHL` and
 /// `Hermes;DPD` give `Hermes;DHL;DPD`, `moneygram` and
-/// `western_union` give `moneygram;western_union`, and the ATMs of
-/// Citibank and BMO in one CVS give `atm:operator=Citibank;BMO`. If
-/// the brands and their Wikidata IDs no longer line up, the IDs are
-/// left out.
+/// `western_union` give `moneygram;western_union`. Not so the owners
+/// of ATMs, see [super::host_service::drop_disagreeing_owners]. If the
+/// brands and their Wikidata IDs no longer line up, the IDs are left
+/// out.
 pub(crate) fn merge_edits(tags: &mut Vec<(String, String)>, other: Vec<(String, String)>) {
-    const LISTS: [&str; 5] = [
+    const LISTS: [&str; 3] = [
         "post_office:brand",
         "post_office:brand:wikidata",
         "money_transfer",
-        "atm:operator",
-        "atm:network",
     ];
     let is_postal = is_service_key;
     let has_other = tags.iter().any(|(k, _)| !is_postal(k));
@@ -349,14 +347,6 @@ mod tests {
                 ("phone", "+49 30 1234567")
             ])
         );
-        // The ATMs of two banks in one store.
-        let mut c = tags(&[("atm", "yes"), ("atm:operator", "BMO")]);
-        merge_edits(
-            &mut c,
-            tags(&[("atm", "yes"), ("atm:operator", "Citibank")]),
-        );
-        merge_edits(&mut c, tags(&[("atm", "yes"), ("atm:operator", "BMO")]));
-        assert_eq!(c, tags(&[("atm", "yes"), ("atm:operator", "BMO;Citibank")]));
     }
 
     #[test]

@@ -37,8 +37,9 @@ four topics:
   or other host that has another bank's ATM, whose it is:
   `atm:operator` (ATP's `brand`, else its `operator`) and
   `atm:network` (ATP's `network`, such as `Allpoint`), each only if
-  OpenStreetMap has none. Several ATMs in one host are joined with
-  `;`, as in `atm:operator=BMO;Citibank`.
+  OpenStreetMap has none, and only if all ATMs that AllThePlaces
+  puts in the host agree. Not from `citi` and `bmo_us`, whose ATMs in
+  stores are mostly partner ATMs that they don't operate.
 - `money_transfer`: `money_transfer=*` on a shop that has a money
   transfer agent, such as `western_union` or `moneygram`, added with
   `;` to the networks OpenStreetMap already has.
