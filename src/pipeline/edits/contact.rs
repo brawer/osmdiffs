@@ -2,14 +2,9 @@
 //! contact tags" in `docs/notes/2026-11-23-edits-parquet.md`.
 
 use super::agreement::values_agree;
-use super::{Change, Reason, Tags, Verdict};
+use super::{Change, Reason, Tags};
 use crate::matchers::contact::{Nondescript, normalize_email, normalize_url, registrable_domain};
-use anyhow::{Context, Result};
-use arrow::array::{Array, ListArray, StringArray, StructArray, UInt64Array};
-use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use std::collections::{HashMap, HashSet};
-use std::fs::File;
-use std::path::Path;
 
 /// How many OSM features may carry one value of a family before we
 /// take it for a value that says nothing about one place, such as
@@ -20,170 +15,8 @@ const MAX_OSM_SHARE: usize = 2;
 /// and a `contact:` form, such as `contact:phone`.
 pub(super) const FAMILIES: [&str; 4] = ["phone", "fax", "email", "website"];
 
-/// The fewest matched pairs with a value on both sides on which a
-/// spider must be judged before its values of a family make edits; as
-/// for opening hours.
-pub(super) const MIN_COMPARED: u64 = super::opening_hours::MIN_COMPARED;
-
-/// The smallest share of those pairs whose values must agree with
-/// OSM's. On the 2026-11-23 planet file, 166 of the 2,349 spiders with
-/// enough pairs fall below for `phone`, such as
-/// `volksbank_raiffeisenbank_de` (0 of 778), `fedex` (0.09) and
-/// `pepco` (0.05), and 43 of 375 for `email`. It is lower than
-/// [super::opening_hours::MIN_AGREEMENT] because OSM's contacts are
-/// older than its hours more often: a branch's new number is no sign
-/// of a broken spider, a neighbouring branch's number on every store
-/// is.
-pub(super) const MIN_AGREEMENT: f64 = 0.5;
-
-/// The tag of `spider-stats.parquet` whose agreement decides whether a
-/// spider's values of `family` make edits, or `None` if the family has
-/// no [Gate]. Fax numbers aren't compared on their own, so they follow
-/// the phone numbers, which the same page of the same spider gives.
-/// Websites have no gate: a store page against OSM's home page of the
-/// brand counts as differing, which is most of the differing websites
-/// and what the edits are for; `gbfs` (27 of 16,119) and
-/// `royal_mail_gb` (77 of 6,766) would fail as well as broken spiders.
-pub(super) fn gate_tag(family: &str) -> Option<&'static str> {
-    match family {
-        "phone" | "fax" => Some("phone"),
-        "email" => Some("email"),
-        _ => None,
-    }
-}
-
-/// The tags of `spider-stats.parquet` that [Gate] judges spiders by.
-pub(super) const GATED_TAGS: [&str; 2] = ["phone", "email"];
-
-/// How a spider's values of a [GATED_TAGS] tag compare with OSM's on
-/// matched pairs.
-pub(super) fn verdict(agreeing: u64, differing: u64) -> Verdict {
-    let compared = agreeing + differing;
-    if compared < MIN_COMPARED {
-        Verdict::TooFew
-    } else if agreeing as f64 >= MIN_AGREEMENT * compared as f64 {
-        Verdict::Pass
-    } else {
-        Verdict::Fail
-    }
-}
-
-/// Which spiders may edit which contact families, from the `tags` of
-/// `spider-stats.parquet`; see [gate_tag].
-#[derive(Debug, Default)]
-pub(crate) struct Gate {
-    /// By tag of [GATED_TAGS].
-    trusted: HashMap<&'static str, HashSet<String>>,
-    #[cfg(test)]
-    open_to_all: bool,
-}
-
-impl Gate {
-    pub(crate) fn allows(&self, spider: &str, family: &str) -> bool {
-        #[cfg(test)]
-        if self.open_to_all {
-            return true;
-        }
-        let Some(tag) = gate_tag(family) else {
-            return true;
-        };
-        self.trusted.get(tag).is_some_and(|s| s.contains(spider))
-    }
-
-    /// Reads the contact agreement of each spider.
-    pub(crate) fn open(spider_stats: &Path) -> Result<Gate> {
-        let mut gate = Gate::default();
-        let mut counts: HashMap<(&str, Verdict), u64> = HashMap::new();
-        for (spider, tag, verdict) in verdicts(spider_stats)? {
-            *counts.entry((tag, verdict)).or_default() += 1;
-            if verdict == Verdict::Pass {
-                gate.trusted.entry(tag).or_default().insert(spider);
-            }
-        }
-        for tag in GATED_TAGS {
-            let n = |v: Verdict| counts.get(&(tag, v)).copied().unwrap_or(0);
-            log::info!(
-                tag = tag,
-                passed = n(Verdict::Pass),
-                failed = n(Verdict::Fail),
-                too_few = n(Verdict::TooFew);
-                "make_edits: spiders allowed to edit contacts"
-            );
-        }
-        Ok(gate)
-    }
-
-    /// A gate that lets every spider edit every family.
-    #[cfg(test)]
-    pub(crate) fn open_to_all() -> Gate {
-        Gate {
-            open_to_all: true,
-            ..Gate::default()
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn trusting(tag: &'static str, spiders: &[&str]) -> Gate {
-        Gate {
-            trusted: HashMap::from([(tag, spiders.iter().map(|s| s.to_string()).collect())]),
-            ..Gate::default()
-        }
-    }
-}
-
-/// The [Gate]'s verdict on each spider of `spider_stats`, a
-/// `spider-stats.parquet` file, for each tag of [GATED_TAGS] that it
-/// has values of.
-pub(super) fn verdicts(spider_stats: &Path) -> Result<Vec<(String, &'static str, Verdict)>> {
-    let file =
-        File::open(spider_stats).with_context(|| format!("could not open {spider_stats:?}"))?;
-    let reader = ParquetRecordBatchReaderBuilder::try_new(file)?.build()?;
-    let mut out = Vec::new();
-    for batch in reader {
-        let batch = batch?;
-        let spiders = batch
-            .column_by_name("spider")
-            .and_then(|c| c.as_any().downcast_ref::<StringArray>())
-            .context("no column spider")?;
-        let tags = batch
-            .column_by_name("tags")
-            .and_then(|c| c.as_any().downcast_ref::<ListArray>())
-            .context("no column tags")?;
-        for row in 0..batch.num_rows() {
-            let entries = tags.value(row);
-            let entries = entries
-                .as_any()
-                .downcast_ref::<StructArray>()
-                .context("tags is no struct")?;
-            let u64s = |name: &str| {
-                entries
-                    .column_by_name(name)
-                    .and_then(|c| c.as_any().downcast_ref::<UInt64Array>())
-                    .with_context(|| format!("no column tags.{name}"))
-            };
-            let tag = entries
-                .column_by_name("tag")
-                .and_then(|c| c.as_any().downcast_ref::<StringArray>())
-                .context("no column tags.tag")?;
-            let (agreeing, differing) = (u64s("agreeing")?, u64s("differing")?);
-            for i in 0..entries.len() {
-                let Some(&t) = GATED_TAGS.iter().find(|t| **t == tag.value(i)) else {
-                    continue;
-                };
-                out.push((
-                    spiders.value(row).to_string(),
-                    t,
-                    verdict(agreeing.value(i), differing.value(i)),
-                ));
-            }
-        }
-    }
-    Ok(out)
-}
-
 /// What one AllThePlaces source says about a place's contacts.
 pub(super) struct ContactSource<'a> {
-    pub spider: &'a str,
     pub tags: &'a [(String, String)],
 }
 
@@ -295,7 +128,7 @@ pub(super) fn shared_osm_values<'a>(osm: impl Iterator<Item = &'a Tags>) -> Hash
 /// The normalized email addresses of one AllThePlaces source, for
 /// [shared_email_words].
 pub(super) fn email_addresses(tags: &Tags) -> Vec<String> {
-    let source = ContactSource { spider: "", tags };
+    let source = ContactSource { tags };
     let Some(value) = source.value("email") else {
         return Vec::new();
     };
@@ -532,13 +365,11 @@ pub(super) fn format_phone(value: &str) -> String {
 
 /// The contact changes for an OSM feature with tags `osm` at
 /// `position`, given what the AllThePlaces `sources` that matched it as
-/// `same` say, in their fixed order, leaving out the values of the
-/// spiders that `gate` doesn't let edit a family. Adds to `warnings`
-/// the families whose sources disagree.
+/// `same` say, in their fixed order. Adds to `warnings` the families
+/// whose sources disagree.
 pub(super) fn contact_changes(
     osm: &Tags,
     sources: &[ContactSource],
-    gate: &Gate,
     nondescript: &Nondescript,
     shared: &HashSet<String>,
     position: Option<(f64, f64)>,
@@ -550,7 +381,6 @@ pub(super) fn contact_changes(
         // The values that say something about this one place.
         let values: Vec<(&str, Option<&str>)> = sources
             .iter()
-            .filter(|s| gate.allows(s.spider, family))
             .filter_map(|s| Some((s.value(family)?, s.country())))
             .filter(|(v, _)| !nondescript.is_nondescript_value(family, v))
             .filter(|(v, _)| !is_placeholder(family, v))
@@ -746,18 +576,11 @@ mod tests {
         atp: &[&[(&str, &str)]],
     ) -> Vec<(String, Option<String>, Option<String>, &'static str)> {
         let atp: Vec<Vec<(String, String)>> = atp.iter().map(|t| tags(t)).collect();
-        let sources: Vec<ContactSource> = atp
-            .iter()
-            .map(|t| ContactSource {
-                spider: "s",
-                tags: t,
-            })
-            .collect();
+        let sources: Vec<ContactSource> = atp.iter().map(|t| ContactSource { tags: t }).collect();
         let mut warnings = Vec::new();
         contact_changes(
             &tags(osm),
             &sources,
-            &Gate::open_to_all(),
             &Nondescript::none(),
             &HashSet::new(),
             None,
@@ -1012,11 +835,7 @@ mod tests {
         let mut warnings = Vec::new();
         let got: Vec<_> = contact_changes(
             &a,
-            &[ContactSource {
-                spider: "s",
-                tags: &atp,
-            }],
-            &Gate::open_to_all(),
+            &[ContactSource { tags: &atp }],
             &Nondescript::none(),
             &shared,
             None,
@@ -1035,11 +854,7 @@ mod tests {
             let mut warnings = Vec::new();
             let changes = contact_changes(
                 &osm,
-                &[ContactSource {
-                    spider: "s",
-                    tags: &atp,
-                }],
-                &Gate::open_to_all(),
+                &[ContactSource { tags: &atp }],
                 &Nondescript::none(),
                 &HashSet::new(),
                 None,
@@ -1148,135 +963,5 @@ mod tests {
             "+1 919-932-7773;+41 44 123 45 67"
         );
         assert_eq!(format_phone("1800 PARKING"), "1800 PARKING");
-    }
-
-    #[test]
-    fn test_verdict() {
-        assert_eq!(verdict(5, 4), Verdict::TooFew);
-        assert_eq!(verdict(5, 5), Verdict::Pass);
-        assert_eq!(verdict(4, 6), Verdict::Fail);
-        assert_eq!(verdict(0, 778), Verdict::Fail);
-    }
-
-    #[test]
-    fn untrusted_spiders_are_left_out() {
-        let osm = tags(&[("phone", "+41 44 111 11 11")]);
-        let atp = tags(&[
-            ("phone", "+41 44 234 56 78"),
-            ("fax", "+41 44 234 56 79"),
-            ("email", "filiale.zuerich@example.ch"),
-            ("website", "https://example.ch/filialen/zuerich"),
-        ]);
-        let run = |gate: &Gate| -> Vec<String> {
-            let mut warnings = Vec::new();
-            let mut keys: Vec<String> = contact_changes(
-                &osm,
-                &[ContactSource {
-                    spider: "bad",
-                    tags: &atp,
-                }],
-                gate,
-                &Nondescript::none(),
-                &HashSet::new(),
-                None,
-                &mut warnings,
-            )
-            .into_iter()
-            .map(|c| c.key)
-            .collect();
-            keys.sort();
-            keys
-        };
-        assert_eq!(
-            run(&Gate::open_to_all()),
-            ["email", "fax", "phone", "website"]
-        );
-        // A spider that fails the phone gate loses phone and fax, but
-        // websites have no gate.
-        assert_eq!(
-            run(&Gate::trusting("email", &["bad"])),
-            ["email", "website"]
-        );
-        assert_eq!(
-            run(&Gate::trusting("phone", &["bad"])),
-            ["fax", "phone", "website"]
-        );
-        // Another spider passing changes nothing for this one.
-        assert_eq!(run(&Gate::trusting("phone", &["good"])), ["website"]);
-    }
-
-    #[test]
-    fn test_gate_open() {
-        use arrow::array::{ArrayRef, ListBuilder, StringBuilder, StructBuilder, UInt64Builder};
-        use arrow::datatypes::{DataType, Field, Fields, Schema};
-        use std::sync::Arc;
-        let fields = Fields::from(vec![
-            Field::new("tag", DataType::Utf8, false),
-            Field::new("agreeing", DataType::UInt64, false),
-            Field::new("differing", DataType::UInt64, false),
-        ]);
-        let mut list = ListBuilder::new(StructBuilder::from_fields(fields.clone(), 0))
-            .with_field(Field::new("item", DataType::Struct(fields.clone()), false));
-        let rows: [&[(&str, u64, u64)]; 3] = [
-            &[("phone", 90, 10), ("email", 1, 1)],
-            &[("phone", 0, 778), ("email", 40, 10), ("name", 0, 100)],
-            &[],
-        ];
-        for row in rows {
-            for (tag, agreeing, differing) in row {
-                let e = list.values();
-                e.field_builder::<StringBuilder>(0)
-                    .unwrap()
-                    .append_value(tag);
-                e.field_builder::<UInt64Builder>(1)
-                    .unwrap()
-                    .append_value(*agreeing);
-                e.field_builder::<UInt64Builder>(2)
-                    .unwrap()
-                    .append_value(*differing);
-                e.append(true);
-            }
-            list.append(true);
-        }
-        let tags: ArrayRef = Arc::new(list.finish());
-        let schema = Arc::new(Schema::new(vec![
-            Field::new("spider", DataType::Utf8, false),
-            Field::new("tags", tags.data_type().clone(), false),
-        ]));
-        let batch = arrow::array::RecordBatch::try_new(
-            schema.clone(),
-            vec![
-                Arc::new(StringArray::from(vec!["good", "bad", "empty"])),
-                tags,
-            ],
-        )
-        .unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("spider-stats.parquet");
-        let mut w =
-            parquet::arrow::ArrowWriter::try_new(File::create(&path).unwrap(), schema, None)
-                .unwrap();
-        w.write(&batch).unwrap();
-        w.close().unwrap();
-
-        let gate = Gate::open(&path).unwrap();
-        assert!(gate.allows("good", "phone"));
-        assert!(gate.allows("good", "fax"));
-        assert!(!gate.allows("good", "email"));
-        assert!(!gate.allows("bad", "phone"));
-        assert!(!gate.allows("bad", "fax"));
-        assert!(gate.allows("bad", "email"));
-        assert!(gate.allows("bad", "website"));
-        assert!(!gate.allows("empty", "phone"));
-        assert!(gate.allows("empty", "website"));
-        assert_eq!(
-            verdicts(&path).unwrap(),
-            [
-                ("good".to_string(), "phone", Verdict::Pass),
-                ("good".to_string(), "email", Verdict::TooFew),
-                ("bad".to_string(), "phone", Verdict::Fail),
-                ("bad".to_string(), "email", Verdict::Pass),
-            ]
-        );
     }
 }

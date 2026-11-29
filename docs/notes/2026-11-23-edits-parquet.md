@@ -247,16 +247,52 @@ and their tags form a hand-made table:
   store-specific page, for human reviewers.
 - **Multiple values** (`;`-separated) compare as sets; we add ATP's value to OSM's set rather than replacing the set
   when OSM has more than one.
-- **Per spider**, phone, fax and email values make edits only if the spider's values agree with OSM often enough on
-  matched pairs (`Gate` in `src/pipeline/edits/contact.rs`, from the `tags` of `spider-stats`; decided 2026-11-28 in
-  [#1042](https://github.com/brawer/osmdiffs/issues/1042)). A spider needs at least 10 pairs with a value on both sides
-  and half of them agreeing; otherwise it proposes no edits of that family, neither on modifies nor on creates. Fax
-  numbers follow the phone numbers, which aren't compared on their own. Websites have no gate: a store page against
-  OSM's home page of the brand counts as differing, which is most differing websites and what the edits are for. On the
-  2026-11-23 file, 166 of the 2,349 spiders with enough pairs fail for `phone`, such as `volksbank_raiffeisenbank_de` (0
-  of 778 agree), `fedex` (9%) and `pepco` (5%), keeping out up to 61,393 phones missing in OSM; 1,409 spiders with too few
-  pairs keep out up to 45,089 more. For `email`, 43 of 375 fail, and 773 have too few pairs, with up to 50,557 emails missing in
-  OSM.
+- **No per-spider gate** (decided 2026-11-29, in [#1042](https://github.com/brawer/osmdiffs/issues/1042) and
+  [#1081](https://github.com/brawer/osmdiffs/pull/1081)). Opening hours have one: a spider whose hours disagree with
+  OSM's on too many matched pairs proposes no hours edits (see [Modify: opening hours](#modify-opening-hours)). We tried
+  the same for contacts and dropped it, because the spiders it stopped weren't wrong. See
+  [Why contacts have no per-spider gate](#why-contacts-have-no-per-spider-gate) below. Instead, `spider_hours_contacts`
+  warns in `pipeline.log` when a spider's contacts change from one week to the next as a broken spider's would (see
+  `docs/WEEKLY_REVIEW.md`, step 2).
+
+#### Why contacts have no per-spider gate
+
+AllThePlaces (ATP) scrapes each chain's store locator with one program, a *spider*. When a spider breaks, every place it
+produces carries the same mistake, for example the phone number of the neighbouring branch or of the head office. A
+per-spider gate tries to catch this. For each spider, `spider-stats.parquet` counts the *matched pairs* (an ATP place
+and the OpenStreetMap feature that conflation took for the same place) where both sides have a phone number, and how
+many of those numbers agree. If too few agree, or there are too few pairs to judge, the gate blocks that spider's
+edits.
+
+The gate we tried needed at least 10 such pairs per spider, half of them agreeing, for `phone` and `email`; fax
+followed phone. It wasn't meant for websites: there, ATP usually gives the store's own page and OSM the brand's home
+page, which counts as disagreeing but is exactly what the edits fix. On the 2026-11-23 planet run, the gate would have
+blocked 61,369 phone and 8,841 email edits from 166 and 43 spiders that fail it, and another 51,728 phone and 54,796
+email edits from spiders with too few pairs.
+
+We checked whether the failing spiders' values were actually wrong, in `edits-20261123-e43934dd.parquet`:
+
+- **Against the source.** Of 30 random edits from failing spiders, one per spider, 18 had a store page that could be
+  fetched. 10 of those pages show exactly the number or address that ATP gives for that store, among them Tesco, Dollar
+  Tree, Family Dollar, AT&T and RaceTrac. The other 8 don't contain the value; most of them build the page in
+  JavaScript, so a plain download couldn't tell.
+- **Swapped numbers.** Where an edit would replace OSM's phone, ATP's number is OSM's number for another branch of the
+  same spider in 0.3% of edits, whether the spider fails the gate (12 of 4,208) or passes it (66 of 23,837). So a
+  failing spider doesn't hand out its neighbours' numbers any more often.
+- **What the disagreement is.** Most failing spiders are chains whose official numbers changed after OSM mapped
+  them: Tesco's per-store 0345 677 numbers instead of local ones, Bipa's company-wide +43 59 range, and new numbers
+  in the same area code at US chains such as Dollar Tree, Batteries Plus and Belle Tire. ATP's and OSM's numbers share
+  the area code but not the exchange in 48% of the replaced numbers from failing spiders, against 40% from passing ones.
+
+So low agreement mostly means that OSM's numbers are older than the chain's own, not that the spider is broken.
+Blocking those spiders would have cost about 65,000 phone and 9,000 email edits a week, plus over 100,000 from spiders
+with too few pairs, without making the rest more precise. Contacts that genuinely don't belong to one place are
+already filtered value by value: numbers shared by places far apart (nondescript), values on more than two OSM
+features, placeholders, and shared email words. Opening hours are different: there a failing spider usually gives one
+template schedule for every branch, or the hours of a drive-through for the restaurant.
+
+What this check can't tell is whether a chain's new number is the better one for OSM, for example a call-tracking
+number that forwards to the store. That is a question of tagging policy, not of broken spiders.
 
 ### Modify: Wikidata IDs
 

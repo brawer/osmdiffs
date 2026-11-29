@@ -195,12 +195,9 @@ pub(crate) struct RuleContext<'a> {
     pub shared_osm_values: &'a HashSet<String>,
     /// The spiders whose opening hours we trust.
     pub opening_hours: &'a opening_hours::Gate,
-    /// The spiders whose contacts we trust, by family.
-    pub contacts: &'a contact::Gate,
 }
 
-/// What a gate, such as [opening_hours::Gate] or [contact::Gate], says
-/// about one spider.
+/// What [opening_hours::Gate] says about one spider.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum Verdict {
     /// Agrees with OSM often enough on matched pairs.
@@ -209,7 +206,7 @@ pub(crate) enum Verdict {
     Fail,
     /// Has too few matched pairs to judge.
     TooFew,
-    /// Gives one value for nearly every feature; opening hours only.
+    /// Gives one value for nearly every feature.
     Template,
 }
 
@@ -225,18 +222,16 @@ impl Verdict {
 }
 
 /// The verdicts of the gates on each spider of a `spider-stats.parquet`
-/// file, by spider and gate: `opening_hours`, or the tag that decides
-/// for contacts, `phone` or `email`. For `spider_hours_contacts`, which
-/// compares them with last week's.
+/// file, by spider and gate; so far only `opening_hours`, since
+/// contacts have no gate (see "Modify: contact tags" in
+/// `docs/notes/2026-11-23-edits-parquet.md`). For
+/// `spider_hours_contacts`, which compares them with last week's.
 pub(crate) fn gate_verdicts(
     spider_stats: &Path,
 ) -> Result<std::collections::BTreeMap<(String, &'static str), Verdict>> {
     let mut out = std::collections::BTreeMap::new();
     for (spider, verdict) in opening_hours::verdicts(spider_stats)? {
         out.insert((spider, "opening_hours"), verdict);
-    }
-    for (spider, tag, verdict) in contact::verdicts(spider_stats)? {
-        out.insert((spider, tag), verdict);
     }
     Ok(out)
 }
@@ -278,25 +273,16 @@ pub(crate) fn decide(element: &mut Element, ctx: &RuleContext) -> Option<Decisio
     let contacts: Vec<contact::ContactSource> = business
         .iter()
         .filter(|s| !contact::is_registry(&s.spider))
-        .map(|s| contact::ContactSource {
-            spider: &s.spider,
-            tags: &s.tags,
-        })
+        .map(|s| contact::ContactSource { tags: &s.tags })
         .chain(
-            business
+            registry_tags
                 .iter()
-                .filter(|s| contact::is_registry(&s.spider))
-                .zip(&registry_tags)
-                .map(|(s, tags)| contact::ContactSource {
-                    spider: &s.spider,
-                    tags,
-                }),
+                .map(|tags| contact::ContactSource { tags }),
         )
         .collect();
     let changes = contact::contact_changes(
         osm,
         &contacts,
-        ctx.contacts,
         ctx.nondescript,
         ctx.shared_osm_values,
         element.position,
@@ -549,13 +535,11 @@ pub fn make_edits(
     let shared_osm_values = shared_values(&grouped, workdir, scratch.path())?;
     log_memory("make_edits: shared values");
     let hours_gate = opening_hours::Gate::open(spider_stats)?;
-    let contact_gate = contact::Gate::open(spider_stats)?;
     let ctx = RuleContext {
         nondescript: &nondescript,
         nsi: &nsi,
         shared_osm_values: &shared_osm_values,
         opening_hours: &hours_gate,
-        contacts: &contact_gate,
     };
 
     // The edits, sorted as in the file; see [read::EditKey].
@@ -601,7 +585,6 @@ pub fn make_edits(
             nondescript: &nondescript,
             shared_osm_values: &shared_osm_values,
             opening_hours: &hours_gate,
-            contacts: &contact_gate,
             spiders: &spider_gate,
             deletion_candidates: &deletion_candidates,
             positions: &positions,
@@ -699,7 +682,6 @@ mod tests {
                 nsi: &nsi,
                 shared_osm_values: &HashSet::new(),
                 opening_hours: &opening_hours::Gate::trusting(&["valora"]),
-                contacts: &contact::Gate::open_to_all(),
             },
         )
     }

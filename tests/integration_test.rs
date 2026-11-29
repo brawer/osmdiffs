@@ -1002,12 +1002,8 @@ fn assert_conflated_parquet(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Checks `make_edits`'s output against the fixture data: of the
-/// three matched shops, only the Denner gets the website that OSM
-/// lacks. The phone numbers of the other two stay out, because their
-/// spiders have too few matched pairs with a phone on both sides to
-/// pass the contact gate (brawer/osmdiffs#1042), and websites have no
-/// gate.
+/// Checks `make_edits`'s output against the fixture data: the three
+/// matched shops each get one contact tag that OSM lacks.
 fn assert_edits_parquet(path: &Path) -> Result<()> {
     use arrow::array::{Array, ListArray, RecordBatch, StringArray, StructArray, UInt64Array};
     use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
@@ -1057,12 +1053,15 @@ fn assert_edits_parquet(path: &Path) -> Result<()> {
             ));
         }
     }
-    assert_eq!(edits.len(), 1, "{edits:#?}");
-    let denner = &edits[0];
-    assert_eq!(denner.0, "modify");
-    assert_eq!(denner.1, 737021557);
-    assert_eq!(denner.2, [Some("website".to_string())]);
-    assert_eq!(denner.3, [None]);
+    assert_eq!(edits.len(), 3, "{edits:#?}");
+    let media_markt = edits
+        .iter()
+        .find(|e| e.1 == 737021556)
+        .expect("an edit of MediaMarkt, way/737021556");
+    assert_eq!(media_markt.0, "modify");
+    assert_eq!(media_markt.2, [Some("phone".to_string())]);
+    assert_eq!(media_markt.3, [None]);
+    assert_eq!(media_markt.4, [Some("+41 848 544 455".to_string())]);
     Ok(())
 }
 

@@ -10,13 +10,16 @@
 //! it warns about a spider whose share of features with the tag halved,
 //! whose share of values that don't parse jumped, whose agreement with
 //! OSM on matched pairs dropped (`opening_hours` and `phone` only), or
-//! whose most common value took over; and about a spider that passed a
-//! gate of the edits step last week and fails it this week. A spider
+//! whose most common value took over; and about a spider that passed
+//! the opening-hours gate of the edits step last week and fails it this
+//! week. Contacts have no such gate; the warnings are how a broken
+//! spider's contacts get noticed (see "Modify: contact tags" in
+//! `docs/notes/2026-11-23-edits-parquet.md`). A spider
 //! new this week has nothing to compare with, and one that broke at its
 //! source is `spider_churn`'s.
 //!
 //! The thresholds are starting points. On the 2026-11-16 and 2026-11-23
-//! files they give 12 warnings and 4 gate failures, such as
+//! files they give 12 warnings and 2 gate failures, such as
 //! `amplifon`, whose phone numbers went from 8% to 56% one number, and
 //! `staples`, whose new features lack hours and websites.
 //!
@@ -70,7 +73,7 @@ struct Week {
     values: BTreeMap<&'static str, Values>,
     /// By tag of [AGREEMENT_TAGS]: agreeing and differing pairs.
     pairs: BTreeMap<&'static str, (u64, u64)>,
-    /// By gate: `opening_hours`, `phone` or `email`.
+    /// By gate; so far only `opening_hours`.
     gates: BTreeMap<&'static str, Verdict>,
 }
 
@@ -131,7 +134,8 @@ struct Finding<'a> {
     current_n: u64,
 }
 
-/// A spider that passed a gate last week and doesn't this week.
+/// A spider that passed a gate of the edits step last week and doesn't
+/// this week.
 #[derive(Debug, PartialEq)]
 struct GateFailure<'a> {
     spider: &'a str,
@@ -354,7 +358,7 @@ fn try_review(current: &Path, previous: &str, workdir: &Path) -> Result<()> {
             spider = g.spider,
             gate = g.gate,
             verdict = g.verdict.as_str();
-            "spider_hours_contacts: spider no longer passes an edits gate"
+            "spider_hours_contacts: spider no longer passes the opening_hours gate"
         );
     }
     let count = |s: Signal| found.iter().filter(|f| f.signal == s).count();
@@ -502,20 +506,23 @@ mod tests {
 
     #[test]
     fn gates() {
-        let gate = |hours, phone| Week {
-            gates: BTreeMap::from([("opening_hours", hours), ("phone", phone)]),
+        let gate = |hours| Week {
+            gates: BTreeMap::from([("opening_hours", hours)]),
             ..Week::default()
         };
         let p = BTreeMap::from([
-            ("a".to_string(), gate(Verdict::Pass, Verdict::Pass)),
-            ("b".to_string(), gate(Verdict::Fail, Verdict::Pass)),
-            ("c".to_string(), gate(Verdict::Pass, Verdict::Pass)),
+            ("a".to_string(), gate(Verdict::Pass)),
+            ("b".to_string(), gate(Verdict::Pass)),
+            ("c".to_string(), gate(Verdict::Pass)),
+            ("d".to_string(), gate(Verdict::Fail)),
         ]);
         let c = BTreeMap::from([
-            ("a".to_string(), gate(Verdict::Template, Verdict::Fail)),
-            ("b".to_string(), gate(Verdict::Fail, Verdict::TooFew)),
-            ("c".to_string(), gate(Verdict::Pass, Verdict::Pass)),
-            ("new".to_string(), gate(Verdict::Fail, Verdict::Fail)),
+            ("a".to_string(), gate(Verdict::Template)),
+            ("b".to_string(), gate(Verdict::Fail)),
+            // Too few pairs this week is `spider_churn`'s.
+            ("c".to_string(), gate(Verdict::TooFew)),
+            ("d".to_string(), gate(Verdict::Fail)),
+            ("new".to_string(), gate(Verdict::Fail)),
         ]);
         assert_eq!(
             findings(&p, &c).1,
@@ -526,8 +533,8 @@ mod tests {
                     verdict: Verdict::Template
                 },
                 GateFailure {
-                    spider: "a",
-                    gate: "phone",
+                    spider: "b",
+                    gate: "opening_hours",
                     verdict: Verdict::Fail
                 },
             ]

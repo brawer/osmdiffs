@@ -653,7 +653,8 @@ fetch away.
   of values that don't parse rose by 20 points, whose agreement with
   OSM on `opening_hours` or `phone` dropped by 20 points, or whose most
   common value rose by 20 points or past 90%, and per spider that
-  passed a gate of `make_edits` last week and fails it this week. One
+  passed the opening-hours gate of `make_edits` last week and fails
+  it this week. One
   INFO line `spider_hours_contacts: review` sums them up.
 - **`make_edits`**
   ([`src/pipeline/edits/`](../src/pipeline/edits/)) — reads
@@ -664,8 +665,8 @@ fetch away.
   ([plan](notes/2026-11-23-edits-parquet.md)). It skips spiders whose
   run looks broken against last week's `spider-stats.parquet` (the
   same tests as `summarize_spider_churn`), and per spider the opening
-  hours and contacts that disagree with OpenStreetMap too often on
-  matched pairs (the gates in `opening_hours.rs` and `contact.rs`). Two passes over
+  hours that disagree with OpenStreetMap too often on matched pairs
+  (the gate in `opening_hours.rs`). Two passes over
   `conflated.parquet`: the first decides the changes from the columns
   the rules need, the second reads the full OSM side of the elements
   that get an edit. See
