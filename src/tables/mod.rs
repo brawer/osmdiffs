@@ -40,4 +40,4 @@ pub use graph::{Edge, GraphTable};
 pub use records::{RecordReader, RecordWriter, read_records, write_records};
 pub use string_counts::StringCounts;
 pub use string_pool::StringPool;
-pub use u64_set::U64Set;
+pub use u64_set::{FastU64Lookup, U64Set};

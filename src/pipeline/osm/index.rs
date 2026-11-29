@@ -53,9 +53,14 @@ pub fn build_index<'a>(
         assembly.ways.path(),
         assembly.leaf_relations.path(),
         assembly.super_relations.path(),
+        assembly.way_nodes.path(),
+        assembly.relation_members.path(),
     ];
     let inverted = OsmFeatureIndex::inverted_index_path(out);
-    if OsmFeatureIndex::exists(out) && crate::pipeline::is_current(&[out, &inverted], &inputs)? {
+    let members = OsmFeatureIndex::members_path(out);
+    if OsmFeatureIndex::exists(out)
+        && crate::pipeline::is_current(&[out, &inverted, &members], &inputs)?
+    {
         log::info!("skipping OsmFeatureIndex build, already found {:?}", out);
         return OsmFeatureIndex::open(out);
     }
@@ -98,7 +103,16 @@ pub fn build_index<'a>(
             .collect();
         drop(tx); // so rx.into_iter() ends once every producer's clone is dropped
 
-        create_result = Some(OsmFeatureIndex::create(rx.into_iter(), workdir, out));
+        let members = assembly
+            .way_nodes
+            .iter()
+            .chain(assembly.relation_members.iter());
+        create_result = Some(OsmFeatureIndex::create_with_members(
+            rx.into_iter(),
+            members,
+            workdir,
+            out,
+        ));
 
         for producer in producers {
             producer.join().expect("panic in producer")?;
