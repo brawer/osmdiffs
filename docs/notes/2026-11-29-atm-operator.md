@@ -88,7 +88,7 @@ them.
   a few others.
 
 **Hand check.** In a random sample of 20 Massachusetts and 15 Japanese edits, the value is that of the ATP spider
-whose `located_in` names the host, at 0–71 m. Whether a Santander ATM in a CVS still exists I can't check from here.
+whose `located_in` or `branch` names the host (at 0–71 m in the Massachusetts sample). Whether a Santander ATM in a CVS still exists I can't check from here.
 
 ## What we left out
 
