@@ -33,7 +33,13 @@ four topics:
   [Opening hours](#opening-hours).
 - `post_partner`: the service tags of a shop that has a postal
   counter, such as `post_office=post_partner` and `post_office:brand`.
-- `atm`: `atm=yes` on a bank or shop that has an ATM.
+- `atm`: `atm=yes` on a bank or shop that has an ATM, and on a shop
+  or other host that has another bank's ATM, whose it is:
+  `atm:operator` (ATP's `brand`, else its `operator`) and
+  `atm:network` (ATP's `network`, such as `Allpoint`), each only if
+  OpenStreetMap has none, and only if all ATMs that AllThePlaces
+  puts in the host agree. Not from `citi` and `bmo_us`, whose ATMs in
+  stores are mostly partner ATMs that they don't operate.
 - `money_transfer`: `money_transfer=*` on a shop that has a money
   transfer agent, such as `western_union` or `moneygram`, added with
   `;` to the networks OpenStreetMap already has.

@@ -338,11 +338,13 @@ pub(crate) fn decide(element: &mut Element, ctx: &RuleContext) -> Option<Decisio
     // A postal partner, ATM or money transfer agent, in its host or on
     // its own: service tags only.
     let mut partner: Option<Tags> = None;
-    for tags in element
+    let mut service_tags: Vec<Tags> = element
         .sources
         .iter()
         .filter_map(|s| s.service_tags.clone())
-    {
+        .collect();
+    host_service::drop_disagreeing_owners(&mut service_tags);
+    for tags in service_tags {
         match &mut partner {
             None => partner = Some(tags),
             Some(merged) => post_partner::merge_edits(merged, tags),

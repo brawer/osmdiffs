@@ -26,7 +26,8 @@ in [#1046](https://github.com/brawer/osmdiffs/issues/1046) (milestone 8 of the
 **ATMs.** An ATM is either a node of its own, `amenity=atm`, often with `brand`, `operator` or `network`, or the tag
 `atm=yes` on the bank or store that has one. `atm=no` says there is none. `atm=separate` says the ATM is mapped as its
 own node (rare: 2 in Berlin). The `atm:*` keys that some mappers use (`atm:operator`, `atm:network`) have no
-documented meaning, so we don't suggest them.
+documented meaning. A follow-up suggests them anyway, for stores that host another bank's ATM; see
+[2026-11-29-atm-operator.md](2026-11-29-atm-operator.md).
 
 **Money transfer.** A dedicated agent is `amenity=money_transfer`. A store that offers the service gets
 `money_transfer=*` with the network, in lower case with underscores, and several networks separated by `;`: for
@@ -268,7 +269,7 @@ We filed these spider bugs upstream:
   `amenity=atm` with `currency:XBT=yes`, which the [Cryptocurrency](https://wiki.openstreetmap.org/wiki/Key:currency:XBT)
   wiki page recommends for any place that accepts bitcoin. Nothing suggests `atm=yes` on a host. Matching them to
   such OSM nodes is [#1083](https://github.com/brawer/osmdiffs/issues/1083).
-- **`atm:*` keys** such as `atm:operator`, whose meaning isn't documented. Suggesting `atm:operator` on stores that host another bank's ATM is a follow-up: [#1085](https://github.com/brawer/osmdiffs/issues/1085).
+- **`atm:*` keys** such as `atm:operator`, whose meaning isn't documented. Suggesting `atm:operator` on stores that host another bank's ATM was a follow-up: [#1085](https://github.com/brawer/osmdiffs/issues/1085), [2026-11-29-atm-operator.md](2026-11-29-atm-operator.md).
 - **Removing tags.** A store whose ATM or agent ATP no longer lists could lose `atm=yes` or a `money_transfer` value.
   But ATP's lists are incomplete for most hosts, and OSM's `atm=yes` doesn't say whose ATM it is.
 - **MoneyGram in India.** Of the 9,990 agents, many of them Muthoot Finance branches, only one in Karnataka found its
