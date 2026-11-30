@@ -52,6 +52,7 @@ pub(super) fn is_rule_key(key: &str) -> bool {
         || key == "atm:operator"
         || key == "atm:network"
         || key == "money_transfer"
+        || super::host_service::BITCOIN_ATM_KEYS.contains(&key)
         || key.starts_with("post_office:")
         || key == "heritage:website"
         || key == "opening_hours"

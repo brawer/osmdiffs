@@ -122,7 +122,8 @@ station.
   - The 7,607 `takarakuji_jp` "ATMs", which are lottery booths (OSM `shop=lottery`;
     [alltheplaces#20893](https://github.com/alltheplaces/alltheplaces/issues/20893)).
   - Bitcoin ATMs, which have `currency:XBT=yes` or another cryptocurrency. They take cash for coins and pay none
-    out, so `atm=yes` on their host would mislead. A cash ATM never matches an OSM bitcoin ATM either.
+    out, so `atm=yes` on their host would mislead. A cash ATM never matches an OSM bitcoin ATM either. Since
+    [2026-11-30](2026-11-30-bitcoin-atms.md), those with `currency:XBT=yes` match OSM bitcoin ATMs.
 
 ### Edits
 
@@ -268,7 +269,8 @@ We filed these spider bugs upstream:
 - **Bitcoin ATMs**, left out on import (see above). OSM has no approved tagging for them. De facto, mappers use
   `amenity=atm` with `currency:XBT=yes`, which the [Cryptocurrency](https://wiki.openstreetmap.org/wiki/Key:currency:XBT)
   wiki page recommends for any place that accepts bitcoin. Nothing suggests `atm=yes` on a host. Matching them to
-  such OSM nodes is [#1083](https://github.com/brawer/osmdiffs/issues/1083).
+  such OSM nodes is [#1083](https://github.com/brawer/osmdiffs/issues/1083), done in
+  [2026-11-30-bitcoin-atms.md](2026-11-30-bitcoin-atms.md).
 - **`atm:*` keys** such as `atm:operator`, whose meaning isn't documented. Suggesting `atm:operator` on stores that host another bank's ATM was a follow-up: [#1085](https://github.com/brawer/osmdiffs/issues/1085), [2026-11-29-atm-operator.md](2026-11-29-atm-operator.md).
 - **Removing tags.** A store whose ATM or agent ATP no longer lists could lose `atm=yes` or a `money_transfer` value.
   But ATP's lists are incomplete for most hosts, and OSM's `atm=yes` doesn't say whose ATM it is.

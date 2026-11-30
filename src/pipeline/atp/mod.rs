@@ -743,7 +743,8 @@ fn make_place(
         tags.push((key, value));
     }
     let spider = spider.unwrap_or_else(|| spider_name.to_string());
-    // ATMs we don't match yet, such as lottery booths and bitcoin ATMs.
+    // ATMs we don't match yet, such as lottery booths and cryptocurrency
+    // ATMs that don't sell bitcoin.
     if crate::matchers::host_service::is_skipped_atm(
         &spider,
         tags.iter().map(|(k, v)| (k.as_str(), v.as_str())),

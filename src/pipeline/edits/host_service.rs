@@ -8,7 +8,8 @@
 //! not the store's. An
 //! ATP service that is `same` as an OSM `amenity=atm` or
 //! `amenity=money_transfer` is that feature, and gets the ordinary
-//! edits of a business.
+//! edits of a business; a bitcoin ATM also gets `currency:XBT=yes`,
+//! `cash_in` and `cash_out` ([bitcoin_atm_tags]).
 
 use super::Tags;
 use crate::matchers::host_service::{
@@ -33,6 +34,12 @@ pub(crate) fn has_service_edits(
     let Some(service) = service_of(atp_tags.iter().map(|(k, v)| (k.as_str(), v.as_str()))) else {
         return false;
     };
+    // A bitcoin ATM pays out no cash, mostly, so its host gets no
+    // `atm=yes`; matched as `same`, it gets the edits of a business and
+    // [bitcoin_atm_tags].
+    if service == Service::BitcoinAtm {
+        return false;
+    }
     match relation {
         "located_in" => true,
         "same" => osm_tags.is_some_and(|tags| {
@@ -98,8 +105,70 @@ pub(crate) fn service_tags(
                 Some(old) => vec![("money_transfer".to_string(), format!("{old};{value}"))],
             }
         }
-        None => Vec::new(),
+        Some(Service::BitcoinAtm) | None => Vec::new(),
     }
+}
+
+/// Keys that a bitcoin ATM takes from AllThePlaces; see
+/// [bitcoin_atm_tags].
+pub(crate) const BITCOIN_ATM_KEYS: &[&str] = &["currency:XBT", "cash_in", "cash_out"];
+
+/// The tags that a bitcoin ATM with `atp_tags`, matched as `same` to
+/// the OSM ATM with `osm_tags`, would set: `currency:XBT=yes` if OSM
+/// has no value, and ATP's `cash_in` and `cash_out` if OSM has none or
+/// another; see [CASH_DIFFERS] for the latter. The
+/// OSM wiki's [Key:cash_out](https://wiki.openstreetmap.org/wiki/Key:cash_out)
+/// takes `yes` as the default of an ATM, and asks for `cash_out=no` on
+/// one that takes cash only, as most bitcoin ATMs do. Of the 2,097 OSM
+/// ATMs with `currency:XBT=yes` on 2026-11-30, about 1,900 had
+/// `cash_in` and 1,700 `cash_out` (taginfo). No other currencies: we
+/// match bitcoin ATMs only. Nothing for any other ATP feature, or for
+/// an OSM feature that isn't `amenity=atm`.
+///
+/// Most spiders set `cash_out=no` for every ATM of the brand, though
+/// some machines may sell: Unbank's own API had one of 798 selling on
+/// 2026-11-30 ([alltheplaces#20910](https://github.com/alltheplaces/alltheplaces/issues/20910)).
+pub(crate) fn bitcoin_atm_tags(
+    atp_tags: &[(String, String)],
+    osm_tags: &[(String, String)],
+) -> Tags {
+    fn value<'a>(tags: &'a [(String, String)], key: &str) -> Option<&'a str> {
+        tags.iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.trim())
+            .filter(|v| !v.is_empty())
+    }
+    if service_of(atp_tags.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+        != Some(Service::BitcoinAtm)
+        || value(osm_tags, "amenity") != Some("atm")
+    {
+        return Vec::new();
+    }
+    BITCOIN_ATM_KEYS
+        .iter()
+        .filter(|key| *key != &"currency:XBT" || value(osm_tags, key).is_none())
+        .filter_map(|key| {
+            let v = value(atp_tags, key).filter(|v| matches!(*v, "yes" | "no"))?;
+            Some((key.to_string(), v.to_string()))
+        })
+        .collect()
+}
+
+/// The warning on an edit that changes a bitcoin ATM's `cash_in` or
+/// `cash_out` from a value OSM already has: a mapper who was there may
+/// know better than a spider that gives one value for the whole brand.
+pub(crate) const CASH_DIFFERS: &str = "cash_differs";
+
+/// Whether the bitcoin ATM tags `tags` change a `cash_in` or
+/// `cash_out` that OSM, with `osm_tags`, already has; see
+/// [CASH_DIFFERS].
+pub(crate) fn changes_cash(tags: &Tags, osm_tags: &[(String, String)]) -> bool {
+    tags.iter().any(|(k, v)| {
+        (k == "cash_in" || k == "cash_out")
+            && osm_tags
+                .iter()
+                .any(|(ok, ov)| ok == k && !ov.trim().is_empty() && ov.trim() != v)
+    })
 }
 
 /// The `atm` tag that a business with `atp_tags`, matched as `same`
@@ -443,6 +512,66 @@ mod tests {
             tags(&[("atm:operator", "PNC Bank")])
         );
         assert!(atm_owner_tags(&tags(&[("amenity", "atm")]), &cvs).is_empty());
+    }
+
+    const COINHUB: &[(&str, &str)] = &[
+        ("amenity", "atm"),
+        ("brand", "Coinhub"),
+        ("brand:wikidata", "Q126195855"),
+        ("currency:XBT", "yes"),
+        ("currency:USD", "yes"),
+        ("currency:ETH", "yes"),
+        ("cash_in", "yes"),
+        ("cash_out", "no"),
+        ("located_in", "Mark's Liquor"),
+    ];
+
+    #[test]
+    fn test_bitcoin_atm() {
+        let atm = tags(COINHUB);
+        let store = tags(&[("shop", "alcohol"), ("name", "Mark's Liquor")]);
+        // Never `atm=yes` on its host.
+        assert!(!has_service_edits(&atm, "located_in", Some(&store)));
+        assert!(service_tags("coinhub_us", &atm, Some("service"), &store).is_empty());
+        assert!(own_atm_tags(&atm, &store).is_empty());
+        // A matched OSM ATM gets bitcoin and cash tags, but no other
+        // currency.
+        let osm = tags(&[("amenity", "atm"), ("name", "Bitcoin ATM")]);
+        assert!(!has_service_edits(&atm, "same", Some(&osm)));
+        assert_eq!(
+            bitcoin_atm_tags(&atm, &osm),
+            tags(&[
+                ("currency:XBT", "yes"),
+                ("cash_in", "yes"),
+                ("cash_out", "no")
+            ])
+        );
+        // OSM's currency stays; its other cash values get a warning.
+        let known = tags(&[
+            ("amenity", "atm"),
+            ("currency:XBT", "no"),
+            ("cash_in", "yes"),
+            ("cash_out", "yes"),
+        ]);
+        let new = bitcoin_atm_tags(&atm, &known);
+        assert_eq!(new, tags(&[("cash_in", "yes"), ("cash_out", "no")]));
+        assert!(changes_cash(&new, &known));
+        assert!(!changes_cash(&new, &tags(&[("cash_in", "yes")])));
+        // Only ATP's `yes` and `no`.
+        let athena = tags(&[
+            ("amenity", "atm"),
+            ("brand", "Athena Bitcoin"),
+            ("currency:XBT", "yes"),
+            ("cash_in", "yes"),
+            ("cash_out", "maybe"),
+        ]);
+        assert_eq!(
+            bitcoin_atm_tags(&athena, &osm),
+            tags(&[("currency:XBT", "yes"), ("cash_in", "yes")])
+        );
+        // Not for a cash ATM, nor on anything but an OSM ATM.
+        assert!(bitcoin_atm_tags(&tags(SEVEN_BANK), &osm).is_empty());
+        assert!(bitcoin_atm_tags(&atm, &store).is_empty());
     }
 
     #[test]

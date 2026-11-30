@@ -42,6 +42,10 @@ four topics:
   stores are mostly partner ATMs that they don't operate.
   Also `atm=yes` from a shop, fuel station or bank's own `atm=yes` in
   AllThePlaces, if OpenStreetMap has no `atm` tag; never `atm=no`.
+  On an OpenStreetMap ATM that an AllThePlaces bitcoin ATM matched,
+  `currency:XBT=yes` if OpenStreetMap has none, and `cash_in` and
+  `cash_out`, with the warning `cash_differs` where OpenStreetMap says
+  otherwise. A bitcoin ATM never puts `atm=yes` on the store it is in.
 - `money_transfer`: `money_transfer=*` on a shop that has a money
   transfer agent, such as `western_union` or `moneygram`, added with
   `;` to the networks OpenStreetMap already has.
@@ -250,6 +254,7 @@ networks gets `post_office:brand=DHL;DPD`.
 | `replaces_email` | The edit replaces an email address that isn't generic. Both may be right, such as a hotel's own address and its chain's; look before applying. |
 | `personal_email` | A new email address looks like a person's, such as `first.last@example.com`. The store published it, but look before it goes into OSM. Some store addresses get this warning too. |
 | `wikidata_unmatched` | Lining up the Wikidata IDs would drop one of OSM's IDs, so they aren't edited. |
+| `cash_differs` | The edit changes a bitcoin ATM's `cash_in` or `cash_out`. Most spiders give one value for all ATMs of the brand, such as `cash_out=no`, while a mapper who was there may know that this one pays out cash. |
 | `hours_outside_host` | A new place inside another is open at times when its host, per OSM's `opening_hours`, is closed. One of them may be wrong. |
 
 Warnings appear on an edit whose other changes still go out.
