@@ -13,10 +13,11 @@ that a scraper happened to miss looks as if it had closed. This is
 the main reason why our first attempt at suggesting deletions for
 OpenStreetMap was too imprecise to publish.
 
-We propose to keep the last 20 weekly runs of AllThePlaces in a
-compact, sorted form, and to merge them each week. A branch then
-counts as present if any recent run listed it, and as gone only after
-several *complete* runs of its scraper have stopped listing it. We
+We propose to keep the AllThePlaces runs of the last six months in a
+compact, sorted form, and to merge them on every pipeline run. A
+branch then counts as present if any recent run listed it, and as
+gone only after its scraper has stopped listing it for some weeks, in
+runs that we know to be complete. We
 measured on 10 real weekly runs that this works: the IDs that
 AllThePlaces gives its features are stable from week to week for
 about 96% of scrapers, and the merge recovers most of what partial
@@ -126,7 +127,7 @@ followed each feature across them by its ID.
 
 ## The design
 
-### 1. A weekly snapshot of each ATP run
+### 1. A snapshot of each ATP run
 
 ATP gives every feature an `id`, which is the base64 SHA-1 hash of the
 feature's `ref` (the chain's own branch ID) followed by the spider's
@@ -134,26 +135,34 @@ name. For example, REWE branch 540594 has the ID
 `b64(sha1("540594rewe_de"))`. So the ID is exactly as stable as the
 chain's branch IDs.
 
-For each weekly run, we write two files:
+For each ATP run, we write two files:
 
 - **Features**, sorted by (spider, ID): one row per feature with the
-  ID, the full tags and the geometry, as GeoParquet. About 1.5 GB per
-  week with a few tags; somewhat more with all tags.
+  ID, all of ATP's tags and the geometry, as GeoParquet. We keep every
+  tag, not just the ones osmdiffs uses today, so that a change to our
+  matching or edits never forces us to convert old runs again.
+  Measured on 29 million of the 40 million features of the run of
+  2026-11-21, with all tags as a Parquet map and zstd compression, this
+  takes about 65 bytes per feature, so about 2.6 GB per run, a little
+  less than ATP's zip.
 - **Spiders**: one row per spider in the run, including those that
   crashed or produced nothing. It holds the spider's feature count,
   ATP's reported errors, and `dataset_attributes` (the licence and
-  attribution the spider declares). Under 1 MB per week.
+  attribution the spider declares), the time ATP collected it, and
+  where the spider's rows start and end in the features file, so that
+  a reader can jump straight to one spider. Under 1 MB per run.
 
 We store these files in our internal S3 bucket (`INTERNAL_S3_*`, see
 [PRODUCTION.md](../PRODUCTION.md)), named by ATP's run ID. In our
 experiment, converting a run took about 2.5 minutes on 4 cores.
 
 **The pipeline keeps the snapshots in order by itself.** There is no
-separate backfill tool. Each weekly run lists the 20 newest ATP runs in
-ATP's `history.json`, which goes back to 2021, and converts every one
-that has no usable snapshot in the bucket. Usually that is just the
-newest run. The very first run, or a run after a format change,
-converts all 20, which costs about an hour once. A run that fails
+separate backfill tool. Each pipeline run lists the ATP runs of the
+last six months in ATP's `history.json`, which goes back to 2021, and
+converts every one that has no usable snapshot in the bucket. Usually
+that is just the newest run. The very first run, or a run after a
+format change, converts all of them, about 26 today, which costs about
+an hour once. A run that fails
 partway keeps the snapshots it finished, so the next one picks up
 where it stopped.
 
@@ -172,35 +181,49 @@ current one and its `osmdiffs_version` isn't on a short list, kept in
 the code, of releases known to have written bad snapshots. Otherwise
 the pipeline converts that run again and replaces the file. So fixing
 a bug in the converter means raising the format number or listing the
-bad release, and the next weekly run repairs the history. We stamp a
+bad release, and the next pipeline run repairs the history. We stamp a
 separate format number, instead of rebuilding on every new release,
-because most releases don't touch the snapshots, and rebuilding 20 of
-them each week would waste an hour.
+because most releases don't touch the snapshots, and rebuilding all
+of them on every run would waste an hour.
 
 **Old snapshots are deleted.** After a successful merge, the pipeline
 deletes the snapshots in the bucket that are no longer needed: those
-of ATP runs outside the 20-run window, those it just replaced, and
+of ATP runs older than the six-month window, those it just replaced, and
 leftovers of interrupted uploads. It deletes only after the merge has
 succeeded, so a failed run never loses data that the next run needs.
 
-### 2. Merging the last 20 runs
+### 2. Merging the runs of the last six months
 
 Because every snapshot is sorted the same way, the pipeline can read
-the last 20 snapshots side by side and merge them in one streaming
+all snapshots in the window side by side and merge them in one streaming
 pass, like merging sorted card decks (a *k-way merge*). Memory stays
 small, whatever the size of the files. For each (spider, ID), the
 merge keeps the newest version of the feature, and adds:
 
-- `first_seen`, `last_seen`: the runs in which the feature first and
-  last appeared;
-- `missed_complete_runs`: how many *complete* runs of the spider
-  (see below) have not listed the feature since `last_seen`.
+- `first_seen`, `last_seen`: the start times of the ATP runs in which
+  the feature first and last appeared;
+- `complete_runs_since_last_seen`: how many *complete* runs of the
+  spider (see below) have not listed the feature since then.
 
-The result replaces today's single-run input to `import_atp`.
+The merge doesn't need a step or an output file of its own: it runs
+inside `import_atp`, one spider at a time (see
+[What changes in `import_atp`](#7-what-changes-in-import_atp)).
 
-20 weeks is a starting point. The window only needs to be long enough
-to span outages: of the outages up to 2026-11-14 that ended within 26
-weeks, 88% ended within 4 weeks (#1010).
+The window is defined in days (183, half a year), not in a number of
+runs, because ATP might not always run weekly. It only needs to be
+long enough to span outages: of the outages up to 2026-11-14 that
+ended within 26 weeks, 88% ended within 4 weeks (#1010).
+
+### Time, not run counts
+
+Every rule in this design is stated in days, with one exception: a
+minimum number of complete runs that must agree before we believe a
+feature is gone. That number is not an assumption about ATP's
+schedule but an amount of evidence. One complete run that lacks a
+branch could still be an accident; two independent ones are much less
+likely to be. If ATP ran daily, the time rule would dominate; if it
+ran monthly, the run count would. Either way the rule stays
+meaningful.
 
 ### 3. Telling complete runs from partial ones
 
@@ -243,7 +266,7 @@ Two rules handle them:
   today.
 - **ID scheme changes.** Sometimes a spider switches to new IDs once.
   `japan_post_jp` kept only 43,696 of its 128,340 IDs from one week to
-  the next. Without care, the old IDs would linger for 20 weeks as
+  the next. Without care, the old IDs would linger for six months as
   copies of the same post offices: the 10-week merge has 275,800 IDs
   for it, against 167,322 in its latest run. When a run is about as
   large as the spider's previous complete run but shares less than
@@ -261,23 +284,95 @@ spider decide whether any of its features may be used for OSM, as
 
 ### 6. Using the history in conflation and edits
 
-- **Matching** uses every feature with
-  `missed_complete_runs` below K, a threshold we would start at 3.
+- **A feature counts as gone** when it has been missing for at least
+  D days (we would start at 21), and at least 2 complete runs of its
+  spider have left it out since it was last seen. Both conditions
+  must hold.
+- **Matching** uses every feature in the window that hasn't gone.
   Features that a partial run missed still match their OSM
   counterparts, so these no longer become deletion candidates.
 - **Additions and corrections** (creating a missing place, fixing a
   phone number or opening hours) come only from features in the
   spider's latest complete run. Older versions are good evidence that
   a place exists, but not of its current details, and a place that
-  closed after week 3 shouldn't be suggested as new.
+  closed in the meantime shouldn't be suggested as new.
 - **Deletions** can then use the strongest signal we know of: an ATP
-  feature that a spider listed for some time and then left out of K
-  or more complete runs in a row, and that matched an OSM feature
+  feature that a spider listed for some time, that has since gone by
+  the rule above, and that matched an OSM feature
   while it was listed. A branch that a spider never listed gives no
   deletion. This is "disappearance, not absence" from the
   deletion-signals note. The other safeguards that note proposes,
   such as checks for OSM duplicates and second opinions from other
   open data, still apply on top.
+
+### 7. What changes in `import_atp`
+
+Today, `import_atp` reads the spiders' GeoJSON files out of ATP's zip
+with a Rayon thread pool, one spider per task. Each task reads its
+file line by line, turns each feature into a `Place`, and sends it
+down a channel to a single writer thread. The writer external-sorts
+all places by location and writes `alltheplaces.parquet`, along with
+the side files for nondescript phones, emails and websites, brand
+domains and spider counts. Only two things look at a whole spider
+before its features are sent on: the test for Google Maps camera
+positions, which only tallies counts, and the datum check for
+mainland China, which holds back the spider's features in China in
+memory until it has seen them all.
+
+The new design keeps that shape. Only the source of each spider's
+features changes:
+
+- **One task per spider, as today.** Because the snapshots are sorted
+  by spider first, each spider's rows form one contiguous range in
+  every snapshot, and the spiders file says where. A task opens a
+  Parquet reader on that range in each of the snapshots in the
+  window, and merges them by ID. The readers work in batches of a few
+  thousand rows, so a task holds one batch per snapshot, about 26
+  batches, however large the spider is. The largest spiders have
+  close to 4 million features (`best_vlg_addresses_be`,
+  `fi_ryhti_addresses`); none of them is ever held in memory at once.
+- **Two passes per spider.** Deciding which runs were complete, and
+  whether the spider changed its ID scheme, needs statistics over all
+  of the spider's runs before any feature can be judged. So each task
+  merges twice. The first pass reads only the ID column and counts,
+  for every pair of runs, how many IDs both have: about 26 × 26
+  counters, from which the complete runs and any reset follow. The
+  second pass reads all columns, applies the rules and sends the
+  surviving features on. Reading the ID column alone is cheap, since
+  Parquet stores columns separately.
+- **The China buffer can go.** The datum check votes one feature at a
+  time: for each feature in mainland China, it looks for OSM features
+  of the same brand near each of the three possible positions. So the
+  first pass can cast these votes as it streams, reading the position
+  and brand tags as well as the ID, and the second pass converts
+  positions as it goes. Today's in-memory buffer for a spider's
+  features in mainland China then disappears.
+- **Spiders decided up front.** Whether a spider still exists, may be
+  used for OSM (`dataset_attributes`), or is held back comes from the
+  newest spiders file. A spider that is out is skipped without reading
+  its features; its counts come from the spiders files.
+- **Everything after the channel stays.** The writer thread, the
+  external sort by location, `alltheplaces.parquet` and the side files
+  work as before. `alltheplaces.parquet` gains the columns
+  `first_seen`, `last_seen` and `complete_runs_since_last_seen`.
+  `spider_counts` gains one row per spider with its history: which
+  runs were complete, whether its IDs are stable, and when it was last
+  reset.
+- **Parsing moves to the converter.** Today `make_place` parses a line
+  of GeoJSON. In the new design the converter parses GeoJSON once per
+  ATP run, and `import_atp` builds a `Place` from a row of tags and a
+  geometry. The rules in `make_place` (which features have a usable
+  kind and geometry) stay, but take their input from the row.
+- **The converter is parallel too.** Converting a new ATP run reads
+  the zip with one task per spider, as `import_atp` does today. Each
+  task sorts its spider's features by ID with the existing external
+  sorter, so that large spiders spill to disk instead of filling
+  memory, and writes them to a temporary file. The spiders' files are
+  then joined in spider order into the snapshot.
+- **The fallback goes away.** The fallback files of
+  `alltheplaces.fallbacks/`, and the code that fetches them, are no
+  longer needed: an older run of a broken spider is simply one of the
+  snapshots in the window.
 
 ## Plan
 
@@ -287,23 +382,26 @@ leaves the pipeline working.
 1. **Snapshot format and converter.** Define the features and spiders
    files (documented in `docs/outputs/`), with the version stamps
    above, and write a converter from an ATP `output.zip` to them.
-2. **Keep the snapshots in order.** In `fetch_inputs`, list the 20
-   newest ATP runs, download their snapshots from the internal S3
+2. **Keep the snapshots in order.** In `fetch_inputs`, list the ATP
+   runs of the last six months, download their snapshots from the internal S3
    bucket, and convert and upload any run whose snapshot is missing or
    not usable (wrong format, or written by a bad release). After the
    merge, delete snapshots that are no longer needed. If an old ATP
    run can't be fetched, the window gets shorter and a warning is
    logged.
-3. **Merge step.** A new step, `merge_atp_history`, does the k-way
-   merge and writes the merged features with `first_seen`,
-   `last_seen` and `missed_complete_runs`, plus a per-spider table:
-   complete or partial for each run, stable or unstable IDs, and ID
-   scheme resets.
-4. **Feed `import_atp` from the merge** and remove the whole-spider
-   fallback (`fallback.rs`), which the merge covers.
-   `spider-stats.parquet` gains the per-spider columns from step 3.
+3. **Per-spider merge.** A module that, given the snapshots in the
+   window and a spider, merges its rows in two passes as described in
+   [What changes in `import_atp`](#7-what-changes-in-import_atp), with
+   the rules for complete runs, unstable IDs and ID scheme resets.
+   It is tested on its own, with small hand-made snapshots.
+4. **Feed `import_atp` from the merge.** Replace the reading of the
+   zip with one merge task per spider, build `Place`s from snapshot
+   rows, drop the China buffer, and add the new columns to
+   `alltheplaces.parquet` and the spider counts. Remove the
+   whole-spider fallback (`fallback.rs`). `spider-stats.parquet` gains
+   each spider's history.
 5. **Conflate and edits.** Carry `last_seen` and
-   `missed_complete_runs` into `conflated.parquet`. Limit additions
+   `complete_runs_since_last_seen` into `conflated.parquet`. Limit additions
    and corrections to the latest complete run. Make deletion
    candidates require a disappeared, previously matched ATP feature.
 6. **Evaluate**, then revisit deletion suggestions (milestone 5 of the
@@ -320,27 +418,28 @@ Before step 5 ships, we check on the ten
   really gone, as in the earlier hand checks. That gives a first
   precision figure to compare with the 3 out of 11 of the first
   attempt.
-- On the 20-week history: how the thresholds (95% for complete runs,
-  K = 3, the reset rule) change the counts, and how many weeks a real
-  closure takes to show up.
+- On the six-month history: how the thresholds (95% for complete runs,
+  D = 21 days and 2 complete runs, the reset rule) change the counts,
+  and how long a real closure takes to show up.
 
 ## Costs
 
-- **Storage:** about 1.5 to 3 GB per weekly snapshot, so 30 to 60 GB
-  for 20 weeks, in the internal bucket.
+- **Storage:** about 2.6 GB per snapshot with all tags, so about
+  70 GB for six months of weekly runs, in the internal bucket.
 - **Time:** converting one run takes a few minutes, and the first
-  run converts 20, about an hour; the merge reads
-  the 20 snapshots, 30 to 60 GB, in one streaming pass.
+  run converts about 26, about an hour; the merge reads all snapshots
+  in the window, about 70 GB, in one streaming pass.
 - **Size of the merged input:** the merge has 1.18 times as many
   features as the latest week for spiders with stable IDs.
 - **Delay:** a real closure becomes a deletion suggestion only after
-  K complete runs, about three weeks. For deletions this is a good
+  D days and two complete runs, about three weeks with today's weekly
+  schedule. For deletions this is a good
   trade: a late suggestion costs little, while a wrong one costs a
   mapper's trust.
 
 ## Open questions
 
-- Are 20 weeks, 95% and K = 3 the right numbers? The evaluation should
+- Are six months, 95%, 21 days and 2 complete runs the right numbers? The evaluation should
   tell.
 - How should a spider that is renamed keep its history? It is rare,
   so the first version simply starts the new name afresh.
