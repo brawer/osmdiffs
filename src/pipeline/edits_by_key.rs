@@ -14,14 +14,15 @@
 //! key of each Wikidata ID in `brand:wikidata`, `operator:wikidata` or
 //! `network:wikidata` before or after the edit.
 //!
-//! Memory grows only with the largest key. The scan writes one compact
+//! Memory doesn't grow with the edits. The scan writes one compact
 //! record per edit and key to an external sort, keyed by the entry's
 //! path and the edit's row, so that the records of each entry come out
 //! together and in the order of `edits.parquet`, which is sorted along
-//! a Hilbert curve. Each entry is then collected, so that its `bbox`
-//! can come first, deflated on its own, and appended to a temporary
-//! data file. A key whose data
-//! comes out the same as an earlier key's, as for a spider that is the
+//! a Hilbert curve. The scan also bounds each key's points with a
+//! [`BoundsBuilder`], so that each entry can start with its `bbox` and
+//! be deflated as its records come out of the sort, then appended to a
+//! temporary data file. A key whose data comes out the same as an
+//! earlier key's, as for a spider that is the
 //! only one with edits for its brand, isn't stored again: the index
 //! points it at the earlier key's data.
 //!
@@ -35,6 +36,7 @@ use super::edits::spill::Spill;
 use super::edits_tiles::{EditTileRow, read_edit};
 use super::id_presets::Presets;
 use super::tiles::round_importance;
+use crate::geometry::bbox::{Bounds, BoundsBuilder};
 use crate::make_progress_bar;
 use anyhow::{Context, Result, bail, ensure};
 use flate2::Compression;
@@ -169,6 +171,7 @@ pub fn build_edits_by_key(
     // One record per edit and key, sorted by the key's entry and then
     // the edit's row.
     let mut spill: Spill<(String, u64), KeyEdit> = Spill::new(workdir, "by-key", SPILL_BYTES)?;
+    let mut bounds: HashMap<String, BoundsBuilder> = HashMap::new();
     let mut row_number = 0u64;
     for batch in builder.build()? {
         let batch = batch?;
@@ -182,6 +185,10 @@ pub fn build_edits_by_key(
             .collect::<Result<_>>()?;
         for (names, key_edit) in rows {
             for name in names {
+                bounds
+                    .entry(name.clone())
+                    .or_default()
+                    .add(key_edit.x, key_edit.y);
                 spill.push((name, row_number), &key_edit)?;
             }
             row_number += 1;
@@ -201,11 +208,12 @@ pub fn build_edits_by_key(
     let mut sorted = spill.sorted()?;
     let mut pending = sorted.next().transpose()?;
     while let Some(((name, _), first)) = pending.take() {
-        let mut collection = Collection::new();
-        collection.add(first);
+        let key_bounds = bounds.remove(&name).and_then(|b| b.bounds());
+        let mut collection = Collection::new(key_bounds)?;
+        collection.add(&first)?;
         pending = loop {
             match sorted.next().transpose()? {
-                Some(((next, _), key_edit)) if next == name => collection.add(key_edit),
+                Some(((next, _), key_edit)) if next == name => collection.add(&key_edit)?,
                 other => break other,
             }
         };
@@ -280,86 +288,59 @@ pub fn build_edits_by_key(
     Ok(out)
 }
 
-/// One FeatureCollection, collected until its last feature is in,
-/// since its `bbox` comes first. A key is at most about 100,000 edits
-/// (see [`WARN_EDITS_PER_KEY`]), so this holds a few MB at most.
+/// One FeatureCollection, deflated as its features come in. Like the
+/// GeoJSON of AllThePlaces, it has one feature per line; the first line
+/// has its `type` and `bbox`.
 struct Collection {
-    edits: Vec<KeyEdit>,
+    encoder: DeflateEncoder<Vec<u8>>,
+    crc: flate2::Crc,
+    edits: u64,
 }
 
 impl Collection {
-    fn new() -> Self {
-        Self { edits: Vec::new() }
-    }
-
-    fn add(&mut self, edit: KeyEdit) {
-        self.edits.push(edit);
-    }
-
-    fn len(&self) -> u64 {
-        self.edits.len() as u64
-    }
-
-    /// The deflated data, its CRC-32 and its inflated length. Like the
-    /// GeoJSON of AllThePlaces, the collection has one feature per
-    /// line; the first line has its `type` and `bbox`.
-    fn finish(self) -> Result<(Vec<u8>, u32, usize)> {
-        let bbox = bbox(self.edits.iter().map(|e| (e.x, e.y)));
-        let mut encoder = DeflateEncoder::new(Vec::new(), Compression::best());
-        let mut crc = flate2::Crc::new();
-        let mut write = |bytes: &[u8]| -> Result<()> {
-            crc.update(bytes);
-            Ok(encoder.write_all(bytes)?)
+    /// A collection around `bounds`, the box of the features to come.
+    fn new(bounds: Option<Bounds>) -> Result<Self> {
+        let mut collection = Self {
+            encoder: DeflateEncoder::new(Vec::new(), Compression::best()),
+            crc: flate2::Crc::new(),
+            edits: 0,
         };
-        write(
+        let bbox: Vec<f64> =
+            bounds.map_or_else(Vec::new, |b| vec![b.west, b.south, b.east, b.north]);
+        collection.write(
             format!(
                 "{{\"type\":\"FeatureCollection\",\"bbox\":{},\"features\":[\n",
                 json!(bbox)
             )
             .as_bytes(),
         )?;
-        for (i, edit) in self.edits.iter().enumerate() {
-            write(edit.feature_json().as_bytes())?;
-            write(if i + 1 < self.edits.len() {
-                b",\n"
-            } else {
-                b"\n"
-            })?;
-        }
-        write(b"]}\n")?;
-        let (crc32, len) = (crc.sum(), crc.amount() as usize);
-        Ok((encoder.finish()?, crc32, len))
+        Ok(collection)
     }
-}
 
-/// The bounding box of `points`, as `[west, south, east, north]`. Where
-/// the points are closer together across the antimeridian than around
-/// the other side, as on Fiji or the Aleutians, `west` is greater than
-/// `east`, as RFC 7946 says. Empty if there are no points.
-fn bbox(points: impl Iterator<Item = (f64, f64)>) -> Vec<f64> {
-    let (mut lons, mut south, mut north) = (Vec::new(), f64::INFINITY, -f64::INFINITY);
-    for (x, y) in points {
-        lons.push(x);
-        south = south.min(y);
-        north = north.max(y);
+    fn write(&mut self, bytes: &[u8]) -> Result<()> {
+        self.crc.update(bytes);
+        Ok(self.encoder.write_all(bytes)?)
     }
-    if lons.is_empty() {
-        return Vec::new();
-    }
-    lons.sort_unstable_by(f64::total_cmp);
-    lons.dedup();
-    let (first, last) = (lons[0], lons[lons.len() - 1]);
-    // The box leaves out the widest gap between neighboring longitudes,
-    // going around the globe. Without a crossing, that's the gap from
-    // the easternmost point over the antimeridian to the westernmost.
-    let (mut west, mut east, mut widest) = (first, last, first + 360.0 - last);
-    for pair in lons.windows(2) {
-        let gap = pair[1] - pair[0];
-        if gap > widest {
-            (west, east, widest) = (pair[1], pair[0], gap);
+
+    fn add(&mut self, edit: &KeyEdit) -> Result<()> {
+        if self.edits > 0 {
+            self.write(b",\n")?;
         }
+        self.write(edit.feature_json().as_bytes())?;
+        self.edits += 1;
+        Ok(())
     }
-    vec![west, south, east, north]
+
+    fn len(&self) -> u64 {
+        self.edits
+    }
+
+    /// The deflated data, its CRC-32 and its inflated length.
+    fn finish(mut self) -> Result<(Vec<u8>, u32, usize)> {
+        self.write(if self.edits > 0 { b"\n]}\n" } else { b"]}\n" })?;
+        let (crc32, len) = (self.crc.sum(), self.crc.amount() as usize);
+        Ok((self.encoder.finish()?, crc32, len))
+    }
 }
 
 /// The paths of the entries an edit belongs to: one for each spider of
@@ -648,9 +629,14 @@ mod tests {
         let (mut keys, mut stored, mut data) = (Vec::new(), Vec::new(), Vec::new());
         let mut seen = HashMap::new();
         for (name, edits) in entries {
-            let mut collection = Collection::new();
-            for e in edits {
-                collection.add(e);
+            let bounds = edits
+                .iter()
+                .map(|e| (e.x, e.y))
+                .collect::<BoundsBuilder>()
+                .bounds();
+            let mut collection = Collection::new(bounds)?;
+            for e in &edits {
+                collection.add(e)?;
             }
             let num_edits = collection.len();
             let (deflated, crc32, inflated_len) = collection.finish()?;
@@ -780,39 +766,11 @@ mod tests {
     }
 
     #[test]
-    fn test_bbox() {
-        let bbox = |points: &[(f64, f64)]| bbox(points.iter().copied());
-        assert!(bbox(&[]).is_empty());
-        assert_eq!(bbox(&[(8.5, 47.4)]), [8.5, 47.4, 8.5, 47.4]);
-        assert_eq!(
-            bbox(&[(8.5, 47.4), (-3.0, 40.0), (7.4, 46.9)]),
-            [-3.0, 40.0, 8.5, 47.4]
-        );
-        // Fiji, on both sides of the antimeridian.
-        assert_eq!(
-            bbox(&[(178.4, -18.1), (-179.9, -16.5), (179.3, -17.0)]),
-            [178.4, -18.1, -179.9, -16.5]
-        );
-        // San Francisco, New York, Zurich: the widest gap is over the
-        // Pacific, so no crossing.
-        assert_eq!(
-            bbox(&[(-122.4, 37.8), (8.5, 47.4), (-74.0, 40.7)]),
-            [-122.4, 37.8, 8.5, 47.4]
-        );
-        // Add Tokyo, and the widest gap is between Zurich and Tokyo:
-        // the narrowest box goes from Tokyo east over the antimeridian
-        // to Zurich.
-        assert_eq!(
-            bbox(&[(-122.4, 37.8), (139.7, 35.7), (8.5, 47.4)]),
-            [139.7, 35.7, 8.5, 47.4]
-        );
-    }
-
-    #[test]
     fn one_feature_per_line() -> Result<()> {
-        let mut collection = Collection::new();
-        collection.add(edit("a", 179.5, 1.0));
-        collection.add(edit("b", -179.5, 2.0));
+        let bounds: BoundsBuilder = [(179.5, 1.0), (-179.5, 2.0)].into_iter().collect();
+        let mut collection = Collection::new(bounds.bounds())?;
+        collection.add(&edit("a", 179.5, 1.0))?;
+        collection.add(&edit("b", -179.5, 2.0))?;
         let (deflated, crc32, len) = collection.finish()?;
         let text = String::from_utf8(inflate(&deflated)?)?;
         assert_eq!(len, text.len());

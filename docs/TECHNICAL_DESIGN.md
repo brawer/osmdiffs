@@ -698,8 +698,10 @@ fetch away.
   `index.json` with each key's byte range, so that the map's filtered
   mode can fetch one key with a range request. One compact record per
   edit and key goes through an external sort by entry and row, so
-  memory stays at the sort's buffer (64 MB) plus the edits of one key,
-  which are collected so that the collection's `bbox` can come first; entries go to a temporary file, and a key whose data
+  memory stays at the sort's buffer (64 MB) and one deflate buffer;
+  each key's `bbox` is bounded while spooling, with
+  `geometry::bbox::BoundsBuilder`, so that it can come first.
+  Entries go to a temporary file, and a key whose data
   equals an earlier key's shares it. The ZIP is written by hand, since
   the index must know where the other entries' data starts. See
   [`docs/outputs/EDITS_TILES.md`](outputs/EDITS_TILES.md#edits-by-keyzip).
