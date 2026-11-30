@@ -113,11 +113,11 @@ fn is_service_key(key: &str) -> bool {
 }
 
 /// The topic of a change of the service tag `key`: `post_partner`,
-/// `atm` (also for `atm:operator` and `atm:network`) or
-/// `money_transfer`.
+/// `atm` (also for `atm:operator` and `atm:network`, and a bitcoin
+/// ATM's `currency:XBT`, `cash_in` and `cash_out`) or `money_transfer`.
 pub(crate) fn service_topic(key: &str) -> &'static str {
     match key {
-        "atm" | "atm:operator" | "atm:network" => "atm",
+        "atm" | "atm:operator" | "atm:network" | "currency:XBT" | "cash_in" | "cash_out" => "atm",
         "money_transfer" => "money_transfer",
         _ => "post_partner",
     }

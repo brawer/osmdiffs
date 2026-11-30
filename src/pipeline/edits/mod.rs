@@ -358,6 +358,24 @@ pub(crate) fn decide(element: &mut Element, ctx: &RuleContext) -> Option<Decisio
             Some(merged) => post_partner::merge_edits(merged, tags),
         }
     }
+    // A bitcoin ATM matched as `same`: whether it sells bitcoin, and
+    // takes or pays out cash. From the first that has any, as for
+    // contacts.
+    if let Some(tags) = business
+        .iter()
+        .map(|s| host_service::bitcoin_atm_tags(&s.tags, osm))
+        .find(|tags| !tags.is_empty())
+    {
+        if host_service::changes_cash(&tags, osm) {
+            decision
+                .warnings
+                .push(host_service::CASH_DIFFERS.to_string());
+        }
+        match &mut partner {
+            None => partner = Some(tags),
+            Some(merged) => merged.extend(tags),
+        }
+    }
     let changes = post_partner::partner_changes(osm, partner.unwrap_or_default());
     for change in changes {
         let topic = post_partner::service_topic(&change.key);
@@ -789,6 +807,51 @@ mod tests {
             ..Element::default()
         };
         assert_eq!(ctx_decide(&mut element), None);
+    }
+
+    #[test]
+    fn bitcoin_atm_gets_currency_and_cash() {
+        let atp = &[
+            ("amenity", "atm"),
+            ("brand", "Coinhub"),
+            ("currency:XBT", "yes"),
+            ("cash_in", "yes"),
+            ("cash_out", "no"),
+            ("opening_hours", "Mo-Su 06:00-22:00"),
+        ];
+        let mut element = Element {
+            tags: tags(&[("amenity", "atm"), ("cash_in", "yes")]),
+            sources: vec![source("coinhub_us", "same", atp)],
+            ..Element::default()
+        };
+        let decision = ctx_decide(&mut element).expect("an edit");
+        assert_eq!(decision.topics, ["atm"]);
+        let keys: Vec<&str> = decision.changes.iter().map(|c| c.key.as_str()).collect();
+        assert_eq!(keys, ["cash_out", "currency:XBT"]);
+        assert!(decision.warnings.is_empty());
+
+        // OSM says the ATM pays out cash.
+        let mut element = Element {
+            tags: tags(&[
+                ("amenity", "atm"),
+                ("currency:XBT", "yes"),
+                ("cash_in", "yes"),
+                ("cash_out", "yes"),
+            ]),
+            sources: vec![source("coinhub_us", "same", atp)],
+            ..Element::default()
+        };
+        let decision = ctx_decide(&mut element).expect("an edit");
+        assert_eq!(
+            decision.changes,
+            [Change::new(
+                "cash_out",
+                Some("yes"),
+                Some("no".to_string()),
+                Reason::Differs
+            )]
+        );
+        assert_eq!(decision.warnings, ["cash_differs"]);
     }
 
     #[test]

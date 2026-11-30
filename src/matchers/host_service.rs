@@ -23,6 +23,14 @@
 //! See `docs/notes/2026-11-29-atms-money-transfer.md`,
 //! [brawer/osmdiffs#991](https://github.com/brawer/osmdiffs/issues/991)
 //! and [brawer/osmdiffs#1046](https://github.com/brawer/osmdiffs/issues/1046).
+//!
+//! A bitcoin ATM ([Service::BitcoinAtm]) matches `same` an OSM
+//! `amenity=atm` with `currency:XBT=yes`, or one of the same brand.
+//! Otherwise it is `located_in` the host that ATP names, as a cash
+//! ATM, but its host gets no edit, since `atm=yes` on the store would
+//! say that one can withdraw cash there. Other cryptocurrency ATMs are
+//! left out on import. See `docs/notes/2026-11-30-bitcoin-atms.md` and
+//! [brawer/osmdiffs#1083](https://github.com/brawer/osmdiffs/issues/1083).
 
 use super::address::fold_tokens;
 use super::post_partner::PartnerHost;
@@ -57,6 +65,9 @@ pub(crate) const BANK_METERS: f64 = 50.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Service {
     Atm,
+    /// An `amenity=atm` with `currency:XBT=yes`, which sells bitcoin
+    /// for cash; see [is_bitcoin_atm].
+    BitcoinAtm,
     MoneyTransfer,
 }
 
@@ -64,7 +75,7 @@ impl Service {
     /// The `amenity` value of the service as a feature of its own.
     pub(crate) fn amenity(self) -> &'static str {
         match self {
-            Service::Atm => "atm",
+            Service::Atm | Service::BitcoinAtm => "atm",
             Service::MoneyTransfer => "money_transfer",
         }
     }
@@ -79,19 +90,27 @@ const NOT_ATM_SPIDERS: &[&str] = &["takarakuji_jp"];
 /// Currencies of cryptocurrency ATMs, as in `currency:XBT=yes`. Such
 /// an ATM, as 7,938 of the 2026-11-14 run in the US (`bitstop_pr_us_ca`,
 /// `coinhub_us`, `bytefederal` and others), takes cash for coins and
-/// pays none out, so `atm=yes` on its host would mislead.
+/// mostly pays none out, so `atm=yes` on its host would mislead. Those
+/// that sell bitcoin are [Service::BitcoinAtm]; the others are left out.
 const CRYPTO_CURRENCIES: &[&str] = &["BCH", "DOGE", "ETH", "LTC", "SATS", "USDT", "XBT", "XMR"];
 
 /// Whether `import_atp` leaves out the ATP feature of `spider` with
 /// `tags`, although it is `amenity=atm`: a [NOT_ATM_SPIDERS] feature,
-/// or a cryptocurrency ATM ([CRYPTO_CURRENCIES]). We don't match these
-/// yet.
+/// or a cryptocurrency ATM ([CRYPTO_CURRENCIES]) that doesn't sell
+/// bitcoin. We don't match these yet.
 pub(crate) fn is_skipped_atm<'a>(
     spider: &str,
     tags: impl Iterator<Item = (&'a str, &'a str)> + Clone,
 ) -> bool {
     service_of(tags.clone()) == Some(Service::Atm)
         && (NOT_ATM_SPIDERS.contains(&spider) || is_crypto_atm(tags))
+}
+
+/// Whether an ATM with `tags` sells bitcoin: `currency:XBT=yes`, as
+/// the OSM wiki's [Key:currency:XBT](https://wiki.openstreetmap.org/wiki/Key:currency:XBT)
+/// says, not `currency:BTC`.
+pub(crate) fn is_bitcoin_atm<'a>(mut tags: impl Iterator<Item = (&'a str, &'a str)>) -> bool {
+    tags.any(|(k, v)| k == "currency:XBT" && v == "yes")
 }
 
 /// Whether an ATM with `tags` takes or pays out a cryptocurrency.
@@ -127,8 +146,13 @@ const GENERIC_BRAND_WORDS: &[&str] = &[
     "bank",
     "banco",
     "banque",
+    "bitcoin",
+    "btc",
+    "btm",
     "cash",
     "co",
+    "crypto",
+    "cryptocurrency",
     "eg",
     "geldautomat",
     "gmbh",
@@ -146,18 +170,24 @@ const GENERIC_BRAND_WORDS: &[&str] = &[
 /// Which service an AllThePlaces feature with `tags` is, if it is one
 /// that OSM maps on its host: `amenity=atm` or `amenity=money_transfer`,
 /// and nothing else that says what it is. A bank that ATP lists with
-/// `atm=yes` is the bank, and the POI matcher takes it.
+/// `atm=yes` is the bank, and the POI matcher takes it. An ATM with
+/// `currency:XBT=yes` is a [Service::BitcoinAtm].
 pub(crate) fn service_of<'a>(tags: impl Iterator<Item = (&'a str, &'a str)>) -> Option<Service> {
     let mut service = None;
+    let mut bitcoin = false;
     let mut mask = MatchMask::default();
     for (k, v) in tags {
         match (k, v) {
             ("amenity", "atm") => service = Some(Service::Atm),
             ("amenity", "money_transfer") => service = Some(Service::MoneyTransfer),
+            ("currency:XBT", "yes") => bitcoin = true,
             _ => mask.add_tag(k, v),
         }
     }
-    service.filter(|_| mask.is_empty())
+    match service.filter(|_| mask.is_empty()) {
+        Some(Service::Atm) if bitcoin => Some(Service::BitcoinAtm),
+        service => service,
+    }
 }
 
 /// The OSM `money_transfer` value for an ATP agent with `tags`: its own
@@ -493,7 +523,7 @@ impl ServiceMatcher {
     /// [SAME_AGENT_METERS] for an agent.
     fn meters(&self) -> f64 {
         match self.service {
-            Service::Atm => SAME_METERS,
+            Service::Atm | Service::BitcoinAtm => SAME_METERS,
             Service::MoneyTransfer => SAME_AGENT_METERS,
         }
     }
@@ -501,10 +531,19 @@ impl ServiceMatcher {
     /// Whether the OSM feature with `tags` is the service itself: an
     /// `amenity=atm` or `amenity=money_transfer`, or for an agent, a
     /// feature whose `money_transfer` names the agent's network. A
-    /// cryptocurrency ATM isn't a cash ATM.
+    /// cryptocurrency ATM isn't a cash ATM, and a bitcoin ATM is an OSM
+    /// ATM with `currency:XBT=yes`, or one of the same brand, as an
+    /// OSM `Coinhub` ATM without currency tags.
     fn is_service<'a>(&self, tags: impl Iterator<Item = (&'a str, &'a str)> + Clone) -> bool {
-        if self.service == Service::Atm && is_crypto_atm(tags.clone()) {
-            return false;
+        match self.service {
+            Service::Atm if is_crypto_atm(tags.clone()) => return false,
+            Service::BitcoinAtm
+                if !is_bitcoin_atm(tags.clone())
+                    && !self.brand.shares(&ServiceBrand::of_osm(tags.clone())) =>
+            {
+                return false;
+            }
+            _ => {}
         }
         tags.clone()
             .any(|(k, v)| k == "amenity" && v == self.service.amenity())
@@ -569,7 +608,7 @@ impl Matcher for ServiceMatcher {
     /// may be of any kind.
     fn query_mask(&self) -> Option<MatchMask> {
         Some(match self.service {
-            Service::Atm => MatchMask::STREET_FURNITURE,
+            Service::Atm | Service::BitcoinAtm => MatchMask::STREET_FURNITURE,
             Service::MoneyTransfer => MatchMask(u16::MAX),
         })
     }
@@ -762,7 +801,10 @@ mod tests {
             ("cash_out", "no"),
             ("brand", "Coinhub"),
         ];
-        assert!(skipped("coinhub_us", &coinhub));
+        // Bitcoin ATMs are matched; other cryptocurrency ATMs aren't.
+        assert!(!skipped("coinhub_us", &coinhub));
+        let ether = [("amenity", "atm"), ("currency:ETH", "yes")];
+        assert!(skipped("x", &ether));
         assert!(!skipped(
             "citi",
             &[("amenity", "atm"), ("currency:USD", "yes")]
@@ -770,6 +812,67 @@ mod tests {
         // Only ATMs.
         assert!(!skipped("takarakuji_jp", &[("shop", "lottery")]));
         assert!(!skipped("western_union", WESTERN_UNION));
+    }
+
+    const COINHUB: &[(&str, &str)] = &[
+        ("amenity", "atm"),
+        ("currency:XBT", "yes"),
+        ("currency:USD", "yes"),
+        ("cash_in", "yes"),
+        ("cash_out", "no"),
+        ("brand", "Coinhub"),
+        ("brand:wikidata", "Q126195855"),
+        ("located_in", "Mark's Liquor"),
+    ];
+
+    #[test]
+    fn test_bitcoin_atm() {
+        assert_eq!(
+            service_of(COINHUB.iter().copied()),
+            Some(Service::BitcoinAtm)
+        );
+        assert!(!place("coinhub_us", COINHUB).mask.is_empty());
+        // In its host, as a cash ATM; see
+        // `pipeline::edits::host_service` for why the host gets no edit.
+        let store = [("shop", "alcohol"), ("name", "Mark's Liquor")];
+        assert!(
+            host("coinhub_us", COINHUB)
+                .expect("a host")
+                .agrees(store.iter().copied())
+        );
+        // An OSM bitcoin ATM without a brand, or of the same brand.
+        let osm = [("amenity", "atm"), ("currency:XBT", "yes")];
+        assert!(score("coinhub_us", COINHUB, &osm, 5.0) > 0.5);
+        assert_eq!(score("coinhub_us", COINHUB, &osm, 40.0), 0.0);
+        let named = [("amenity", "atm"), ("name", "Coinhub Bitcoin ATM")];
+        assert!(score("coinhub_us", COINHUB, &named, 5.0) > 0.0);
+        // Not another brand's, nor a cash ATM, nor the store.
+        let other = [
+            ("amenity", "atm"),
+            ("currency:XBT", "yes"),
+            ("brand", "Bitcoin Depot"),
+        ];
+        assert_eq!(score("coinhub_us", COINHUB, &other, 5.0), 0.0);
+        let cash = [("amenity", "atm"), ("operator", "Santander")];
+        assert_eq!(score("coinhub_us", COINHUB, &cash, 5.0), 0.0);
+        assert_eq!(
+            score("coinhub_us", COINHUB, &[("amenity", "atm")], 5.0),
+            0.0
+        );
+        assert_eq!(score("coinhub_us", COINHUB, &store, 5.0), 0.0);
+        // `bitcoin` names no brand.
+        let athena = [
+            ("amenity", "atm"),
+            ("currency:XBT", "yes"),
+            ("brand", "Athena Bitcoin"),
+        ];
+        let athena_osm = [
+            ("amenity", "atm"),
+            ("currency:XBT", "yes"),
+            ("name", "Bitcoin ATM"),
+        ];
+        assert!(score("athena", &athena, &athena_osm, 5.0) > 0.0);
+        assert_eq!(score("athena", &athena, &other, 5.0), 0.0);
     }
 
     #[test]
