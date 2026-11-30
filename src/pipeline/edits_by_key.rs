@@ -59,9 +59,26 @@ const INDEX_NAME: &str = "index.json";
 /// `index.json`. ZIP readers skip extra fields they don't know.
 const PADDING_EXTRA_ID: u16 = 0x6450;
 
-/// DOS date of every entry, 1980-01-01, the earliest a ZIP can say, so
-/// that the archive depends only on the edits.
-const DOS_DATE: u16 = (1 << 5) | 1;
+/// When an entry was last modified, in the MS-DOS form of ZIP headers:
+/// local time, which we take as UTC, to two seconds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DosDateTime {
+    time: u16,
+    date: u16,
+}
+
+impl DosDateTime {
+    /// The DOS form of `t`, clamped to the years a ZIP can say,
+    /// 1980 to 2107.
+    fn of(t: time::UtcDateTime) -> Self {
+        let year = t.year().clamp(1980, 2107);
+        let date =
+            ((year - 1980) as u16) << 9 | u16::from(u8::from(t.month())) << 5 | u16::from(t.day());
+        let time =
+            u16::from(t.hour()) << 11 | u16::from(t.minute()) << 5 | u16::from(t.second() / 2);
+        Self { time, date }
+    }
+}
 
 /// Length of a local file header without its name and extra field.
 const LOCAL_HEADER_LEN: usize = 30;
@@ -131,6 +148,9 @@ struct IndexedKey {
     kind: &'static str,
     /// The spider or Wikidata ID.
     name: String,
+    /// For a Wikidata ID, a name to show for it, from OpenStreetMap or
+    /// AllThePlaces; see `brand_totals::read_names`.
+    display_name: Option<String>,
     edits: u64,
     /// Which of the stored entries holds the key's data; another key's,
     /// if the data came out the same.
@@ -149,18 +169,23 @@ struct StoredEntry {
 
 /// Scans `edits.parquet` once and writes `edits-by-key.zip` into
 /// `workdir`, with icons from the id-tagging-schema presets in
-/// `presets`; see the module docs.
+/// `presets`, names for the Wikidata IDs from `brand-names.tsv` in
+/// `workdir`, and every entry dated `modified`, the pipeline's anchor
+/// timestamp; see the module docs.
 pub fn build_edits_by_key(
     edits: &Path,
     presets: &Path,
+    modified: time::UtcDateTime,
     progress: &MultiProgress,
     workdir: &Path,
 ) -> Result<PathBuf> {
     let out = workdir.join("edits-by-key.zip");
-    if super::is_current(&[&out], &[edits, presets])? {
+    let names_path = super::brand_totals::names_path(workdir);
+    if super::is_current(&[&out], &[edits, presets, &names_path])? {
         return Ok(out);
     }
     let presets = Presets::open(presets)?;
+    let names = super::brand_totals::read_names(workdir)?;
 
     let start = Instant::now();
     let file = File::open(edits).with_context(|| format!("could not open {edits:?}"))?;
@@ -244,9 +269,14 @@ pub fn build_edits_by_key(
                 stored.len() - 1
             }
         };
+        let display_name = (kind == KINDS[1])
+            .then(|| key.strip_prefix('Q')?.parse::<u64>().ok())
+            .flatten()
+            .and_then(|id| names.get(&id).cloned());
         keys.push(IndexedKey {
             kind,
             name: key.to_string(),
+            display_name,
             edits: num_edits,
             entry,
         });
@@ -265,6 +295,7 @@ pub fn build_edits_by_key(
         &keys,
         &stored,
         &mut BufReader::with_capacity(1 << 20, data_file),
+        DosDateTime::of(modified),
     )?;
     writer.flush()?;
     drop(writer);
@@ -408,14 +439,15 @@ fn index_json(keys: &[IndexedKey], stored: &[StoredEntry], offsets: &[usize]) ->
     let mut kinds: [Map<String, serde_json::Value>; 2] = Default::default();
     for key in keys {
         let i = KINDS.iter().position(|k| *k == key.kind).unwrap_or(0);
-        kinds[i].insert(
-            key.name.clone(),
-            json!({
-                "offset": offsets[key.entry],
-                "length": stored[key.entry].deflated_len,
-                "edits": key.edits,
-            }),
-        );
+        let mut entry = json!({
+            "offset": offsets[key.entry],
+            "length": stored[key.entry].deflated_len,
+            "edits": key.edits,
+        });
+        if let Some(name) = &key.display_name {
+            entry["name"] = json!(name);
+        }
+        kinds[i].insert(key.name.clone(), entry);
     }
     let [spiders, wikidata] = kinds;
     json!({"spider": spiders, "wikidata": wikidata}).to_string()
@@ -428,13 +460,14 @@ fn deflate(data: &[u8]) -> Result<Vec<u8>> {
 }
 
 /// Writes the archive: `index.json`, the `stored` entries in order with
-/// their deflated data from `data`, and the central directory. Returns
-/// the number of bytes written.
+/// their deflated data from `data`, and the central directory, all
+/// dated `modified`. Returns the number of bytes written.
 fn write_archive(
     w: &mut impl Write,
     keys: &[IndexedKey],
     stored: &[StoredEntry],
     data: &mut impl Read,
+    modified: DosDateTime,
 ) -> Result<u64> {
     if stored.len() + 1 > usize::from(u16::MAX) {
         bail!(
@@ -485,7 +518,14 @@ fn write_archive(
 
         let mut local = Vec::with_capacity(LOCAL_HEADER_LEN + name.len() + extra.len());
         local.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
-        common_header(&mut local, crc32, deflated_len_u32, inflated_len, name_len);
+        common_header(
+            &mut local,
+            modified,
+            crc32,
+            deflated_len_u32,
+            inflated_len,
+            name_len,
+        );
         local.extend_from_slice(&u16::try_from(extra.len())?.to_le_bytes());
         local.extend_from_slice(name.as_bytes());
         local.extend_from_slice(&extra);
@@ -496,6 +536,7 @@ fn write_archive(
         central.extend_from_slice(&20u16.to_le_bytes()); // version made by
         common_header(
             &mut central,
+            modified,
             crc32,
             deflated_len_u32,
             inflated_len,
@@ -559,12 +600,19 @@ fn write_archive(
 
 /// The fields that local and central headers share, from "version
 /// needed" to the file name length.
-fn common_header(buf: &mut Vec<u8>, crc32: u32, deflated: u32, inflated: u32, name_len: u16) {
+fn common_header(
+    buf: &mut Vec<u8>,
+    modified: DosDateTime,
+    crc32: u32,
+    deflated: u32,
+    inflated: u32,
+    name_len: u16,
+) {
     buf.extend_from_slice(&20u16.to_le_bytes()); // version needed: 2.0
     buf.extend_from_slice(&0x0800u16.to_le_bytes()); // flags: UTF-8 names
     buf.extend_from_slice(&8u16.to_le_bytes()); // method: deflate
-    buf.extend_from_slice(&0u16.to_le_bytes()); // time
-    buf.extend_from_slice(&DOS_DATE.to_le_bytes());
+    buf.extend_from_slice(&modified.time.to_le_bytes());
+    buf.extend_from_slice(&modified.date.to_le_bytes());
     buf.extend_from_slice(&crc32.to_le_bytes());
     buf.extend_from_slice(&deflated.to_le_bytes());
     buf.extend_from_slice(&inflated.to_le_bytes());
@@ -654,12 +702,14 @@ mod tests {
             keys.push(IndexedKey {
                 kind,
                 name: key.to_string(),
+                display_name: (key == "Q680727").then(|| "Migros".to_string()),
                 edits: num_edits,
                 entry,
             });
         }
         let mut zip = Vec::new();
-        let len = write_archive(&mut zip, &keys, &stored, &mut data.as_slice())?;
+        let modified = DosDateTime::of(time::UtcDateTime::from_unix_timestamp(1_795_395_723)?);
+        let len = write_archive(&mut zip, &keys, &stored, &mut data.as_slice(), modified)?;
         assert_eq!(len as usize, zip.len());
         Ok(zip)
     }
@@ -705,6 +755,9 @@ mod tests {
         );
         assert_eq!(collection["features"][1]["properties"]["id"], "b");
 
+        assert_eq!(index["wikidata"]["Q680727"]["name"], "Migros");
+        assert!(index["wikidata"]["Q1000"].get("name").is_none());
+        assert!(denner.get("name").is_none());
         let migros = read_key(&zip, &index["wikidata"]["Q680727"])?;
         assert_eq!(migros["features"].as_array().map(Vec::len), Some(1));
         Ok(())
@@ -788,6 +841,22 @@ mod tests {
         assert_eq!(lines[3], "]}");
         let parsed: Value = serde_json::from_str(&text)?;
         assert_eq!(parsed["features"][1]["properties"]["id"], "b");
+        Ok(())
+    }
+
+    #[test]
+    fn test_dos_date_time() -> Result<()> {
+        // 2026-11-23 01:02:03 UTC.
+        let t = time::UtcDateTime::from_unix_timestamp(1_795_395_723)?;
+        assert_eq!(
+            DosDateTime::of(t),
+            DosDateTime {
+                time: 1 << 11 | 2 << 5 | 1,
+                date: 46 << 9 | 11 << 5 | 23,
+            }
+        );
+        let early = time::UtcDateTime::from_unix_timestamp(0)?;
+        assert_eq!(DosDateTime::of(early).date >> 9, 0, "clamped to 1980");
         Ok(())
     }
 

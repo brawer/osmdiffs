@@ -1150,6 +1150,26 @@ fn assert_edits_by_key(workdir: &Path) -> Result<()> {
             .is_empty(),
         "{index}"
     );
+    // Wikidata IDs have names, from OSM or AllThePlaces; spiders don't.
+    assert!(
+        index["wikidata"]
+            .as_object()
+            .context("wikidata")?
+            .values()
+            .any(|key| key["name"].is_string()),
+        "{index}"
+    );
+    assert!(
+        index["spider"]
+            .as_object()
+            .context("spider")?
+            .values()
+            .all(|key| key.get("name").is_none()),
+        "{index}"
+    );
+    // Dated with the pipeline's anchor timestamp, not 1980.
+    let dos_date = u16_at(12);
+    assert!(dos_date >> 9 > 0, "DOS date {dos_date:#x}");
     Ok(())
 }
 

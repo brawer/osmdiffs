@@ -475,7 +475,13 @@ fn run_pipeline_steps(
     // since the coarse zooms of `edits.pmtiles` have only some of them.
     // See `edits_by_key` and docs/notes/2026-11-28-edits-map.md.
     let edits_by_key = run_step("build_edits_by_key", || {
-        edits_by_key::build_edits_by_key(&edits, &id_presets::path(workdir), progress, workdir)
+        edits_by_key::build_edits_by_key(
+            &edits,
+            &id_presets::path(workdir),
+            anchor,
+            progress,
+            workdir,
+        )
     })?;
     published.push(run_step("upload_edits_by_key", || {
         upload::upload_edits_by_key(&edits_by_key, &date, progress)

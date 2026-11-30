@@ -136,7 +136,9 @@ IDs it adds, a modify for those OpenStreetMap has and those it adds. A
 list such as `Q1;Q2` counts for each ID.
 
 The archive is a standard ZIP, so `unzip -l` lists it and `unzip -p`
-prints an entry. Every entry is deflated, at the highest level:
+prints an entry. Every entry is deflated, at the highest level, and
+dated with the time the inputs were current, which also dates the
+published files:
 
 - `index.json`, always the first entry: an object with `spider` and
   `wikidata`, each mapping a key (such as `denner_ch` or `Q680727`) to
@@ -144,6 +146,10 @@ prints an entry. Every entry is deflated, at the highest level:
     is the data itself, past the entry's local header.
   - `length` — the length of the deflated data in bytes.
   - `edits` — the number of edits.
+  - `name` — for a Wikidata ID, a name to show for it, such as
+    `Migros`, where OpenStreetMap or AllThePlaces has one: the most
+    common in Latin script, or else the most common, as in
+    [`spider-stats.parquet`](SPIDER_STATS.md).
 - `spider/<spider>.geojson` and `wikidata/<Q-ID>.geojson`, in the
   order of the index: a GeoJSON FeatureCollection with one point per
   edit, at the same spot as in the tiles, with `id`, `action`,
