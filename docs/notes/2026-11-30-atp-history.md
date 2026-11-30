@@ -145,10 +145,43 @@ For each weekly run, we write two files:
   attribution the spider declares). Under 1 MB per week.
 
 We store these files in our internal S3 bucket (`INTERNAL_S3_*`, see
-[PRODUCTION.md](../PRODUCTION.md)), named by ATP's run ID. A weekly
-pipeline run only has to convert the newest ATP run; the others are
-already there. A one-off backfill creates the first 20. In our
+[PRODUCTION.md](../PRODUCTION.md)), named by ATP's run ID. In our
 experiment, converting a run took about 2.5 minutes on 4 cores.
+
+**The pipeline keeps the snapshots in order by itself.** There is no
+separate backfill tool. Each weekly run lists the 20 newest ATP runs in
+ATP's `history.json`, which goes back to 2021, and converts every one
+that has no usable snapshot in the bucket. Usually that is just the
+newest run. The very first run, or a run after a format change,
+converts all 20, which costs about an hour once. A run that fails
+partway keeps the snapshots it finished, so the next one picks up
+where it stopped.
+
+**Every snapshot says what made it.** Each file carries, in its
+Parquet key-value metadata:
+
+- `osmdiffs_version`: the release and git commit of the pipeline that
+  wrote it, for debugging;
+- `snapshot_format`: a number that we raise whenever the files' content
+  or layout changes;
+- the ATP run ID, and the size and SHA-256 of the `output.zip` it came
+  from.
+
+A snapshot counts as usable only if its `snapshot_format` is the
+current one and its `osmdiffs_version` isn't on a short list, kept in
+the code, of releases known to have written bad snapshots. Otherwise
+the pipeline converts that run again and replaces the file. So fixing
+a bug in the converter means raising the format number or listing the
+bad release, and the next weekly run repairs the history. We stamp a
+separate format number, instead of rebuilding on every new release,
+because most releases don't touch the snapshots, and rebuilding 20 of
+them each week would waste an hour.
+
+**Old snapshots are deleted.** After a successful merge, the pipeline
+deletes the snapshots in the bucket that are no longer needed: those
+of ATP runs outside the 20-run window, those it just replaced, and
+leftovers of interrupted uploads. It deletes only after the merge has
+succeeded, so a failed run never loses data that the next run needs.
 
 ### 2. Merging the last 20 runs
 
@@ -252,13 +285,15 @@ Each step is a separate pull request, with its own tests, and each
 leaves the pipeline working.
 
 1. **Snapshot format and converter.** Define the features and spiders
-   files (documented in `docs/outputs/`), and write a converter from
-   an ATP `output.zip` to them. Include a command to backfill the
-   last 20 runs.
-2. **Store and fetch snapshots.** Upload new snapshots to the internal
-   S3 bucket; let `fetch_inputs` download the last 20, converting the
-   newest ATP run if no snapshot exists yet. A missing older snapshot
-   only shortens the window and logs a warning.
+   files (documented in `docs/outputs/`), with the version stamps
+   above, and write a converter from an ATP `output.zip` to them.
+2. **Keep the snapshots in order.** In `fetch_inputs`, list the 20
+   newest ATP runs, download their snapshots from the internal S3
+   bucket, and convert and upload any run whose snapshot is missing or
+   not usable (wrong format, or written by a bad release). After the
+   merge, delete snapshots that are no longer needed. If an old ATP
+   run can't be fetched, the window gets shorter and a warning is
+   logged.
 3. **Merge step.** A new step, `merge_atp_history`, does the k-way
    merge and writes the merged features with `first_seen`,
    `last_seen` and `missed_complete_runs`, plus a per-spider table:
@@ -293,7 +328,8 @@ Before step 5 ships, we check on the ten
 
 - **Storage:** about 1.5 to 3 GB per weekly snapshot, so 30 to 60 GB
   for 20 weeks, in the internal bucket.
-- **Time:** converting one run takes a few minutes; the merge reads
+- **Time:** converting one run takes a few minutes, and the first
+  run converts 20, about an hour; the merge reads
   the 20 snapshots, 30 to 60 GB, in one streaming pass.
 - **Size of the merged input:** the merge has 1.18 times as many
   features as the latest week for spiders with stable IDs.
