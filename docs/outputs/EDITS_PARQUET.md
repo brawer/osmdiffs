@@ -40,6 +40,8 @@ four topics:
   OpenStreetMap has none, and only if all ATMs that AllThePlaces
   puts in the host agree. Not from `citi` and `bmo_us`, whose ATMs in
   stores are mostly partner ATMs that they don't operate.
+  Also `atm=yes` from a shop, fuel station or bank's own `atm=yes` in
+  AllThePlaces, if OpenStreetMap has no `atm` tag; never `atm=no`.
 - `money_transfer`: `money_transfer=*` on a shop that has a money
   transfer agent, such as `western_union` or `moneygram`, added with
   `;` to the networks OpenStreetMap already has.
@@ -301,7 +303,8 @@ A create carries what the place is (`shop`, `amenity`, `tourism`,
 `operator`, `network`, `branch`, their `:wikidata` IDs, and names in
 other languages such as `name:th`), and the contact tags and
 `opening_hours` that a modify would write where OpenStreetMap has
-none, by the same rules. It must have a name, brand or operator. It
+none, by the same rules, and `atm=yes` where AllThePlaces gives it
+(but not `atm=no`). It must have a name, brand or operator. It
 leaves out everything else, in particular addresses, `ref` and
 brand-wide attributes such as `fuel:*` or `payment:*`, which spiders
 often give wrongly. In `changes`, `old` is always null and `reason` is

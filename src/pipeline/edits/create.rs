@@ -298,6 +298,8 @@ pub(crate) fn excluded_spider(spider: &str) -> bool {
 /// or `wheelchair`, which spiders often set for the whole brand rather
 /// than for the place. So are addresses, which spiders give in many
 /// forms (`addr:city=Mount Kenya East`, `addr:postcode=Masai Mara`).
+/// An exception is `atm=yes`, which spiders give per store; see
+/// [super::host_service::own_atm_tags].
 const CREATE_KEYS: &[&str] = &[
     "shop",
     "amenity",
@@ -318,6 +320,7 @@ const CREATE_KEYS: &[&str] = &[
     "religion",
     "denomination",
     "vending",
+    "atm",
 ];
 
 /// Whether a create may carry the ATP tag `key`: one of [CREATE_KEYS],
@@ -1641,6 +1644,8 @@ pub(super) fn create_tags(tags: &[(String, String)], own_names: bool) -> Tags {
         .iter()
         .filter(|(k, v)| is_create_key(k) && !v.trim().is_empty())
         .filter(|(k, v)| !(has_other_category && k == "shop" && v == "yes"))
+        // `atm=yes` only; see [super::host_service::own_atm_tags].
+        .filter(|(k, v)| k != "atm" || v.trim() == "yes")
         .filter(|(k, _)| !(own_names && (k == "name" || k.starts_with("name:"))))
         .filter(|(k, v)| k != "branch" || is_branch_name(v, get(tags, "brand")))
         .map(|(k, v)| {
@@ -2500,6 +2505,17 @@ mod tests {
                 ("name:de", "k kiosk"),
                 ("shop", "convenience"),
             ])
+        );
+        // `atm=yes`, but not `atm=no`.
+        let mut with_atm = fuel.clone();
+        with_atm.push(("atm".to_string(), "yes".to_string()));
+        assert!(create_tags(&with_atm, false).contains(&("atm".to_string(), "yes".to_string())));
+        let mut without_atm = fuel.clone();
+        without_atm.push(("atm".to_string(), "no".to_string()));
+        assert!(
+            !create_tags(&without_atm, false)
+                .iter()
+                .any(|(k, _)| k == "atm")
         );
         // A shop that is only `shop=yes` keeps it.
         assert_eq!(
