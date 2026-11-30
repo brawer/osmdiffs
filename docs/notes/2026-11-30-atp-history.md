@@ -302,9 +302,9 @@ Two rules handle them:
   `japan_post_jp` kept only 43,696 of its 128,340 IDs from one week to
   the next. Without care, the old IDs would linger for six months as
   copies of the same post offices: the 10-week merge has 275,800 IDs
-  for it, against 167,322 in its latest run. When a run is about as
-  large as the spider's previous complete run but shares less than
-  half its IDs, the merge drops the spider's older history and starts
+  for it, against 167,322 in its latest run. When a run lists at
+  least 80% as many features as the spider has live IDs, but shares
+  less than half of them, the merge drops the spider's older history and starts
   afresh.
 
 ### 5. Spiders that were removed, and licences
