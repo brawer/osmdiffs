@@ -228,14 +228,48 @@ meaningful.
 ### 3. Telling complete runs from partial ones
 
 A run of a spider counts as **complete** if it lists at least 95% of
-the IDs that the spider's previous complete run listed. Runs that fail
-this test still contribute the features they have, but they say
-nothing about the features they lack: they neither confirm nor count
-against them.
+the spider's *live* IDs: those that some run in the window listed and
+that haven't gone by the rule in section 6. Runs that fail this test
+still contribute the features they have, but they say nothing about
+the features they lack: they neither confirm nor count against them.
+
+We compare with all live IDs, not with the previous complete run,
+because a spider whose first run in the window happened to be
+partial would otherwise set a low bar that every later partial run
+clears.
 
 This needs nothing from ATP beyond the IDs themselves, and it catches
 the silent partial runs above. The threshold is a starting point, to
 be tuned on the history (see [Evaluation](#evaluation)).
+
+### Spiders that never complete a run
+
+Some spiders return a different part of the chain every week, and
+never all of it. In the 10 runs we measured, 225 of the 3,500 spiders
+with stable IDs and at least 50 features never listed 95% of the IDs
+they listed across the 10 runs, and 115 more did so in only one to
+three runs. Examples are `moneygram` (17 to 80% per run), `fedex` (33
+to 93%), `credit_agricole` (1 to 50%), `timpson_group` (13 to 86%) and
+`avis` (21 to 51%). These are typically spiders for large networks
+that query a store locator around many points, and lose a different
+share of the queries each week.
+
+The design handles them safely: a spider without complete runs never
+lets a feature count as gone, so it produces no deletion suggestions.
+Its features still benefit from the merge, since the union of its
+partial runs is much closer to the whole chain than any single run.
+
+We flag such spiders, because they are worth fixing upstream: a spider
+whose runs were complete in less than a quarter of the window gets
+`thrashing` in its spider counts and in `spider-stats.parquet`, and a
+WARN line in `summarize_spider_churn`. The list is also a ready-made
+set of bug reports for ATP.
+
+Some spiders in that count have a constant share across runs, for
+example `seven_eleven_ph` at 20% every week. That pattern points to
+IDs that change every few weeks, not to partial runs; the rule for
+ID scheme changes in section 4 handles these, and they should not be
+flagged as thrashing once it does.
 
 ### 4. Spiders whose IDs aren't stable
 
@@ -441,6 +475,8 @@ Before step 5 ships, we check on the ten
 
 - Are six months, 95%, 21 days and 2 complete runs the right numbers? The evaluation should
   tell.
+- Is a quarter of the window the right bar for flagging a spider as
+  thrashing?
 - How should a spider that is renamed keep its history? It is rare,
   so the first version simply starts the new name afresh.
 - Some chains reuse branch IDs for new branches. The merge would then
