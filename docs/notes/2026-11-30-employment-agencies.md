@@ -108,3 +108,8 @@ laundries; it is not an employment agency. NSI dropped such companies in 2023 fo
 ([name-suggestion-index#8917](https://github.com/osmlab/name-suggestion-index/issues/8917)). The spider's `name` is the
 city, such as `Reno, NV`. OSM has 13 features with Cintas' `brand:wikidata`, so the spider can't pass the create gate,
 and its features stay `missing_in_osm`.
+
+## Spider bugs filed
+
+- [alltheplaces#20908](https://github.com/alltheplaces/alltheplaces/issues/20908): `cintas` is tagged
+  `office=employment_agency`, and every `name` is the city.
