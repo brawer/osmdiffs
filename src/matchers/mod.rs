@@ -241,6 +241,11 @@ impl MatchMask {
 
             ("bicycle_rental", "shop") => Self::SHOP.0,
 
+            // A public employment agency, such as France Travail, which
+            // OSM tags `office=government` and AllThePlaces
+            // `office=employment_agency`; see `office` below.
+            ("government", "employment_agency") => Self::SHOP.0 | Self::UNIMPORTANT.0,
+
             ("healthcare", "no") => 0,
             ("healthcare", "clinic" | "hospital" | "pharmacy") => Self::SHOP.0 | Self::IMPORTANT.0,
             ("healthcare", _) => Self::SHOP.0,
@@ -304,7 +309,9 @@ impl MatchMask {
             // address, often with a web page per branch; see
             // [brawer/osmdiffs#1018](https://github.com/brawer/osmdiffs/issues/1018).
             // They matter less to map users than shops.
-            // TODO(#1051): `office=employment_agency` too.
+            // Employment agencies were added in
+            // [brawer/osmdiffs#1051](https://github.com/brawer/osmdiffs/issues/1051).
+            ("office", "employment_agency") => Self::SHOP.0 | Self::UNIMPORTANT.0,
             ("office", "estate_agent") => Self::SHOP.0 | Self::UNIMPORTANT.0,
             ("office", "financial_advisor") => Self::SHOP.0 | Self::UNIMPORTANT.0,
             ("office", "insurance") => Self::SHOP.0 | Self::UNIMPORTANT.0,
@@ -792,6 +799,7 @@ mod tests {
     #[test]
     fn test_offices() {
         for kind in [
+            "employment_agency",
             "estate_agent",
             "financial_advisor",
             "insurance",
@@ -807,7 +815,16 @@ mod tests {
         }
         // Other offices are not matched yet.
         assert!(mask(&[("office", "company")]).is_empty());
-        assert!(mask(&[("office", "employment_agency")]).is_empty());
+        assert!(mask(&[("office", "government")]).is_empty());
+
+        // OSM tags public employment agencies `office=government`.
+        let public = mask(&[
+            ("office", "government"),
+            ("government", "employment_agency"),
+        ]);
+        assert!(public.intersects(&mask(&[("office", "employment_agency")])));
+        assert_eq!(public.importance(), 0.5);
+        assert!(mask(&[("office", "government"), ("government", "tax")]).is_empty());
     }
 
     #[test]
