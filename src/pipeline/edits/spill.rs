@@ -26,7 +26,7 @@ const ALLOCATION_OVERHEAD: usize = 32;
 /// Items of type `T`, sorted by keys of type `K`. Equal keys come out
 /// in no particular order, so a caller that needs a stable order puts
 /// a sequence number into the key.
-pub(super) struct Spill<K, T> {
+pub(crate) struct Spill<K, T> {
     file: NamedTempFile,
     budget: usize,
     buffered: Vec<(K, Vec<u8>)>,
@@ -192,7 +192,7 @@ enum Source<K, T> {
 }
 
 /// The sorted items of a [Spill], as `(key, item)`.
-pub(super) struct Sorted<K, T> {
+pub(crate) struct Sorted<K, T> {
     _path: TempPath,
     source: Source<K, T>,
 }

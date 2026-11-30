@@ -119,6 +119,65 @@ preset that has a Maki or Temaki one (`maki-shop` from `shop`). Where
 there is none, as for `amenity/kindergarten`, `icon` is empty, and a
 map draws the dot only.
 
+## `edits-by-key.zip`
+
+*The resource is called `edits-by-key`.* It goes with the tiles, for a
+map that shows only the edits of one AllThePlaces spider, or of one
+Wikidata ID as brand, operator or network. The coarse zooms of
+`edits.pmtiles` have only some of a key's edits, so such a map loads
+every edit of the key from this archive and renders them in the
+browser. ⚠️ Like the tiles, it's for visualization only, and may
+change or go away without notice.
+
+An edit counts for each spider among its `sources`, and for each
+Wikidata ID in `brand:wikidata`, `operator:wikidata` or
+`network:wikidata` before or after the edit: a create counts for the
+IDs it adds, a modify for those OpenStreetMap has and those it adds. A
+list such as `Q1;Q2` counts for each ID.
+
+The archive is a standard ZIP, so `unzip -l` lists it and `unzip -p`
+prints an entry. Every entry is deflated, at the highest level, and
+dated with the time the inputs were current, which also dates the
+published files:
+
+- `index.json`, always the first entry: an object with `spider` and
+  `wikidata`, each mapping a key (such as `denner_ch` or `Q680727`) to
+  - `offset` — where the key's deflated data starts in the file. This
+    is the data itself, past the entry's local header.
+  - `length` — the length of the deflated data in bytes.
+  - `edits` — the number of edits.
+  - `name` — for a Wikidata ID, a name to show for it, such as
+    `Migros`, where OpenStreetMap or AllThePlaces has one: the most
+    common in Latin script, or else the most common, as in
+    [`spider-stats.parquet`](SPIDER_STATS.md).
+- `spider/<spider>.geojson` and `wikidata/<Q-ID>.geojson`, in the
+  order of the index: a GeoJSON FeatureCollection with one point per
+  edit, at the same spot as in the tiles, with `id`, `action`,
+  `topics` (joined with `;`), `icon` and `importance`, as in
+  [the detail](#z1314-the-detail), and in the order of
+  `edits.parquet`. Like the GeoJSON of AllThePlaces, it has one
+  feature per line. The first line has `type` and `bbox`,
+  `[west, south, east, north]` in degrees. For edits on both sides of
+  the antimeridian, such as in Fiji, `west` is greater than `east`, as
+  [RFC 7946](https://www.rfc-editor.org/rfc/rfc7946#section-5.2)
+  says.
+
+A key whose file would be the same as an earlier key's, as for a
+spider that is the only one with edits for its brand, isn't stored
+again: the index gives it the earlier key's `offset` and `length`, and
+the ZIP lists it under the earlier key's name only. A key with more
+than 100,000 edits gets a warning in the pipeline's log.
+
+A browser needs no ZIP library, nor the central directory at the end
+of the file. Fetch the start of the file with a range request: its
+first 30 bytes are the local header of `index.json`, which gives the
+length of the deflated index (the 4 bytes at offset 18) and where it
+starts (30 plus the 2-byte lengths at offsets 26 and 28, little
+endian). Then fetch `length` bytes at a key's `offset`, and inflate
+either with `DecompressionStream('deflate-raw')`. To show a clicked
+edit, fetch the z14 tile of `edits.pmtiles` at its position and find
+the feature with its `id`.
+
 ## Size
 
 Measured on `edits.parquet` of the 2026-11-23 planet run, with its 1.73

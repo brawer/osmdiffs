@@ -277,6 +277,10 @@ graph TD
     RENDER_EDITS_DETAIL --> JOIN_EDITS_TILES
     JOIN_EDITS_TILES --> EDITS_TILES[edits.pmtiles]
     EDITS_TILES --> UPLOAD_EDITS_TILES(upload_edits_tiles) --> S3A
+    EDITS_PARQUET --> BUILD_EDITS_BY_KEY(build_edits_by_key)
+    PRESETS_JSON --> BUILD_EDITS_BY_KEY
+    BUILD_EDITS_BY_KEY --> EDITS_BY_KEY[edits-by-key.zip]
+    EDITS_BY_KEY --> UPLOAD_EDITS_BY_KEY(upload_edits_by_key) --> S3A
 
     CONFLATED --> UPLOAD_BOM(upload_conflated_bom) --> S3A
     UPLOAD_CONFLATED --> UPLOAD_DATAPACKAGE
@@ -284,10 +288,11 @@ graph TD
     UPLOAD_SPIDER_STATS --> UPLOAD_DATAPACKAGE
     UPLOAD_EDITS --> UPLOAD_DATAPACKAGE
     UPLOAD_EDITS_TILES --> UPLOAD_DATAPACKAGE
+    UPLOAD_EDITS_BY_KEY --> UPLOAD_DATAPACKAGE
     UPLOAD_BOM --> UPLOAD_DATAPACKAGE(upload_datapackage<br/>data/datapackage.json) --> S3A
 
     classDef process fill:#fce4ec,stroke:#ad1457,stroke-width:2px,color:#4a0e28,font-weight:bold;
-    class FETCH_INPUTS,IMPORT_ATP,OSMVIEWS_RANKS,COLLECT_WIKI,QRANK_QUANTILES,IMPORT_OSM,CONFLATE,UPLOAD_CONFLATED,EXTRACT_CONFLATED_LAYERS,RENDER_CONFLATED_OVERVIEW,RENDER_CONFLATED_DETAIL,JOIN_CONFLATED_TILES,UPLOAD_CONFLATED_TILES,EXTRACT_EDITS_LAYERS,RENDER_EDITS_OVERVIEW,RENDER_EDITS_DETAIL,JOIN_EDITS_TILES,UPLOAD_EDITS_TILES,SPIDER_STATS,UPLOAD_SPIDER_STATS,UPLOAD_BOM,UPLOAD_DATAPACKAGE process;
+    class FETCH_INPUTS,IMPORT_ATP,OSMVIEWS_RANKS,COLLECT_WIKI,QRANK_QUANTILES,IMPORT_OSM,CONFLATE,UPLOAD_CONFLATED,EXTRACT_CONFLATED_LAYERS,RENDER_CONFLATED_OVERVIEW,RENDER_CONFLATED_DETAIL,JOIN_CONFLATED_TILES,UPLOAD_CONFLATED_TILES,EXTRACT_EDITS_LAYERS,RENDER_EDITS_OVERVIEW,RENDER_EDITS_DETAIL,JOIN_EDITS_TILES,UPLOAD_EDITS_TILES,BUILD_EDITS_BY_KEY,UPLOAD_EDITS_BY_KEY,SPIDER_STATS,UPLOAD_SPIDER_STATS,UPLOAD_BOM,UPLOAD_DATAPACKAGE process;
 ```
 
 (Pink boxes are processing steps; plain rectangles are the files they
@@ -685,7 +690,22 @@ fetch away.
   ([plan](notes/2026-11-28-edits-map.md)). See
   [`docs/outputs/EDITS_TILES.md`](outputs/EDITS_TILES.md) for the
   layer and its properties.
-- **`upload_conflated` / `upload_conflated_tiles` / `upload_spider_stats` / `upload_edits` / `upload_edits_tiles`**
+- **`build_edits_by_key`**
+  ([`src/pipeline/edits_by_key.rs`](../src/pipeline/edits_by_key.rs)) —
+  a second scan of `edits.parquet` that writes `edits-by-key.zip`, one
+  deflated GeoJSON FeatureCollection per AllThePlaces spider and per
+  Wikidata ID in `brand:`/`operator:`/`network:wikidata`, behind an
+  `index.json` with each key's byte range, so that the map's filtered
+  mode can fetch one key with a range request. One compact record per
+  edit and key goes through an external sort by entry and row, so
+  memory stays at the sort's buffer (64 MB) and one deflate buffer;
+  each key's `bbox` is bounded while spooling, with
+  `geometry::bbox::BoundsBuilder`, so that it can come first.
+  Entries go to a temporary file, and a key whose data
+  equals an earlier key's shares it. The ZIP is written by hand, since
+  the index must know where the other entries' data starts. See
+  [`docs/outputs/EDITS_TILES.md`](outputs/EDITS_TILES.md#edits-by-keyzip).
+- **`upload_conflated` / `upload_conflated_tiles` / `upload_spider_stats` / `upload_edits` / `upload_edits_tiles` / `upload_edits_by_key`**
   ([`src/pipeline/upload.rs`](../src/pipeline/upload.rs)) — push the
   data output, its tiles and the spider statistics to the public (`PUBLIC_S3_*`)
   bucket, each under a dated, content-hashed key

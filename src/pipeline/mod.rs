@@ -37,6 +37,7 @@ mod conflated_tiles;
 mod datapackage;
 mod download;
 mod edits;
+mod edits_by_key;
 mod edits_tiles;
 mod held_back;
 mod id_presets;
@@ -467,6 +468,23 @@ fn run_pipeline_steps(
     })?;
     published.push(run_step("upload_edits_tiles", || {
         upload::upload_edits_tiles(&edits_tiles_out, &date, progress)
+    })?);
+
+    // `edits-by-key.zip` has every edit of one spider or Wikidata ID,
+    // for the map's filtered mode, which draws them all in the browser
+    // since the coarse zooms of `edits.pmtiles` have only some of them.
+    // See `edits_by_key` and docs/notes/2026-11-28-edits-map.md.
+    let edits_by_key = run_step("build_edits_by_key", || {
+        edits_by_key::build_edits_by_key(
+            &edits,
+            &id_presets::path(workdir),
+            anchor,
+            progress,
+            workdir,
+        )
+    })?;
+    published.push(run_step("upload_edits_by_key", || {
+        upload::upload_edits_by_key(&edits_by_key, &date, progress)
     })?);
 
     // Published after the edits step, which adds its per-spider counts

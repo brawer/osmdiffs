@@ -42,7 +42,7 @@ mod host_service;
 mod opening_hours;
 mod post_partner;
 mod read;
-mod spill;
+pub(crate) mod spill;
 mod wikidata;
 mod writer;
 
