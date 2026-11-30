@@ -344,6 +344,14 @@ pub(crate) fn decide(element: &mut Element, ctx: &RuleContext) -> Option<Decisio
         .filter_map(|s| s.service_tags.clone())
         .collect();
     host_service::drop_disagreeing_owners(&mut service_tags);
+    // A business's own `atm=yes`, merged with that of any ATM in it,
+    // so that the feature gets one `atm` change.
+    service_tags.extend(
+        business
+            .iter()
+            .map(|s| host_service::own_atm_tags(&s.tags, osm))
+            .filter(|tags| !tags.is_empty()),
+    );
     for tags in service_tags {
         match &mut partner {
             None => partner = Some(tags),
@@ -733,6 +741,54 @@ mod tests {
         let keys: Vec<&str> = decision.changes.iter().map(|c| c.key.as_str()).collect();
         assert_eq!(keys, ["brand:wikidata", "phone", "post_office"]);
         assert_eq!(decision.changes[0].reason, Reason::MissingInOsm);
+    }
+
+    #[test]
+    fn own_atm_merges_with_host_service() {
+        let seven_bank = Source {
+            service_tags: Some(tags(&[("atm", "yes"), ("atm:operator", "セブン銀行")])),
+            ..source("seven_bank_jp", "located_in", &[("amenity", "atm")])
+        };
+        let store = source(
+            "seven_eleven_jp",
+            "same",
+            &[("shop", "convenience"), ("atm", "yes")],
+        );
+        let mut element = Element {
+            tags: tags(&[("shop", "convenience")]),
+            sources: vec![store.clone(), seven_bank],
+            ..Element::default()
+        };
+        let decision = ctx_decide(&mut element).expect("an edit");
+        assert_eq!(decision.topics, ["atm"]);
+        let keys: Vec<&str> = decision.changes.iter().map(|c| c.key.as_str()).collect();
+        assert_eq!(keys, ["atm", "atm:operator"]);
+
+        // The store alone.
+        let mut element = Element {
+            tags: tags(&[("shop", "convenience")]),
+            sources: vec![store.clone()],
+            ..Element::default()
+        };
+        let decision = ctx_decide(&mut element).expect("an edit");
+        assert_eq!(decision.topics, ["atm"]);
+        assert_eq!(
+            decision.changes,
+            [Change::new(
+                "atm",
+                None,
+                Some("yes".to_string()),
+                Reason::MissingInOsm
+            )]
+        );
+
+        // OSM says otherwise.
+        let mut element = Element {
+            tags: tags(&[("shop", "convenience"), ("atm", "no")]),
+            sources: vec![store],
+            ..Element::default()
+        };
+        assert_eq!(ctx_decide(&mut element), None);
     }
 
     #[test]

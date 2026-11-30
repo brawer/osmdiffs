@@ -102,6 +102,31 @@ pub(crate) fn service_tags(
     }
 }
 
+/// The `atm` tag that a business with `atp_tags`, matched as `same`
+/// to the OSM feature with `osm_tags`, would set from its own `atm`
+/// tag, as many spiders of shops, fuel stations and banks give it:
+/// `atm=yes` if OSM has no `atm` tag; see
+/// <https://github.com/brawer/osmdiffs/issues/1086>. A host with any
+/// `atm` value keeps it, as in [service_tags]. No `atm=no`: some
+/// spiders mix `yes` and `no`, and we haven't checked whether their
+/// `no` is right. Nothing for an ATM or money transfer agent, whose
+/// edits are [service_tags], or for an OSM `amenity=atm`.
+pub(crate) fn own_atm_tags(atp_tags: &[(String, String)], osm_tags: &[(String, String)]) -> Tags {
+    let value = |tags: &[(String, String)], key: &str| {
+        tags.iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.trim().to_string())
+    };
+    if is_service(atp_tags)
+        || value(atp_tags, "atm").as_deref() != Some("yes")
+        || value(osm_tags, "amenity").as_deref() == Some("atm")
+        || value(osm_tags, "atm").is_some()
+    {
+        return Vec::new();
+    }
+    vec![("atm".to_string(), "yes".to_string())]
+}
+
 /// Spiders whose ATMs in stores are mostly the partner ATMs where the
 /// bank's customers pay no fee, not the bank's own, so they say
 /// nothing about whose ATM it is. Of the 37,411 `bmo_us` ATMs with a
@@ -252,6 +277,27 @@ mod tests {
             let osm = tags(&[("shop", "convenience"), ("atm", value)]);
             assert!(service_tags("x", &atm, Some("atm_bank"), &osm).is_empty());
         }
+    }
+
+    #[test]
+    fn test_own_atm_tags() {
+        let fuel = tags(&[("amenity", "fuel"), ("brand", "Shell"), ("atm", "yes")]);
+        let osm = tags(&[("amenity", "fuel")]);
+        assert_eq!(own_atm_tags(&fuel, &osm), tags(&[("atm", "yes")]));
+        for value in ["yes", "no", "separate", ""] {
+            let osm = tags(&[("amenity", "fuel"), ("atm", value)]);
+            assert!(own_atm_tags(&fuel, &osm).is_empty(), "{value}");
+        }
+        // No `atm=no` from ATP, nor anything without an `atm` tag.
+        let no = tags(&[("amenity", "pharmacy"), ("atm", "no")]);
+        assert!(own_atm_tags(&no, &tags(&[("amenity", "pharmacy")])).is_empty());
+        let none = tags(&[("amenity", "fuel")]);
+        assert!(own_atm_tags(&none, &osm).is_empty());
+        // An ATP ATM gets its edits from `service_tags`.
+        let mut atm = tags(SEVEN_BANK);
+        atm.push(("atm".to_string(), "yes".to_string()));
+        assert!(own_atm_tags(&atm, &tags(&[("shop", "convenience")])).is_empty());
+        assert!(own_atm_tags(&fuel, &tags(&[("amenity", "atm")])).is_empty());
     }
 
     #[test]
