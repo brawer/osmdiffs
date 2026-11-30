@@ -17,6 +17,9 @@
 //!   `LineString`s into longer paths wherever their endpoints touch, with
 //!   a bounded coordinate budget for very large inputs (e.g. OSM's
 //!   Russia-border relation, 5000+ member ways)
+//! * [`bbox::BoundsBuilder`] — the narrowest longitude/latitude box
+//!   around a stream of points, wrapping around the antimeridian where
+//!   that is narrower, in memory that doesn't grow with the points
 //!
 //! `build_line`/`build_ring` are fast in the common case (no
 //! self-intersections: a single O(n log n) sweep confirms that, then the
@@ -40,6 +43,7 @@ use geo::{
     Coord, Geometry, Line, LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon,
 };
 
+pub mod bbox;
 mod geometry_builder;
 mod geometry_tally;
 mod geostats;
