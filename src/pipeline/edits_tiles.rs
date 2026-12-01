@@ -7,9 +7,10 @@
 //! with the same zoom ranges, in one layer called `edits`:
 //!
 //! - the coarse **overview** (z0 to `DETAIL_MIN_ZOOM - 1`): one point
-//!   per edit, with only `icon`, `action`, `topic` and `importance`.
-//!   `icon` comes from the id-tagging-schema preset that best matches
-//!   the element's tags after the edit; see `pipeline::id_presets`.
+//!   per edit, with only `icon`, `class`, `action`, `topic` and
+//!   `importance`. `icon` and `class` come from the id-tagging-schema
+//!   preset that best matches the element's tags after the edit; see
+//!   `pipeline::id_presets`.
 //!   No `id`, since a unique value per feature defeats the vector
 //!   tile's value dedup and thins the coarse zooms to a fraction.
 //! - the **detail** (`DETAIL_MIN_ZOOM` to `DETAIL_MAX_ZOOM`): one point
@@ -66,6 +67,10 @@ pub(super) struct EditTileRow {
     /// The Maki or Temaki icon of the place after the edit; see
     /// `pipeline::id_presets`. Empty if no preset with one matches.
     pub(super) icon: String,
+    /// The broad kind of place after the edit, such as `food` or
+    /// `infrastructure`, for coloring it; see `id_presets::Class`.
+    /// Empty if no preset matches.
+    pub(super) class: &'static str,
     pub(super) importance: f32,
     /// `osm.type`, `osm.id` and `osm.modified.version`; `None` for a
     /// create.
@@ -88,12 +93,13 @@ pub(super) struct EditTileRow {
 }
 
 impl EditTileRow {
-    /// The overview feature: the point with only `icon`, `action`,
+    /// The overview feature: the point with only `icon`, `class`, `action`,
     /// `topic` (the first of `topics`) and `importance`, rounded to two
     /// decimals for the importance filter of `tiles::render_tiles`.
     fn to_overview_geojson_line(&self) -> Result<String> {
         let mut properties = Map::new();
         properties.insert("icon".to_string(), Value::String(self.icon.clone()));
+        properties.insert("class".to_string(), Value::String(self.class.to_string()));
         properties.insert("action".to_string(), Value::String(self.action.clone()));
         properties.insert(
             "topic".to_string(),
@@ -115,6 +121,7 @@ impl EditTileRow {
         properties.insert("action".to_string(), Value::String(self.action.clone()));
         properties.insert("topics".to_string(), Value::String(self.topics.join(";")));
         properties.insert("icon".to_string(), Value::String(self.icon.clone()));
+        properties.insert("class".to_string(), Value::String(self.class.to_string()));
         properties.insert(
             "importance".to_string(),
             Value::from(round_importance(self.importance)),
@@ -281,7 +288,8 @@ pub(super) fn read_edit(batch: &RecordBatch, row: usize, presets: &Presets) -> R
         None => Geometry::Point,
     };
     let after = tags_after(osm_tags.clone(), &changes);
-    let icon = presets.icon(&after, geometry_kind).to_string();
+    let place = presets.place(&after, geometry_kind);
+    let (icon, class) = (place.icon.to_string(), place.class.as_str());
     let wikidata = wikidata_ids(&osm_tags, &after);
     let host = column::<StructArray>(batch, "host")?;
     let host = if host.is_null(row) {
@@ -320,6 +328,7 @@ pub(super) fn read_edit(batch: &RecordBatch, row: usize, presets: &Presets) -> R
             .to_string(),
         topics: string_list(column::<ListArray>(batch, "topics")?, row)?,
         icon,
+        class,
         importance: column::<Float32Array>(batch, "importance")?.value(row),
         osm,
         changes,
@@ -495,6 +504,7 @@ mod tests {
             action: "modify".to_string(),
             topics: vec!["contact".to_string(), "wikidata".to_string()],
             icon: String::new(),
+            class: "food",
             importance: 0.98765,
             osm: Some(("way".to_string(), 42, 7)),
             changes: vec![serde_json::json!({
@@ -521,7 +531,7 @@ mod tests {
         assert_eq!(
             feature["properties"],
             serde_json::json!({
-                "icon": "", "action": "modify", "topic": "contact", "importance": 0.99
+                "icon": "", "class": "food", "action": "modify", "topic": "contact", "importance": 0.99
             })
         );
         assert_eq!(feature["geometry"]["type"], "Point");

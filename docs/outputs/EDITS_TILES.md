@@ -30,12 +30,15 @@ under the same `osm:type` and `osm:id`.
 
 ### z0–12: the overview
 
-One point per edit, with only four properties:
+One point per edit, with only five properties:
 
 - `icon` — the [Maki](https://github.com/mapbox/maki) or
   [Temaki](https://github.com/rapideditor/temaki) icon for the kind of
   place after the edit, such as `maki-cafe`, or empty; see
   [Icons](#icons).
+- `class` — the broad kind of place after the edit, for coloring it,
+  such as `food` or `infrastructure`, or empty; see
+  [Classes](#classes).
 - `action` — `modify` or `create`.
 - `topic` — the first of the edit's `topics`, such as `contact`.
 - `importance` — the edit's `importance`, rounded to two decimals.
@@ -65,7 +68,7 @@ shows every edit (no random dot-dropping).
 - `action` — `modify` or `create`.
 - `topics` — the edit's `topics`, joined with `;`, such as
   `contact;wikidata`.
-- `icon` — as in the overview.
+- `icon`, `class` — as in the overview.
 - `importance` — as in the overview.
 - `osm:type`, `osm:id`, `osm:version` — the element and the version
   the edit was made for (`osm.modified.version`). Modifies only. An
@@ -119,6 +122,34 @@ preset that has a Maki or Temaki one (`maki-shop` from `shop`). Where
 there is none, as for `amenity/kindergarten`, `icon` is empty, and a
 map draws the dot only.
 
+## Classes
+
+An edit's `class` says what broad kind of place it is, so that a map
+can color it the way consumer maps such as Google's and Apple's do:
+food in orange, shopping in blue, and so on, while street furniture
+recedes. It comes from the same preset as the [icon](#icons), by the
+preset's ID: a preset takes the class of the longest prefix of its ID
+in a fixed table in `src/pipeline/id_presets.rs`, so
+`amenity/restaurant/pizza` is `food` from `amenity/restaurant`.
+
+| `class` | what | for example | share of edits |
+| --- | --- | --- | ---: |
+| `food` | eating and drinking | restaurants, cafés, bars, fast food, ice cream, bakeries | 13.3% |
+| `shopping` | shops | every `shop` except bakeries and medical ones, markets | 41.8% |
+| `lodging` | places to stay | hotels, motels, hostels, guest houses, holiday flats, huts, resorts | 1.4% |
+| `health` | healthcare | hospitals, doctors, dentists, pharmacies, vets, hearing aids | 3.0% |
+| `leisure` | going out and the outdoors | `leisure`, sports, cinemas, theatres, museums, attractions, `historic`, `natural` | 1.6% |
+| `services` | every other place of interest | fuel, banks, post offices, offices, crafts, schools, places of worship | 28.0% |
+| `infrastructure` | street furniture, machines and networks, rather than places one goes into | post boxes, parcel lockers, ATMs, vending machines, bike sharing, charge points, benches, toilets, hydrants, defibrillators, transit stops, parking, `man_made`, `power` | 10.8% |
+| `tree` | trees | `natural=tree` | 0.0% |
+| empty | no preset matches | | 0.0% |
+
+The shares are of the 1.73 million edits of the 2026-11-23 planet run,
+with id-tagging-schema 7.3.0. Infrastructure is mostly post boxes
+(132,000), parcel lockers (29,000) and bike sharing stations (19,000);
+services mostly fuel stations (180,000), post offices and post
+partners (112,000) and banks (106,000). Only 32 edits match no preset.
+
 ## `edits-by-key.zip`
 
 *The resource is called `edits-by-key`.* It goes with the tiles, for a
@@ -153,7 +184,7 @@ published files:
 - `spider/<spider>.geojson` and `wikidata/<Q-ID>.geojson`, in the
   order of the index: a GeoJSON FeatureCollection with one point per
   edit, at the same spot as in the tiles, with `id`, `action`,
-  `topics` (joined with `;`), `icon` and `importance`, as in
+  `topics` (joined with `;`), `icon`, `class` and `importance`, as in
   [the detail](#z1314-the-detail), and in the order of
   `edits.parquet`. Like the GeoJSON of AllThePlaces, it has one
   feature per line. The first line has `type` and `bbox`,
