@@ -30,12 +30,15 @@ under the same `osm:type` and `osm:id`.
 
 ### z0–12: the overview
 
-One point per edit, with only four properties:
+One point per edit, with only five properties:
 
 - `icon` — the [Maki](https://github.com/mapbox/maki) or
   [Temaki](https://github.com/rapideditor/temaki) icon for the kind of
   place after the edit, such as `maki-cafe`, or empty; see
   [Icons](#icons).
+- `class` — the broad kind of place after the edit, for coloring it,
+  such as `food` or `infrastructure`, or empty; see
+  [Classes](#classes).
 - `action` — `modify` or `create`.
 - `topic` — the first of the edit's `topics`, such as `contact`.
 - `importance` — the edit's `importance`, rounded to two decimals.
@@ -65,7 +68,7 @@ shows every edit (no random dot-dropping).
 - `action` — `modify` or `create`.
 - `topics` — the edit's `topics`, joined with `;`, such as
   `contact;wikidata`.
-- `icon` — as in the overview.
+- `icon`, `class` — as in the overview.
 - `importance` — as in the overview.
 - `osm:type`, `osm:id`, `osm:version` — the element and the version
   the edit was made for (`osm.modified.version`). Modifies only. An
@@ -114,10 +117,42 @@ only, such as `amenity/townhall/barangay-PH`, are left out.
 
 The icon is always a Maki or Temaki icon, since both sets are CC0. When
 the winning preset has an icon from another set, such as Font Awesome
-for `shop/convenience`, the edit gets the icon of the nearest parent
-preset that has a Maki or Temaki one (`maki-shop` from `shop`). Where
-there is none, as for `amenity/kindergarten`, `icon` is empty, and a
-map draws the dot only.
+for `shop/convenience`, the edit gets a Maki or Temaki icon that shows
+the same thing, where a short table in `src/pipeline/id_presets.rs`
+has one (`maki-convenience`). Otherwise it gets the icon of the
+nearest parent preset that has a Maki or Temaki one (`maki-shop` from
+`shop` for `shop/variety_store`). The table covers the common icons
+whose parent would mislead, such as the `tourism` preset's
+`maki-attraction` for a hotel. Where there is no icon at all, as for
+`amenity/childcare`, `icon` is empty, and a map draws the dot only.
+
+## Classes
+
+An edit's `class` says what broad kind of place it is, so that a map
+can color it the way consumer maps such as Google's and Apple's do:
+food in orange, shopping in blue, and so on, while street furniture
+recedes. It comes from the same preset as the [icon](#icons), by the
+preset's ID: a preset takes the class of the longest prefix of its ID
+in a fixed table in `src/pipeline/id_presets.rs`, so
+`amenity/restaurant/pizza` is `food` from `amenity/restaurant`.
+
+| `class` | what | for example | share of edits |
+| --- | --- | --- | ---: |
+| `food` | eating and drinking | restaurants, cafés, bars, fast food, ice cream, bakeries | 13.3% |
+| `shopping` | shops | every `shop` except bakeries and medical ones, markets | 41.8% |
+| `lodging` | places to stay | hotels, motels, hostels, guest houses, holiday flats, huts, resorts | 1.4% |
+| `health` | healthcare | hospitals, doctors, dentists, pharmacies, vets, hearing aids | 3.0% |
+| `leisure` | going out and the outdoors | `leisure`, sports, cinemas, theatres, museums, attractions, `historic`, `natural` | 1.6% |
+| `services` | every other place of interest | fuel, banks, post offices, offices, crafts, schools, places of worship | 28.0% |
+| `infrastructure` | street furniture, machines and networks, rather than places one goes into | post boxes, parcel lockers, ATMs, vending machines, bike sharing, charge points, benches, toilets, hydrants, defibrillators, transit stops, parking, `man_made`, `power` | 10.8% |
+| `tree` | trees | `natural=tree` | 0.0% |
+| empty | no preset matches | | 0.0% |
+
+The shares are of the 1.73 million edits of the 2026-11-23 planet run,
+with id-tagging-schema 7.3.0. Infrastructure is mostly post boxes
+(132,000), parcel lockers (29,000) and bike sharing stations (19,000);
+services mostly fuel stations (180,000), post offices and post
+partners (112,000) and banks (106,000). Only 32 edits match no preset.
 
 ## `edits-by-key.zip`
 
@@ -153,7 +188,7 @@ published files:
 - `spider/<spider>.geojson` and `wikidata/<Q-ID>.geojson`, in the
   order of the index: a GeoJSON FeatureCollection with one point per
   edit, at the same spot as in the tiles, with `id`, `action`,
-  `topics` (joined with `;`), `icon` and `importance`, as in
+  `topics` (joined with `;`), `icon`, `class` and `importance`, as in
   [the detail](#z1314-the-detail), and in the order of
   `edits.parquet`. Like the GeoJSON of AllThePlaces, it has one
   feature per line. The first line has `type` and `bbox`,
@@ -184,11 +219,13 @@ Measured on `edits.parquet` of the 2026-11-23 planet run, with its 1.73
 million edits (1.13 million modifies, 594,000 creates), and
 id-tagging-schema 7.3.0, on a machine with 4 cores:
 
-- 98.9% of the edits have an icon, from 264 different icons. The
-  18,884 without one are mostly kindergartens and childcare (6,800),
-  ice cream shops (7,500) and public bookcases (3,500), whose presets
-  have Font Awesome icons only, and about 700 edits of roads, which
-  have no preset for points or areas.
+- 99.9% of the edits have an icon, from 273 different icons. The
+  1,935 without one are mostly childcare (870), whose preset has a
+  Pinhead icon only, and about 700 edits of roads, which have no
+  preset for points or areas. Without the substitute icons, 18,884
+  edits had none, and 141,000 convenience stores, 29,000 phone shops
+  and 23,600 gyms got a generic parent icon, as did 22,600 hotels
+  `maki-attraction`.
 - The archive is 986 MB: 172 MB for z0–12 and 814 MB for z13–14. The
   detail has 839,000 `link` lines beside the 1.73 million points.
 - **z0** holds 23,669 edits in 43 KB, every edit with

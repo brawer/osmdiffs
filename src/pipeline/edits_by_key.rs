@@ -103,6 +103,7 @@ struct KeyEdit {
     action: String,
     topics: String,
     icon: String,
+    class: String,
     importance: f64,
     x: f64,
     y: f64,
@@ -115,6 +116,7 @@ impl KeyEdit {
             action: edit.action.clone(),
             topics: edit.topics.join(";"),
             icon: edit.icon.clone(),
+            class: edit.class.to_string(),
             importance: round_importance(edit.importance),
             x: edit.point.x(),
             y: edit.point.y(),
@@ -122,8 +124,8 @@ impl KeyEdit {
     }
 
     /// The edit's feature in its key's FeatureCollection: its point,
-    /// with `id`, `action`, `topics` (joined with `;`), `icon` and
-    /// `importance` (rounded to two decimals), as in the detail of
+    /// with `id`, `action`, `topics` (joined with `;`), `icon`, `class`
+    /// and `importance` (rounded to two decimals), as in the detail of
     /// `edits.pmtiles`.
     fn feature_json(&self) -> String {
         json!({
@@ -134,6 +136,7 @@ impl KeyEdit {
                 "action": self.action,
                 "topics": self.topics,
                 "icon": self.icon,
+                "class": self.class,
                 "importance": self.importance,
             },
         })
@@ -665,6 +668,7 @@ mod tests {
             action: "modify".to_string(),
             topics: "contact".to_string(),
             icon: String::new(),
+            class: String::new(),
             importance: 0.5,
             x,
             y,

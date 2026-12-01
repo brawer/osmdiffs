@@ -1120,7 +1120,7 @@ fn assert_edits_by_key(workdir: &Path) -> Result<()> {
                 props.sort();
                 assert_eq!(
                     props,
-                    ["action", "icon", "id", "importance", "topics"],
+                    ["action", "class", "icon", "id", "importance", "topics"],
                     "{f}"
                 );
                 let [x, y] = [0, 1].map(|i| f["geometry"]["coordinates"][i].as_f64().unwrap());
@@ -1204,7 +1204,27 @@ fn assert_edits_tile_layers(workdir: &Path) -> Result<()> {
             .map(String::as_str)
             .collect();
         keys.sort();
-        assert_eq!(keys, ["action", "icon", "importance", "topic"], "{feature}");
+        assert_eq!(
+            keys,
+            ["action", "class", "icon", "importance", "topic"],
+            "{feature}"
+        );
+        // Every edit in the test data matches a preset, so it has a class.
+        let class = feature["properties"]["class"].as_str().unwrap_or_default();
+        assert!(
+            [
+                "food",
+                "shopping",
+                "lodging",
+                "health",
+                "leisure",
+                "services",
+                "infrastructure",
+                "tree"
+            ]
+            .contains(&class),
+            "{feature}"
+        );
     }
     // Icons from the id-tagging-schema presets in tests/test_data, such
     // as `maki-grocery` for a supermarket; only Maki and Temaki ones.
