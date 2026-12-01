@@ -117,10 +117,14 @@ only, such as `amenity/townhall/barangay-PH`, are left out.
 
 The icon is always a Maki or Temaki icon, since both sets are CC0. When
 the winning preset has an icon from another set, such as Font Awesome
-for `shop/convenience`, the edit gets the icon of the nearest parent
-preset that has a Maki or Temaki one (`maki-shop` from `shop`). Where
-there is none, as for `amenity/kindergarten`, `icon` is empty, and a
-map draws the dot only.
+for `shop/convenience`, the edit gets a Maki or Temaki icon that shows
+the same thing, where a short table in `src/pipeline/id_presets.rs`
+has one (`maki-convenience`). Otherwise it gets the icon of the
+nearest parent preset that has a Maki or Temaki one (`maki-shop` from
+`shop` for `shop/variety_store`). The table covers the common icons
+whose parent would mislead, such as the `tourism` preset's
+`maki-attraction` for a hotel. Where there is no icon at all, as for
+`amenity/childcare`, `icon` is empty, and a map draws the dot only.
 
 ## Classes
 
@@ -215,11 +219,13 @@ Measured on `edits.parquet` of the 2026-11-23 planet run, with its 1.73
 million edits (1.13 million modifies, 594,000 creates), and
 id-tagging-schema 7.3.0, on a machine with 4 cores:
 
-- 98.9% of the edits have an icon, from 264 different icons. The
-  18,884 without one are mostly kindergartens and childcare (6,800),
-  ice cream shops (7,500) and public bookcases (3,500), whose presets
-  have Font Awesome icons only, and about 700 edits of roads, which
-  have no preset for points or areas.
+- 99.9% of the edits have an icon, from 273 different icons. The
+  1,935 without one are mostly childcare (870), whose preset has a
+  Pinhead icon only, and about 700 edits of roads, which have no
+  preset for points or areas. Without the substitute icons, 18,884
+  edits had none, and 141,000 convenience stores, 29,000 phone shops
+  and 23,600 gyms got a generic parent icon, as did 22,600 hotels
+  `maki-attraction`.
 - The archive is 986 MB: 172 MB for z0–12 and 814 MB for z13–14. The
   detail has 839,000 `link` lines beside the 1.73 million points.
 - **z0** holds 23,669 edits in 43 KB, every edit with

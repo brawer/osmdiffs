@@ -21,6 +21,9 @@
 //! preset has another icon, such as a Font Awesome one, its icon is that
 //! of the nearest parent preset (`amenity/fast_food` for
 //! `amenity/fast_food/burger`) that has a Maki or Temaki icon, or none.
+//! A few common icons from other sets, such as the hotel's Font
+//! Awesome bell, have a Maki or Temaki substitute instead; see
+//! [`ICON_SUBSTITUTES`].
 //!
 //! The winning preset also gives the edit's [`Class`], the broad kind
 //! of place that a map colors it by, following the conventions of
@@ -156,6 +159,42 @@ pub(crate) struct Presets {
 /// Whether `icon` is from one of the icon sets we draw.
 fn is_drawn_icon(icon: &str) -> bool {
     icon.starts_with("maki-") || icon.starts_with("temaki-")
+}
+
+/// Maki or Temaki icons that show the same thing as an icon from another
+/// set, for presets whose parent icon would mislead: without these, a
+/// hotel (`fas-concierge-bell`) would get the `tourism` preset's
+/// `maki-attraction`, and a convenience store `maki-shop`. Only for
+/// icons of more than a few hundred edits on the planet, and only where
+/// the Maki or Temaki icon means the same.
+const ICON_SUBSTITUTES: &[(&str, &str)] = &[
+    ("fas-book", "temaki-book_store"),
+    ("fas-car-battery", "maki-car"),
+    ("fas-cat", "temaki-pet_store"),
+    ("fas-children", "maki-school"),
+    ("fas-concierge-bell", "maki-lodging"),
+    ("fas-couch", "maki-furniture"),
+    ("fas-dumbbell", "maki-fitness-centre"),
+    ("fas-eye", "maki-optician"),
+    ("fas-ice-cream", "maki-ice-cream"),
+    ("fas-mobile-alt", "maki-mobile-phone"),
+    ("fas-paint-roller", "maki-paint"),
+    ("fas-plug", "temaki-electronic"),
+    ("fas-shopping-basket", "maki-convenience"),
+    ("fas-swimmer", "maki-swimming"),
+    ("fas-wine-bottle", "maki-alcohol-shop"),
+    ("pinhead-open_book_under_roof", "maki-library"),
+];
+
+/// `icon` if we draw it, or else its substitute from [`ICON_SUBSTITUTES`].
+fn drawn_icon(icon: &str) -> Option<&str> {
+    if is_drawn_icon(icon) {
+        return Some(icon);
+    }
+    ICON_SUBSTITUTES
+        .iter()
+        .find(|(other, _)| *other == icon)
+        .map(|(_, drawn)| *drawn)
 }
 
 /// The broad kind of place that a map colors an edit by, after the
@@ -386,7 +425,7 @@ impl Presets {
         let drawn_icon = |id: &str| {
             raw.get(id)
                 .and_then(|p| p.icon.as_deref())
-                .filter(|icon| is_drawn_icon(icon))
+                .and_then(drawn_icon)
         };
         let mut presets = Vec::new();
         let mut by_key: HashMap<String, Vec<usize>> = HashMap::new();
@@ -496,9 +535,12 @@ mod tests {
         "amenity/post_box": {"tags": {"amenity": "post_box"}, "geometry": ["point"], "icon": "fas-envelope"},
         "craft/brewery": {"tags": {"craft": "brewery"}, "geometry": ["point", "area"], "icon": "fas-beer"},
         "shop": {"tags": {"shop": "*"}, "geometry": ["point", "area"], "icon": "maki-shop", "matchScore": 0.7},
+        "tourism": {"tags": {"tourism": "*"}, "geometry": ["point", "area"], "icon": "maki-attraction", "matchScore": 0.5},
+        "tourism/hotel": {"tags": {"tourism": "hotel"}, "geometry": ["point", "area"], "icon": "fas-concierge-bell"},
+        "tourism/hotel/luxury": {"tags": {"tourism": "hotel", "stars": "4"}, "geometry": ["point", "area"]},
         "shop/bakery": {"tags": {"shop": "bakery"}, "geometry": ["point", "area"], "icon": "maki-bakery"},
         "shop/supermarket": {"tags": {"shop": "supermarket"}, "geometry": ["point", "area"], "icon": "maki-grocery"},
-        "shop/convenience": {"tags": {"shop": "convenience"}, "addTags": {"shop": "convenience", "fuel": "yes"}, "geometry": ["point", "area"], "icon": "maki-shop"},
+        "shop/convenience": {"tags": {"shop": "convenience"}, "addTags": {"shop": "convenience", "fuel": "yes"}, "geometry": ["point", "area"], "icon": "fas-shopping-basket"},
         "building": {"tags": {"building": "*"}, "geometry": ["area"], "icon": "maki-building", "matchScore": 0.6}
     }"#;
 
@@ -622,6 +664,30 @@ mod tests {
         );
         // No parent with a Maki or Temaki icon.
         assert_eq!(icon(&[("craft", "brewery")], Geometry::Point), "");
+    }
+
+    #[test]
+    fn substitutes_icons_from_other_sets() {
+        assert_eq!(
+            icon(&[("tourism", "hotel")], Geometry::Point),
+            "maki-lodging"
+        );
+        assert_eq!(
+            icon(&[("tourism", "hotel"), ("stars", "4")], Geometry::Way),
+            "maki-lodging"
+        );
+        assert_eq!(
+            icon(&[("shop", "convenience")], Geometry::Point),
+            "maki-convenience"
+        );
+    }
+
+    #[test]
+    fn icon_substitutes_are_drawn() {
+        for (other, drawn) in ICON_SUBSTITUTES {
+            assert!(!is_drawn_icon(other), "{other}");
+            assert!(is_drawn_icon(drawn), "{drawn}");
+        }
     }
 
     #[test]
