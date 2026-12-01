@@ -588,10 +588,11 @@ pub fn make_edits(
 ) -> Result<PathBuf> {
     let out = workdir.join("edits.parquet");
     let sidecar = super::spider_creates::sidecar_path(workdir);
+    let outcomes_path = create::outcomes_path(workdir);
     let extra = inputs(workdir);
     let mut all_inputs: Vec<&Path> = vec![conflated, spider_stats];
     all_inputs.extend(extra.iter().map(PathBuf::as_path));
-    if super::is_current(&[&out, &sidecar], &all_inputs)? {
+    if super::is_current(&[&out, &sidecar, &outcomes_path], &all_inputs)? {
         return Ok(out);
     }
     let start = Instant::now();
@@ -612,6 +613,7 @@ pub fn make_edits(
         positions,
         matched_sites,
         early_skips,
+        mut outcomes,
     } = read::first_pass(conflated, unhealthy, workdir, &bar)?;
     bar.finish();
     log_memory("make_edits: first pass");
@@ -692,7 +694,12 @@ pub fn make_edits(
             num_creates += 1;
             edits.push(read::edit_key(&edit, seq), &edit)
         },
+        |row, skip| outcomes.set(row, skip),
     )?;
+    outcomes
+        .write(&outcomes_path)
+        .context("could not write create outcomes")?;
+    drop(outcomes);
     create_stats.add(&early_skips);
     log_memory("make_edits: creates");
     let skipped = |skip: create::Skip| create_stats.skipped(skip);

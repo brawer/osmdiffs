@@ -38,6 +38,7 @@ mod datapackage;
 mod download;
 mod edits;
 mod edits_by_key;
+mod edits_context;
 mod edits_tiles;
 mod held_back;
 mod id_presets;
@@ -400,9 +401,8 @@ fn run_pipeline_steps(
         Ok(())
     })?;
     // Proposed edits, leaving out spiders that look broken this week.
+    let unhealthy = spider_churn::unhealthy_spiders(&spider_stats, previous_spider_stats, workdir);
     let edits = run_step("make_edits", || {
-        let unhealthy =
-            spider_churn::unhealthy_spiders(&spider_stats, previous_spider_stats, workdir);
         if !unhealthy.is_empty() {
             log::info!(
                 spiders = unhealthy.iter().cloned().collect::<Vec<_>>().join(",").as_str();
@@ -463,8 +463,62 @@ fn run_pipeline_steps(
             },
         )
     })?;
+    // The matches and unmatched AllThePlaces features that led to no
+    // edit, in a `context` layer of their own from
+    // `edits_context::CONTEXT_MIN_ZOOM` on, built in passes of their own
+    // so that they never crowd out edits. See `edits_context`.
+    let context_layers = run_step("extract_edits_context", || {
+        edits_context::extract_context_layers(
+            &conflated,
+            &edits,
+            &spider_stats,
+            &unhealthy,
+            &id_presets::path(workdir),
+            progress,
+            workdir,
+        )
+    })?;
+    let context_overview = run_step("render_edits_context_overview", || {
+        tiles::render_tiles(
+            std::slice::from_ref(&context_layers.overview),
+            progress,
+            workdir,
+            "edits-context-overview.pmtiles",
+            tiles::ZoomRange {
+                min: edits_context::CONTEXT_MIN_ZOOM,
+                max: conflated_tiles::DETAIL_MIN_ZOOM - 1,
+            },
+            tiles::Thinning::DropDensest {
+                importance_attr: None,
+            },
+        )
+    })?;
+    let context_detail = run_step("render_edits_context_detail", || {
+        tiles::render_tiles(
+            std::slice::from_ref(&context_layers.detail),
+            progress,
+            workdir,
+            "edits-context-detail.pmtiles",
+            tiles::ZoomRange {
+                min: conflated_tiles::DETAIL_MIN_ZOOM,
+                max: conflated_tiles::DETAIL_MAX_ZOOM,
+            },
+            tiles::Thinning::DropDensest {
+                importance_attr: None,
+            },
+        )
+    })?;
     let edits_tiles_out = run_step("join_edits_tiles", || {
-        tiles::join_tiles(&[edits_overview, edits_detail], workdir, "edits.pmtiles")
+        tiles::join_tiles(
+            &[
+                edits_overview,
+                edits_detail,
+                context_overview,
+                context_detail,
+            ],
+            workdir,
+            "edits.pmtiles",
+        )
     })?;
     published.push(run_step("upload_edits_tiles", || {
         upload::upload_edits_tiles(&edits_tiles_out, &date, progress)

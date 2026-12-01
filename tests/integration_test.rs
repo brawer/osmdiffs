@@ -1272,6 +1272,62 @@ fn assert_edits_tile_layers(workdir: &Path) -> Result<()> {
             other => panic!("unexpected action {other:?}"),
         }
     }
+
+    // The `context` layer: what led to no edit. In the fixtures, the
+    // Misenso and Winterthur spiders lost features since the previous
+    // week, so the edits step leaves them out; the other matches each
+    // got a modify, so they aren't here.
+    let context = read_features("edits-context.jsonl")?;
+    let context_detail = read_features("edits-context-detail.jsonl")?;
+    assert_eq!(context.len(), context_detail.len());
+    assert_eq!(context.len(), 5, "{context_detail:#?}");
+    for feature in &context {
+        assert_eq!(feature["geometry"]["type"], "Point", "{feature}");
+        let mut keys: Vec<&str> = feature["properties"]
+            .as_object()
+            .context("properties")?
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort();
+        assert_eq!(keys, ["class", "importance", "kind"], "{feature}");
+    }
+    let mut kinds = BTreeMap::new();
+    for feature in &context_detail {
+        let props = &feature["properties"];
+        assert!(props["fid"].is_u64(), "{props}");
+        assert_eq!(props["reason"], "unhealthy_spider", "{props}");
+        assert!(props["spider"].is_string(), "{props}");
+        // Only the AllThePlaces tags that label the point; a viewer
+        // finds the others in `conflated.pmtiles` by `fid`.
+        for key in props.as_object().context("properties")?.keys() {
+            if let Some(tag) = key.strip_prefix("atp:") {
+                assert!(["name", "brand"].contains(&tag), "{props}");
+            }
+        }
+        assert!(props["class"].is_string(), "{props}");
+        let kind = props["kind"].as_str().context("kind")?;
+        *kinds.entry(kind.to_string()).or_insert(0) += 1;
+        match kind {
+            // The Misenso shop inside its host: drawn at the host, a
+            // modify that the edits step left out.
+            "matched" => {
+                assert_eq!(props["relation"], "located_in", "{props}");
+                assert_eq!(props["osm:type"], "way", "{props}");
+                assert_eq!(props["osm:id"], 25432556, "{props}");
+                assert!(props["osm:version"].is_u64(), "{props}");
+            }
+            "unmatched" => {
+                assert_eq!(props["relation"], "missing_in_osm", "{props}");
+                assert!(props.get("osm:id").is_none(), "{props}");
+            }
+            other => panic!("unexpected kind {other}"),
+        }
+    }
+    assert_eq!(
+        kinds,
+        BTreeMap::from([("matched".to_string(), 1), ("unmatched".to_string(), 4)])
+    );
     Ok(())
 }
 
