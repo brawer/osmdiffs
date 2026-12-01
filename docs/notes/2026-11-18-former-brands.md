@@ -111,4 +111,5 @@ The matched OSM banks named 三重銀行 or 第三銀行 have no
 - OSM features with only the old `brand` or `name`, such as
   `brand=出光` without `brand:wikidata`, don't match, because the table
   holds Wikidata IDs only. Former brand names could be added later.
-- Edit suggestions for fuel stations: #995.
+- Edit suggestions for fuel stations: #995, since done; see
+  [Rebranded fuel stations](2026-12-01-rebranded-fuel-stations.md).

@@ -57,6 +57,7 @@ pub(super) fn is_rule_key(key: &str) -> bool {
         || key == "heritage:website"
         || key == "opening_hours"
         || super::fuel::is_fuel_key(key)
+        || super::rebrand::is_rebrand_key(key)
 }
 
 fn rule_tags(tags: &[(String, String)]) -> Tags {
@@ -699,6 +700,9 @@ mod tests {
             "opening_hours",
             "fuel:diesel",
             "car_wash",
+            "brand:ja",
+            "name:en",
+            "short_name",
         ] {
             assert!(is_rule_key(key), "{key}");
         }
@@ -706,7 +710,7 @@ mod tests {
             "opening_hours:covid19",
             "addr:street",
             "building",
-            "brand:en",
+            "name:etymology",
         ] {
             assert!(!is_rule_key(key), "{key}");
         }
