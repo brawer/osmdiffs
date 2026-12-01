@@ -15,7 +15,7 @@ reason why our first attempt at suggesting deletions for
 OpenStreetMap was too imprecise to publish.
 
 We propose to keep the AllThePlaces runs of the last six months, and
-to merge them on every pipeline run. A branch then counts as present
+to merge them on every run of the osmdiffs pipeline. A branch then counts as present
 if any recent run listed it. It counts as gone only after its scraper
 has stopped listing it for some weeks, in runs that we know to be
 complete. Branches that have gone are remembered for a while longer,
@@ -133,7 +133,7 @@ followed each feature across them by its ID.
 
 ### Overview and terms
 
-Every week, the pipeline will:
+Every week, the osmdiffs pipeline will:
 
 1. convert the newest ATP run into a compact, sorted **snapshot**,
    and keep the snapshots of the last six months in our internal S3
@@ -142,6 +142,11 @@ Every week, the pipeline will:
    seen in the six months, in its newest version, with the dates it
    was first and last seen;
 3. use that file, instead of ATP's zip, as the input of conflation.
+
+All of this happens in osmdiffs, after ATP has published its run.
+Nothing changes in the AllThePlaces pipeline, and no ATP spider needs
+to change. Wherever this note says "the pipeline", it means the
+osmdiffs pipeline.
 
 Terms used below:
 
@@ -185,8 +190,9 @@ The files are stored in our internal S3 bucket (`INTERNAL_S3_*`, see
 [PRODUCTION.md](../PRODUCTION.md)), named by ATP's run ID. In our
 experiment, converting a run took about 2.5 minutes on 4 cores.
 
-**The pipeline keeps the snapshots in order by itself.** There is no
-separate backfill tool. Each pipeline run lists the ATP runs of the
+**The osmdiffs pipeline keeps the snapshots in order by itself.**
+There is no separate backfill tool. Each run of the osmdiffs pipeline
+lists the ATP runs of the
 last six months in ATP's `history.json`, which goes back to 2021, and
 converts every run that has no usable snapshot in the bucket. Usually
 that is just the newest one. The very first run, or a run after a
@@ -197,7 +203,7 @@ finished, so the next one picks up where it stopped.
 **Every snapshot says what made it.** Each file carries, in its
 Parquet key-value metadata:
 
-- `osmdiffs_version`: the release and git commit of the pipeline that
+- `osmdiffs_version`: the release and git commit of osmdiffs that
   wrote it, for debugging;
 - `snapshot_format`: a number that we raise whenever the content or
   layout of the files changes;
@@ -206,15 +212,15 @@ Parquet key-value metadata:
 
 A snapshot is usable only if its `snapshot_format` is the current one
 and its `osmdiffs_version` isn't on a short list, kept in the code, of
-releases known to have written bad snapshots. Otherwise the pipeline
+releases known to have written bad snapshots. Otherwise osmdiffs
 converts that run again and replaces the file. So fixing a bug in the
 converter means raising the format number or listing the bad release;
-the next pipeline run then repairs the history. A separate format
+the next osmdiffs run then repairs the history. A separate format
 number is better than rebuilding on every new release, because most
 releases don't touch the snapshots, and rebuilding all of them on
 every run would waste an hour.
 
-**Old snapshots are deleted.** After a successful merge, the pipeline
+**Old snapshots are deleted.** After a successful merge, osmdiffs
 deletes the snapshots that are no longer needed from the bucket:
 those of ATP runs older than six months, those it just replaced, and
 leftovers of interrupted uploads. Deleting only after the merge has
@@ -223,7 +229,7 @@ needs.
 
 ### 2. Merging the snapshots
 
-Every snapshot is sorted the same way, so the pipeline can read them
+Every snapshot is sorted the same way, so osmdiffs can read them
 all side by side and merge them in one streaming pass, like merging
 sorted card decks (a *k-way merge*). Memory stays small, however large
 the files are. For each feature, the merge keeps its newest version
@@ -251,7 +257,7 @@ rule in days would decide; if it ran monthly, the run count would.
 Either way, the rule stays meaningful.
 
 [Where the merge runs](#where-the-merge-runs) describes how it fits
-into the pipeline.
+into the osmdiffs pipeline.
 
 ### 3. Complete and partial runs
 
@@ -331,8 +337,9 @@ run. We found two causes in ATP's code and data:
   their IDs by exactly 12,394 each week.
 
 Such spiders are easy to recognize: the size of their runs stays the
-same, but almost no IDs carry over. Rather than ask ATP to change its
-IDs, the merge gives these spiders a key of its own:
+same, but almost no IDs carry over. So that osmdiffs doesn't depend on any
+change in ATP (but see [Ideas for AllThePlaces](#ideas-for-alltheplaces)),
+the merge gives these spiders a key of its own:
 
 - **A key from position and category.** The merge identifies such a
   spider's features by position, rounded to 5 decimal places (about
@@ -437,7 +444,7 @@ whether any of its features may be used for OSM, as
 
 The merge doesn't need anything from OpenStreetMap: complete runs,
 keys, resets, thrashing spiders and tombstones are all decided from
-ATP's data. So it can run at the very start of the pipeline, in
+ATP's data. So it can run at the very start of the osmdiffs pipeline, in
 `fetch_inputs`, while the OSM planet downloads (about 28 minutes
 today). In that time, a sub-step `fetch_inputs.atp_history`:
 
@@ -457,7 +464,7 @@ columns added. Its spiders file holds each spider's history: which
 runs were complete, whether it is keyed by ATP's IDs or by position
 and category, when its history was last reset, and whether it is
 thrashing. The file is about 3 to 3.5 GB, and handy for debugging:
-it shows exactly what the pipeline believed about each spider.
+it shows exactly what osmdiffs believed about each spider.
 
 The merge works one spider at a time, with a thread pool:
 
@@ -575,7 +582,7 @@ plan measures them.
 ## Plan
 
 Each step is a separate pull request, with its own tests, and each
-leaves the pipeline working.
+leaves the osmdiffs pipeline working.
 
 1. **Snapshot format and converter.** Define the features and spiders
    files (documented in `docs/outputs/`), with the version stamps and
@@ -632,7 +639,7 @@ Before step 5 ships, we check on the ten
 - **Time:** converting one run takes a few minutes, and the very
   first run converts about 26, about an hour. Download, conversion
   and merge run while the planet downloads, so in a normal week they
-  shouldn't make the pipeline slower.
+  shouldn't make the osmdiffs pipeline slower.
 - **Size of the merged input:** for spiders with stable IDs, the
   merge has 1.18 times as many features as the latest week.
 - **Tombstones:** over our 10 weeks, a few million features of spiders
@@ -664,7 +671,51 @@ Before step 5 ships, we check on the ten
   treat a closed branch and a new one as the same. A change of
   position by more than some distance between versions could flag
   this.
-- ATP could make partial runs and unstable IDs easier to deal with,
-  for example by marking runs that lost requests, or by deriving IDs
-  from a feature's attributes when it has no `ref`. This design
-  doesn't depend on any such change.
+- **Should this live in osmdiffs or in AllThePlaces?** The
+  stabilization could also be done within ATP, and then every user of
+  ATP's data would benefit, not just osmdiffs. On the other hand, it
+  would bring a fairly big chunk of somewhat experimental code into
+  ATP, whose pipeline doesn't do large-scale post-processing of this
+  kind today. We think it's better to build it in osmdiffs, at least
+  for now. If the design works in practice, which at this stage is a
+  big if, it could later be reimplemented as a stabilization step in
+  the ATP pipeline.
+
+## Ideas for AllThePlaces
+
+This design works with ATP's data as it is, and depends on no change
+in ATP. While measuring, though, we noticed a few places where small
+changes in ATP might make its IDs and runs easier to use for anyone
+who follows features over time. These are tentative ideas for
+discussion, not requests; ATP's maintainers know the trade-offs far
+better than we do.
+
+- **Stable IDs for features without a `ref`.** Today, `compute_hash`
+  in `locations/exporters/geojson.py` falls back to a random UUID when
+  a feature has no `ref`, so the feature's ID changes on every run.
+  One option would be to derive the ID from the feature itself, for
+  example from its position rounded to a few metres, its main
+  category, and perhaps its name and address. The ID would then
+  change only when the place moves or is renamed. In our 10 runs,
+  this would have made about 85 spiders keep their IDs. A downside is
+  that every such ID would change once, when the scheme is switched,
+  and that two features with the same position, category and name
+  would need some way to be told apart.
+- **Branch IDs that the source renumbers.** About 38 spiders take
+  their `ref` from a record ID that the chain's website seems to
+  regenerate on every import; `cumberland_farms_us` and
+  `eg_america_us`, for example, shift all their refs by exactly 12,394
+  each week. Where the source also offers a store number or a stable
+  URL slug, using that as `ref` would keep the IDs stable. Where it
+  doesn't, there may be nothing to do.
+- **A hint that a run was partial.** Most partial runs we saw reported
+  no errors in `_results.json`. A statistic in the run's stats, for
+  example the share of requests that failed or were retried until
+  giving up, would help consumers tell a partial run from a complete
+  one, even if it can't catch every case.
+- **A note on ID stability in the documentation.** It may help
+  consumers to know which spiders are expected to keep their IDs from
+  run to run, for example because they set `no_refs`.
+
+We are happy to share the measurements and the lists of affected
+spiders.
