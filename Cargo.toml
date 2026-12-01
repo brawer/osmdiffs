@@ -67,7 +67,7 @@ libc = "0.2"
 assert_cmd = "2.2.2"
 mockito = { version = "1.7.2", default-features = false }
 predicates = "3.1.4"
-wkt = "0.14.0"
+wkt = "0.15.0"
 
 [build-dependencies]
 prost-build = "0.14.4"
