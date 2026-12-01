@@ -286,26 +286,60 @@ changed by at most 5%:
 | under 20% | 162 | 0.64 million |
 
 The 162 spiders at the bottom give their features new IDs in nearly
-every run, mostly because the chain's data has no branch ID and ATP
-then has nothing stable to hash. Examples are `sok_tr`, `dino_pl`,
-`ampm_us` and `omniva`. These are easy to recognize: the size of the
-run stays the same, but almost no IDs carry over.
+every run. We traced two causes in ATP's code and data:
 
-Two rules handle them:
+- **No branch ID.** ATP computes a feature's ID from its `ref`, and
+  when a spider has no `ref`, it uses a random UUID instead
+  (`compute_hash` in `locations/exporters/geojson.py`). Such spiders
+  set `no_refs = True`; 86 of the unstable spiders in the latest run
+  are of this kind, among them `sok_tr`, `dino_pl`, `ampm_us` and
+  `omniva`.
+- **Branch IDs that the source renumbers.** 38 spiders take `ref` from
+  a record ID that the chain's website regenerates on every import.
+  `cumberland_farms_us` and `eg_america_us`, for example, shift all
+  their IDs by exactly 12,394 each week.
 
-- **Unstable spiders.** If a spider's runs keep their size but share
-  few IDs, its history is not used: the merge takes only its latest
-  complete run, and the spider can't produce deletion suggestions.
-  This is safe, because it is what osmdiffs does for every spider
-  today.
-- **ID scheme changes.** Sometimes a spider switches to new IDs once.
-  `japan_post_jp` kept only 43,696 of its 128,340 IDs from one week to
-  the next. Without care, the old IDs would linger for six months as
-  copies of the same post offices: the 10-week merge has 275,800 IDs
-  for it, against 167,322 in its latest run. When a run lists at
-  least 80% as many features as the spider has live IDs, but shares
-  less than half of them, the merge drops the spider's older history and starts
-  afresh.
+These spiders are easy to recognize: the size of the run stays the
+same, but almost no IDs carry over. Rather than ask ATP to change its
+IDs, the merge gives such spiders a key of its own:
+
+- **A key from position and category.** For a spider whose IDs don't
+  carry over, the merge identifies a feature by its position, rounded
+  to 5 decimal places (about 1 m), and its main category, such as
+  `amenity=bank` or `amenity=atm`. A bank and an ATM of the same
+  spider at the same place stay apart, while the same bank seen in two
+  runs becomes one feature.
+- **It works.** Between the runs of 2026-11-14 and 2026-11-21, 96.5% of
+  the features of unstable spiders found their counterpart by this
+  key. As a check on spiders with stable IDs, two features with the
+  same ATP ID also had the same key 99.0% of the time. Over all 10
+  runs, a similar key of position and name made 122 of 124 unstable
+  spiders stable (at least 95% of features kept from week to week).
+- **Several features with one key.** Within one run, some features
+  share position and category: antennas at one radio site
+  (`rsm_rrf_nz`), graves, the charge points of a charging station, or
+  ATMs at a branch. The merge numbers them within their key, so that
+  three ATMs in one run match three in the next. If the number goes
+  down, the merge can't tell which one went, so such a group never
+  produces a deletion suggestion, only a smaller count.
+- **Decided per spider, in the first pass.** The first pass of the
+  merge counts the overlap between runs both by ATP ID and by the
+  position key. A spider uses the position key if its IDs carry over
+  poorly (less than 80% between runs of similar size) and the
+  position key does clearly better. Its rows are then sorted by the
+  new key before the second pass; unstable spiders are small (all of
+  them together have about half a million features), but the
+  external sorter keeps even a large one within bounded memory.
+
+The position key also covers spiders that switch to a new ID scheme
+once. `japan_post_jp` kept only 43,696 of its 128,340 IDs from one
+week to the next; without care, the old IDs would linger for six
+months as copies of the same post offices (the 10-week merge has
+275,800 IDs for it, against 167,322 in its latest run). As a
+fallback for spiders whose positions move as well, the merge drops a
+spider's older history and starts afresh when a run lists at least
+80% as many features as the spider has live IDs, but shares less than
+half of them, by either key.
 
 ### 5. Spiders that were removed, and licences
 
@@ -359,8 +393,8 @@ In that time, a sub-step `fetch_inputs.atp_history`:
 The merged file has the same layout as a snapshot, with the history
 columns added (`first_seen`, `last_seen`,
 `complete_runs_since_last_seen`), and a spiders file with each
-spider's history: which runs were complete, whether its IDs are
-stable, when it was last reset, and whether it is thrashing. It is
+spider's history: which runs were complete, whether it is keyed
+by ATP's IDs or by position and category, when it was last reset, and whether it is thrashing. It is
 about 3 to 3.5 GB, and handy for debugging: one can open it and see
 exactly what the pipeline believed about a spider.
 
@@ -495,7 +529,8 @@ leaves the pipeline working.
    window gets shorter and a warning is logged.
 3. **Merge.** Merge the snapshots, one task per spider in two passes,
    into `alltheplaces.merged.parquet`, with the rules for complete
-   runs, unstable IDs, ID scheme resets and thrashing spiders. Then
+   runs, the position key for spiders with unstable IDs, ID scheme
+   resets and thrashing spiders. Then
    delete the local snapshots and the unneeded ones in the bucket. The
    rules are tested on their own, with small hand-made snapshots.
 4. **Feed `import_atp` from the merged file.** Replace the reading of
