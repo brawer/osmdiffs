@@ -21,7 +21,7 @@ never for unreviewed bulk uploads.
 
 Today the file holds tag changes on existing elements, and new
 elements for places that OpenStreetMap lacks. The tag changes are of
-four topics:
+these topics:
 
 - `contact`: `phone`, `fax`, `email` and `website`, and
   `heritage:website` for the page of an official register, such as
@@ -31,6 +31,16 @@ four topics:
 - `opening_hours`: the weekly schedule, keeping OpenStreetMap's rules
   for public and school holidays and fixed dates; see
   [Opening hours](#opening-hours).
+- `fuel`: on an OpenStreetMap fuel station (`amenity=fuel`) that an
+  AllThePlaces fuel station matched, the fuels it sells, such as
+  `fuel:diesel` or `fuel:lpg`, and `car_wash`, `compressed_air` and
+  `toilets`, as `yes` or `no`, each only if OpenStreetMap has no value.
+  Only from a spider whose values for that key agree with
+  OpenStreetMap's on at least 90% of at least 20 matched stations in
+  the same country, where an OpenStreetMap station that lists three
+  or more fuels counts as `no` for a fuel it doesn't list, and that
+  doesn't give one value to 98% of its matched stations there. See
+  [the evaluation](../notes/2026-12-01-fuel-stations.md).
 - `post_partner`: the service tags of a shop that has a postal
   counter, such as `post_office=post_partner` and `post_office:brand`.
 - `atm`: `atm=yes` on a bank or shop that has an ATM, and on a shop
@@ -71,7 +81,7 @@ above, for tools that never read this page.
 ```text
 id            UTF8                 non-null, stable across weeks (see below)
 action        UTF8                 non-null: "modify" | "create"
-topics        LIST<UTF8>           non-null: "contact", "wikidata", "opening_hours", "post_partner", "atm", "money_transfer", "new_poi"
+topics        LIST<UTF8>           non-null: "contact", "wikidata", "opening_hours", "fuel", "post_partner", "atm", "money_transfer", "new_poi"
 
 osm           STRUCT               nullable; null only for creates, which don't exist yet
   type        UTF8                 non-null: "node" | "way" | "relation"
@@ -308,11 +318,12 @@ A create carries what the place is (`shop`, `amenity`, `tourism`,
 `operator`, `network`, `branch`, their `:wikidata` IDs, and names in
 other languages such as `name:th`), and the contact tags and
 `opening_hours` that a modify would write where OpenStreetMap has
-none, by the same rules, and `atm=yes` where AllThePlaces gives it
+none, by the same rules, the `fuel` tags of a fuel station that a
+modify would write, and `atm=yes` where AllThePlaces gives it
 (but not `atm=no`). It must have a name, brand or operator. It
 leaves out everything else, in particular addresses, `ref` and
-brand-wide attributes such as `fuel:*` or `payment:*`, which spiders
-often give wrongly. In `changes`, `old` is always null and `reason` is
+brand-wide attributes such as `payment:*`, or `fuel:*` from a spider
+that the `fuel` rule doesn't trust, which spiders often give wrongly. In `changes`, `old` is always null and `reason` is
 `missing_in_osm`. A spider whose names rarely agree with
 OpenStreetMap's (less than 10% of at least 20 matched features with a
 name on both sides) gives its own labels, such as `kkiosk Faido EKZ

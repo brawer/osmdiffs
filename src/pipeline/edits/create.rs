@@ -27,7 +27,7 @@
 //! dealer.
 
 use super::writer::{Edit, Host};
-use super::{Change, Reason, Source, Tags, contact, opening_hours};
+use super::{Change, Reason, Source, Tags, contact, fuel, opening_hours};
 use crate::matchers::category::{categories, categories_agree, main_category};
 use crate::matchers::contact::Nondescript;
 use crate::utils::opening_hours as oh;
@@ -290,11 +290,12 @@ pub(crate) fn excluded_spider(spider: &str) -> bool {
 }
 
 /// Keys that a create takes from AllThePlaces as they are: what the
-/// place is, and its names. Contact tags and `opening_hours` go through
-/// the rules of the modifies instead, so that they come out as a modify
-/// would write them. Everything else is left out: AllThePlaces'
+/// place is, and its names. Contact tags, `opening_hours` and the
+/// fuels of a fuel station ([super::fuel]) go through the rules of the
+/// modifies instead, so that they come out as a modify would write
+/// them. Everything else is left out: AllThePlaces'
 /// own properties, the spider's store number (`ref`, see
-/// brawer/osmdiffs#908), and attributes such as `fuel:*`, `payment:*`
+/// brawer/osmdiffs#908), and attributes such as `payment:*`
 /// or `wheelchair`, which spiders often set for the whole brand rather
 /// than for the place. So are addresses, which spiders give in many
 /// forms (`addr:city=Mount Kenya East`, `addr:postcode=Masai Mara`).
@@ -769,6 +770,7 @@ pub(crate) struct CreateContext<'a> {
     pub nondescript: &'a Nondescript,
     pub shared_osm_values: &'a HashSet<String>,
     pub opening_hours: &'a opening_hours::Gate,
+    pub fuel: &'a fuel::Gate,
     pub spiders: &'a SpiderGate,
     pub deletion_candidates: &'a DeletionCandidates,
     pub positions: &'a Positions,
@@ -1730,6 +1732,11 @@ fn create(members: &[&Candidate], ctx: &CreateContext) -> std::result::Result<Ed
             tags.push((change.key, value));
         }
     }
+    for change in fuel::fuel_changes(&tags, &hours, ctx.fuel) {
+        if let Some(value) = change.new {
+            tags.push((change.key, value));
+        }
+    }
     tags.sort();
     if let (Some(host), Some(hours)) = (host, get(&tags, "opening_hours"))
         && let Some(host_hours) = &host.opening_hours
@@ -1822,6 +1829,7 @@ mod tests {
                 nondescript: &nondescript,
                 shared_osm_values: &HashSet::new(),
                 opening_hours: &opening_hours::Gate::trusting(&["bakery"]),
+                fuel: &fuel::Gate::default(),
                 spiders: &SpiderGate::trusting(&spiders),
                 deletion_candidates: deletions,
                 positions: &positions,
@@ -1847,6 +1855,7 @@ mod tests {
             nondescript: &nondescript,
             shared_osm_values: &HashSet::new(),
             opening_hours: &opening_hours::Gate::trusting(&["bakery"]),
+            fuel: &fuel::Gate::default(),
             spiders: &SpiderGate::trusting(&spiders),
             deletion_candidates: &deletions,
             positions: &positions,
@@ -2131,6 +2140,7 @@ mod tests {
                 nondescript: &nondescript,
                 shared_osm_values: &HashSet::new(),
                 opening_hours: &opening_hours::Gate::default(),
+                fuel: &fuel::Gate::default(),
                 spiders: &SpiderGate::default(),
                 deletion_candidates: &DeletionCandidates::default(),
                 positions: &positions,
@@ -2435,6 +2445,7 @@ mod tests {
                 nondescript: &nondescript,
                 shared_osm_values: &HashSet::new(),
                 opening_hours: &opening_hours::Gate::trusting(&["starbucks"]),
+                fuel: &fuel::Gate::default(),
                 spiders: &SpiderGate::trusting(&["starbucks"]),
                 deletion_candidates: &DeletionCandidates::default(),
                 positions: &positions,
@@ -2447,6 +2458,43 @@ mod tests {
         let host = edit.host.as_ref().expect("a host");
         assert_eq!((host.osm_type.as_str(), host.osm_id), ("way", 42));
         assert_eq!(edit.warnings, ["hours_outside_host"]);
+    }
+
+    #[test]
+    fn creates_take_trusted_fuels() {
+        let c = candidate(
+            "eni",
+            "1",
+            ZURICH,
+            &[
+                ("amenity", "fuel"),
+                ("name", "Eni"),
+                ("addr:country", "IT"),
+                ("fuel:lpg", "yes"),
+                ("fuel:diesel", "yes"),
+                ("payment:visa", "yes"),
+            ],
+        );
+        let nondescript = Nondescript::none();
+        let positions = Positions::default();
+        let (edits, _) = make_creates(
+            vec![c],
+            &CreateContext {
+                nondescript: &nondescript,
+                shared_osm_values: &HashSet::new(),
+                opening_hours: &opening_hours::Gate::default(),
+                fuel: &fuel::Gate::trusting(&[("eni", "IT", "fuel:lpg")]),
+                spiders: &SpiderGate::trusting(&["eni"]),
+                deletion_candidates: &DeletionCandidates::default(),
+                positions: &positions,
+                matched_sites: &MatchedSites::default(),
+            },
+        );
+        let [edit] = edits.as_slice() else {
+            panic!("one create, got {edits:?}");
+        };
+        let keys: Vec<&str> = edit.changes.iter().map(|c| c.key.as_str()).collect();
+        assert_eq!(keys, ["amenity", "fuel:lpg", "name"]);
     }
 
     #[test]
