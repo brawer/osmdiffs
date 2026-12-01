@@ -27,15 +27,16 @@ some give values that are wrong outright:
 
 - `caltex` gives `no` for every fuel at all 528 of its stations in Thailand, diesel and petrol included. At its 213
   stations that matched OSM in Thailand, it agrees with OSM on 2 of 69 compared fuels. The Thai station finder names
-  the fuels in Thai, which the spider doesn't read.
+  the fuels in Thai, which the spider doesn't read
+  ([alltheplaces#20968](https://github.com/alltheplaces/alltheplaces/issues/20968)).
 - `shell` gives `fuel:octane_92`, `fuel:octane_95` and `fuel:octane_98` for all 123 matched stations in Massachusetts,
   where pumps sell octane 87 to 93 by another measure (AKI, not RON). In Europe and Thailand, its `fuel:octane_95`
-  agrees with OSM.
+  agrees with OSM ([alltheplaces#20970](https://github.com/alltheplaces/alltheplaces/issues/20970)).
 - `sunoco_us` gives `car_wash=yes` for all 5,481 of its stations, since it reads the API's `NO` as true; the API says
-  `YES` for 389.
+  `YES` for 389 ([alltheplaces#20969](https://github.com/alltheplaces/alltheplaces/issues/20969)).
 - The two government registers with fuels for each station, `gov_osservaprezzi_carburanti_it` (21,648 stations in
   Italy) and `gov_fuel_finder_gb` (8,159 in Great Britain), give no license, so they aren't imported at all
-  (`not_for_osm`).
+  (`not_for_osm`; [alltheplaces#20971](https://github.com/alltheplaces/alltheplaces/issues/20971)).
 
 So the values of a spider can't be trusted as a whole, nor even for one key everywhere.
 
