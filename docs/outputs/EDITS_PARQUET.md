@@ -274,7 +274,7 @@ networks gets `post_office:brand=DHL;DPD`.
 | `personal_email` | A new email address looks like a person's, such as `first.last@example.com`. The store published it, but look before it goes into OSM. Some store addresses get this warning too. |
 | `wikidata_unmatched` | Lining up the Wikidata IDs would drop one of OSM's IDs, so they aren't edited. |
 | `cash_differs` | The edit changes a bitcoin ATM's `cash_in` or `cash_out`. Most spiders give one value for all ATMs of the brand, such as `cash_out=no`, while a mapper who was there may know that this one pays out cash. |
-| `former_brand` | The edit replaces a brand that AllThePlaces' brand replaced. The place may still carry the old brand's signs for a while; look at it, or at recent imagery, before applying. |
+| `former_brand` | The edit replaces a brand that AllThePlaces' brand replaced. The place may still carry the old brand's signs for a while. Before applying, check recent street-level imagery, or the place itself, for the brand on the sign; older imagery may predate the rebranding. |
 | `hours_outside_host` | A new place inside another is open at times when its host, per OSM's `opening_hours`, is closed. One of them may be wrong. |
 
 Warnings appear on an edit whose other changes still go out.
