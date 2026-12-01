@@ -205,9 +205,9 @@ merge keeps the newest version of the feature, and adds:
 - `complete_runs_since_last_seen`: how many *complete* runs of the
   spider (see below) have not listed the feature since then.
 
-The merge doesn't need a step or an output file of its own: it runs
-inside `import_atp`, one spider at a time (see
-[What changes in `import_atp`](#7-what-changes-in-import_atp)).
+The merge is a pipeline step of its own, which runs while the OSM
+planet downloads and writes one merged file (see
+[The merge step](#7-the-merge-step)).
 
 The window is defined in days (183, half a year), not in a number of
 runs, because ATP might not always run weekly. It only needs to be
@@ -339,7 +339,58 @@ spider decide whether any of its features may be used for OSM, as
   such as checks for OSM duplicates and second opinions from other
   open data, still apply on top.
 
-### 7. What changes in `import_atp`
+### 7. The merge step
+
+The merge doesn't need anything from OpenStreetMap: complete runs, ID
+scheme resets and thrashing spiders are all decided from ATP's IDs.
+So it can run at the very start of the pipeline, in `fetch_inputs`,
+while the OSM planet downloads, which takes about 28 minutes today.
+In that time, a sub-step `fetch_inputs.atp_history`:
+
+1. lists the ATP runs of the last six months, and downloads their
+   snapshots from the internal bucket into the workdir;
+2. converts any run whose snapshot is missing or not usable, usually
+   just the newest one, and uploads it;
+3. merges the snapshots into a single file,
+   `alltheplaces.merged.parquet`, still sorted by spider and ID;
+4. deletes the snapshots and ATP's zip from the workdir, and the
+   snapshots that are no longer needed from the bucket.
+
+The merged file has the same layout as a snapshot, with the history
+columns added (`first_seen`, `last_seen`,
+`complete_runs_since_last_seen`), and a spiders file with each
+spider's history: which runs were complete, whether its IDs are
+stable, when it was last reset, and whether it is thrashing. It is
+about 3 to 3.5 GB, and handy for debugging: one can open it and see
+exactly what the pipeline believed about a spider.
+
+The merge works one spider at a time, with a thread pool:
+
+- **One task per spider.** Because the snapshots are sorted by spider
+  first, each spider's rows form one contiguous range in every
+  snapshot, and the spiders file says where. A task opens a Parquet
+  reader on that range in each snapshot, and merges them by ID. The
+  readers work in batches of about 1,000 rows, so a task holds one
+  batch per snapshot, however large the spider is. The largest
+  spiders have close to 4 million features (`best_vlg_addresses_be`,
+  `fi_ryhti_addresses`); none of them is ever held in memory at once.
+  Each task writes its spider to a temporary file, and the files are
+  joined in spider order.
+- **Two passes per spider.** Deciding which runs were complete, and
+  whether the spider changed its ID scheme, needs statistics over all
+  of the spider's runs before any feature can be judged. So each task
+  merges twice. The first pass reads only the ID column and counts,
+  for every pair of runs, how many IDs both have: about 26 × 26
+  counters, from which the complete runs and any reset follow. The
+  second pass reads all columns, applies the rules and writes the
+  result. Reading the ID column alone is cheap, since Parquet stores
+  columns separately.
+- **Spiders decided up front.** Whether a spider still exists, may be
+  used for OSM (`dataset_attributes`), or is held back comes from the
+  newest spiders file. A spider that is out gets a row in the spiders
+  file, with its counts, but no features.
+
+### 8. What changes in `import_atp`
 
 Today, `import_atp` reads the spiders' GeoJSON files out of ATP's zip
 with a Rayon thread pool, one spider per task. Each task reads its
@@ -353,60 +404,78 @@ positions, which only tallies counts, and the datum check for
 mainland China, which holds back the spider's features in China in
 memory until it has seen them all.
 
-The new design keeps that shape. Only the source of each spider's
-features changes:
+The new design keeps that shape, and only the source changes:
 
-- **One task per spider, as today.** Because the snapshots are sorted
-  by spider first, each spider's rows form one contiguous range in
-  every snapshot, and the spiders file says where. A task opens a
-  Parquet reader on that range in each of the snapshots in the
-  window, and merges them by ID. The readers work in batches of a few
-  thousand rows, so a task holds one batch per snapshot, about 26
-  batches, however large the spider is. The largest spiders have
-  close to 4 million features (`best_vlg_addresses_be`,
-  `fi_ryhti_addresses`); none of them is ever held in memory at once.
-- **Two passes per spider.** Deciding which runs were complete, and
-  whether the spider changed its ID scheme, needs statistics over all
-  of the spider's runs before any feature can be judged. So each task
-  merges twice. The first pass reads only the ID column and counts,
-  for every pair of runs, how many IDs both have: about 26 × 26
-  counters, from which the complete runs and any reset follow. The
-  second pass reads all columns, applies the rules and sends the
-  surviving features on. Reading the ID column alone is cheap, since
-  Parquet stores columns separately.
-- **The China buffer can go.** The datum check votes one feature at a
-  time: for each feature in mainland China, it looks for OSM features
-  of the same brand near each of the three possible positions. So the
-  first pass can cast these votes as it streams, reading the position
-  and brand tags as well as the ID, and the second pass converts
-  positions as it goes. Today's in-memory buffer for a spider's
-  features in mainland China then disappears.
-- **Spiders decided up front.** Whether a spider still exists, may be
-  used for OSM (`dataset_attributes`), or is held back comes from the
-  newest spiders file. A spider that is out is skipped without reading
-  its features; its counts come from the spiders files.
+- **One task per spider, as today**, but each task reads one
+  contiguous range of the merged file instead of a GeoJSON file in
+  the zip. That is a single Parquet reader per task.
+- **The China buffer can go.** The datum check needs OSM, so it stays
+  in `import_atp`. It votes one feature at a time: for each feature in
+  mainland China, it looks for OSM features of the same brand near
+  each of the three possible positions. So a task can read its
+  spider's range twice: first to cast the votes, reading only the
+  position and brand tags, then to convert positions while it sends
+  the features on. Today's in-memory buffer for a spider's features
+  in mainland China then disappears. Spiders without features in
+  China need only one pass.
 - **Everything after the channel stays.** The writer thread, the
   external sort by location, `alltheplaces.parquet` and the side files
-  work as before. `alltheplaces.parquet` gains the columns
-  `first_seen`, `last_seen` and `complete_runs_since_last_seen`.
-  `spider_counts` gains one row per spider with its history: which
-  runs were complete, whether its IDs are stable, and when it was last
-  reset.
+  work as before. `alltheplaces.parquet` gains the history columns,
+  and the spider counts gain each spider's history.
 - **Parsing moves to the converter.** Today `make_place` parses a line
   of GeoJSON. In the new design the converter parses GeoJSON once per
   ATP run, and `import_atp` builds a `Place` from a row of tags and a
   geometry. The rules in `make_place` (which features have a usable
   kind and geometry) stay, but take their input from the row.
-- **The converter is parallel too.** Converting a new ATP run reads
-  the zip with one task per spider, as `import_atp` does today. Each
-  task sorts its spider's features by ID with the existing external
-  sorter, so that large spiders spill to disk instead of filling
-  memory, and writes them to a temporary file. The spiders' files are
-  then joined in spider order into the snapshot.
 - **The fallback goes away.** The fallback files of
   `alltheplaces.fallbacks/`, and the code that fetches them, are no
   longer needed: an older run of a broken spider is simply one of the
   snapshots in the window.
+
+The converter works like today's `import_atp`: one task per spider,
+reading the zip. Each task sorts its spider's features by ID with the
+existing external sorter, so that large spiders spill to disk instead
+of filling memory, and writes them to a temporary file; the files are
+then joined in spider order into the snapshot.
+
+### 9. Disk, memory and file layout
+
+**Disk.** The snapshots are read from local files, not straight from
+S3. Reading from S3 would mean a range request per Parquet page, about
+a million requests per pass, or several megabytes of read-ahead per
+column and reader, which would cost gigabytes of memory. According to
+[PRODUCTION.md](../PRODUCTION.md), a run peaks at about 172 GB of disk
+during `import_osm`, on a volume of 220 to 250 GB. While the planet
+(about 90 GB) and the snapshots (about 70 GB) download side by side,
+the workdir holds about 160 GB, below that peak. By the time
+`import_osm` starts, the snapshots are deleted and only the merged
+file is left.
+
+**Memory.** The Parquet files are read with the synchronous reader of
+the `parquet` crate (`ParquetRecordBatchReader`), which pulls one page
+at a time from the file. For each column it reads, it holds about one
+compressed and one decompressed page, plus the current batch. The
+asynchronous reader would instead load whole column chunks of a row
+group, which with 26 snapshots and several threads would quickly
+exhaust memory. So the layout below keeps pages small, and lets row
+groups be large:
+
+| setting | value | why |
+| --- | --- | --- |
+| rows per row group | about 1 million (about 65 MB) | small footer, good compression; readers find a spider through the page index, not through row groups |
+| data page size | 64 KiB, at most about 20,000 rows | the setting that bounds a reader's memory |
+| dictionary encoding | only for `spider` and tag keys | a dictionary page stays in memory for a whole column chunk; for IDs, tag values and geometry it would be large and useless |
+| page index | on (the writer's default) | lets a reader skip to a spider's first page |
+| batch size when reading | about 1,000 rows | |
+
+With about five leaf columns, a reader then needs about 2 MB: 64 KB
+compressed and about 256 KB decompressed per column, plus a batch of
+about 0.6 MB. A merge task with 26 snapshots needs about 50 to 60 MB,
+and 8 tasks at once about 450 MB, whatever the size of the spiders.
+The first pass, which reads only IDs, needs a fraction of that, and
+`import_atp`, with one reader per task, needs very little. These
+figures are estimates from how the reader works; step 1 of the plan
+measures them.
 
 ## Plan
 
@@ -414,26 +483,27 @@ Each step is a separate pull request, with its own tests, and each
 leaves the pipeline working.
 
 1. **Snapshot format and converter.** Define the features and spiders
-   files (documented in `docs/outputs/`), with the version stamps
-   above, and write a converter from an ATP `output.zip` to them.
-2. **Keep the snapshots in order.** In `fetch_inputs`, list the ATP
-   runs of the last six months, download their snapshots from the internal S3
-   bucket, and convert and upload any run whose snapshot is missing or
-   not usable (wrong format, or written by a bad release). After the
-   merge, delete snapshots that are no longer needed. If an old ATP
-   run can't be fetched, the window gets shorter and a warning is
-   logged.
-3. **Per-spider merge.** A module that, given the snapshots in the
-   window and a spider, merges its rows in two passes as described in
-   [What changes in `import_atp`](#7-what-changes-in-import_atp), with
-   the rules for complete runs, unstable IDs and ID scheme resets.
-   It is tested on its own, with small hand-made snapshots.
-4. **Feed `import_atp` from the merge.** Replace the reading of the
-   zip with one merge task per spider, build `Place`s from snapshot
-   rows, drop the China buffer, and add the new columns to
-   `alltheplaces.parquet` and the spider counts. Remove the
-   whole-spider fallback (`fallback.rs`). `spider-stats.parquet` gains
-   each spider's history.
+   files (documented in `docs/outputs/`), with the version stamps and
+   the layout above, and write a converter from an ATP `output.zip` to
+   them. Measure the peak memory of reading the largest spider from
+   26 snapshots at once.
+2. **Keep the snapshots in order.** In `fetch_inputs`, alongside the
+   planet download, list the ATP runs of the last six months, download
+   their snapshots from the internal S3 bucket, and convert and upload
+   any run whose snapshot is missing or not usable (wrong format, or
+   written by a bad release). If an old ATP run can't be fetched, the
+   window gets shorter and a warning is logged.
+3. **Merge.** Merge the snapshots, one task per spider in two passes,
+   into `alltheplaces.merged.parquet`, with the rules for complete
+   runs, unstable IDs, ID scheme resets and thrashing spiders. Then
+   delete the local snapshots and the unneeded ones in the bucket. The
+   rules are tested on their own, with small hand-made snapshots.
+4. **Feed `import_atp` from the merged file.** Replace the reading of
+   the zip with one task per spider over the merged file, build
+   `Place`s from its rows, replace the China buffer with two passes,
+   and add the history columns to `alltheplaces.parquet` and the spider
+   counts. Remove the whole-spider fallback (`fallback.rs`).
+   `spider-stats.parquet` gains each spider's history.
 5. **Conflate and edits.** Carry `last_seen` and
    `complete_runs_since_last_seen` into `conflated.parquet`. Limit additions
    and corrections to the latest complete run. Make deletion
@@ -460,9 +530,13 @@ Before step 5 ships, we check on the ten
 
 - **Storage:** about 2.6 GB per snapshot with all tags, so about
   70 GB for six months of weekly runs, in the internal bucket.
+- **Disk during a run:** about 160 GB while the planet and the
+  snapshots download, below today's peak of 172 GB; afterwards only
+  the merged file, about 3 to 3.5 GB.
 - **Time:** converting one run takes a few minutes, and the first
-  run converts about 26, about an hour; the merge reads all snapshots
-  in the window, about 70 GB, in one streaming pass.
+  run converts about 26, about an hour. The download, conversion and
+  merge run while the planet downloads, so in a normal week they
+  shouldn't make the pipeline slower.
 - **Size of the merged input:** the merge has 1.18 times as many
   features as the latest week for spiders with stable IDs.
 - **Delay:** a real closure becomes a deletion suggestion only after
