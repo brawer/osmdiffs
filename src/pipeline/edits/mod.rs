@@ -7,7 +7,8 @@
 //! So far, the step proposes modifies of OSM features that AllThePlaces
 //! matched: contact tags ([contact]), the Wikidata IDs of brands,
 //! operators and networks ([wikidata]), opening hours
-//! ([opening_hours]), and the service tags of postal partners
+//! ([opening_hours]), the fuels and amenities of fuel stations
+//! ([fuel]), and the service tags of postal partners
 //! ([post_partner]), ATMs and money transfer agents ([host_service])
 //! on their hosts.
 //!
@@ -38,6 +39,7 @@
 mod agreement;
 mod contact;
 pub(crate) mod create;
+mod fuel;
 mod host_service;
 mod opening_hours;
 mod post_partner;
@@ -199,6 +201,9 @@ pub(crate) struct RuleContext<'a> {
     pub shared_osm_values: &'a HashSet<String>,
     /// The spiders whose opening hours we trust.
     pub opening_hours: &'a opening_hours::Gate,
+    /// The spiders whose fuels and amenities of fuel stations we
+    /// trust, by key.
+    pub fuel: &'a fuel::Gate,
 }
 
 /// What [opening_hours::Gate] says about one spider.
@@ -332,6 +337,11 @@ pub(crate) fn decide(element: &mut Element, ctx: &RuleContext) -> Option<Decisio
     );
     if !changes.is_empty() {
         decision.topics.push("opening_hours");
+        decision.changes.extend(changes);
+    }
+    let changes = fuel::fuel_changes(osm, &hours_sources, ctx.fuel);
+    if !changes.is_empty() {
+        decision.topics.push(fuel::TOPIC);
         decision.changes.extend(changes);
     }
 
@@ -515,6 +525,24 @@ fn shared_values(
     Ok(shared)
 }
 
+/// Which spiders may edit which keys of fuel stations, from the
+/// features in `grouped`; see [fuel::Gate].
+fn fuel_gate(grouped: &crate::tables::RecordReader) -> Result<fuel::Gate> {
+    let mut gate = fuel::Gate::default();
+    for g in read::grouped_elements(grouped)? {
+        let element = g?.element;
+        let sources: Vec<(&str, &Tags)> = element
+            .sources
+            .iter()
+            .filter(|s| s.service_tags.is_none() && s.relation == "same")
+            .map(|s| (s.spider.as_str(), &s.tags))
+            .collect();
+        gate.add(&element.tags, &sources);
+    }
+    gate.finish();
+    Ok(gate)
+}
+
 /// The files `make_edits` reads besides `conflated.parquet`.
 fn inputs(workdir: &Path) -> Vec<PathBuf> {
     let mut paths = super::atp::nondescript::paths(workdir);
@@ -577,11 +605,13 @@ pub fn make_edits(
     let shared_osm_values = shared_values(&grouped, workdir, scratch.path())?;
     log_memory("make_edits: shared values");
     let hours_gate = opening_hours::Gate::open(spider_stats)?;
+    let fuel_gate = fuel_gate(&grouped)?;
     let ctx = RuleContext {
         nondescript: &nondescript,
         nsi: &nsi,
         shared_osm_values: &shared_osm_values,
         opening_hours: &hours_gate,
+        fuel: &fuel_gate,
     };
 
     // The edits, sorted as in the file; see [read::EditKey].
@@ -630,6 +660,7 @@ pub fn make_edits(
             nondescript: &nondescript,
             shared_osm_values: &shared_osm_values,
             opening_hours: &hours_gate,
+            fuel: &fuel_gate,
             spiders: &spider_gate,
             deletion_candidates: &deletion_candidates,
             positions: &positions,
@@ -690,6 +721,7 @@ pub fn make_edits(
         contact = stats.topic("contact"),
         wikidata = stats.topic("wikidata"),
         opening_hours = stats.topic("opening_hours"),
+        fuel = stats.topic(fuel::TOPIC),
         post_partner = stats.topic("post_partner"),
         atm = stats.topic("atm"),
         money_transfer = stats.topic("money_transfer"),
@@ -729,6 +761,7 @@ mod tests {
                 nsi: &nsi,
                 shared_osm_values: &HashSet::new(),
                 opening_hours: &opening_hours::Gate::trusting(&["valora"]),
+                fuel: &fuel::Gate::trusting(&[("eni", "IT", "fuel:lpg")]),
             },
         )
     }
@@ -852,6 +885,47 @@ mod tests {
             )]
         );
         assert_eq!(decision.warnings, ["cash_differs"]);
+    }
+
+    #[test]
+    fn fuel_station_gets_fuels() {
+        let eni = source(
+            "eni",
+            "same",
+            &[
+                ("amenity", "fuel"),
+                ("addr:country", "IT"),
+                ("fuel:lpg", "yes"),
+                ("car_wash", "yes"),
+            ],
+        );
+        let mut element = Element {
+            tags: tags(&[("amenity", "fuel")]),
+            sources: vec![eni.clone()],
+            ..Element::default()
+        };
+        let decision = ctx_decide(&mut element).expect("an edit");
+        assert_eq!(decision.topics, ["fuel"]);
+        assert_eq!(
+            decision.changes,
+            [Change::new(
+                "fuel:lpg",
+                None,
+                Some("yes".to_string()),
+                Reason::MissingInOsm
+            )]
+        );
+
+        // Not from a store at the station.
+        let mut element = Element {
+            tags: tags(&[("amenity", "fuel")]),
+            sources: vec![Source {
+                relation: "located_in".to_string(),
+                ..eni
+            }],
+            ..Element::default()
+        };
+        assert_eq!(ctx_decide(&mut element), None);
     }
 
     #[test]

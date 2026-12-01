@@ -56,6 +56,7 @@ pub(super) fn is_rule_key(key: &str) -> bool {
         || key.starts_with("post_office:")
         || key == "heritage:website"
         || key == "opening_hours"
+        || super::fuel::is_fuel_key(key)
 }
 
 fn rule_tags(tags: &[(String, String)]) -> Tags {
@@ -696,6 +697,8 @@ mod tests {
             "addr:country",
             "url",
             "opening_hours",
+            "fuel:diesel",
+            "car_wash",
         ] {
             assert!(is_rule_key(key), "{key}");
         }
