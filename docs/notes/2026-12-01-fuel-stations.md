@@ -80,7 +80,10 @@ the change alone. "Gate passes" counts the spider-country-key triples that may e
 | Thailand | 1,986 | 1 | 1,110 | 7 | 730 | `ptt_th` `fuel:diesel` 1,110 |
 | Brazil Sudeste | 2,346 | 2 | 1,451 | 395 | 4,947 | `petrobras_br` `fuel:diesel` 1,022, `shell` 429 |
 
-ATP covers whole countries while the extracts are regions, so the creates are mostly outside the extracts. Nearly all
+ATP covers whole countries while the extracts are regions, so the creates are mostly outside the extracts. In this
+run, `maes_dkv` still let tags leak from one station to the next; ATP fixed that on 2026-11-26
+([alltheplaces#20803](https://github.com/alltheplaces/alltheplaces/pull/20803)), so its values in this evaluation
+are less reliable than they will be from now on. Nearly all
 modifies with `fuel` add a key to a station that already had an edit.
 
 The gate is strict on a region: few OSM stations have fuel tags, so few spider-country-key triples reach 20
