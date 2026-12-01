@@ -8,7 +8,8 @@
 //! matched: contact tags ([contact]), the Wikidata IDs of brands,
 //! operators and networks ([wikidata]), opening hours
 //! ([opening_hours]), the fuels and amenities of fuel stations
-//! ([fuel]), and the service tags of postal partners
+//! ([fuel]), the brand of a feature that still has a former brand
+//! ([rebrand]), and the service tags of postal partners
 //! ([post_partner]), ATMs and money transfer agents ([host_service])
 //! on their hosts.
 //!
@@ -44,6 +45,7 @@ mod host_service;
 mod opening_hours;
 mod post_partner;
 mod read;
+mod rebrand;
 pub(crate) mod spill;
 mod wikidata;
 mod writer;
@@ -318,6 +320,24 @@ pub(crate) fn decide(element: &mut Element, ctx: &RuleContext) -> Option<Decisio
     );
     if !changes.is_empty() {
         decision.topics.push("wikidata");
+        decision.changes.extend(changes);
+    }
+    // A feature that still has a brand that AllThePlaces' brand
+    // replaced: the new brand, instead of lining up the old one's IDs.
+    let changes = rebrand::rebrand_changes(osm, &business_tags, ctx.nsi, element.position);
+    if !changes.is_empty() {
+        decision
+            .changes
+            .retain(|c| !changes.iter().any(|r| r.key == c.key));
+        if !decision
+            .changes
+            .iter()
+            .any(|c| c.key.ends_with(":wikidata"))
+        {
+            decision.topics.retain(|t| *t != "wikidata");
+        }
+        decision.topics.push(rebrand::TOPIC);
+        decision.warnings.push(rebrand::WARNING.to_string());
         decision.changes.extend(changes);
     }
     // No hours for an ATM or money transfer agent: ATP often gives the
@@ -722,6 +742,7 @@ pub fn make_edits(
         wikidata = stats.topic("wikidata"),
         opening_hours = stats.topic("opening_hours"),
         fuel = stats.topic(fuel::TOPIC),
+        brand = stats.topic(rebrand::TOPIC),
         post_partner = stats.topic("post_partner"),
         atm = stats.topic("atm"),
         money_transfer = stats.topic("money_transfer"),
@@ -926,6 +947,36 @@ mod tests {
             ..Element::default()
         };
         assert_eq!(ctx_decide(&mut element), None);
+    }
+
+    #[test]
+    fn former_brand_gets_the_new_brand() {
+        let apollo = source(
+            "apollostation_jp",
+            "same",
+            &[
+                ("amenity", "fuel"),
+                ("addr:country", "JP"),
+                ("brand", "apollostation"),
+                ("brand:wikidata", "Q114731101"),
+                ("phone", "+81 547-56-0130"),
+            ],
+        );
+        let mut element = Element {
+            tags: tags(&[
+                ("amenity", "fuel"),
+                ("name", "出光"),
+                ("brand", "出光"),
+                ("brand:wikidata", "Q2216770"),
+            ]),
+            sources: vec![apollo],
+            ..Element::default()
+        };
+        let decision = ctx_decide(&mut element).expect("an edit");
+        assert_eq!(decision.topics, ["contact", "brand"]);
+        let keys: Vec<&str> = decision.changes.iter().map(|c| c.key.as_str()).collect();
+        assert_eq!(keys, ["brand", "brand:wikidata", "name", "phone"]);
+        assert_eq!(decision.warnings, ["former_brand"]);
     }
 
     #[test]

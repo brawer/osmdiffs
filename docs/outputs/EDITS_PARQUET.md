@@ -41,6 +41,15 @@ these topics:
   or more fuels counts as `no` for a fuel it doesn't list, and that
   doesn't give one value to 98% of its matched stations there. See
   [the evaluation](../notes/2026-12-01-fuel-stations.md).
+- `brand`: on an OpenStreetMap feature whose brand AllThePlaces'
+  brand replaced, such as a 出光 (Idemitsu) or Shell fuel station in
+  Japan that is now apollostation, AllThePlaces' `brand`,
+  `brand:wikidata` and `brand:<language>`, removing the other
+  `brand:<language>`. `name`, `name:<language>`, `short_name` and
+  `short_name:<language>` change only where they are just a name of
+  the old brand; a name such as `出光 湯田SS` stays. Always with the
+  warning `former_brand`. See
+  [the evaluation](../notes/2026-12-01-rebranded-fuel-stations.md).
 - `post_partner`: the service tags of a shop that has a postal
   counter, such as `post_office=post_partner` and `post_office:brand`.
 - `atm`: `atm=yes` on a bank or shop that has an ATM, and on a shop
@@ -81,7 +90,7 @@ above, for tools that never read this page.
 ```text
 id            UTF8                 non-null, stable across weeks (see below)
 action        UTF8                 non-null: "modify" | "create"
-topics        LIST<UTF8>           non-null: "contact", "wikidata", "opening_hours", "fuel", "post_partner", "atm", "money_transfer", "new_poi"
+topics        LIST<UTF8>           non-null: "contact", "wikidata", "opening_hours", "fuel", "brand", "post_partner", "atm", "money_transfer", "new_poi"
 
 osm           STRUCT               nullable; null only for creates, which don't exist yet
   type        UTF8                 non-null: "node" | "way" | "relation"
@@ -265,6 +274,7 @@ networks gets `post_office:brand=DHL;DPD`.
 | `personal_email` | A new email address looks like a person's, such as `first.last@example.com`. The store published it, but look before it goes into OSM. Some store addresses get this warning too. |
 | `wikidata_unmatched` | Lining up the Wikidata IDs would drop one of OSM's IDs, so they aren't edited. |
 | `cash_differs` | The edit changes a bitcoin ATM's `cash_in` or `cash_out`. Most spiders give one value for all ATMs of the brand, such as `cash_out=no`, while a mapper who was there may know that this one pays out cash. |
+| `former_brand` | The edit replaces a brand that AllThePlaces' brand replaced. The place may still carry the old brand's signs for a while. Before applying, check recent street-level imagery, or the place itself, for the brand on the sign; older imagery may predate the rebranding. |
 | `hours_outside_host` | A new place inside another is open at times when its host, per OSM's `opening_hours`, is closed. One of them may be wrong. |
 
 Warnings appear on an edit whose other changes still go out.

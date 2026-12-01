@@ -134,7 +134,8 @@ So the shops at stations don't get in the way of the `fuel` edits, which need `a
 
 - **Rebranding** (#995). For a `former_brand` match, such as an OSM 出光 station that ATP lists as apollostation,
   suggest ATP's `brand`, `brand:wikidata` and `name`. The [former brands note](2026-11-18-former-brands.md) warns that
-  many stations may still carry the old signs, so this needs a check on imagery before edits go out.
+  many stations may still carry the old signs, so this needs a check on imagery before edits go out. Since done; see
+  [Rebranded fuel stations](2026-12-01-rebranded-fuel-stations.md).
 - **Other values.** `hgv`, `self_service`, `full_service`, `shop`, `payment:*` and `wheelchair`: their values aren't
   `yes` and `no` alone (`hgv=only`, `toilets=customers`), or spiders set them for the whole brand.
 - **Overwrites.** Where OSM says `fuel:lpg=no` and the spider `yes`, nothing changes. Stations do add and drop fuels,
