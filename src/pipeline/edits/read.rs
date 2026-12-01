@@ -144,6 +144,8 @@ pub(super) struct FirstPass {
     /// Candidates left out in the first pass, counted with the others;
     /// see [create::early_skip].
     pub early_skips: create::CreateStats,
+    /// What became of the candidates left out in the first pass.
+    pub outcomes: create::CreateOutcomes,
 }
 
 /// From `match.evidence.similar_osm`, the distance to the nearest OSM
@@ -382,6 +384,7 @@ pub(super) fn first_pass(
         positions: Default::default(),
         matched_sites: Default::default(),
         early_skips: Default::default(),
+        outcomes: Default::default(),
     };
     let mut base = 0u64;
     for batch in batches(conflated)? {
@@ -434,6 +437,7 @@ pub(super) fn first_pass(
                         Some(skip) => {
                             pass.early_skips.count_candidate(&candidate);
                             pass.early_skips.count_skip(&candidate.source.spider, skip);
+                            pass.outcomes.set(row_index, Some(skip));
                         }
                         None => pass
                             .candidates

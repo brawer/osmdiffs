@@ -16,9 +16,13 @@ browser, no server required.
 any time, or we may stop producing it, without notice. To build on the
 edits, use [`edits.parquet`](EDITS_PARQUET.md) instead.
 
-## Layer
+## Layers
 
-One layer, **`edits`**, built like `conflated.pmtiles` as two
+Two layers: **`edits`**, the suggested edits, and **`context`**, the
+AllThePlaces features that led to no edit, from z10 on; see
+[The context layer](#the-context-layer).
+
+The `edits` layer is built like `conflated.pmtiles` as two
 archives — a coarse **overview** (z0–12) and a **detail** (z13–14) —
 merged with `tile-join`. A feature's coordinates are rounded to 1e-7
 degrees, about 1 cm.
@@ -93,6 +97,80 @@ Where the AllThePlaces position (the centroid of `atp_geometry`) is 5
 m or more from the edit's point, the detail also has a line from it to
 the point, with only `id`, `action` and `part: "link"`. The points
 have no `part`.
+
+## The context layer
+
+**`context`** shows, beneath the edits, what AllThePlaces says about
+places where we suggest no edit, so that a reviewer sees where the two
+sources already agree, and which AllThePlaces features we left alone
+and why. Each row of [`conflated.parquet`](CONFLATED_PARQUET.md) with
+an AllThePlaces side that led to no edit is one point:
+
+- **`kind: "matched"`** — AllThePlaces matched an OpenStreetMap
+  feature (`same`, or a service or postal partner `located_in` its
+  host), and the feature got no modify. The point is at the
+  OpenStreetMap feature, like an edit.
+- **`kind: "unmatched"`** — OpenStreetMap lacks the feature
+  (`missing_in_osm`, or a tenant `located_in` its host), and it
+  became no create. The point is at the AllThePlaces position.
+
+There are about twice as many of these as edits, so the layer starts
+at **z10**, where a tile covers about 40 km, and is built in passes of
+its own: in the same pass, tippecanoe would drop edits at coarse zooms
+to make room for them. Like the edits, it has an overview (z10–12) and
+a detail (z13–14).
+
+### z10–12
+
+Only `kind`, `class` (as for an edit, from the OpenStreetMap tags of a
+matched feature and the AllThePlaces tags otherwise; see
+[Classes](#classes)) and `importance`.
+
+### z13–14
+
+What a viewer needs to show a clicked point:
+
+- `fid` — the row in `conflated.parquet`, as in `conflated.pmtiles`.
+- `kind`, `class`, `importance` — as in z10–12; `icon`, as for an edit.
+- `reason` — why there's no edit:
+  - `no_change` — matched, and the rules found nothing to change:
+    OpenStreetMap already agrees, or the differences are ones we
+    don't suggest edits for.
+  - `unhealthy_spider` — the spider looked broken this week, so the
+    edits step left out all its features.
+  - `charging_station` — charge points get no edits yet.
+  - `no_kind` — unmatched, and of no kind of place that we know.
+  - `no_position` — unmatched, without a position.
+  - for an unmatched feature that the create rules left out, the
+    rule, as counted in [`spider-stats.parquet`](SPIDER_STATS.md):
+    `kind` (a kind we don't create, such as post boxes),
+    `similar_nearby`, `spider_position`, `shared_position`, `twin`,
+    `moved`, `matched_site`, `host_far`, `coarse_position`,
+    `incomplete` or `unnamed`.
+- `spider`, `fetched` (the date), `relation`, and `rule` and
+  `distance_m` (rounded to 0.1 m) of the match, where set.
+- `osm:type`, `osm:id`, `osm:version` — for a matched feature, which a
+  viewer fetches from the OpenStreetMap API, as for an edit.
+- `host:type`, `host:id`, `host:name` — for an unmatched tenant, the
+  place it is in.
+- `atp:name`, `atp:brand` — the AllThePlaces tags that label the
+  point. For the others, a viewer fetches the z14 tile of
+  `conflated.pmtiles` at the point and takes the `part: "atp"` feature
+  with the same `fid`, which has every AllThePlaces tag. With all of
+  them here, the detail would have been 1.24 GB instead of 548 MB on
+  the 2026-11-23 planet.
+
+On the 2026-11-23 planet, the layer has 3.06 million points: 758,000
+matched (739,000 `no_change`, 19,000 `charging_station`) and 2.30
+million unmatched, mostly `kind` (1.04 million: post boxes, parcel
+lockers and other kinds that we don't create), `spider_position`
+(525,000), `similar_nearby` (469,000), `no_kind` (157,000) and
+`shared_position` (51,000). It adds 119 MB at z10–12 and 548 MB at
+z13–14, and about 6 minutes to the build: 40 s to write the layers, 1
+min 9 s for the overview and 4 min for the detail, on a machine with
+4 cores. These were measured without unhealthy spiders and with empty
+lists of nondescript contacts, so the counts differ a little from a
+production run.
 
 ## Icons
 

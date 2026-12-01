@@ -40,7 +40,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::File;
 use std::hash::{Hash, Hasher};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Serializes a geometry as WKB, which keeps its coordinates exactly.
 mod wkb_geometry {
@@ -194,6 +194,68 @@ impl Skip {
             Skip::Incomplete => "incomplete",
             Skip::Unnamed => "unnamed",
         }
+    }
+}
+
+/// The file in which `make_edits` records, for each row of
+/// `conflated.parquet` that was a create candidate, whether it went
+/// into a create or why not; see [CreateOutcomes].
+pub(crate) fn outcomes_path(workdir: &Path) -> PathBuf {
+    workdir.join("create-outcomes.bin")
+}
+
+/// What became of a row of `conflated.parquet` as a create candidate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Outcome {
+    /// Not a create candidate, or not decided.
+    Unknown,
+    /// Went into a create, alone or merged with other sources.
+    Created,
+    /// Became no create, for this reason.
+    Skipped(Skip),
+}
+
+/// One byte per row of `conflated.parquet`: 0 for [Outcome::Unknown],
+/// 1 for [Outcome::Created], and 2 plus the index in [Skip::ALL] for a
+/// skip. About 5 MB on the planet, so it stays in memory, and the file
+/// is the bytes as they are.
+#[derive(Debug, Default)]
+pub(crate) struct CreateOutcomes(Vec<u8>);
+
+impl CreateOutcomes {
+    pub(crate) fn set(&mut self, row: u64, skip: Option<Skip>) {
+        let row = row as usize;
+        if self.0.len() <= row {
+            self.0.resize(row + 1, 0);
+        }
+        self.0[row] = match skip {
+            None => 1,
+            Some(skip) => 2 + Skip::ALL.iter().position(|s| *s == skip).unwrap_or(0) as u8,
+        };
+    }
+
+    pub(crate) fn get(&self, row: u64) -> Outcome {
+        match self.0.get(row as usize).copied().unwrap_or(0) {
+            0 => Outcome::Unknown,
+            1 => Outcome::Created,
+            n => Skip::ALL
+                .get(usize::from(n) - 2)
+                .map_or(Outcome::Unknown, |s| Outcome::Skipped(*s)),
+        }
+    }
+
+    pub(crate) fn write(&self, path: &Path) -> Result<()> {
+        let mut tmp = path.to_path_buf();
+        tmp.add_extension("tmp");
+        std::fs::write(&tmp, &self.0)
+            .and_then(|()| std::fs::rename(&tmp, path))
+            .with_context(|| format!("could not write {}", path.display()))
+    }
+
+    pub(crate) fn read(path: &Path) -> Result<CreateOutcomes> {
+        Ok(CreateOutcomes(std::fs::read(path).with_context(|| {
+            format!("could not read {}", path.display())
+        })?))
     }
 }
 
@@ -1374,13 +1436,15 @@ pub(crate) fn make_creates(
             None => kept.push(candidate),
         }
     }
-    let edits = cluster_creates(kept, ctx, &mut stats);
+    let edits = cluster_creates(kept, ctx, &mut stats, &mut |_, _| {});
     stats.mark_own_names(ctx.spiders);
     (edits, stats)
 }
 
 /// The creates of `candidates`, which come sorted by latitude, each
-/// with its row in `conflated.parquet`; each create goes to `emit`.
+/// with its row in `conflated.parquet`; each create goes to `emit`, and
+/// each candidate's row to `outcome`, with why it became no create, or
+/// `None` if it went into one.
 /// Twins and merges only join candidates within [MERGE_RADIUS_M], so
 /// a sweep along the latitude ([Sweep]) cuts the candidates into
 /// clusters that can't join any other, and only the clusters that the
@@ -1391,14 +1455,18 @@ pub(crate) fn make_creates_sorted(
     candidates: impl Iterator<Item = Result<(u64, Candidate)>>,
     ctx: &CreateContext,
     mut emit: impl FnMut(Edit) -> Result<()>,
+    mut outcome: impl FnMut(u64, Option<Skip>),
 ) -> Result<CreateStats> {
     let mut stats = CreateStats::default();
     let mut sweep = Sweep::new(MERGE_RADIUS_M.max(TWIN_RADIUS_M));
-    let mut decide = |cluster: Vec<(u64, Candidate)>, stats: &mut CreateStats| -> Result<()> {
+    let mut decide = |cluster: Vec<(u64, Candidate)>,
+                      stats: &mut CreateStats,
+                      outcome: &mut dyn FnMut(u64, Option<Skip>)|
+     -> Result<()> {
         let mut cluster = cluster;
         cluster.sort_by_key(|(row, _)| *row);
-        let kept = cluster.into_iter().map(|(_, c)| c).collect();
-        for edit in cluster_creates(kept, ctx, stats) {
+        let (rows, kept): (Vec<u64>, Vec<Candidate>) = cluster.into_iter().unzip();
+        for edit in cluster_creates(kept, ctx, stats, &mut |i, skip| outcome(rows[i], skip)) {
             emit(edit)?;
         }
         Ok(())
@@ -1408,14 +1476,15 @@ pub(crate) fn make_creates_sorted(
         stats.count_candidate(&candidate);
         if let Some(skip) = skip_reason(&candidate, ctx) {
             stats.count_skip(&candidate.source.spider, skip);
+            outcome(row, Some(skip));
             continue;
         }
         for cluster in sweep.insert(row, candidate) {
-            decide(cluster, &mut stats)?;
+            decide(cluster, &mut stats, &mut outcome)?;
         }
     }
     for cluster in sweep.finish() {
-        decide(cluster, &mut stats)?;
+        decide(cluster, &mut stats, &mut outcome)?;
     }
     stats.mark_own_names(ctx.spiders);
     Ok(stats)
@@ -1423,30 +1492,38 @@ pub(crate) fn make_creates_sorted(
 
 /// The creates of `kept`, the candidates that passed [skip_reason], in
 /// the order of their rows: twins are left out, the others merge into
-/// places.
+/// places. `outcome` learns, for the index of each candidate in `kept`,
+/// whether it went into a create (`None`) or why not.
 fn cluster_creates(
     kept: Vec<Candidate>,
     ctx: &CreateContext,
     stats: &mut CreateStats,
+    outcome: &mut dyn FnMut(usize, Option<Skip>),
 ) -> Vec<Edit> {
     let twins = twins(&kept);
-    let mut kept: Vec<Candidate> = kept
+    let mut kept: Vec<(usize, Candidate)> = kept
         .into_iter()
         .enumerate()
         .filter_map(|(i, c)| {
             if twins.contains(&i) {
                 stats.count_skip(&c.source.spider, Skip::Twin);
+                outcome(i, Some(Skip::Twin));
                 None
             } else {
-                Some(c)
+                Some((i, c))
             }
         })
         .collect();
-    kept.sort_by(|a, b| a.source.order_key().cmp(&b.source.order_key()));
+    kept.sort_by(|(_, a), (_, b)| a.source.order_key().cmp(&b.source.order_key()));
+    let (indices, kept): (Vec<usize>, Vec<Candidate>) = kept.into_iter().unzip();
     let mut edits = Vec::new();
     for group in merge_groups(&kept, ctx.nondescript) {
         let members: Vec<&Candidate> = group.iter().map(|&i| &kept[i]).collect();
-        match create(&members, ctx) {
+        let result = create(&members, ctx);
+        for &i in &group {
+            outcome(indices[i], result.as_ref().err().copied());
+        }
+        match result {
             Ok(edit) => {
                 for m in &members {
                     let s = stats.spider(&m.source.spider);
@@ -1786,6 +1863,27 @@ mod tests {
     use super::*;
     use geo::{LineString, Polygon};
 
+    #[test]
+    fn create_outcomes_round_trip() -> Result<()> {
+        let mut outcomes = CreateOutcomes::default();
+        outcomes.set(2, None);
+        for (i, skip) in Skip::ALL.iter().enumerate() {
+            outcomes.set(3 + i as u64, Some(*skip));
+        }
+        let dir = tempfile::tempdir()?;
+        let path = outcomes_path(dir.path());
+        outcomes.write(&path)?;
+        let read = CreateOutcomes::read(&path)?;
+        assert_eq!(read.get(0), Outcome::Unknown);
+        assert_eq!(read.get(2), Outcome::Created);
+        for (i, skip) in Skip::ALL.iter().enumerate() {
+            assert_eq!(read.get(3 + i as u64), Outcome::Skipped(*skip));
+        }
+        // Past the end of the file.
+        assert_eq!(read.get(1000), Outcome::Unknown);
+        Ok(())
+    }
+
     fn tags(t: &[(&str, &str)]) -> Tags {
         t.iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -1868,12 +1966,31 @@ mod tests {
             .map(|(i, c)| (i as u64, c))
             .collect();
         by_latitude.sort_by(|a, b| a.1.point.1.total_cmp(&b.1.point.1).then(a.0.cmp(&b.0)));
+        let num_candidates = by_latitude.len();
         let mut streamed = Vec::new();
-        let stats = make_creates_sorted(by_latitude.into_iter().map(Ok), &ctx, |e| {
-            streamed.push(e);
-            Ok(())
-        })
+        let mut outcomes = CreateOutcomes::default();
+        let stats = make_creates_sorted(
+            by_latitude.into_iter().map(Ok),
+            &ctx,
+            |e| {
+                streamed.push(e);
+                Ok(())
+            },
+            |row, skip| {
+                assert_eq!(
+                    outcomes.get(row),
+                    Outcome::Unknown,
+                    "row {row} decided twice"
+                );
+                outcomes.set(row, skip);
+            },
+        )
         .expect("creates");
+        // Every candidate is decided once.
+        assert!(
+            (0..num_candidates as u64).all(|row| outcomes.get(row) != Outcome::Unknown),
+            "{outcomes:?}"
+        );
         let key = |e: &Edit| (e.id.clone(), e.geometry_wkb.clone());
         all.sort_by_key(key);
         streamed.sort_by_key(key);
