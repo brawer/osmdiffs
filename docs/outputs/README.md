@@ -38,6 +38,14 @@ own URL to get the actual download link. Every file except the
 descriptor is immutable: its name carries a date and a content hash, and
 `resources[].bytes` / `resources[].hash` (`sha256:…`) let you verify it.
 
+The release date, in `version` and in every file name, is the later of
+two dates: when the AllThePlaces run *finished*, and the OpenStreetMap
+planet’s replication time. An AllThePlaces run is named after when it
+started, but its spiders keep scraping until it finishes, often several
+days later, so the finish date tells you how fresh the data really is.
+`sources` names both: for example, “AllThePlaces run
+2026-11-21T13:32:33Z, finished 2026-11-29T11:30:53Z”.
+
 ```sh
 host=https://osmdiffs.brawer.ch
 curl -s "$host/data/datapackage.json" \
