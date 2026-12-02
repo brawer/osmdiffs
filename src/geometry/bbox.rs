@@ -37,13 +37,21 @@ pub struct Bounds {
 
 /// Collects points and gives the narrowest [`Bounds`] around them; see
 /// the module docs.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct BoundsBuilder {
     /// For each 1° band of longitude with points, counted from -180°,
     /// the lowest and highest longitude in it.
     bands: BTreeMap<u16, (f64, f64)>,
     south: f64,
     north: f64,
+}
+
+// Not derived: a derived `Default` would start `south` and `north` at
+// 0, so that every box would reach the equator.
+impl Default for BoundsBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl BoundsBuilder {
@@ -219,6 +227,26 @@ mod tests {
         assert_eq!(
             bounds(&[(f64::NAN, 1.0), (1.0, f64::INFINITY), (2.0, 3.0)]),
             Some([2.0, 3.0, 2.0, 3.0])
+        );
+    }
+
+    #[test]
+    fn default_is_empty() {
+        // Points north or south of the equator only: the box must not
+        // reach the equator.
+        let mut builder = BoundsBuilder::default();
+        assert_eq!(builder.bounds(), None);
+        builder.add(8.5, 47.4);
+        builder.add(7.4, 46.9);
+        let b = builder.bounds().expect("bounds");
+        assert_eq!([b.west, b.south, b.east, b.north], [7.4, 46.9, 8.5, 47.4]);
+        let mut builder = BoundsBuilder::default();
+        builder.add(18.5, -34.0);
+        builder.add(31.0, -25.7);
+        let b = builder.bounds().expect("bounds");
+        assert_eq!(
+            [b.west, b.south, b.east, b.north],
+            [18.5, -34.0, 31.0, -25.7]
         );
     }
 
