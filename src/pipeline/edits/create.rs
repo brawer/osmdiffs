@@ -12,7 +12,8 @@
 //!   large sites), and none of any kind within 100 m whose name shares
 //!   a distinctive word (`match.evidence.similar_osm`), since that is
 //!   more likely a missed match than a missing place;
-//! - the spider's matched features lie close to their OSM match, and
+//! - the spider's matched features lie close to their OSM match, in
+//!   the candidate's country where it has enough of them there, and
 //!   its positions aren't Google Maps camera centers ([SpiderGate]);
 //! - no other feature of the spider sits at exactly the same point, as
 //!   when a spider puts every store at the center of its town;
@@ -30,6 +31,7 @@ use super::writer::{Edit, Host};
 use super::{Change, Reason, Source, Tags, contact, fuel, opening_hours};
 use crate::matchers::category::{categories, categories_agree, main_category};
 use crate::matchers::contact::Nondescript;
+use crate::utils::countries::{self, Country};
 use crate::utils::opening_hours as oh;
 use crate::utils::parquet::{get_string, get_u64};
 use anyhow::{Context, Result};
@@ -141,6 +143,10 @@ pub(crate) enum Skip {
     Similar,
     /// The spider's positions aren't good enough; see [SpiderGate].
     SpiderPosition,
+    /// The spider's positions aren't good enough in the candidate's
+    /// country, or the country is mainland China and the spider has
+    /// too few matches there; see [SpiderGate::check].
+    SpiderCountryPosition,
     /// Another feature of the spider is at the same point.
     SharedPosition,
     /// Another feature of the spider, of an agreeing kind, is within
@@ -165,7 +171,9 @@ pub(crate) enum Skip {
 }
 
 impl Skip {
-    pub(crate) const ALL: [Skip; 11] = [
+    /// The order gives the bytes of [CreateOutcomes], so new reasons
+    /// go at the end.
+    pub(crate) const ALL: [Skip; 12] = [
         Skip::Kind,
         Skip::Similar,
         Skip::SpiderPosition,
@@ -177,6 +185,7 @@ impl Skip {
         Skip::CoarsePosition,
         Skip::Incomplete,
         Skip::Unnamed,
+        Skip::SpiderCountryPosition,
     ];
 
     /// The name in the log and in `spider-stats.parquet`.
@@ -185,6 +194,7 @@ impl Skip {
             Skip::Kind => "kind",
             Skip::Similar => "similar_nearby",
             Skip::SpiderPosition => "spider_position",
+            Skip::SpiderCountryPosition => "spider_country_position",
             Skip::SharedPosition => "shared_position",
             Skip::Twin => "twin",
             Skip::Moved => "moved",
@@ -447,19 +457,139 @@ pub(super) fn similar_radius_m(category: &str) -> f32 {
     }
 }
 
+/// The country of an AllThePlaces feature: its `addr:country` if that
+/// is a country code we know, else the country of its position.
+pub(crate) fn feature_country(tags: &[(String, String)], point: (f64, f64)) -> Option<Country> {
+    get(tags, "addr:country")
+        .and_then(|c| <[u8; 2]>::try_from(c.to_ascii_uppercase().as_bytes()).ok())
+        .and_then(Country::from_code)
+        .or_else(|| countries::country(point.0, point.1))
+}
+
+/// A spider's matched (`same`) features in one country.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CountryMatches {
+    /// Matched features.
+    pub same: u64,
+    /// ... of which this many have a distance to their OSM match.
+    pub measured: u64,
+    /// ... and this many lie within 50 m of it.
+    pub close: u64,
+}
+
+/// The spiders' matched features by spider and country, counted in the
+/// first pass of `make_edits`, so that [SpiderGate] can judge a
+/// spider's positions per country (#1072).
+#[derive(Debug, Default)]
+pub(crate) struct CountryPositions {
+    counts: HashMap<String, HashMap<Country, CountryMatches>>,
+}
+
+impl CountryPositions {
+    /// Counts a matched feature of `spider` in `country`, `distance_m`
+    /// from its OSM match.
+    pub(crate) fn add(&mut self, spider: &str, country: Country, distance_m: Option<f32>) {
+        if !self.counts.contains_key(spider) {
+            self.counts.insert(spider.to_string(), HashMap::new());
+        }
+        let by_country = self.counts.get_mut(spider).expect("just inserted");
+        let m = by_country.entry(country).or_default();
+        m.same += 1;
+        m.measured += u64::from(distance_m.is_some());
+        m.close += u64::from(distance_m.is_some_and(|d| d < CLOSE_M));
+    }
+
+    fn get(&self, spider: &str, country: Country) -> CountryMatches {
+        self.counts
+            .get(spider)
+            .and_then(|c| c.get(&country))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// Every (spider, country) pair with its counts.
+    fn iter(&self) -> impl Iterator<Item = (&str, &CountryMatches)> {
+        self.counts
+            .iter()
+            .flat_map(|(spider, c)| c.values().map(move |m| (spider.as_str(), m)))
+    }
+}
+
+/// The distance, in meters, below which a matched feature counts as
+/// close to its OSM match; the upper bound of [CLOSE_BINS].
+const CLOSE_M: f32 = 50.0;
+
 /// What the spiders' matched features tell about their positions, from
-/// `spider-stats.parquet`.
+/// `spider-stats.parquet`, and per country from the first pass of
+/// `make_edits`.
 #[derive(Debug, Default)]
 pub(crate) struct SpiderGate {
     trusted: HashSet<String>,
+    /// Spiders that give Google Maps camera centers, which fail the
+    /// gate in every country.
+    camera: HashSet<String>,
     /// Spiders whose names rarely agree with OSM's; see
     /// [MIN_NAME_AGREEMENT].
     own_names: HashSet<String>,
+    countries: CountryPositions,
 }
 
 impl SpiderGate {
+    /// Whether `spider` may propose creates anywhere, judged by its
+    /// matched features over the whole planet.
     pub(crate) fn allows(&self, spider: &str) -> bool {
         self.trusted.contains(spider)
+    }
+
+    /// Why a feature of `spider` in `country` can't become a create
+    /// because of the spider's positions, if it can't. Where the
+    /// spider has at least [MIN_SAME] matched features in the country,
+    /// the gate judges those; where it has fewer, the spider's numbers
+    /// over the whole planet decide, except in mainland China, whose
+    /// datum a spider may get wrong (see
+    /// `docs/notes/2026-11-09-china-datum.md`), and where we make no
+    /// creates unless the country passes on its own.
+    pub(crate) fn check(&self, spider: &str, country: Option<Country>) -> Option<Skip> {
+        if self.camera.contains(spider) {
+            return Some(Skip::SpiderPosition);
+        }
+        if let Some(country) = country {
+            let m = self.countries.get(spider, country);
+            if m.same >= MIN_SAME {
+                return (!close_enough(m.close, m.measured)).then_some(Skip::SpiderCountryPosition);
+            }
+            if country == Country::CHINA {
+                return Some(Skip::SpiderCountryPosition);
+            }
+        }
+        (!self.allows(spider)).then_some(Skip::SpiderPosition)
+    }
+
+    /// Sets the matched features by spider and country, and logs the
+    /// pairs that fail the gate although their spider passes it.
+    pub(crate) fn set_countries(&mut self, countries: CountryPositions) {
+        let failing = countries
+            .iter()
+            .filter(|(spider, m)| {
+                self.allows(spider) && m.same >= MIN_SAME && !close_enough(m.close, m.measured)
+            })
+            .count();
+        let passing = countries
+            .iter()
+            .filter(|(spider, m)| {
+                !self.allows(spider)
+                    && !self.camera.contains(*spider)
+                    && m.same >= MIN_SAME
+                    && close_enough(m.close, m.measured)
+            })
+            .count();
+        log::info!(
+            spider_countries = countries.iter().count(),
+            failing_in_trusted_spiders = failing,
+            passing_in_other_spiders = passing;
+            "make_edits: spider positions by country"
+        );
+        self.countries = countries;
     }
 
     /// Whether `spider`'s names are its own labels rather than the
@@ -479,7 +609,7 @@ impl SpiderGate {
     pub(crate) fn trusting(spiders: &[&str]) -> SpiderGate {
         SpiderGate {
             trusted: spiders.iter().map(|s| s.to_string()).collect(),
-            own_names: HashSet::new(),
+            ..SpiderGate::default()
         }
     }
 
@@ -493,7 +623,7 @@ impl SpiderGate {
         }
         let total: u64 = distance_bins.iter().sum();
         let close: u64 = distance_bins.iter().take(CLOSE_BINS).sum();
-        total > 0 && close as f64 >= MIN_CLOSE_SHARE * total as f64
+        close_enough(close, total)
     }
 
     pub(crate) fn open(spider_stats: &Path) -> Result<SpiderGate> {
@@ -541,6 +671,9 @@ impl SpiderGate {
                     .as_any()
                     .downcast_ref::<UInt64Array>()
                     .context("distance_m items are not UInt64")?;
+                if camera {
+                    gate.camera.insert(spiders.value(row).to_string());
+                }
                 if Self::passes(same.value(row), row_bins.values(), camera) {
                     passed += 1;
                     gate.trusted.insert(spiders.value(row).to_string());
@@ -574,6 +707,12 @@ impl SpiderGate {
         );
         Ok(gate)
     }
+}
+
+/// Whether `close` of `total` matched features is a large enough
+/// share: at least [MIN_CLOSE_SHARE].
+fn close_enough(close: u64, total: u64) -> bool {
+    total > 0 && close as f64 >= MIN_CLOSE_SHARE * total as f64
 }
 
 /// Points on a grid of cells, to find the ones near a point quickly.
@@ -961,8 +1100,9 @@ fn skip_reason(candidate: &Candidate, ctx: &CreateContext) -> Option<Skip> {
     if let Some(skip) = early_skip(candidate) {
         return Some(skip);
     }
-    if !ctx.spiders.allows(&candidate.source.spider) {
-        return Some(Skip::SpiderPosition);
+    let country = feature_country(&candidate.source.tags, candidate.point);
+    if let Some(skip) = ctx.spiders.check(&candidate.source.spider, country) {
+        return Some(skip);
     }
     if ctx
         .positions
@@ -2022,6 +2162,7 @@ mod tests {
             Skip::CoarsePosition,
             Skip::Incomplete,
             Skip::Unnamed,
+            Skip::SpiderCountryPosition,
         ] {
             assert_eq!(all_stats.skipped(skip), stats.skipped(skip), "{skip:?}");
         }
@@ -2727,6 +2868,111 @@ mod tests {
         assert!(SpiderGate::names_agree(3, 27));
         assert!(!SpiderGate::names_agree(0, 1391));
         assert!(!SpiderGate::names_agree(2, 27));
+    }
+
+    #[test]
+    fn test_feature_country() {
+        let ch = Country::SWITZERLAND;
+        assert_eq!(feature_country(&[], ZURICH), Some(ch));
+        assert_eq!(
+            feature_country(&tags(&[("addr:country", "de")]), ZURICH),
+            Some(Country::GERMANY)
+        );
+        // Not a country code: the position decides.
+        assert_eq!(
+            feature_country(&tags(&[("addr:country", "Schweiz")]), ZURICH),
+            Some(ch)
+        );
+        assert_eq!(feature_country(&[], (0.0, -60.0)), None);
+    }
+
+    #[test]
+    fn test_spider_gate_by_country() {
+        let mut gate = SpiderGate::trusting(&["good", "shell"]);
+        let mut countries = CountryPositions::default();
+        let mut add = |spider: &str, country: &[u8; 2], close: u64, far: u64| {
+            let country = Country::from_code(*country).expect("known");
+            for _ in 0..close {
+                countries.add(spider, country, Some(10.0));
+            }
+            for _ in 0..far {
+                countries.add(spider, country, Some(200.0));
+            }
+        };
+        add("shell", b"BR", 72, 28);
+        add("shell", b"DE", 95, 5);
+        add("shell", b"CN", 19, 0);
+        add("good", b"CN", 20, 0);
+        add("bad", b"CH", 19, 1);
+        add("bad", b"AT", 18, 1);
+        gate.set_countries(countries);
+        let check =
+            |spider: &str, country: &[u8; 2]| gate.check(spider, Country::from_code(*country));
+
+        // Enough matches in the country: they decide.
+        assert_eq!(check("shell", b"BR"), Some(Skip::SpiderCountryPosition));
+        assert_eq!(check("shell", b"DE"), None);
+        assert_eq!(check("bad", b"CH"), None);
+        // Too few: the planet decides, except in mainland China.
+        assert_eq!(check("shell", b"FR"), None);
+        assert_eq!(check("bad", b"AT"), Some(Skip::SpiderPosition));
+        assert_eq!(check("bad", b"FR"), Some(Skip::SpiderPosition));
+        assert_eq!(check("shell", b"CN"), Some(Skip::SpiderCountryPosition));
+        assert_eq!(check("shell", b"HK"), None);
+        assert_eq!(check("good", b"CN"), None);
+        assert_eq!(gate.check("shell", None), None);
+    }
+
+    #[test]
+    fn test_spider_gate_camera() {
+        let mut gate = SpiderGate::default();
+        gate.camera.insert("camera".to_string());
+        let mut countries = CountryPositions::default();
+        for _ in 0..30 {
+            countries.add("camera", Country::SWITZERLAND, Some(5.0));
+        }
+        gate.set_countries(countries);
+        assert_eq!(
+            gate.check("camera", Some(Country::SWITZERLAND)),
+            Some(Skip::SpiderPosition)
+        );
+    }
+
+    #[test]
+    fn skips_spider_in_failing_country() {
+        let c = candidate(
+            "shell",
+            "1",
+            ZURICH,
+            &[("amenity", "fuel"), ("name", "Shell")],
+        );
+        let nondescript = Nondescript::none();
+        let positions = Positions::default();
+        let mut spiders = SpiderGate::trusting(&["shell"]);
+        let mut countries = CountryPositions::default();
+        for i in 0..30 {
+            countries.add(
+                "shell",
+                Country::SWITZERLAND,
+                Some(if i < 20 { 5.0 } else { 90.0 }),
+            );
+        }
+        spiders.set_countries(countries);
+        let (edits, stats) = make_creates(
+            vec![c],
+            &CreateContext {
+                nondescript: &nondescript,
+                shared_osm_values: &HashSet::new(),
+                opening_hours: &opening_hours::Gate::default(),
+                fuel: &fuel::Gate::default(),
+                spiders: &spiders,
+                deletion_candidates: &DeletionCandidates::default(),
+                positions: &positions,
+                matched_sites: &MatchedSites::default(),
+            },
+        );
+        assert!(edits.is_empty());
+        assert_eq!(stats.skipped(Skip::SpiderCountryPosition), 1);
     }
 
     #[test]

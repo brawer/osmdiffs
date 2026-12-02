@@ -461,6 +461,7 @@ the first one that applies:
 | `kind` | is of a kind that OpenStreetMap doesn't map on its own, such as an ATM or a post partner counter, or comes from a spider that we leave out |
 | `similar_nearby` | has a similar OpenStreetMap feature nearby |
 | `spider_position` | comes from a spider whose positions aren't good enough, see `brands.offset_*` |
+| `spider_country_position` | comes from a spider whose positions aren't good enough in the feature's country: at least 20 of its features there matched OpenStreetMap, and fewer than 80% of them lie within 50 m of their match; or the country is mainland China, where the spider has fewer than 20 matches |
 | `shared_position` | sits at exactly the same point as another feature of the spider, as when a spider puts every store at the center of its town |
 | `matched_site` | lies next to a matched feature of the spider of another kind, such as the shop of a fuel station |
 | `moved` | has a deletion candidate of its brand nearby, so the place most likely moved |

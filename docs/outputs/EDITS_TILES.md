@@ -144,7 +144,8 @@ What a viewer needs to show a clicked point:
   - for an unmatched feature that the create rules left out, the
     rule, as counted in [`spider-stats.parquet`](SPIDER_STATS.md):
     `kind` (a kind we don't create, such as post boxes),
-    `similar_nearby`, `spider_position`, `shared_position`, `twin`,
+    `similar_nearby`, `spider_position`, `spider_country_position`,
+    `shared_position`, `twin`,
     `moved`, `matched_site`, `host_far`, `coarse_position`,
     `incomplete` or `unnamed`.
 - `spider`, `fetched` (the date), `relation`, and `rule` and
