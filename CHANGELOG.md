@@ -1,5 +1,51 @@
 # Changelog
 
+## [0.9.3](https://github.com/brawer/osmdiffs/compare/v0.9.2...v0.9.3) (2026-12-02)
+
+
+### 🆕 Enhancements
+
+* apply the spider position gate for creates per country ([#1072](https://github.com/brawer/osmdiffs/issues/1072)) ([0895c6e](https://github.com/brawer/osmdiffs/commit/0895c6ee4562fd387ab1c4c00a623952f2803fb7))
+* apply the spider position gate for creates per country ([#1104](https://github.com/brawer/osmdiffs/issues/1104)) ([0895c6e](https://github.com/brawer/osmdiffs/commit/0895c6ee4562fd387ab1c4c00a623952f2803fb7))
+* color class and better icons for edits in the edits map ([#1101](https://github.com/brawer/osmdiffs/issues/1101)) ([3d15b88](https://github.com/brawer/osmdiffs/commit/3d15b881e3a68298d5ad435359be925d44601254))
+* **conflate:** counters inside host stores, not creates of their own ([#1080](https://github.com/brawer/osmdiffs/issues/1080)) ([217a87c](https://github.com/brawer/osmdiffs/commit/217a87c2dc321298cc1820738469e11114202249)), closes [#1074](https://github.com/brawer/osmdiffs/issues/1074)
+* **conflate:** located_in shopping malls for unmatched shops ([#1079](https://github.com/brawer/osmdiffs/issues/1079)) ([cde945f](https://github.com/brawer/osmdiffs/commit/cde945f49d478f522756c4c69799eb878e82be16))
+* **conflate:** match ATMs and money transfer agents, suggest atm=yes and money_transfer on hosts ([#1084](https://github.com/brawer/osmdiffs/issues/1084)) ([f1f5d29](https://github.com/brawer/osmdiffs/commit/f1f5d299aded8304ad5f5996cede50f13e758f21))
+* context layer in edits.pmtiles for features that led to no edit ([f84bcbc](https://github.com/brawer/osmdiffs/commit/f84bcbcacd6d88a4edad91612ac22f9d12fe2521))
+* context layer in edits.pmtiles for features without edits ([#1103](https://github.com/brawer/osmdiffs/issues/1103)) ([f84bcbc](https://github.com/brawer/osmdiffs/commit/f84bcbcacd6d88a4edad91612ac22f9d12fe2521))
+* **edits:** publish edits-by-key.zip for the map's filtered mode ([#1089](https://github.com/brawer/osmdiffs/issues/1089)) ([fbc3c0e](https://github.com/brawer/osmdiffs/commit/fbc3c0e5b86666b98dd7616c74e2e0713eb29811))
+* **edits:** suggest atm:operator and atm:network on stores that host another bank's ATM ([#1088](https://github.com/brawer/osmdiffs/issues/1088)) ([3e6a363](https://github.com/brawer/osmdiffs/commit/3e6a363447633f9e93abd3a2f9ee2249c0ef217e))
+* **edits:** suggest ATP's own atm=yes on shops, fuel stations and banks ([#1091](https://github.com/brawer/osmdiffs/issues/1091)) ([880f0d3](https://github.com/brawer/osmdiffs/commit/880f0d3cba8987d5e9f96cda34c458a60fcafcfc)), closes [#1086](https://github.com/brawer/osmdiffs/issues/1086)
+* **edits:** suggest fuels and amenities of fuel stations ([#1099](https://github.com/brawer/osmdiffs/issues/1099)) ([d219868](https://github.com/brawer/osmdiffs/commit/d219868384e9fe91a483d747d508d0fbb8ac7209))
+* **edits:** suggest the new brand of rebranded places ([#1100](https://github.com/brawer/osmdiffs/issues/1100)) ([55e1ab0](https://github.com/brawer/osmdiffs/commit/55e1ab0ae2882366f7dd7895583d9cf50582a73e))
+* **matchers:** match bitcoin ATMs ([#1095](https://github.com/brawer/osmdiffs/issues/1095)) ([f1072d6](https://github.com/brawer/osmdiffs/commit/f1072d63c2d0de5263a6c266d71952ac70a4050e))
+* **matchers:** match employment agencies like other offices ([#1092](https://github.com/brawer/osmdiffs/issues/1092)) ([b040232](https://github.com/brawer/osmdiffs/commit/b040232dd0680a4af4c4454e7cc79c6fe006b815))
+* **matchers:** pair hotels with motels and resorts, hostels with restaurants ([#1076](https://github.com/brawer/osmdiffs/issues/1076)) ([86da803](https://github.com/brawer/osmdiffs/commit/86da803fd80fc72473b1df8bc6ede2297983f934)), closes [#1065](https://github.com/brawer/osmdiffs/issues/1065)
+* **osm:** record which indexed features are members of ways or relations ([#1087](https://github.com/brawer/osmdiffs/issues/1087)) ([8a37a44](https://github.com/brawer/osmdiffs/commit/8a37a4450532ec898f60765133d98d54ff23af53))
+* **spider-stats:** warn about spiders whose opening hours or contacts break ([#1081](https://github.com/brawer/osmdiffs/issues/1081)) ([424241e](https://github.com/brawer/osmdiffs/commit/424241e283b9d09ac77bfcc54b56abdcd19f7d7a))
+* **tiles:** icons for edits.pmtiles from id-tagging-schema ([#1077](https://github.com/brawer/osmdiffs/issues/1077)) ([189c841](https://github.com/brawer/osmdiffs/commit/189c84114a0584e8d85e713c62a6960c95fdd8c6))
+* **tiles:** publish edits.pmtiles, a map of edits.parquet ([#1070](https://github.com/brawer/osmdiffs/issues/1070)) ([9776885](https://github.com/brawer/osmdiffs/commit/977688563f3704bf06de379b92cc98c002ffa292))
+
+
+### 🐞 Bug Fixes
+
+* **conflate:** leave address words out of similar_osm name words ([#1064](https://github.com/brawer/osmdiffs/issues/1064)) ([2d83113](https://github.com/brawer/osmdiffs/commit/2d83113122dde4def941e2fb5b2365cd5a67f2f4))
+* **edits:** leave worldcat out of creates ([#1075](https://github.com/brawer/osmdiffs/issues/1075)) ([06adad1](https://github.com/brawer/osmdiffs/commit/06adad1cf46b007d07120549b575a46746e7d8a1))
+* **geometry:** antimeridian-aware bounding boxes for GEOGRAPHY statistics ([#1090](https://github.com/brawer/osmdiffs/issues/1090)) ([26c77a6](https://github.com/brawer/osmdiffs/commit/26c77a65298b3ac94604de5bc5ec8dd351ddf1ff)), closes [#701](https://github.com/brawer/osmdiffs/issues/701)
+
+
+### 📚 Documentation
+
+* **notes:** mark milestone 4 done and link the web app's icon issue ([#1078](https://github.com/brawer/osmdiffs/issues/1078)) ([ea34b8f](https://github.com/brawer/osmdiffs/commit/ea34b8f793f91021a6b0a27b2db2ac9d92c176ce))
+* **notes:** plan a map of edit suggestions ([#1069](https://github.com/brawer/osmdiffs/issues/1069)) ([3d743f1](https://github.com/brawer/osmdiffs/commit/3d743f1c4342512db76b80845929afc3863ffb6a))
+* **notes:** tentative design for remembering AllThePlaces across weeks ([#1094](https://github.com/brawer/osmdiffs/issues/1094)) ([d013e4f](https://github.com/brawer/osmdiffs/commit/d013e4f809efe6531b23f1103a2dd7638d0ce5ad))
+
+
+### 🚧 Maintenance
+
+* **deps:** Bump the cargo group with 57 updates ([#1098](https://github.com/brawer/osmdiffs/issues/1098)) ([0e7044c](https://github.com/brawer/osmdiffs/commit/0e7044cabb1760df199c7f7fb7491a504d25b439))
+* **deps:** Bump the uv group in /scripts with 2 updates ([#1097](https://github.com/brawer/osmdiffs/issues/1097)) ([baf9c35](https://github.com/brawer/osmdiffs/commit/baf9c3576bacb8c80053fca7756bfdb4b20d3da3))
+
 ## [0.9.2](https://github.com/brawer/osmdiffs/compare/v0.9.1...v0.9.2) (2026-11-27)
 
 
