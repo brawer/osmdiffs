@@ -1110,6 +1110,8 @@ fn assert_edits_by_key(workdir: &Path) -> Result<()> {
             let features = collection["features"].as_array().context("features")?;
             assert_eq!(features.len() as u64, entry["edits"], "{kind}/{key}");
             assert!(entry.get("bbox").is_none(), "{entry}");
+            let mut south = f64::INFINITY;
+            let mut north = f64::NEG_INFINITY;
             for f in features {
                 let mut props: Vec<&str> = f["properties"]
                     .as_object()
@@ -1127,10 +1129,20 @@ fn assert_edits_by_key(workdir: &Path) -> Result<()> {
                 let bbox = &collection["bbox"];
                 assert!(bbox[0].as_f64().unwrap() <= x && x <= bbox[2].as_f64().unwrap());
                 assert!(bbox[1].as_f64().unwrap() <= y && y <= bbox[3].as_f64().unwrap());
+                (south, north) = (south.min(y), north.max(y));
                 if kind == "spider" {
                     edits_in_spiders.insert(f["properties"]["id"].as_str().unwrap().to_string());
                 }
             }
+            // The box is tight in latitude, not stretched to the equator.
+            assert_eq!(
+                [
+                    collection["bbox"][1].as_f64(),
+                    collection["bbox"][3].as_f64()
+                ],
+                [Some(south), Some(north)],
+                "{kind}/{key}"
+            );
         }
     }
     // Every edit has a source, so every edit is in a spider's key.
