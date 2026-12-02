@@ -381,6 +381,35 @@ own):
   also appears on stderr, as a plain-text `Error: …` line after the
   JSON records. Nothing is written to stdout.
 
+## Weekly runs with the edit outputs (2026-11/12)
+
+Since v0.9.0, the weekly run also writes `edits.parquet`, and since
+v0.9.3 also `edits.pmtiles` and `edits-by-key.zip`. Both runs below
+used the same UpCloud setup as above (6 CPUs, `--memory=8g`) and the
+same planet (2026-11-23). Per step, in minutes:
+
+| Step | v0.9.2 (2026-11-28) | v0.9.3 (2026-12-02) |
+|---|---|---|
+| `fetch_inputs` | 16 | 16 |
+| `import_osm` (`.prune` / `.assemble` / `.index`) | 73 | 68 (29 / 22 / 17) |
+| `import_atp` | 10 | 10 |
+| `conflate` | 74 | 68 |
+| `render_conflated_overview` / `_detail` | 25 / 34 | 24 / 42 |
+| `join_conflated_tiles` | 38 | 30 |
+| `make_edits` | 35 | 36 |
+| edits tiles (`extract_`, `render_`, `join_edits_tiles`) | – | 48 |
+| `build_edits_by_key` | – | 2 |
+| **Total** | **5h25m** | **6h02m** |
+
+`conflate` takes about 70 minutes now, against 24 in the v0.8.12 run
+above, since it matches many more kinds. The edits map adds about 50
+minutes, and `join_edits_tiles` (18) is the largest part of that.
+`import_osm` didn't slow down when it started recording which features
+are members of ways and relations
+([#1087](https://github.com/brawer/osmdiffs/pull/1087)). Memory is as
+before: `rss_anon_bytes` stays under 0.6 GB, also in `make_edits`, and
+the cgroup sits at its 8 GiB limit with page cache.
+
 ## Serving the outputs (CDN)
 
 Nothing serves the pipeline’s outputs to the public yet. The intent is
