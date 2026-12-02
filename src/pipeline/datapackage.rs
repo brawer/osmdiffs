@@ -65,8 +65,11 @@ pub struct PublishedFile {
 }
 
 /// Builds the descriptor. `anchor` is the pipeline's input-anchored
-/// timestamp (`provenance::anchor_timestamp`): `version` is its calendar
-/// date, `created` its full RFC 3339 form.
+/// timestamp (`provenance::anchor_timestamp`, the later of when the
+/// AllThePlaces run finished and the OSM planet's replication time):
+/// `version` is its calendar date, `created` its full RFC 3339 form.
+/// The AllThePlaces source is titled with both when the run started
+/// (which names the run) and when it finished.
 pub fn build_datapackage(
     workdir: &std::path::Path,
     anchor: UtcDateTime,
@@ -94,8 +97,9 @@ pub fn build_datapackage(
         "sources": [
             {
                 "title": format!(
-                    "AllThePlaces run {}",
-                    atp.start_time.format(&Rfc3339).expect("RFC 3339")
+                    "AllThePlaces run {}, finished {}",
+                    atp.start_time.format(&Rfc3339).expect("RFC 3339"),
+                    atp.end_time.format(&Rfc3339).expect("RFC 3339")
                 ),
                 "path": atp.output_url,
             },

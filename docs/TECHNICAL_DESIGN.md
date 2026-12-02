@@ -796,7 +796,7 @@ Two properties keep that safe:
     ([`src/pipeline/provenance.rs`](../src/pipeline/provenance.rs))
     anchors every timestamp (`metadata.timestamp`, the output
     component’s `version`, the workflow’s `timeStart`/`timeEnd`) to
-    `max(AllThePlaces run start, OSM planet replication)` — the
+    `max(AllThePlaces run end, OSM planet replication)` — the
     freshness of the most-recently-updated input — rather than to
     “now”. Its `serialNumber` is a version-5 UUID derived from the
     inputs’ SHA-256s, not a random v4 UUID.

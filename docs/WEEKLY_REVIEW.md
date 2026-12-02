@@ -27,6 +27,17 @@ this week and last week as `spider-stats.parquet` and
   jq -c 'select(.level == "ERROR")' pipeline.log
   ```
 
+- The run compared its spiders with last week's: `spider_creates:
+  review` and `spider_hours_contacts: review` say
+  `compared_with_last_week: true`. If not, the unhealthy-spider filter
+  of the edits step and the checks in step 2 did nothing this week
+  ([#1124](https://github.com/brawer/osmdiffs/issues/1124)), so look
+  at the spiders by hand (step 3):
+
+  ```sh
+  jq -c 'select(.fields.compared_with_last_week != null) | [.message, .fields.compared_with_last_week]' pipeline.log
+  ```
+
 - Step timings are close to last week's. A step that takes twice as
   long on unchanged code is worth a look:
 
@@ -61,6 +72,16 @@ jq -c 'select(.level == "WARN" and (.message | startswith("spider_"))) | [.messa
 | `spider_hours_contacts: agreement with OSM dropped` | on matched pairs, the share of `opening_hours` or `phone` values that agree with OpenStreetMap dropped by 20 points or more (over `previous_of` and `current_of` pairs): days or time zones shifted, the hours of a drive-through for the restaurant, as `wendys` gives, or phones swapped between branches | Compare five of its differing pairs with the source pages. For hours, the gate of the edits step may already leave the spider out (next row); contacts have no gate, so if the spider's values are wrong, hold it back (`src/pipeline/held_back.rs`) and file an issue at AllThePlaces. |
 | `spider_hours_contacts: most common value took over` | the share of `tag` values that are the spider's most common one rose by 20 points or more, or past 90%: one schedule or one head-office phone on every branch, as `amplifon` did | Look up the most common value; if the source gives it only as a fallback, file an issue at AllThePlaces. |
 | `spider_hours_contacts: spider no longer passes the opening_hours gate` | the spider's opening hours passed the gate of the edits step last week and fail it this week (`verdict` `fail`, or `template` for one schedule nearly everywhere), so it makes no hours edits this week | Nothing for the pipeline. Find the cause as for the rows above; the gate is in `src/pipeline/edits/opening_hours.rs`. |
+
+In a holiday week, many spiders give that week's special hours as
+their schedule, and their agreement with OpenStreetMap drops all at
+once, mostly as `other_days`. Around Thanksgiving 2026, about 65
+spiders did, from `target_us` to `rossmann_hu`. The gate then holds
+them back, and the opening_hours edits drop by a tenth. That's no
+reason to file anything at AllThePlaces: look at a few values for a
+closed or short Thursday, or the like, and check that the dates of
+`atp.fetched` fall in the holiday week. See
+[#1123](https://github.com/brawer/osmdiffs/issues/1123).
 
 The `spider_creates: review` record sums them up, with `compared_with_last_week`
 false if last week's file had no create counts. The

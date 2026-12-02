@@ -246,14 +246,19 @@ pub fn build_bom_for_edits_parquet(workdir: &Path, pipeline_run_id: &str) -> Res
 }
 
 /// The input-anchored timestamp every reproducible artifact keys off:
-/// `max(AllThePlaces run start, OSM planet replication)`, i.e. the
-/// freshness of whichever input was updated most recently. The BOM uses
+/// `max(AllThePlaces run end, OSM planet replication)`, i.e. the
+/// freshness of whichever input was updated most recently. The
+/// AllThePlaces side is the time the run *finished*, not when it
+/// started: a run's spiders keep scraping until it ends, which can be
+/// a week after its start (#1118). Spiders taken from an older run
+/// (`atp::fallback`) don't move it. Both times come from the cached
+/// inputs' metadata, so the anchor stays reproducible. The BOM uses
 /// it for every timestamp in the document instead of the wall clock, so
 /// the BOM is reproducible from the cached inputs alone (see
 /// [`build_bom_for_conflated_parquet`]); `pipeline::run_pipeline_steps`
 /// uses its date to name every published file.
 pub(crate) fn anchor_timestamp(atp: &AtpMetadata, osm: &OsmMetadata) -> UtcDateTime {
-    atp.start_time.max(osm.replication_timestamp)
+    atp.end_time.max(osm.replication_timestamp)
 }
 
 /// The `bom-ref`s of conflated.parquet's inputs, in the order the BOM
@@ -679,10 +684,11 @@ mod tests {
         assert_eq!(bom["version"], 1);
         let serial_number = bom["serialNumber"].as_str().expect("serialNumber");
         assert!(serial_number.starts_with("urn:uuid:"));
-        // Anchored to the most-recently-updated input (here the ATP run,
-        // 2026-03-04, which is later than the OSM snapshot, 2026-01-27),
-        // not the wall clock -- so the BOM is reproducible.
-        assert_eq!(bom["metadata"]["timestamp"], "2026-03-04T15:16:17Z");
+        // Anchored to the most-recently-updated input (here the end of
+        // the ATP run, 2026-03-04T18:42:03Z, which is later than the OSM
+        // snapshot, 2026-01-27), not the wall clock -- so the BOM is
+        // reproducible.
+        assert_eq!(bom["metadata"]["timestamp"], "2026-03-04T18:42:03Z");
         assert_eq!(bom["metadata"]["supplier"]["name"], "Sascha Brawer");
 
         let tool = &bom["metadata"]["tools"]["components"][0];
@@ -700,7 +706,7 @@ mod tests {
         assert_eq!(output["type"], "data");
         assert_eq!(output["name"], "conflated.parquet");
         assert_eq!(output["mime-type"], "application/vnd.apache.parquet");
-        assert_eq!(output["version"], "2026-03-04T15:16:17Z");
+        assert_eq!(output["version"], "2026-03-04T18:42:03Z");
         assert_eq!(output["licenses"][0]["license"]["id"], "ODbL-1.0");
         assert_eq!(output["licenses"][0]["license"]["url"], ODBL_URL);
         assert_eq!(output["copyright"], OSM_COPYRIGHT);
@@ -866,7 +872,7 @@ mod tests {
         assert_eq!(workflow["trigger"]["uid"], "k8s-job-42");
         // timeStart/timeEnd are the input anchor too, not a wall-clock
         // span -- the workflow's own `uid` is the only run-specific field.
-        assert_eq!(workflow["timeStart"], "2026-03-04T15:16:17Z");
+        assert_eq!(workflow["timeStart"], "2026-03-04T18:42:03Z");
         assert_eq!(workflow["timeEnd"], bom["metadata"]["timestamp"]);
         assert_eq!(workflow["resourceReferences"][0]["ref"], "tool-osmdiffs");
         assert_eq!(workflow["inputs"].as_array().expect("inputs").len(), 6);
@@ -879,6 +885,38 @@ mod tests {
             "conflated.parquet"
         );
 
+        Ok(())
+    }
+
+    /// The anchor is when the AllThePlaces run *finished*, not when it
+    /// started (#1118), unless the planet is newer still.
+    #[test]
+    fn test_anchor_timestamp_uses_atp_end_time() -> Result<()> {
+        let atp: AtpMetadata = serde_json::from_value(json!({
+            "run_id": "2026-11-21-13-32-33",
+            "output_url": "https://example.org/output.zip",
+            "history_url": "https://data.alltheplaces.xyz/runs/history.json",
+            "start_time": "2026-11-21T13:32:33Z",
+            "end_time": "2026-11-29T11:30:53Z",
+            "spiders": 3512,
+            "total_lines": 3812044,
+            "size_bytes": 812345678,
+        }))?;
+        let osm_at = |t: &str| -> Result<OsmMetadata> {
+            Ok(serde_json::from_value(json!({
+                "replication_timestamp": t,
+                "source": null,
+                "writing_program": "osmx",
+            }))?)
+        };
+
+        // Planet between the run's start and end: the end wins.
+        let anchor = anchor_timestamp(&atp, &osm_at("2026-11-23T01:00:04Z")?);
+        assert_eq!(format_rfc3339(anchor), "2026-11-29T11:30:53Z");
+
+        // Planet after the run finished: the planet wins.
+        let anchor = anchor_timestamp(&atp, &osm_at("2026-11-30T01:00:04Z")?);
+        assert_eq!(format_rfc3339(anchor), "2026-11-30T01:00:04Z");
         Ok(())
     }
 
