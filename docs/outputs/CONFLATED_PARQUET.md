@@ -443,7 +443,11 @@ Parquet — the `bom` resource in
 verify the Parquet’s SHA-256/512, without downloading the ~750 MB file
 first. It is byte-for-byte reproducible from the same inputs (timestamps
 are anchored to the inputs, not the wall clock; the `serialNumber` is
-derived from the inputs’ hashes).
+derived from the inputs’ hashes). That anchor is the later of when the
+AllThePlaces run finished and the OpenStreetMap planet’s replication
+time; it is also the date in the file names and in `datapackage.json`’s
+`version`. The `alltheplaces.zip` component’s `version` stays the run’s
+*start* time, because AllThePlaces names its runs after it.
 
 ```sh
 duckdb -c "

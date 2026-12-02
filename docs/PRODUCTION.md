@@ -444,8 +444,10 @@ The `PUBLIC_S3_*` bucket, under `data/`:
 | `data/edits-<YYYYMMDD>-<hash8>.parquet` | suggested edits; experimental format, may change without notice |
 | `data/datapackage.json` | the manifest, overwritten each run, uploaded last |
 
-`<YYYYMMDD>` is `max(AllThePlaces run start, OSM planet replication)` —
-the same input-anchored date the provenance BOM uses (see
+`<YYYYMMDD>` is `max(AllThePlaces run end, OSM planet replication)` —
+the date the AllThePlaces run *finished*, not when it started, since its
+spiders keep scraping until then (often several days) — the same
+input-anchored date the provenance BOM uses (see
 [`TECHNICAL_DESIGN.md`](TECHNICAL_DESIGN.md#reproducibility-and-restarts)),
 so a rebuild from the same inputs produces the same names. `<hash8>` is
 the first 8 hex characters of the file's SHA-256: an identical rebuild
