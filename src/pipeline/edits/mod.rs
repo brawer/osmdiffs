@@ -612,6 +612,7 @@ pub fn make_edits(
         deleted,
         positions,
         matched_sites,
+        country_positions,
         early_skips,
         mut outcomes,
     } = read::first_pass(conflated, unhealthy, workdir, &bar)?;
@@ -672,7 +673,8 @@ pub fn make_edits(
     let num_decided = decided.len();
     log_memory("make_edits: decisions");
 
-    let spider_gate = create::SpiderGate::open(spider_stats)?;
+    let mut spider_gate = create::SpiderGate::open(spider_stats)?;
+    spider_gate.set_countries(country_positions);
     let mut num_creates = 0u64;
     let mut create_stats = create::make_creates_sorted(
         candidates
@@ -711,6 +713,7 @@ pub fn make_edits(
         skipped_kind = skipped(create::Skip::Kind),
         skipped_similar_nearby = skipped(create::Skip::Similar),
         skipped_spider_position = skipped(create::Skip::SpiderPosition),
+        skipped_spider_country_position = skipped(create::Skip::SpiderCountryPosition),
         skipped_shared_position = skipped(create::Skip::SharedPosition),
         skipped_twin = skipped(create::Skip::Twin),
         skipped_moved = skipped(create::Skip::Moved),

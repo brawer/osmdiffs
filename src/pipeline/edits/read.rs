@@ -1,13 +1,16 @@
 //! The two passes over `conflated.parquet`; see the module doc of
 //! [super].
 
-use super::create::{self, Candidate, DeletionCandidates, HostFeature, MatchedSites, Positions};
+use super::create::{
+    self, Candidate, CountryPositions, DeletionCandidates, HostFeature, MatchedSites, Positions,
+};
 use super::host_service::{self, has_service_edits};
 use super::post_partner::{PostPartnerEditSuggester, has_partner_edits};
 use super::spill::Spill;
 use super::writer::{Edit, OsmSide, RelationMember};
 use super::{Decision, Element, Source, Tags};
 use crate::tables::{RecordReader, RecordWriter};
+use crate::utils::countries::Country;
 use crate::utils::parquet::{
     get_binary, get_f32, get_optional_f32, get_optional_string, get_string, get_struct, get_tags,
     get_u32, get_u64,
@@ -107,6 +110,9 @@ struct ModifyRow {
     osm_tags: Tags,
     position: Option<(f64, f64)>,
     source: Source,
+    /// For a `same` row, the country of the ATP feature; see
+    /// [create::feature_country].
+    country: Option<Country>,
 }
 
 /// Rows that matched an OSM feature, by OSM type, OSM ID and row in
@@ -141,6 +147,9 @@ pub(super) struct FirstPass {
     pub deleted: HashSet<(String, u64)>,
     pub positions: Positions,
     pub matched_sites: MatchedSites,
+    /// The `same` rows by spider and country, for the position gate of
+    /// the creates; see [create::SpiderGate::check].
+    pub country_positions: CountryPositions,
     /// Candidates left out in the first pass, counted with the others;
     /// see [create::early_skip].
     pub early_skips: create::CreateStats,
@@ -279,11 +288,16 @@ fn first_pass_row(
         tags: rule_tags(&atp_tags),
         service_tags,
     };
+    let country = match (source.relation.as_str(), source.atp_point) {
+        ("same", Some(point)) => create::feature_country(&source.tags, point),
+        _ => None,
+    };
     Ok(Some(FirstPassRow::Modify(Box::new(ModifyRow {
         key: (get_string(osm, "type", row)?, get_u64(osm, "id", row)?),
         osm_tags: rule_tags(&osm_tags),
         position: centroid(&get_binary(batch, "osm_geometry", row)?),
         source,
+        country,
     }))))
 }
 
@@ -383,6 +397,7 @@ pub(super) fn first_pass(
         deleted: Default::default(),
         positions: Default::default(),
         matched_sites: Default::default(),
+        country_positions: Default::default(),
         early_skips: Default::default(),
         outcomes: Default::default(),
     };
@@ -406,7 +421,12 @@ pub(super) fn first_pass(
                         osm_tags,
                         position,
                         source,
+                        country,
                     } = *m;
+                    if let Some(country) = country {
+                        pass.country_positions
+                            .add(&source.spider, country, source.distance_m);
+                    }
                     // An ATM or agent that OSM maps says nothing about
                     // whether its bank or host is mapped: in Berlin, a
                     // matched Sparkasse ATM held back the create of the
