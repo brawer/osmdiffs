@@ -47,8 +47,12 @@ use wkb::reader::read_wkb;
 const CONTEXT_LAYER_NAME: &str = "context";
 
 /// The coarsest zoom that shows the layer. A z10 tile covers about
-/// 40 km, where a dot per place is still readable in a city; at
-/// coarser zooms, the dots would only crowd out the edits.
+/// 40 km, where a dot per place is still readable in a city. Starting
+/// at z4 or z6 was measured in
+/// `docs/notes/2026-12-03-context-min-zoom.md`: it would keep only 8%
+/// to 51% of the points below z7, and the tiles joined with the edits
+/// would grow to 868 KB from z4 to z8. z9 is the earliest start whose
+/// joined tiles stay under 500 KB, with little room to spare.
 pub const CONTEXT_MIN_ZOOM: u8 = 10;
 
 /// The GeoJSON Lines layers [`extract_context_layers`] writes.
