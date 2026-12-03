@@ -1,30 +1,40 @@
 //! Turns `edits.parquet` into `edits-by-key.zip`, every edit of one
-//! AllThePlaces spider or one Wikidata ID as a GeoJSON file of its own,
-//! for the filtered mode of the webapp's map. See
+//! AllThePlaces spider or one Wikidata ID as a file of its own, for the
+//! filtered mode of the webapp's map. A spider's file also has the
+//! spider's features that led to no edit, the `context` layer of
+//! `edits.pmtiles` (see `pipeline::edits_context`), so that a spider
+//! page shows all of the spider's features at every zoom. See
 //! `docs/outputs/EDITS_TILES.md` and the plan in
 //! `docs/notes/2026-11-28-edits-map.md`.
 //!
 //! The archive is a standard ZIP that a browser reads without its
 //! central directory. Its first entry, `index.json`, gives for each key
-//! the offset and length of that key's deflated data in the file, so
-//! that the webapp needs one range request for the index and one per
-//! key, and inflates the data with `DecompressionStream('deflate-raw')`.
+//! the offset and length of that key's data in the file, so that the
+//! webapp needs one range request for the index and one per key, and
+//! inflates the data with `DecompressionStream('deflate-raw')`. A key
+//! with more than [`TILES_MIN_FEATURES`] features is too large for a
+//! browser to draw at once; it gets a PMTiles archive instead, stored
+//! without compression, so that the webapp can fetch single tiles from
+//! it with range requests.
 //!
 //! An edit is in the key of each spider among its `sources`, and in the
 //! key of each Wikidata ID in `brand:wikidata`, `operator:wikidata` or
-//! `network:wikidata` before or after the edit.
+//! `network:wikidata` before or after the edit. A context point is in
+//! the key of its spider.
 //!
 //! Memory doesn't grow with the edits. The scan writes one compact
-//! record per edit and key to an external sort, keyed by the entry's
-//! path and the edit's row, so that the records of each entry come out
-//! together and in the order of `edits.parquet`, which is sorted along
-//! a Hilbert curve. The scan also bounds each key's points with a
+//! record per feature and key to an external sort, keyed by the
+//! entry's path and the feature's place in the input, so that the
+//! records of each entry come out together: first the edits, in the
+//! order of `edits.parquet`, which is sorted along a Hilbert curve,
+//! then the context points, in the order of `conflated.parquet`. The
+//! scan also counts each key's features and bounds its points with a
 //! [`BoundsBuilder`], so that each entry can start with its `bbox` and
 //! be deflated as its records come out of the sort, then appended to a
 //! temporary data file. A key whose data comes out the same as an
-//! earlier key's, as for a spider that is the
-//! only one with edits for its brand, isn't stored again: the index
-//! points it at the earlier key's data.
+//! earlier key's, as for a spider that is the only one with edits for
+//! its brand, isn't stored again: the index points it at the earlier
+//! key's data.
 //!
 //! The ZIP is written here rather than with a crate, since the index
 //! must know where every other entry's data starts. Its own length
@@ -32,10 +42,12 @@
 //! of `index.json` until the two agree, and then copies the data file
 //! behind it.
 
+use super::conflated_tiles::{DETAIL_MIN_ZOOM, geometry_to_geojson_line};
 use super::edits::spill::Spill;
 use super::edits_tiles::{EditTileRow, read_edit};
 use super::id_presets::Presets;
-use super::tiles::round_importance;
+use super::tiles::{self, round_importance};
+use crate::TileLayer;
 use crate::geometry::bbox::{Bounds, BoundsBuilder};
 use crate::make_progress_bar;
 use anyhow::{Context, Result, bail, ensure};
@@ -45,10 +57,10 @@ use indicatif::MultiProgress;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, json};
+use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::fs::{File, rename};
-use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -86,14 +98,43 @@ const LOCAL_HEADER_LEN: usize = 30;
 /// How many bytes of records the external sort buffers at a time.
 const SPILL_BYTES: usize = super::EXTERNAL_SORT_CHUNK_BYTES / 8;
 
-/// A key with more edits than this gets a warning in the log. The plan
-/// expects the browser to render a key of up to about 200,000 edits,
-/// and a key past that to need tiles of its own.
-const WARN_EDITS_PER_KEY: u64 = 100_000;
+/// A key with more features (edits and context points) than this gets
+/// a PMTiles archive rather than GeoJSON. The plan expects the browser
+/// to render a key of up to about 200,000 points, and a key past that
+/// to need tiles of its own; on the 2026-11-23 planet, six spiders are
+/// past this. See `docs/notes/2026-12-03-edits-by-key-context.md`.
+const TILES_MIN_FEATURES: u64 = 100_000;
 
 /// The two kinds of keys, as named in `index.json` and in the entries'
 /// paths.
 const KINDS: [&str; 2] = ["spider", "wikidata"];
+
+/// How a key's data is stored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Format {
+    /// A GeoJSON FeatureCollection, deflated.
+    GeoJson,
+    /// A PMTiles archive, stored as it is: its tiles are already
+    /// compressed, and a reader fetches them with range requests.
+    PmTiles,
+}
+
+impl Format {
+    fn as_str(self) -> &'static str {
+        match self {
+            Format::GeoJson => "geojson",
+            Format::PmTiles => "pmtiles",
+        }
+    }
+
+    /// The ZIP compression method: 8 (deflate) or 0 (stored).
+    fn method(self) -> u16 {
+        match self {
+            Format::GeoJson => 8,
+            Format::PmTiles => 0,
+        }
+    }
+}
 
 /// What the external sort holds for an edit in one key: just what goes
 /// into the key's feature.
@@ -122,25 +163,164 @@ impl KeyEdit {
             y: edit.point.y(),
         }
     }
+}
 
-    /// The edit's feature in its key's FeatureCollection: its point,
-    /// with `id`, `action`, `topics` (joined with `;`), `icon`, `class`
-    /// and `importance` (rounded to two decimals), as in the detail of
-    /// `edits.pmtiles`.
+/// What the external sort holds for a point of the `context` layer in
+/// its spider's key.
+#[derive(Debug, Serialize, Deserialize)]
+struct KeyContext {
+    fid: u64,
+    kind: String,
+    reason: String,
+    class: String,
+    importance: f64,
+    x: f64,
+    y: f64,
+}
+
+/// A line of the context layer's detail, as `edits_context` writes it;
+/// only the properties that go into a key.
+#[derive(Deserialize)]
+struct ContextLine {
+    geometry: ContextGeometry,
+    properties: ContextProperties,
+}
+
+#[derive(Deserialize)]
+struct ContextGeometry {
+    coordinates: (f64, f64),
+}
+
+#[derive(Deserialize)]
+struct ContextProperties {
+    fid: u64,
+    kind: String,
+    reason: String,
+    class: String,
+    importance: f64,
+    spider: String,
+}
+
+impl ContextLine {
+    /// The spider and the point of `line`.
+    fn parse(line: &str) -> Result<(String, KeyContext)> {
+        let parsed: ContextLine = serde_json::from_str(line)?;
+        let p = parsed.properties;
+        let (x, y) = parsed.geometry.coordinates;
+        Ok((
+            p.spider,
+            KeyContext {
+                fid: p.fid,
+                kind: p.kind,
+                reason: p.reason,
+                class: p.class,
+                importance: p.importance,
+                x,
+                y,
+            },
+        ))
+    }
+}
+
+/// A feature of a key: an edit, or a point of the context layer.
+#[derive(Debug, Serialize, Deserialize)]
+enum KeyFeature {
+    Edit(KeyEdit),
+    Context(KeyContext),
+}
+
+impl KeyFeature {
+    fn xy(&self) -> (f64, f64) {
+        match self {
+            KeyFeature::Edit(e) => (e.x, e.y),
+            KeyFeature::Context(c) => (c.x, c.y),
+        }
+    }
+
+    fn point(&self) -> geo::Geometry<f64> {
+        let (x, y) = self.xy();
+        geo::Geometry::Point(geo::point!(x: x, y: y))
+    }
+
+    /// The feature in its key's FeatureCollection. An edit has `id`,
+    /// `action`, `topics` (joined with `;`), `icon`, `class` and
+    /// `importance` (rounded to two decimals), as in the detail of
+    /// `edits.pmtiles`; a context point has `fid`, `kind`, `reason`,
+    /// `class` and `importance`, as in the detail of the context layer.
     fn feature_json(&self) -> String {
+        let properties = match self {
+            KeyFeature::Edit(e) => json!({
+                "id": e.id,
+                "action": e.action,
+                "topics": e.topics,
+                "icon": e.icon,
+                "class": e.class,
+                "importance": e.importance,
+            }),
+            KeyFeature::Context(c) => json!({
+                "fid": c.fid,
+                "kind": c.kind,
+                "reason": c.reason,
+                "class": c.class,
+                "importance": c.importance,
+            }),
+        };
+        let (x, y) = self.xy();
         json!({
             "type": "Feature",
-            "geometry": {"type": "Point", "coordinates": [self.x, self.y]},
-            "properties": {
-                "id": self.id,
-                "action": self.action,
-                "topics": self.topics,
-                "icon": self.icon,
-                "class": self.class,
-                "importance": self.importance,
-            },
+            "geometry": {"type": "Point", "coordinates": [x, y]},
+            "properties": properties,
         })
         .to_string()
+    }
+
+    /// The feature for a key's tiles, with only the properties of the
+    /// overviews of `edits.pmtiles`: `icon`, `class`, `action`, `topic`
+    /// (the first of `topics`) and `importance` for an edit, `kind`,
+    /// `class` and `importance` for a context point.
+    fn overview_line(&self) -> Result<String> {
+        let properties = match self {
+            KeyFeature::Edit(e) => json!({
+                "icon": e.icon,
+                "class": e.class,
+                "action": e.action,
+                "topic": e.topics.split(';').next().unwrap_or_default(),
+                "importance": e.importance,
+            }),
+            KeyFeature::Context(c) => json!({
+                "kind": c.kind,
+                "class": c.class,
+                "importance": c.importance,
+            }),
+        };
+        let Value::Object(properties) = properties else {
+            unreachable!("json! of an object");
+        };
+        geometry_to_geojson_line(&self.point(), properties)
+    }
+}
+
+/// What the scan learns about a key before its features come out of
+/// the sort.
+#[derive(Debug, Default)]
+struct KeyStats {
+    bounds: BoundsBuilder,
+    edits: u64,
+    context: u64,
+}
+
+impl KeyStats {
+    fn add(&mut self, feature: &KeyFeature) {
+        let (x, y) = feature.xy();
+        self.bounds.add(x, y);
+        match feature {
+            KeyFeature::Edit(_) => self.edits += 1,
+            KeyFeature::Context(_) => self.context += 1,
+        }
+    }
+
+    fn features(&self) -> u64 {
+        self.edits + self.context
     }
 }
 
@@ -155,28 +335,34 @@ struct IndexedKey {
     /// AllThePlaces; see `brand_totals::read_names`.
     display_name: Option<String>,
     edits: u64,
+    /// The number of context points, for a spider.
+    context: u64,
     /// Which of the stored entries holds the key's data; another key's,
     /// if the data came out the same.
     entry: usize,
 }
 
-/// An entry whose deflated data is in the data file, in the order of
-/// the entries.
+/// An entry whose data is in the data file, in the order of the
+/// entries.
 #[derive(Debug)]
 struct StoredEntry {
     name: String,
+    format: Format,
     crc32: u32,
-    deflated_len: usize,
+    /// The length of the data in the file: deflated for GeoJSON.
+    data_len: usize,
     inflated_len: usize,
 }
 
-/// Scans `edits.parquet` once and writes `edits-by-key.zip` into
-/// `workdir`, with icons from the id-tagging-schema presets in
-/// `presets`, names for the Wikidata IDs from `brand-names.tsv` in
-/// `workdir`, and every entry dated `modified`, the pipeline's anchor
-/// timestamp; see the module docs.
+/// Scans `edits.parquet` and the detail of the context layer
+/// (`edits_context::ContextLayers::detail`) once each, and writes
+/// `edits-by-key.zip` into `workdir`, with icons from the
+/// id-tagging-schema presets in `presets`, names for the Wikidata IDs
+/// from `brand-names.tsv` in `workdir`, and every entry dated
+/// `modified`, the pipeline's anchor timestamp; see the module docs.
 pub fn build_edits_by_key(
     edits: &Path,
+    context: &Path,
     presets: &Path,
     modified: time::UtcDateTime,
     progress: &MultiProgress,
@@ -184,7 +370,7 @@ pub fn build_edits_by_key(
 ) -> Result<PathBuf> {
     let out = workdir.join("edits-by-key.zip");
     let names_path = super::brand_totals::names_path(workdir);
-    if super::is_current(&[&out], &[edits, presets, &names_path])? {
+    if super::is_current(&[&out], &[edits, context, presets, &names_path])? {
         return Ok(out);
     }
     let presets = Presets::open(presets)?;
@@ -196,95 +382,78 @@ pub fn build_edits_by_key(
     let num_rows = builder.metadata().file_metadata().num_rows() as u64;
     let progress_bar = make_progress_bar(progress, "edits-by-key", num_rows, "edits");
 
-    // One record per edit and key, sorted by the key's entry and then
-    // the edit's row.
-    let mut spill: Spill<(String, u64), KeyEdit> = Spill::new(workdir, "by-key", SPILL_BYTES)?;
-    let mut bounds: HashMap<String, BoundsBuilder> = HashMap::new();
+    // One record per feature and key, sorted by the key's entry and
+    // then the feature's place in the input: edits by row, then the
+    // context points by line, after every edit.
+    let mut spill: Spill<(String, u64), KeyFeature> = Spill::new(workdir, "by-key", SPILL_BYTES)?;
+    let mut stats: HashMap<String, KeyStats> = HashMap::new();
+    let mut push = |name: String, seq: u64, feature: &KeyFeature| -> Result<()> {
+        stats.entry(name.clone()).or_default().add(feature);
+        spill.push((name, seq), feature)
+    };
     let mut row_number = 0u64;
     for batch in builder.build()? {
         let batch = batch?;
-        let rows: Vec<(Vec<String>, KeyEdit)> = (0..batch.num_rows())
+        let rows: Vec<(Vec<String>, KeyFeature)> = (0..batch.num_rows())
             .into_par_iter()
             .map(|row| {
                 let edit = read_edit(&batch, row, &presets)
                     .with_context(|| format!("could not read edit in row {row} of batch"))?;
-                Ok((entry_names(&edit), KeyEdit::of(&edit)))
+                Ok((entry_keys(&edit), KeyFeature::Edit(KeyEdit::of(&edit))))
             })
             .collect::<Result<_>>()?;
-        for (names, key_edit) in rows {
+        for (names, feature) in rows {
             for name in names {
-                bounds
-                    .entry(name.clone())
-                    .or_default()
-                    .add(key_edit.x, key_edit.y);
-                spill.push((name, row_number), &key_edit)?;
+                push(name, row_number, &feature)?;
             }
             row_number += 1;
         }
         progress_bar.inc(batch.num_rows() as u64);
     }
-    let num_key_edits = spill.len();
 
-    // Deflate the entries one at a time into a temporary data file.
+    let reader = BufReader::with_capacity(
+        1 << 20,
+        File::open(context).with_context(|| format!("could not open {context:?}"))?,
+    );
+    let mut lines = reader.lines();
+    let mut seq = num_rows;
+    let mut num_context = 0u64;
+    loop {
+        let chunk: Vec<String> = lines.by_ref().take(1 << 16).collect::<Result<_, _>>()?;
+        if chunk.is_empty() {
+            break;
+        }
+        let points: Vec<(String, KeyFeature)> = chunk
+            .par_iter()
+            .map(|line| {
+                let (spider, point) = ContextLine::parse(line)
+                    .with_context(|| format!("could not parse {context:?}: {line}"))?;
+                Ok((spider, KeyFeature::Context(point)))
+            })
+            .collect::<Result<_>>()?;
+        for (spider, feature) in points {
+            if is_spider_name(&spider) {
+                push(format!("{}/{spider}", KINDS[0]), seq, &feature)?;
+                num_context += 1;
+            }
+            seq += 1;
+        }
+    }
+    let num_key_features = spill.len();
+
     let mut data_file = tempfile::Builder::new()
         .prefix("edits-by-key-data-")
         .tempfile_in(workdir)?;
     let mut data = BufWriter::with_capacity(1 << 20, data_file.as_file_mut());
-    let mut keys: Vec<IndexedKey> = Vec::new();
-    let mut stored: Vec<StoredEntry> = Vec::new();
-    let mut seen: HashMap<String, usize> = HashMap::new();
-    let mut sorted = spill.sorted()?;
-    let mut pending = sorted.next().transpose()?;
-    while let Some(((name, _), first)) = pending.take() {
-        let key_bounds = bounds.remove(&name).and_then(|b| b.bounds());
-        let mut collection = Collection::new(key_bounds)?;
-        collection.add(&first)?;
-        pending = loop {
-            match sorted.next().transpose()? {
-                Some(((next, _), key_edit)) if next == name => collection.add(&key_edit)?,
-                other => break other,
-            }
-        };
-
-        let (kind, key) = split_entry_name(&name)?;
-        if collection.len() > WARN_EDITS_PER_KEY {
-            log::warn!(
-                kind = kind,
-                key = key,
-                edits = collection.len();
-                "build_edits_by_key: a key has more edits than a browser may render well"
-            );
-        }
-        let num_edits = collection.len();
-        let (deflated, crc32, inflated_len) = collection.finish()?;
-        let digest = crate::utils::sha256_hex(&deflated);
-        let entry = match seen.get(&digest) {
-            Some(&entry) => entry,
-            None => {
-                data.write_all(&deflated)?;
-                stored.push(StoredEntry {
-                    name: name.clone(),
-                    crc32,
-                    deflated_len: deflated.len(),
-                    inflated_len,
-                });
-                seen.insert(digest, stored.len() - 1);
-                stored.len() - 1
-            }
-        };
-        let display_name = (kind == KINDS[1])
-            .then(|| key.strip_prefix('Q')?.parse::<u64>().ok())
-            .flatten()
-            .and_then(|id| names.get(&id).cloned());
-        keys.push(IndexedKey {
-            kind,
-            name: key.to_string(),
-            display_name,
-            edits: num_edits,
-            entry,
-        });
-    }
-    drop(sorted);
+    let (keys, stored) = write_keys(
+        spill.sorted()?,
+        stats,
+        &names,
+        TILES_MIN_FEATURES,
+        progress,
+        workdir,
+        &mut data,
+    )?;
     data.flush()?;
     drop(data);
 
@@ -305,21 +474,147 @@ pub fn build_edits_by_key(
     rename(&tmp, &out)?;
 
     let num_shared = keys.len() - stored.len();
+    let num_tiled = stored
+        .iter()
+        .filter(|s| s.format == Format::PmTiles)
+        .count();
     progress_bar.finish_with_message(format!(
-        "{} keys, {num_shared} sharing data, {num_bytes} bytes",
+        "{} keys, {num_shared} sharing data, {num_tiled} as tiles, {num_bytes} bytes",
         keys.len()
     ));
     log::info!(
         elapsed_seconds = start.elapsed().as_secs_f64(),
         edits = num_rows,
+        context_points = num_context,
         keys = keys.len(),
         spiders = keys.iter().filter(|k| k.kind == KINDS[0]).count(),
         keys_sharing_data = num_shared,
-        key_edits = num_key_edits,
+        tiled_entries = num_tiled,
+        key_features = num_key_features,
         bytes = num_bytes;
         "build_edits_by_key: done"
     );
     Ok(out)
+}
+
+/// Writes the data of each key, as its `features` come out of the sort
+/// (keyed by `kind/key` and place), into `data`: a deflated GeoJSON
+/// collection, or for a key with more than `tiles_min_features`
+/// features, a PMTiles archive built in `workdir`. Data that came out
+/// the same as an earlier key's is written once. `stats` has each
+/// key's counts and bounds, and `names` the names of Wikidata IDs.
+fn write_keys(
+    mut features: impl Iterator<Item = Result<((String, u64), KeyFeature)>>,
+    mut stats: HashMap<String, KeyStats>,
+    names: &HashMap<u64, String>,
+    tiles_min_features: u64,
+    progress: &MultiProgress,
+    workdir: &Path,
+    data: &mut impl Write,
+) -> Result<(Vec<IndexedKey>, Vec<StoredEntry>)> {
+    let mut keys: Vec<IndexedKey> = Vec::new();
+    let mut stored: Vec<StoredEntry> = Vec::new();
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut pending = features.next().transpose()?;
+    while let Some(((name, _), first)) = pending.take() {
+        let key_stats = stats.remove(&name).unwrap_or_default();
+        let (kind, key) = split_key(&name)?;
+        let format = if key_stats.features() > tiles_min_features {
+            Format::PmTiles
+        } else {
+            Format::GeoJson
+        };
+        let mut sink = match format {
+            Format::GeoJson => Sink::Collection(Collection::new(key_stats.bounds.bounds())?),
+            Format::PmTiles => Sink::Tiles(TileInput::new(workdir)?),
+        };
+        sink.add(&first)?;
+        pending = loop {
+            match features.next().transpose()? {
+                Some(((next, _), feature)) if next == name => sink.add(&feature)?,
+                other => break other,
+            }
+        };
+
+        let entry_name = format!("{name}.{}", format.as_str());
+        let entry = match sink {
+            Sink::Collection(collection) => {
+                let (deflated, crc32, inflated_len) = collection.finish()?;
+                let digest = crate::utils::sha256_hex(&deflated);
+                match seen.get(&digest) {
+                    Some(&entry) => entry,
+                    None => {
+                        data.write_all(&deflated)?;
+                        stored.push(StoredEntry {
+                            name: entry_name,
+                            format,
+                            crc32,
+                            data_len: deflated.len(),
+                            inflated_len,
+                        });
+                        seen.insert(digest, stored.len() - 1);
+                        stored.len() - 1
+                    }
+                }
+            }
+            Sink::Tiles(tiles) => {
+                let digest = format!("tiles:{}", tiles.digest());
+                match seen.get(&digest) {
+                    Some(&entry) => entry,
+                    None => {
+                        let started = Instant::now();
+                        let (crc32, len) = tiles.render(progress, data)?;
+                        log::info!(
+                            kind = kind,
+                            key = key,
+                            edits = key_stats.edits,
+                            context_points = key_stats.context,
+                            bytes = len,
+                            elapsed_seconds = started.elapsed().as_secs_f64();
+                            "build_edits_by_key: too many features for GeoJSON, built tiles"
+                        );
+                        stored.push(StoredEntry {
+                            name: entry_name,
+                            format,
+                            crc32,
+                            data_len: len,
+                            inflated_len: len,
+                        });
+                        seen.insert(digest, stored.len() - 1);
+                        stored.len() - 1
+                    }
+                }
+            }
+        };
+        let display_name = (kind == KINDS[1])
+            .then(|| key.strip_prefix('Q')?.parse::<u64>().ok())
+            .flatten()
+            .and_then(|id| names.get(&id).cloned());
+        keys.push(IndexedKey {
+            kind,
+            name: key.to_string(),
+            display_name,
+            edits: key_stats.edits,
+            context: key_stats.context,
+            entry,
+        });
+    }
+    Ok((keys, stored))
+}
+
+/// Where the features of one key go.
+enum Sink {
+    Collection(Collection),
+    Tiles(TileInput),
+}
+
+impl Sink {
+    fn add(&mut self, feature: &KeyFeature) -> Result<()> {
+        match self {
+            Sink::Collection(c) => c.add(feature),
+            Sink::Tiles(t) => t.add(feature),
+        }
+    }
 }
 
 /// One FeatureCollection, deflated as its features come in. Like the
@@ -328,7 +623,7 @@ pub fn build_edits_by_key(
 struct Collection {
     encoder: DeflateEncoder<Vec<u8>>,
     crc: flate2::Crc,
-    edits: u64,
+    features: u64,
 }
 
 impl Collection {
@@ -337,7 +632,7 @@ impl Collection {
         let mut collection = Self {
             encoder: DeflateEncoder::new(Vec::new(), Compression::best()),
             crc: flate2::Crc::new(),
-            edits: 0,
+            features: 0,
         };
         let bbox: Vec<f64> =
             bounds.map_or_else(Vec::new, |b| vec![b.west, b.south, b.east, b.north]);
@@ -356,32 +651,120 @@ impl Collection {
         Ok(self.encoder.write_all(bytes)?)
     }
 
-    fn add(&mut self, edit: &KeyEdit) -> Result<()> {
-        if self.edits > 0 {
+    fn add(&mut self, feature: &KeyFeature) -> Result<()> {
+        if self.features > 0 {
             self.write(b",\n")?;
         }
-        self.write(edit.feature_json().as_bytes())?;
-        self.edits += 1;
+        self.write(feature.feature_json().as_bytes())?;
+        self.features += 1;
         Ok(())
-    }
-
-    fn len(&self) -> u64 {
-        self.edits
     }
 
     /// The deflated data, its CRC-32 and its inflated length.
     fn finish(mut self) -> Result<(Vec<u8>, u32, usize)> {
-        self.write(if self.edits > 0 { b"\n]}\n" } else { b"]}\n" })?;
+        self.write(if self.features > 0 {
+            b"\n]}\n"
+        } else {
+            b"]}\n"
+        })?;
         let (crc32, len) = (self.crc.sum(), self.crc.amount() as usize);
         Ok((self.encoder.finish()?, crc32, len))
     }
 }
 
-/// The paths of the entries an edit belongs to: one for each spider of
+/// The two GeoJSON Lines layers of a key's tiles, `edits` and
+/// `context`, in a temporary directory, with a digest of both so that a
+/// key whose tiles would come out the same isn't rendered again.
+struct TileInput {
+    dir: tempfile::TempDir,
+    edits: BufWriter<File>,
+    context: BufWriter<File>,
+    digest: aws_lc_rs::digest::Context,
+}
+
+impl TileInput {
+    const EDITS: &str = "edits";
+    const CONTEXT: &str = "context";
+
+    fn new(workdir: &Path) -> Result<Self> {
+        let dir = tempfile::Builder::new()
+            .prefix("edits-by-key-tiles-")
+            .tempdir_in(workdir)?;
+        let layer = |name: &str| -> Result<BufWriter<File>> {
+            let path = dir.path().join(format!("{name}.jsonl"));
+            Ok(BufWriter::with_capacity(1 << 16, File::create(path)?))
+        };
+        Ok(Self {
+            edits: layer(Self::EDITS)?,
+            context: layer(Self::CONTEXT)?,
+            dir,
+            digest: aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA256),
+        })
+    }
+
+    fn add(&mut self, feature: &KeyFeature) -> Result<()> {
+        let line = feature.overview_line()?;
+        let (tag, w) = match feature {
+            KeyFeature::Edit(_) => (b"e", &mut self.edits),
+            KeyFeature::Context(_) => (b"c", &mut self.context),
+        };
+        self.digest.update(tag);
+        self.digest.update(line.as_bytes());
+        Ok(w.write_all(line.as_bytes())?)
+    }
+
+    fn digest(&self) -> String {
+        crate::utils::to_hex(self.digest.clone().finish().as_ref())
+    }
+
+    /// Renders both layers into one PMTiles archive, from z0 to the
+    /// last zoom of the overviews of `edits.pmtiles`, and appends it to
+    /// `data`. Returns its CRC-32 and length.
+    ///
+    /// Both layers share one pass, with `--drop-densest-as-needed` and
+    /// no importance filter: for a single key, every zoom is meant to
+    /// show where its features are. Past the last zoom, a map
+    /// overzooms the z12 tiles, which keep every feature.
+    fn render(mut self, progress: &MultiProgress, data: &mut impl Write) -> Result<(u32, usize)> {
+        self.edits.flush()?;
+        self.context.flush()?;
+        let layers = [Self::EDITS, Self::CONTEXT].map(|name| TileLayer {
+            name: name.to_string(),
+            path: self.dir.path().join(format!("{name}.jsonl")),
+        });
+        let path = tiles::render_tiles(
+            &layers,
+            progress,
+            self.dir.path(),
+            "key.pmtiles",
+            tiles::ZoomRange {
+                min: 0,
+                max: DETAIL_MIN_ZOOM - 1,
+            },
+            tiles::Thinning::DropDensest {
+                importance_attr: None,
+            },
+        )?;
+        let mut reader = BufReader::with_capacity(1 << 20, File::open(&path)?);
+        let mut crc = flate2::Crc::new();
+        let mut buf = vec![0u8; 1 << 20];
+        loop {
+            let n = reader.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            crc.update(&buf[..n]);
+            data.write_all(&buf[..n])?;
+        }
+        Ok((crc.sum(), crc.amount() as usize))
+    }
+}
+
+/// The keys an edit belongs to, as `kind/key`: one for each spider of
 /// its `sources`, and one for each of its Wikidata IDs. Spiders whose
 /// names couldn't be a file name are left out; AllThePlaces names
 /// spiders with lowercase letters, digits and `_`.
-fn entry_names(edit: &EditTileRow) -> Vec<String> {
+fn entry_keys(edit: &EditTileRow) -> Vec<String> {
     let mut spiders: Vec<&str> = edit
         .sources
         .iter()
@@ -392,28 +775,28 @@ fn entry_names(edit: &EditTileRow) -> Vec<String> {
     spiders.dedup();
     spiders
         .into_iter()
-        .map(|spider| format!("spider/{spider}.geojson"))
+        .map(|spider| format!("{}/{spider}", KINDS[0]))
         .chain(
             edit.wikidata
                 .iter()
-                .map(|qid| format!("wikidata/{qid}.geojson")),
+                .map(|qid| format!("{}/{qid}", KINDS[1])),
         )
         .collect()
 }
 
-/// The kind and key of an entry's path, such as `("spider", "denner_ch")`
-/// for `spider/denner_ch.geojson`.
-fn split_entry_name(name: &str) -> Result<(&'static str, &str)> {
+/// The kind and key of `kind/key`, such as `("spider", "denner_ch")`
+/// for `spider/denner_ch`.
+fn split_key(name: &str) -> Result<(&'static str, &str)> {
     for kind in KINDS {
         if let Some(key) = name
             .strip_prefix(kind)
             .and_then(|rest| rest.strip_prefix('/'))
-            .and_then(|rest| rest.strip_suffix(".geojson"))
+            .filter(|key| !key.is_empty() && !key.contains('/'))
         {
             return Ok((kind, key));
         }
     }
-    bail!("unexpected entry {name:?}")
+    bail!("unexpected key {name:?}")
 }
 
 fn is_spider_name(s: &str) -> bool {
@@ -422,7 +805,7 @@ fn is_spider_name(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-/// Where the deflated data of each of `stored` starts, if the first
+/// Where the data of each of `stored` starts, if the first
 /// local header after `index.json` starts at `first_header`.
 fn data_offsets(stored: &[StoredEntry], first_header: usize) -> Vec<usize> {
     let mut header = first_header;
@@ -430,23 +813,29 @@ fn data_offsets(stored: &[StoredEntry], first_header: usize) -> Vec<usize> {
         .iter()
         .map(|entry| {
             let data = header + LOCAL_HEADER_LEN + entry.name.len();
-            header = data + entry.deflated_len;
+            header = data + entry.data_len;
             data
         })
         .collect()
 }
 
-/// The text of `index.json`: for each key, the offset and length of its
-/// deflated data in the file, and its number of edits.
+/// The text of `index.json`: for each key, the offset, length and
+/// format of its data in the file, its number of edits, and for a
+/// spider its number of context points.
 fn index_json(keys: &[IndexedKey], stored: &[StoredEntry], offsets: &[usize]) -> String {
     let mut kinds: [Map<String, serde_json::Value>; 2] = Default::default();
     for key in keys {
         let i = KINDS.iter().position(|k| *k == key.kind).unwrap_or(0);
+        let stored = &stored[key.entry];
         let mut entry = json!({
             "offset": offsets[key.entry],
-            "length": stored[key.entry].deflated_len,
+            "length": stored.data_len,
+            "format": stored.format.as_str(),
             "edits": key.edits,
         });
+        if key.kind == KINDS[0] {
+            entry["context"] = json!(key.context);
+        }
         if let Some(name) = &key.display_name {
             entry["name"] = json!(name);
         }
@@ -463,7 +852,7 @@ fn deflate(data: &[u8]) -> Result<Vec<u8>> {
 }
 
 /// Writes the archive: `index.json`, the `stored` entries in order with
-/// their deflated data from `data`, and the central directory, all
+/// their data from `data`, and the central directory, all
 /// dated `modified`. Returns the number of bytes written.
 fn write_archive(
     w: &mut impl Write,
@@ -503,8 +892,9 @@ fn write_archive(
     let mut central = Vec::new();
     let mut write_header = |w: &mut dyn Write,
                             name: &str,
+                            format: Format,
                             crc32: u32,
-                            deflated_len: usize,
+                            data_len: usize,
                             inflated_len: usize,
                             padding: usize|
      -> Result<()> {
@@ -515,7 +905,7 @@ fn write_archive(
             extra.resize(padding, 0);
         }
         let header_offset = u32::try_from(offset).context("archive too large for a ZIP")?;
-        let deflated_len_u32 = u32::try_from(deflated_len).context("entry too large")?;
+        let data_len_u32 = u32::try_from(data_len).context("entry too large")?;
         let inflated_len = u32::try_from(inflated_len).context("entry too large")?;
         let name_len = u16::try_from(name.len())?;
 
@@ -523,9 +913,10 @@ fn write_archive(
         local.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
         common_header(
             &mut local,
+            format.method(),
             modified,
             crc32,
-            deflated_len_u32,
+            data_len_u32,
             inflated_len,
             name_len,
         );
@@ -533,15 +924,16 @@ fn write_archive(
         local.extend_from_slice(name.as_bytes());
         local.extend_from_slice(&extra);
         w.write_all(&local)?;
-        offset += (local.len() + deflated_len) as u64;
+        offset += (local.len() + data_len) as u64;
 
         central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
         central.extend_from_slice(&20u16.to_le_bytes()); // version made by
         common_header(
             &mut central,
+            format.method(),
             modified,
             crc32,
-            deflated_len_u32,
+            data_len_u32,
             inflated_len,
             name_len,
         );
@@ -560,6 +952,7 @@ fn write_archive(
     write_header(
         w,
         INDEX_NAME,
+        Format::GeoJson,
         crc.sum(),
         index.len(),
         index_text.len(),
@@ -570,14 +963,15 @@ fn write_archive(
         write_header(
             w,
             &entry.name,
+            entry.format,
             entry.crc32,
-            entry.deflated_len,
+            entry.data_len,
             entry.inflated_len,
             0,
         )?;
-        let copied = std::io::copy(&mut data.take(entry.deflated_len as u64), w)?;
+        let copied = std::io::copy(&mut data.take(entry.data_len as u64), w)?;
         ensure!(
-            copied == entry.deflated_len as u64,
+            copied == entry.data_len as u64,
             "data file ended in {}",
             entry.name
         );
@@ -605,19 +999,20 @@ fn write_archive(
 /// needed" to the file name length.
 fn common_header(
     buf: &mut Vec<u8>,
+    method: u16,
     modified: DosDateTime,
     crc32: u32,
-    deflated: u32,
+    data_len: u32,
     inflated: u32,
     name_len: u16,
 ) {
     buf.extend_from_slice(&20u16.to_le_bytes()); // version needed: 2.0
     buf.extend_from_slice(&0x0800u16.to_le_bytes()); // flags: UTF-8 names
-    buf.extend_from_slice(&8u16.to_le_bytes()); // method: deflate
+    buf.extend_from_slice(&method.to_le_bytes()); // 8: deflate, 0: stored
     buf.extend_from_slice(&modified.time.to_le_bytes());
     buf.extend_from_slice(&modified.date.to_le_bytes());
     buf.extend_from_slice(&crc32.to_le_bytes());
-    buf.extend_from_slice(&deflated.to_le_bytes());
+    buf.extend_from_slice(&data_len.to_le_bytes());
     buf.extend_from_slice(&inflated.to_le_bytes());
     buf.extend_from_slice(&name_len.to_le_bytes());
 }
@@ -662,55 +1057,64 @@ mod tests {
         )?)?)
     }
 
-    fn edit(id: &str, x: f64, y: f64) -> KeyEdit {
-        KeyEdit {
+    fn edit(id: &str, x: f64, y: f64) -> KeyFeature {
+        KeyFeature::Edit(KeyEdit {
             id: id.to_string(),
             action: "modify".to_string(),
-            topics: "contact".to_string(),
+            topics: "contact;website".to_string(),
             icon: String::new(),
             class: String::new(),
             importance: 0.5,
             x,
             y,
-        }
+        })
     }
 
-    /// An archive of `entries`, built the way [`build_edits_by_key`]
-    /// does from the sorted records, with the same dedup.
-    fn archive(entries: Vec<(&str, Vec<KeyEdit>)>) -> Result<Vec<u8>> {
-        let (mut keys, mut stored, mut data) = (Vec::new(), Vec::new(), Vec::new());
-        let mut seen = HashMap::new();
-        for (name, edits) in entries {
-            let bounds = edits
-                .iter()
-                .map(|e| (e.x, e.y))
-                .collect::<BoundsBuilder>()
-                .bounds();
-            let mut collection = Collection::new(bounds)?;
-            for e in &edits {
-                collection.add(e)?;
+    fn context(fid: u64, x: f64, y: f64) -> KeyFeature {
+        KeyFeature::Context(KeyContext {
+            fid,
+            kind: "matched".to_string(),
+            reason: "no_change".to_string(),
+            class: "food".to_string(),
+            importance: 0.25,
+            x,
+            y,
+        })
+    }
+
+    /// An archive of `entries`, each a key (`kind/key`) with its
+    /// features, built the way [`build_edits_by_key`] does from the
+    /// sorted records, with the same dedup.
+    fn archive(entries: Vec<(&str, Vec<KeyFeature>)>) -> Result<Vec<u8>> {
+        archive_with_tiles(entries, u64::MAX)
+    }
+
+    /// Like [`archive`], with tiles for keys of more than
+    /// `tiles_min_features` features.
+    fn archive_with_tiles(
+        entries: Vec<(&str, Vec<KeyFeature>)>,
+        tiles_min_features: u64,
+    ) -> Result<Vec<u8>> {
+        let workdir = tempfile::tempdir()?;
+        let mut stats: HashMap<String, KeyStats> = HashMap::new();
+        let mut sorted = Vec::new();
+        for (name, features) in entries {
+            for (i, feature) in features.into_iter().enumerate() {
+                stats.entry(name.to_string()).or_default().add(&feature);
+                sorted.push(Ok(((name.to_string(), i as u64), feature)));
             }
-            let num_edits = collection.len();
-            let (deflated, crc32, inflated_len) = collection.finish()?;
-            let entry = *seen.entry(deflated.clone()).or_insert_with(|| {
-                data.extend_from_slice(&deflated);
-                stored.push(StoredEntry {
-                    name: name.to_string(),
-                    crc32,
-                    deflated_len: deflated.len(),
-                    inflated_len,
-                });
-                stored.len() - 1
-            });
-            let (kind, key) = split_entry_name(name)?;
-            keys.push(IndexedKey {
-                kind,
-                name: key.to_string(),
-                display_name: (key == "Q680727").then(|| "Migros".to_string()),
-                edits: num_edits,
-                entry,
-            });
         }
+        let names = HashMap::from([(680727, "Migros".to_string())]);
+        let mut data = Vec::new();
+        let (keys, stored) = write_keys(
+            sorted.into_iter(),
+            stats,
+            &names,
+            tiles_min_features,
+            &MultiProgress::with_draw_target(indicatif::ProgressDrawTarget::hidden()),
+            workdir.path(),
+            &mut data,
+        )?;
         let mut zip = Vec::new();
         let modified = DosDateTime::of(time::UtcDateTime::from_unix_timestamp(1_795_395_723)?);
         let len = write_archive(&mut zip, &keys, &stored, &mut data.as_slice(), modified)?;
@@ -722,19 +1126,16 @@ mod tests {
     fn index_points_at_entries() -> Result<()> {
         let mut entries = vec![
             (
-                "spider/denner_ch.geojson".to_string(),
+                "spider/denner_ch".to_string(),
                 vec![edit("a", 8.5, 47.4), edit("b", 7.4, 46.9)],
             ),
-            (
-                "wikidata/Q680727.geojson".to_string(),
-                vec![edit("c", 8.1, 47.0)],
-            ),
+            ("wikidata/Q680727".to_string(), vec![edit("c", 8.1, 47.0)]),
         ];
         // Enough keys that the offsets in the index take more digits
         // than a first guess allows for.
         for i in 0..300 {
             entries.push((
-                format!("wikidata/Q{}.geojson", 1000 + i),
+                format!("wikidata/Q{}", 1000 + i),
                 vec![edit(&format!("e{i}"), f64::from(i) / 10.0, 1.0)],
             ));
         }
@@ -770,13 +1171,16 @@ mod tests {
     #[test]
     fn same_data_is_stored_once() -> Result<()> {
         let zip = archive(vec![
-            ("spider/a.geojson", vec![edit("x", 1.0, 2.0)]),
-            ("spider/b.geojson", vec![edit("y", 1.0, 2.0)]),
-            ("wikidata/Q1.geojson", vec![edit("x", 1.0, 2.0)]),
+            ("spider/a", vec![edit("x", 1.0, 2.0)]),
+            ("spider/b", vec![edit("y", 1.0, 2.0)]),
+            ("wikidata/Q1", vec![edit("x", 1.0, 2.0)]),
         ])?;
         let index = read_index(&zip)?;
         let (a, q1) = (&index["spider"]["a"], &index["wikidata"]["Q1"]);
-        assert_eq!(a, q1);
+        assert_eq!(a["offset"], q1["offset"]);
+        assert_eq!(a["length"], q1["length"]);
+        assert_eq!(a["context"], 0);
+        assert!(q1.get("context").is_none(), "{q1}");
         assert_ne!(a["offset"], index["spider"]["b"]["offset"]);
         assert_eq!(read_key(&zip, q1)?["features"][0]["properties"]["id"], "x");
         // Only the stored entries are in the central directory.
@@ -786,10 +1190,120 @@ mod tests {
     }
 
     #[test]
+    fn spider_has_context_points_after_edits() -> Result<()> {
+        let zip = archive(vec![(
+            "spider/a",
+            vec![edit("x", 1.0, 2.0), context(7, 3.0, 4.0)],
+        )])?;
+        let index = read_index(&zip)?;
+        let a = &index["spider"]["a"];
+        assert_eq!((&a["edits"], &a["context"]), (&json!(1), &json!(1)));
+        assert_eq!(a["format"], "geojson");
+        let collection = read_key(&zip, a)?;
+        assert_eq!(collection["bbox"], json!([1.0, 2.0, 3.0, 4.0]));
+        assert_eq!(collection["features"][0]["properties"]["id"], "x");
+        assert_eq!(
+            collection["features"][1],
+            json!({
+                "type": "Feature",
+                "geometry": {"type": "Point", "coordinates": [3.0, 4.0]},
+                "properties": {
+                    "fid": 7,
+                    "kind": "matched",
+                    "reason": "no_change",
+                    "class": "food",
+                    "importance": 0.25,
+                },
+            })
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn context_line_parses_detail() -> Result<()> {
+        let line = r#"{"type":"Feature","geometry":{"type":"Point","coordinates":[8.5,47.4]},"properties":{"fid":3,"kind":"unmatched","reason":"kind","class":"infrastructure","icon":"temaki-post_box","importance":0.12,"spider":"royal_mail_gb","relation":"missing_in_osm"}}"#;
+        let (spider, point) = ContextLine::parse(line)?;
+        assert_eq!(spider, "royal_mail_gb");
+        assert_eq!((point.fid, point.x, point.y), (3, 8.5, 47.4));
+        assert_eq!(
+            (point.kind.as_str(), point.reason.as_str()),
+            ("unmatched", "kind")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn overview_lines_match_edits_tiles() -> Result<()> {
+        let parse = |line: String| -> Result<Value> { Ok(serde_json::from_str(&line)?) };
+        let e = parse(edit("x", 1.0, 2.0).overview_line()?)?;
+        assert_eq!(
+            e["properties"],
+            json!({"icon": "", "class": "", "action": "modify", "topic": "contact", "importance": 0.5})
+        );
+        let c = parse(context(7, 3.0, 4.0).overview_line()?)?;
+        assert_eq!(
+            c["properties"],
+            json!({"kind": "matched", "class": "food", "importance": 0.25})
+        );
+        assert_eq!(c["geometry"]["coordinates"], json!([3.0, 4.0]));
+        Ok(())
+    }
+
+    /// Needs `tippecanoe` on the `PATH`, as the pipeline does.
+    #[test]
+    fn large_key_gets_stored_pmtiles() -> Result<()> {
+        let big: Vec<KeyFeature> = (0..4)
+            .map(|i| edit(&format!("e{i}"), 8.0 + f64::from(i) / 100.0, 47.0))
+            .chain([context(1, 8.5, 47.5)])
+            .collect();
+        let same: Vec<KeyFeature> = (0..4)
+            .map(|i| edit(&format!("e{i}"), 8.0 + f64::from(i) / 100.0, 47.0))
+            .chain([context(1, 8.5, 47.5)])
+            .collect();
+        let zip = archive_with_tiles(
+            vec![
+                ("spider/big", big),
+                ("spider/small", vec![edit("s", 1.0, 2.0)]),
+                ("wikidata/Q1", same),
+            ],
+            3,
+        )?;
+        let index = read_index(&zip)?;
+        let big = &index["spider"]["big"];
+        assert_eq!(big["format"], "pmtiles");
+        assert_eq!((&big["edits"], &big["context"]), (&json!(4), &json!(1)));
+        assert_eq!(index["spider"]["small"]["format"], "geojson");
+        // A key whose tiles would come out the same shares them.
+        assert_eq!(index["wikidata"]["Q1"]["offset"], big["offset"]);
+
+        // The data is a PMTiles archive, stored as it is.
+        let offset = big["offset"].as_u64().expect("offset") as usize;
+        let len = big["length"].as_u64().expect("length") as usize;
+        let pmtiles = &zip[offset..offset + len];
+        assert_eq!(&pmtiles[..7], b"PMTiles");
+        assert_eq!(pmtiles[7], 3, "spec version");
+        assert_eq!((pmtiles[100], pmtiles[101]), (0, 12), "zooms");
+        let header = offset - 30 - "spider/big.pmtiles".len();
+        assert_eq!(u32_at(&zip, header), 0x0403_4b50);
+        assert_eq!(u16_at(&zip, header + 8), 0, "stored");
+        assert_eq!(u32_at(&zip, header + 18), len);
+        assert_eq!(u32_at(&zip, header + 22), len);
+        let mut crc = flate2::Crc::new();
+        crc.update(pmtiles);
+        assert_eq!(u32_at(&zip, header + 14), crc.sum() as usize);
+        assert_eq!(
+            &zip[header + 30..offset],
+            b"spider/big.pmtiles",
+            "named for its format"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn central_directory_lists_every_entry() -> Result<()> {
         let zip = archive(vec![
-            ("spider/a.geojson", vec![edit("x", 1.0, 2.0)]),
-            ("wikidata/Q1.geojson", vec![edit("y", 3.0, 4.0)]),
+            ("spider/a", vec![edit("x", 1.0, 2.0)]),
+            ("wikidata/Q1", vec![edit("y", 3.0, 4.0)]),
         ])?;
         let end = zip.len() - 22;
         assert_eq!(u32_at(&zip, end), 0x0605_4b50);
@@ -865,13 +1379,12 @@ mod tests {
     }
 
     #[test]
-    fn test_split_entry_name() -> Result<()> {
-        assert_eq!(
-            split_entry_name("spider/denner_ch.geojson")?,
-            ("spider", "denner_ch")
-        );
-        assert_eq!(split_entry_name("wikidata/Q1.geojson")?, ("wikidata", "Q1"));
-        assert!(split_entry_name("other/x.geojson").is_err());
+    fn test_split_key() -> Result<()> {
+        assert_eq!(split_key("spider/denner_ch")?, ("spider", "denner_ch"));
+        assert_eq!(split_key("wikidata/Q1")?, ("wikidata", "Q1"));
+        assert!(split_key("other/x").is_err());
+        assert!(split_key("spider/").is_err());
+        assert!(split_key("spider/a/b").is_err());
         Ok(())
     }
 

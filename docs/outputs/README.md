@@ -17,7 +17,8 @@ pipeline’s code, not for people using its output.)
   review. Experimental: the format may change without notice.
 - [`EDITS_TILES.md`](EDITS_TILES.md) — `edits.pmtiles`, a map of
   `edits.parquet`, for reviewing the suggested edits, and
-  `edits-by-key.zip`, the same edits by spider and Wikidata ID.
+  `edits-by-key.zip`, the same edits by spider and Wikidata ID, with
+  each spider's features that led to no edit.
 - [`SPIDER_STATS.md`](SPIDER_STATS.md) — `spider-stats.parquet`, what
   became of each AllThePlaces spider's features, for a dashboard;
   useful for debugging.
@@ -91,4 +92,5 @@ PMTiles archives you can open right in the browser via
 not a data product; build on `conflated.parquet` or `edits.parquet`
 instead. The same goes for
 [`edits-by-key`](EDITS_TILES.md#edits-by-keyzip), the edits of each
-spider and Wikidata ID as GeoJSON in a ZIP, for the map.
+spider and Wikidata ID as GeoJSON (or, for the largest, PMTiles) in a
+ZIP, for the map.

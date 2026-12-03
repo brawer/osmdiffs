@@ -420,7 +420,7 @@ const EDITS_BY_KEY: Publish = Publish {
     name: "edits-by-key",
     stem: "edits-by-key",
     ext: "zip",
-    title: "edits-by-key.zip \u{2014} edits.parquet by spider and Wikidata ID, as GeoJSON",
+    title: "edits-by-key.zip \u{2014} edits.parquet by spider and Wikidata ID, as GeoJSON or PMTiles",
     description: "Visualization aid for the map of the proposed edits. Not a data product; \
         structure may change, or production may stop, without notice.",
     format: "zip",

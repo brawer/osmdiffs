@@ -1083,7 +1083,9 @@ fn assert_edits_parquet(path: &Path) -> Result<()> {
 /// needs, plus `link` lines.
 /// Checks `edits-by-key.zip` the way the webapp reads it: `index.json`
 /// from the local header at the start of the file, and each key's
-/// deflated data at the offset the index gives.
+/// deflated data at the offset the index gives. A spider's key has its
+/// edits, then its context points; the fixture has no key large
+/// enough for tiles.
 fn assert_edits_by_key(workdir: &Path) -> Result<()> {
     use std::io::Read;
     let zip = std::fs::read(workdir.join("edits-by-key.zip"))?;
@@ -1100,6 +1102,7 @@ fn assert_edits_by_key(workdir: &Path) -> Result<()> {
     let index = inflate(&zip[start..start + u32_at(18)])?;
 
     let mut edits_in_spiders = std::collections::BTreeSet::new();
+    let mut num_context = 0;
     for (kind, keys) in index.as_object().context("index")? {
         for (key, entry) in keys.as_object().context("keys")? {
             let offset = entry["offset"].as_u64().context("offset")? as usize;
@@ -1108,11 +1111,21 @@ fn assert_edits_by_key(workdir: &Path) -> Result<()> {
                 inflate(&zip[offset..offset + len]).with_context(|| format!("{kind}/{key}"))?;
             assert_eq!(collection["type"], "FeatureCollection");
             let features = collection["features"].as_array().context("features")?;
-            assert_eq!(features.len() as u64, entry["edits"], "{kind}/{key}");
+            assert_eq!(entry["format"], "geojson", "{kind}/{key}");
+            let num_key_edits = entry["edits"].as_u64().context("edits")?;
+            let num_key_context = entry["context"].as_u64().unwrap_or(0);
+            assert_eq!(entry.get("context").is_some(), kind == "spider");
+            assert_eq!(
+                features.len() as u64,
+                num_key_edits + num_key_context,
+                "{kind}/{key}"
+            );
+            num_context += num_key_context;
             assert!(entry.get("bbox").is_none(), "{entry}");
             let mut south = f64::INFINITY;
             let mut north = f64::NEG_INFINITY;
-            for f in features {
+            for (i, f) in features.iter().enumerate() {
+                let is_edit = (i as u64) < num_key_edits;
                 let mut props: Vec<&str> = f["properties"]
                     .as_object()
                     .context("properties")?
@@ -1120,17 +1133,18 @@ fn assert_edits_by_key(workdir: &Path) -> Result<()> {
                     .map(String::as_str)
                     .collect();
                 props.sort();
-                assert_eq!(
-                    props,
-                    ["action", "class", "icon", "id", "importance", "topics"],
-                    "{f}"
-                );
+                let expected: &[&str] = if is_edit {
+                    &["action", "class", "icon", "id", "importance", "topics"]
+                } else {
+                    &["class", "fid", "importance", "kind", "reason"]
+                };
+                assert_eq!(props, expected, "{f}");
                 let [x, y] = [0, 1].map(|i| f["geometry"]["coordinates"][i].as_f64().unwrap());
                 let bbox = &collection["bbox"];
                 assert!(bbox[0].as_f64().unwrap() <= x && x <= bbox[2].as_f64().unwrap());
                 assert!(bbox[1].as_f64().unwrap() <= y && y <= bbox[3].as_f64().unwrap());
                 (south, north) = (south.min(y), north.max(y));
-                if kind == "spider" {
+                if kind == "spider" && is_edit {
                     edits_in_spiders.insert(f["properties"]["id"].as_str().unwrap().to_string());
                 }
             }
@@ -1155,6 +1169,12 @@ fn assert_edits_by_key(workdir: &Path) -> Result<()> {
             .num_rows() as usize
     };
     assert_eq!(edits_in_spiders.len(), num_edits);
+    // Every context point has a spider, so it is in that spider's key.
+    let num_context_points = std::fs::read_to_string(workdir.join("edits-context-detail.jsonl"))?
+        .lines()
+        .count() as u64;
+    assert!(num_context_points > 0);
+    assert_eq!(num_context, num_context_points);
     assert!(
         !index["wikidata"]
             .as_object()
