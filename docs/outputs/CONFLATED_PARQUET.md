@@ -447,7 +447,10 @@ derived from the inputs’ hashes). That anchor is the later of when the
 AllThePlaces run finished and the OpenStreetMap planet’s replication
 time; it is also the date in the file names and in `datapackage.json`’s
 `version`. The `alltheplaces.zip` component’s `version` stays the run’s
-*start* time, because AllThePlaces names its runs after it.
+*start* time, because AllThePlaces names its runs after it. Its
+`properties` spell out both ends of the run, as RFC 3339 timestamps:
+`osmdiffs:alltheplaces:run_started` and
+`osmdiffs:alltheplaces:run_finished`.
 
 ```sh
 duckdb -c "
