@@ -525,12 +525,15 @@ fn run_pipeline_steps(
     })?);
 
     // `edits-by-key.zip` has every edit of one spider or Wikidata ID,
-    // for the map's filtered mode, which draws them all in the browser
-    // since the coarse zooms of `edits.pmtiles` have only some of them.
+    // and a spider's context points, for the map's filtered mode, which
+    // draws them all in the browser since the coarse zooms of
+    // `edits.pmtiles` have only some of them (or, for a key too large
+    // for that, fetches tiles of its own from the archive).
     // See `edits_by_key` and docs/notes/2026-11-28-edits-map.md.
     let edits_by_key = run_step("build_edits_by_key", || {
         edits_by_key::build_edits_by_key(
             &edits,
+            &context_layers.detail.path,
             &id_presets::path(workdir),
             anchor,
             progress,

@@ -279,6 +279,9 @@ graph TD
     EDITS_TILES --> UPLOAD_EDITS_TILES(upload_edits_tiles) --> S3A
     EDITS_PARQUET --> BUILD_EDITS_BY_KEY(build_edits_by_key)
     PRESETS_JSON --> BUILD_EDITS_BY_KEY
+    CONFLATED --> EXTRACT_EDITS_CONTEXT(extract_edits_context)
+    EDITS_PARQUET --> EXTRACT_EDITS_CONTEXT
+    EXTRACT_EDITS_CONTEXT --> BUILD_EDITS_BY_KEY
     BUILD_EDITS_BY_KEY --> EDITS_BY_KEY[edits-by-key.zip]
     EDITS_BY_KEY --> UPLOAD_EDITS_BY_KEY(upload_edits_by_key) --> S3A
 
@@ -692,12 +695,16 @@ fetch away.
   layer and its properties.
 - **`build_edits_by_key`**
   ([`src/pipeline/edits_by_key.rs`](../src/pipeline/edits_by_key.rs)) —
-  a second scan of `edits.parquet` that writes `edits-by-key.zip`, one
-  deflated GeoJSON FeatureCollection per AllThePlaces spider and per
-  Wikidata ID in `brand:`/`operator:`/`network:wikidata`, behind an
-  `index.json` with each key's byte range, so that the map's filtered
-  mode can fetch one key with a range request. One compact record per
-  edit and key goes through an external sort by entry and row, so
+  a second scan of `edits.parquet`, and a scan of the detail of the
+  `context` layer, that writes `edits-by-key.zip`, one deflated GeoJSON
+  FeatureCollection per AllThePlaces spider (its edits, then its
+  context points) and per Wikidata ID in
+  `brand:`/`operator:`/`network:wikidata`, behind an `index.json` with
+  each key's byte range, so that the map's filtered mode can fetch one
+  key with a range request. A key of more than 100,000 features gets a
+  PMTiles archive from Tippecanoe instead, stored uncompressed, so that
+  the map can fetch its tiles with range requests. One compact record
+  per feature and key goes through an external sort by entry and row, so
   memory stays at the sort's buffer (64 MB) and one deflate buffer;
   each key's `bbox` is bounded while spooling, with
   `geometry::bbox::BoundsBuilder`, so that it can come first.

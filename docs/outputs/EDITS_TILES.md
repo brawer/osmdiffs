@@ -249,57 +249,108 @@ map that shows only the edits of one AllThePlaces spider, or of one
 Wikidata ID as brand, operator or network. The coarse zooms of
 `edits.pmtiles` have only some of a key's edits, so such a map loads
 every edit of the key from this archive and renders them in the
-browser. ⚠️ Like the tiles, it's for visualization only, and may
-change or go away without notice.
+browser. A spider's file also has the spider's
+[context points](#the-context-layer), the features that led to no
+edit, so that a spider page shows all of the spider's features at
+every zoom, matched or not, where the `context` layer of the tiles
+starts at z10 and has no spider to filter on below z13
+([#1113](https://github.com/brawer/osmdiffs/issues/1113)). ⚠️ Like the
+tiles, it's for visualization only, and may change or go away without
+notice.
 
 An edit counts for each spider among its `sources`, and for each
 Wikidata ID in `brand:wikidata`, `operator:wikidata` or
 `network:wikidata` before or after the edit: a create counts for the
 IDs it adds, a modify for those OpenStreetMap has and those it adds. A
-list such as `Q1;Q2` counts for each ID.
+list such as `Q1;Q2` counts for each ID. A context point counts for
+its spider only.
 
 The archive is a standard ZIP, so `unzip -l` lists it and `unzip -p`
-prints an entry. Every entry is deflated, at the highest level, and
-dated with the time the inputs were current, which also dates the
-published files:
+prints an entry. Every GeoJSON entry is deflated, at the highest
+level; a PMTiles entry is stored as it is. Every entry is dated with
+the time the inputs were current, which also dates the published
+files:
 
-- `index.json`, always the first entry: an object with `spider` and
-  `wikidata`, each mapping a key (such as `denner_ch` or `Q680727`) to
-  - `offset` — where the key's deflated data starts in the file. This
-    is the data itself, past the entry's local header.
-  - `length` — the length of the deflated data in bytes.
+- `index.json`, always the first entry, deflated: an object with
+  `spider` and `wikidata`, each mapping a key (such as `denner_ch` or
+  `Q680727`) to
+  - `offset` — where the key's data starts in the file. This is the
+    data itself, past the entry's local header.
+  - `length` — the length of the data in bytes, as stored: deflated
+    for GeoJSON.
+  - `format` — `geojson` or `pmtiles`; see below.
   - `edits` — the number of edits.
+  - `context` — for a spider, the number of context points.
   - `name` — for a Wikidata ID, a name to show for it, such as
     `Migros`, where OpenStreetMap or AllThePlaces has one: the most
     common in Latin script, or else the most common, as in
     [`spider-stats.parquet`](SPIDER_STATS.md).
 - `spider/<spider>.geojson` and `wikidata/<Q-ID>.geojson`, in the
   order of the index: a GeoJSON FeatureCollection with one point per
-  edit, at the same spot as in the tiles, with `id`, `action`,
-  `topics` (joined with `;`), `icon`, `class` and `importance`, as in
-  [the detail](#z1314-the-detail), and in the order of
-  `edits.parquet`. Like the GeoJSON of AllThePlaces, it has one
-  feature per line. The first line has `type` and `bbox`,
-  `[west, south, east, north]` in degrees. For edits on both sides of
-  the antimeridian, such as in Fiji, `west` is greater than `east`, as
+  feature, and one feature per line, like the GeoJSON of AllThePlaces.
+  The first line has `type` and `bbox`, `[west, south, east, north]`
+  in degrees. For features on both sides of the antimeridian, such as
+  in Fiji, `west` is greater than `east`, as
   [RFC 7946](https://www.rfc-editor.org/rfc/rfc7946#section-5.2)
-  says.
+  says. First come the edits, in the order of `edits.parquet`, at the
+  same spot as in the tiles, with `id`, `action`, `topics` (joined
+  with `;`), `icon`, `class` and `importance`, as in
+  [the detail](#z1314-the-detail). Then, for a spider, its context
+  points, in the order of `conflated.parquet`, with `fid`, `kind`,
+  `reason`, `class` and `importance`, as in
+  [the context layer's detail](#z1314). An edit has `action`, a
+  context point `kind`.
+- `spider/<spider>.pmtiles` and `wikidata/<Q-ID>.pmtiles`, for a key
+  with more than 100,000 features (edits and context points), too many
+  for a browser to draw at once: a PMTiles archive from z0 to z12 with
+  the layers `edits` and `context`, whose features have the
+  properties of [the overview](#z012-the-overview) and of
+  [the context layer's overview](#z1012), built in one Tippecanoe pass
+  with `--drop-densest-as-needed`. Unlike `edits.pmtiles`, it has no
+  importance filter, and the context points start at z0: the map is
+  meant to show where the key's features are. Its tiles are compressed
+  with gzip inside the archive, as in `edits.pmtiles`, and the archive
+  is stored in the ZIP without further compression, so that a map
+  reads single tiles with range requests at `offset` plus the offsets
+  in the PMTiles header and directories. From z13 on, a map overzooms
+  the z12 tiles, which keep every feature.
 
-A key whose file would be the same as an earlier key's, as for a
-spider that is the only one with edits for its brand, isn't stored
-again: the index gives it the earlier key's `offset` and `length`, and
-the ZIP lists it under the earlier key's name only. A key with more
-than 100,000 edits gets a warning in the pipeline's log.
+A key whose data would be the same as an earlier key's, as for a
+spider without context points that is the only one with edits for its
+brand, isn't stored again: the index gives it the earlier key's
+`offset` and `length`, and the ZIP lists it under the earlier key's
+name only.
 
 A browser needs no ZIP library, nor the central directory at the end
 of the file. Fetch the start of the file with a range request: its
 first 30 bytes are the local header of `index.json`, which gives the
 length of the deflated index (the 4 bytes at offset 18) and where it
 starts (30 plus the 2-byte lengths at offsets 26 and 28, little
-endian). Then fetch `length` bytes at a key's `offset`, and inflate
-either with `DecompressionStream('deflate-raw')`. To show a clicked
+endian). For a GeoJSON key, fetch `length` bytes at its `offset`, and
+inflate either with `DecompressionStream('deflate-raw')`. For a
+PMTiles key, give the [PMTiles](https://github.com/protomaps/PMTiles)
+library a source whose range requests add `offset`. To show a clicked
 edit, fetch the z14 tile of `edits.pmtiles` at its position and find
-the feature with its `id`.
+the feature with its `id` (from a key's tiles, which have no `id`, the
+nearest point); for a context point, find the `context` feature with
+its `fid`.
+
+On the 2026-11-23 planet, the archive is 199 MB, up from 95 MB with
+edits only: the context points add 45 MB as GeoJSON, and the six keys
+with tiles add 58 MB more than they would as GeoJSON. They are all
+spiders: `usps_collection_boxes` (181,000 context points, 17 MB of
+tiles), `gbfs` (208,000 features, 10 MB), `japan_post_jp` (160,000,
+12 MB), `deutsche_post_de` (132,000, 13 MB), `royal_mail_gb` (130,000,
+13 MB) and `opentransportdata_swiss` (112,000, 7.5 MB). Their largest
+tile is 498 KB, at z4 for `royal_mail_gb`, and from z8 on no tile is
+over 104 KB. Tippecanoe drops features at three zooms only: `gbfs`
+keeps 75% at z0, `deutsche_post_de` 76% at z3 and 68% at z4, and
+`royal_mail_gb` 77% at z5. The largest GeoJSON is
+`little_free_library`, with 94,000 features in 1.3 MB (18 MB
+inflated). No Wikidata ID has more than 100,000 edits. Building takes
+2 min 28 s, against 1 min 36 s with every key as GeoJSON, on a machine
+with 4 cores. See
+[the measurements](../notes/2026-12-03-edits-by-key-context.md).
 
 ## Size
 
