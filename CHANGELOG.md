@@ -1,5 +1,37 @@
 # Changelog
 
+## [0.9.4](https://github.com/brawer/osmdiffs/compare/v0.9.3...v0.9.4) (2026-12-03)
+
+
+### 🆕 Enhancements
+
+* **edits-by-key:** add spiders' context points, and tiles for the largest keys ([#1129](https://github.com/brawer/osmdiffs/issues/1129)) ([99e7805](https://github.com/brawer/osmdiffs/commit/99e7805cf57c73b8c981ca33819088fea5c2cbe3))
+* **provenance:** record ATP run start and finish times in the BOM ([#1128](https://github.com/brawer/osmdiffs/issues/1128)) ([d7fde5c](https://github.com/brawer/osmdiffs/commit/d7fde5c7e6f673ea88f6ac6297d30aed3e4d26b1))
+* **release:** name releases after when the AllThePlaces run finished ([#1118](https://github.com/brawer/osmdiffs/issues/1118)) ([4d1d6f3](https://github.com/brawer/osmdiffs/commit/4d1d6f3d64f15e20341d59c6722370909581482d))
+* **release:** name releases after when the AllThePlaces run finished ([#1120](https://github.com/brawer/osmdiffs/issues/1120)) ([4d1d6f3](https://github.com/brawer/osmdiffs/commit/4d1d6f3d64f15e20341d59c6722370909581482d))
+
+
+### 🐞 Bug Fixes
+
+* **deps:** update yanked pin-project-lite and drop stale deny ignores ([#1131](https://github.com/brawer/osmdiffs/issues/1131)) ([5b086a2](https://github.com/brawer/osmdiffs/commit/5b086a20bd5de13f0dca1f170d8d7bd9a712a508))
+* **edits-by-key:** don't stretch each key's bbox to the equator ([#1117](https://github.com/brawer/osmdiffs/issues/1117)) ([edfb755](https://github.com/brawer/osmdiffs/commit/edfb7559db83c3e63e534e248e575ac3622e4ee4))
+
+
+### 📚 Documentation
+
+* **edits-tiles:** measure starting the context layer below z10 ([#1127](https://github.com/brawer/osmdiffs/issues/1127)) ([82a5554](https://github.com/brawer/osmdiffs/commit/82a55543d4f416b38de79f6f201bf4e0584dccaa)), closes [#1111](https://github.com/brawer/osmdiffs/issues/1111)
+* timings of the weekly runs with edits, and holiday weeks in the review ([#1125](https://github.com/brawer/osmdiffs/issues/1125)) ([9bb92fb](https://github.com/brawer/osmdiffs/commit/9bb92fbb9e63e9d44baa091466ac06897016494f))
+
+
+### 🚧 Maintenance
+
+* **ci:** Bump actions/create-github-app-token from 3.3.0 to 3.4.0 ([#1106](https://github.com/brawer/osmdiffs/issues/1106)) ([f5aae84](https://github.com/brawer/osmdiffs/commit/f5aae8470ce2990321ca9791b77da321db94cbe5))
+* **ci:** Bump amannn/action-semantic-pull-request from 6.1.2 to 6.1.4 ([#1109](https://github.com/brawer/osmdiffs/issues/1109)) ([683f2c3](https://github.com/brawer/osmdiffs/commit/683f2c3543412966e345dee71fb72276e1d0c484))
+* **ci:** Bump awalsh128/cache-apt-pkgs-action from 1.6.3 to 2.0.0 ([#1108](https://github.com/brawer/osmdiffs/issues/1108)) ([53b0c3c](https://github.com/brawer/osmdiffs/commit/53b0c3ce1c0a62b080a6bf40796dd8762df2b160))
+* **ci:** Bump taiki-e/install-action from 2.90.8 to 2.90.11 ([#1107](https://github.com/brawer/osmdiffs/issues/1107)) ([7eb584b](https://github.com/brawer/osmdiffs/commit/7eb584b88ea3fa8892a974b61e5eceb8a41b4bb4))
+* **ci:** Bump the codeql group across 1 directory with 3 updates ([#1105](https://github.com/brawer/osmdiffs/issues/1105)) ([372cfac](https://github.com/brawer/osmdiffs/commit/372cfac6e0710926f1212d51c622528f9ac2829e))
+* run the PR title check on pull_request ([#1130](https://github.com/brawer/osmdiffs/issues/1130)) ([48a8249](https://github.com/brawer/osmdiffs/commit/48a824964bae125035ce55260a3427f0385279be))
+
 ## [0.9.3](https://github.com/brawer/osmdiffs/compare/v0.9.2...v0.9.3) (2026-12-02)
 
 
