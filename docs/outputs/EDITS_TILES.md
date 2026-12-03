@@ -120,6 +120,15 @@ its own: in the same pass, tippecanoe would drop edits at coarse zooms
 to make room for them. Like the edits, it has an overview (z10–12) and
 a detail (z13–14).
 
+Starting earlier doesn't pay off. On the 2026-11-23 planet, a start at
+z4 would keep only 8.5% of the points at z4, 25% at z5 and 51% at z6,
+dropped where they are densest, and the tiles joined with the edits
+would grow to 868 KB from z4 to z8, over twice the largest tile today;
+z9 is the earliest start whose joined tiles stay under 500 KB. See
+[the measurements](../notes/2026-12-03-context-min-zoom.md). For a
+picture at country scale of where AllThePlaces is matched, see
+[`conflated.pmtiles`](CONFLATED_TILES.md), which starts at z4.
+
 ### z10–12
 
 Only `kind`, `class` (as for an edit, from the OpenStreetMap tags of a
