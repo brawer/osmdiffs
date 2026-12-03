@@ -370,8 +370,19 @@ fn output_component(anchor: &str, output: Option<&OutputFileRef>) -> Value {
     component
 }
 
+/// Names of the `alltheplaces.zip` component's `properties` that record
+/// when the AllThePlaces run started and finished. The component's
+/// `version` is already the start time (AllThePlaces names its runs
+/// after it), but a consumer such as the web app shouldn't have to know
+/// that, and the finish time -- which can be a week later (#1118) --
+/// has no standard CycloneDX field. Namespaced per the CycloneDX
+/// property-name convention.
+const ATP_RUN_START_PROPERTY: &str = "osmdiffs:alltheplaces:run_started";
+const ATP_RUN_END_PROPERTY: &str = "osmdiffs:alltheplaces:run_finished";
+
 fn atp_component(atp: &AtpMetadata) -> Result<Value> {
     let start_time = format_rfc3339(atp.start_time);
+    let end_time = format_rfc3339(atp.end_time);
     // Always Some by the time this runs: import_atp (which computes it,
     // see AtpMetadata::sha256's doc comment) is a prerequisite pipeline
     // step that always runs before conflate. Erroring rather than
@@ -403,6 +414,10 @@ fn atp_component(atp: &AtpMetadata) -> Result<Value> {
             // clear to use here, despite the pipeline's own output
             // being ODbL-licensed -- see the constant's own doc comment.
             {"type": "evidence", "url": ATP_IN_OSM_LICENSING_DISCUSSION_URL},
+        ],
+        "properties": [
+            {"name": ATP_RUN_START_PROPERTY, "value": &start_time},
+            {"name": ATP_RUN_END_PROPERTY, "value": end_time},
         ],
     }))
 }
@@ -719,6 +734,13 @@ mod tests {
         assert_eq!(atp["type"], "data");
         assert_eq!(atp["name"], "alltheplaces.zip");
         assert_eq!(atp["version"], "2026-03-04T15:16:17Z");
+        assert_eq!(
+            atp["properties"],
+            json!([
+                {"name": "osmdiffs:alltheplaces:run_started", "value": "2026-03-04T15:16:17Z"},
+                {"name": "osmdiffs:alltheplaces:run_finished", "value": "2026-03-04T18:42:03Z"},
+            ])
+        );
         assert_eq!(atp["supplier"]["name"], "All The Places");
         assert_eq!(atp["licenses"][0]["license"]["id"], "CC0-1.0");
         assert_eq!(atp["licenses"][0]["license"]["url"], CC0_URL);
@@ -838,6 +860,8 @@ mod tests {
         // None of the deliberately-dropped ATP/OSM fields (run-health
         // stats, or values constant across every run) should leak into
         // the BOM anywhere -- serialize the whole document and check.
+        // (`end_time` the *key*: its value is deliberately carried, under
+        // the `run_finished` property, but the raw metadata isn't.)
         // "source" is quoted: bare `source` is a substring of
         // `resource`/`resourceReferences`, which legitimately appear all
         // over `formulation`.
