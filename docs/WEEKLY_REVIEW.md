@@ -32,10 +32,12 @@ this week and last week as `spider-stats.parquet` and
   `compared_with_last_week: true`. If not, the unhealthy-spider filter
   of the edits step and the checks in step 2 did nothing this week
   ([#1124](https://github.com/brawer/osmdiffs/issues/1124)), so look
-  at the spiders by hand (step 3):
+  at the spiders by hand (step 3). The warning `make_edits: not
+  checking spider health` then says why in its `error` field:
 
   ```sh
   jq -c 'select(.fields.compared_with_last_week != null) | [.message, .fields.compared_with_last_week]' pipeline.log
+  jq -c 'select(.message == "make_edits: not checking spider health") | .fields.error' pipeline.log
   ```
 
 - Step timings are close to last week's. A step that takes twice as
