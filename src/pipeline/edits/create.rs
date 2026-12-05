@@ -29,6 +29,7 @@
 
 use super::writer::{Edit, Host};
 use super::{Change, Reason, Source, Tags, contact, fuel, opening_hours};
+use crate::matchers::MatchMask;
 use crate::matchers::category::{categories, categories_agree, main_category};
 use crate::matchers::contact::Nondescript;
 use crate::utils::countries::{self, Country};
@@ -279,7 +280,8 @@ fn get<'a>(tags: &'a [(String, String)], key: &str) -> Option<&'a str> {
 /// Why AllThePlaces features of this kind never become creates, or
 /// `None` if they may. Charge points wait for a decision of their own
 /// (see the plan); money transfer agents and ATMs are services of
-/// their host, as are postal partners, which get tag edits instead;
+/// their host, as are postal partners that are no store of their own,
+/// which get tag edits instead;
 /// transit stops need tagging (platforms, stop positions, route
 /// relations) that a point can't give.
 pub(crate) fn excluded_kind(tags: &[(String, String)]) -> Option<&'static str> {
@@ -315,7 +317,7 @@ pub(crate) fn excluded_kind(tags: &[(String, String)]) -> Option<&'static str> {
     ) {
         return Some("street_furniture");
     }
-    if get(tags, "post_office") == Some("post_partner") {
+    if get(tags, "post_office") == Some("post_partner") && !has_own_kind(tags) {
         return Some("service");
     }
     if get(tags, "public_transport").is_some()
@@ -340,6 +342,28 @@ pub(crate) fn excluded_kind(tags: &[(String, String)]) -> Option<&'static str> {
         return Some("office_without_address");
     }
     None
+}
+
+/// Whether a postal partner with `tags` is also a place of its own,
+/// such as a Lawson that ATP lists as `shop=convenience` and tags
+/// `post_office=post_partner` for its parcel counter: the store
+/// becomes a create, as the matcher takes it for the store; see
+/// [crate::matchers::post_partner::is_post_partner] and
+/// [brawer/osmdiffs#1141](https://github.com/brawer/osmdiffs/issues/1141).
+/// A partner that is only `amenity=post_office`, or has nothing else
+/// that says what it is, is a counter in its host.
+fn has_own_kind(tags: &[(String, String)]) -> bool {
+    let mut mask = MatchMask::default();
+    for (k, v) in tags {
+        if k == "post_office" || k.starts_with("post_office:") {
+            continue;
+        }
+        if k == "amenity" && v == "post_office" {
+            continue;
+        }
+        mask.add_tag(k, v);
+    }
+    !mask.is_empty()
 }
 
 /// Spiders whose features never become creates: `gbfs` gives virtual
@@ -2385,6 +2409,27 @@ mod tests {
         assert_eq!(excluded_kind(&tags(&agency)), None);
         // Shops without an address may still become creates.
         assert_eq!(excluded_kind(&tags(&[("shop", "bakery")])), None);
+    }
+
+    #[test]
+    fn creates_stores_that_are_postal_partners() {
+        // brawer/osmdiffs#1141: a Lawson with a parcel counter is a store.
+        let lawson = [
+            ("shop", "convenience"),
+            ("brand", "LAWSON"),
+            ("post_office", "post_partner"),
+            ("post_office:service_provider", "Smari"),
+        ];
+        assert_eq!(excluded_kind(&tags(&lawson)), None);
+        // A counter is a service of its host.
+        let counter = [
+            ("amenity", "post_office"),
+            ("post_office", "post_partner"),
+            ("post_office:brand", "DHL"),
+        ];
+        assert_eq!(excluded_kind(&tags(&counter)), Some("service"));
+        let bare = [("post_office", "post_partner"), ("brand", "Hermes")];
+        assert_eq!(excluded_kind(&tags(&bare)), Some("service"));
     }
 
     #[test]
