@@ -1328,6 +1328,12 @@ fn assert_edits_tile_layers(workdir: &Path) -> Result<()> {
         let sources: serde_json::Value =
             serde_json::from_str(props["sources"].as_str().context("sources")?)?;
         assert!(sources[0]["spider"].is_string(), "{props}");
+        // No spider in the fixtures has Google camera positions, so no
+        // source was matched at a corrected position.
+        for source in sources.as_array().context("sources")? {
+            assert!(source.get("position").is_none(), "{source}");
+            assert!(source.get("position_shift_deg").is_none(), "{source}");
+        }
         match props["action"].as_str() {
             Some("modify") => assert!(props["osm:version"].is_u64(), "{props}"),
             Some("create") => assert!(props.get("osm:id").is_none(), "{props}"),
@@ -1341,7 +1347,10 @@ fn assert_edits_tile_layers(workdir: &Path) -> Result<()> {
     // got a modify, so they aren't here. The second Denner, which the
     // Denner spider doesn't list, is a deletion candidate.
     let context = read_features("edits-context.jsonl")?;
-    let context_detail = read_features("edits-context-detail.jsonl")?;
+    let (context_detail, context_links): (Vec<_>, Vec<_>) =
+        read_features("edits-context-detail.jsonl")?
+            .into_iter()
+            .partition(|f| f["properties"].get("part").is_none());
     assert_eq!(context.len(), context_detail.len());
     assert_eq!(context.len(), 6, "{context_detail:#?}");
     for feature in &context {
@@ -1355,10 +1364,39 @@ fn assert_edits_tile_layers(workdir: &Path) -> Result<()> {
         keys.sort();
         assert_eq!(keys, ["class", "importance", "kind"], "{feature}");
     }
+    // The matched Misenso shop is drawn at its host, so a line leads
+    // there from where AllThePlaces put it, as for an edit.
+    assert_eq!(context_links.len(), 1, "{context_links:#?}");
+    for link in &context_links {
+        assert_eq!(link["geometry"]["type"], "LineString", "{link}");
+        let props = &link["properties"];
+        let mut keys: Vec<&str> = props
+            .as_object()
+            .context("properties")?
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort();
+        assert_eq!(keys, ["fid", "kind", "part"], "{link}");
+        assert_eq!(props["kind"], "matched", "{link}");
+        assert_eq!(props["part"], "link", "{link}");
+        let point = context_detail
+            .iter()
+            .find(|f| f["properties"]["fid"] == props["fid"])
+            .context("a point for the link")?;
+        // The line ends at the point.
+        assert_eq!(
+            link["geometry"]["coordinates"][1], point["geometry"]["coordinates"],
+            "{link}"
+        );
+    }
     let mut kinds = BTreeMap::new();
     for feature in &context_detail {
         let props = &feature["properties"];
         assert!(props["fid"].is_u64(), "{props}");
+        // No position in the fixtures was corrected.
+        assert!(props.get("position").is_none(), "{props}");
+        assert!(props.get("position_shift_deg").is_none(), "{props}");
         assert!(props["class"].is_string(), "{props}");
         let kind = props["kind"].as_str().context("kind")?;
         *kinds.entry(kind.to_string()).or_insert(0) += 1;

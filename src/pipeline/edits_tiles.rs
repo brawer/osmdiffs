@@ -411,8 +411,9 @@ fn read_changes(changes: &ListArray, row: usize) -> Result<Vec<Value>> {
 }
 
 /// The `sources` of `row`, each with `spider`, `fetched` (the date),
-/// `relation`, and `atp_ref`, `source_url`, `rule` and `distance_m`
-/// (rounded to decimeters) where they are set.
+/// `relation`, and `atp_ref`, `source_url`, `rule`, `distance_m`
+/// (rounded to decimeters), `position` and `position_shift_deg`
+/// (rounded to 1e-7 degrees, about 1 cm) where they are set.
 fn read_sources(sources: &ListArray, row: usize) -> Result<Vec<Value>> {
     let values = sources.value(row);
     let sources = downcast::<StructArray>(values.as_ref(), "sources")?;
@@ -423,6 +424,9 @@ fn read_sources(sources: &ListArray, row: usize) -> Result<Vec<Value>> {
     let relation = field::<StringArray>(sources, "relation")?;
     let rule = field::<StringArray>(sources, "rule")?;
     let distance_m = field::<Float32Array>(sources, "distance_m")?;
+    // Not in files from before the camera correction reached the edits.
+    let position = optional_field::<StringArray>(sources, "position")?;
+    let shift = optional_field::<Float32Array>(sources, "position_shift_deg")?;
     (0..sources.len())
         .map(|i| {
             let mut source = Map::new();
@@ -444,6 +448,15 @@ fn read_sources(sources: &ListArray, row: usize) -> Result<Vec<Value>> {
             if !distance_m.is_null(i) {
                 let d = (f64::from(distance_m.value(i)) * 10.0).round() / 10.0;
                 source.insert("distance_m".to_string(), Value::from(d));
+            }
+            if let Some(v) = position.and_then(|p| optional_string(p, i)) {
+                source.insert("position".to_string(), Value::from(v));
+            }
+            if let Some(shift) = shift.filter(|s| !s.is_null(i)) {
+                source.insert(
+                    "position_shift_deg".to_string(),
+                    Value::from(round_shift(shift.value(i))),
+                );
             }
             Ok(Value::Object(source))
         })
@@ -485,6 +498,19 @@ fn column<'a, T: 'static>(batch: &'a RecordBatch, name: &str) -> Result<&'a T> {
         .column_by_name(name)
         .with_context(|| format!("no column '{name}'"))?;
     downcast(array.as_ref(), name)
+}
+
+/// Rounds a `position_shift_deg` to 1e-7 degrees, about 1 cm, so that
+/// the tiles hold no float32 noise, as in `conflated.pmtiles`.
+pub(super) fn round_shift(shift: f32) -> f64 {
+    (f64::from(shift) * 1e7).round() / 1e7
+}
+
+/// The field `name` of `src`, or `None` if it has none.
+fn optional_field<'a, T: 'static>(src: &'a StructArray, name: &str) -> Result<Option<&'a T>> {
+    src.column_by_name(name)
+        .map(|array| downcast(array.as_ref(), name))
+        .transpose()
 }
 
 fn field<'a, T: 'static>(src: &'a StructArray, name: &str) -> Result<&'a T> {
@@ -620,6 +646,74 @@ mod tests {
         ];
         assert_eq!(wikidata_ids(&before, &after), ["Q1", "Q2", "Q3", "Q7"]);
         assert!(wikidata_ids(&[], &[]).is_empty());
+    }
+
+    /// A `sources` column of one row with two sources, the first with
+    /// a camera-corrected position; `with_position` adds the columns
+    /// for it, which older files lack.
+    fn sources_column(with_position: bool) -> ListArray {
+        use arrow::buffer::OffsetBuffer;
+        use arrow_schema::{DataType, Field, TimeUnit};
+        use std::sync::Arc;
+        let strings =
+            |v: [Option<&str>; 2]| -> Arc<dyn Array> { Arc::new(StringArray::from(v.to_vec())) };
+        let mut fields = vec![
+            Field::new("spider", DataType::Utf8, false),
+            Field::new(
+                "fetched",
+                DataType::Timestamp(TimeUnit::Millisecond, None),
+                false,
+            ),
+            Field::new("atp_ref", DataType::Utf8, true),
+            Field::new("source_url", DataType::Utf8, true),
+            Field::new("relation", DataType::Utf8, false),
+            Field::new("rule", DataType::Utf8, true),
+            Field::new("distance_m", DataType::Float32, true),
+        ];
+        let mut columns: Vec<Arc<dyn Array>> = vec![
+            strings([Some("mcdonalds"), Some("burger_king")]),
+            Arc::new(TimestampMillisecondArray::from(vec![0, 0])),
+            strings([None, None]),
+            strings([None, None]),
+            strings([Some("same"), Some("same")]),
+            strings([None, None]),
+            Arc::new(Float32Array::from(vec![Some(3.04), None])),
+        ];
+        if with_position {
+            fields.push(Field::new("position", DataType::Utf8, true));
+            fields.push(Field::new("position_shift_deg", DataType::Float32, true));
+            columns.push(strings([Some("google_camera_coords"), None]));
+            columns.push(Arc::new(Float32Array::from(vec![Some(0.002_211_6), None])));
+        }
+        let values = StructArray::new(fields.clone().into(), columns, None);
+        ListArray::new(
+            Arc::new(Field::new("item", DataType::Struct(fields.into()), false)),
+            OffsetBuffer::from_lengths([2]),
+            Arc::new(values),
+            None,
+        )
+    }
+
+    #[test]
+    fn sources_have_corrected_position() -> Result<()> {
+        let sources = read_sources(&sources_column(true), 0)?;
+        assert_eq!(sources[0]["position"], "google_camera_coords");
+        assert_eq!(sources[0]["position_shift_deg"], Value::from(0.0022116));
+        assert_eq!(sources[0]["distance_m"], Value::from(3.0));
+        for key in ["position", "position_shift_deg", "distance_m"] {
+            assert!(sources[1].get(key).is_none(), "{}", sources[1]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn sources_of_older_files_have_no_position() -> Result<()> {
+        let sources = read_sources(&sources_column(false), 0)?;
+        for source in &sources {
+            assert!(source.get("position").is_none(), "{source}");
+            assert!(source.get("position_shift_deg").is_none(), "{source}");
+        }
+        Ok(())
     }
 
     #[test]

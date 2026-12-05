@@ -88,8 +88,17 @@ shows every edit (no random dot-dropping).
   that have any; see [Warnings](EDITS_PARQUET.md#warnings).
 - `sources` — the edit's `sources` as a JSON string: an array of
   objects with `spider`, `fetched` (the date, such as `2026-11-20`) and
-  `relation`, and `atp_ref`, `source_url`, `rule` and `distance_m`
-  (rounded to 0.1 m) where `edits.parquet` has them.
+  `relation`, and `atp_ref`, `source_url`, `rule`, `distance_m`
+  (rounded to 0.1 m), `position` and `position_shift_deg` where
+  `edits.parquet` has them. `position` is `"google_camera_coords"`
+  where the source matched at a corrected AllThePlaces position, and
+  `position_shift_deg` (rounded to seven decimals, about 1 cm) how many
+  degrees of longitude it was moved east, as on the `part: "atp"`
+  features of [`conflated.pmtiles`](CONFLATED_TILES.md). The link
+  below starts at the corrected position; subtract
+  `position_shift_deg` from its longitude to get where AllThePlaces put
+  the place
+  ([#1114](https://github.com/brawer/osmdiffs/issues/1114)).
 - `host:type`, `host:id`, `host:name` — for a create inside another
   place, the OpenStreetMap element it goes into, and its name if it
   has one.
@@ -200,7 +209,11 @@ What a viewer needs to show a clicked point:
   candidate, the spiders it is attributed to, sorted and separated by
   `;` if there are several.
 - `fetched` (the date), `relation`, and `rule` and
-  `distance_m` (rounded to 0.1 m) of the match, where set. A deletion
+  `distance_m` (rounded to 0.1 m) of the match, where set.
+- `position`, `position_shift_deg` — for a matched point whose
+  AllThePlaces position was corrected before matching, as for a source
+  of an edit: `"google_camera_coords"`, and how many degrees of
+  longitude the position was moved east, rounded to seven decimals. A deletion
   candidate has only `rule`, the rule that flagged it: `wikidata`,
   `name`, `swiss_transit_id` or `swiss_transit_stop`. For `wikidata`
   and `name`, `local_share` (rounded to two decimals) is the share of
@@ -223,6 +236,13 @@ What a viewer needs to show a clicked point:
   with the same `fid`, which has every AllThePlaces tag. With all of
   them here, the detail would have been 1.24 GB instead of 548 MB on
   the 2026-11-23 planet.
+
+Where the AllThePlaces position (the centroid of `atp_geometry`) of a
+matched point is 5 m or more from the point, the detail also has a
+line from it to the point, with only `fid`, `kind` and
+`part: "link"`, as for an edit. The points have no `part`, and an
+unmatched point, already at the AllThePlaces position, has no link.
+`edits-by-key.zip` leaves the links out.
 
 On the 2026-11-23 planet, the layer has 3.06 million points: 758,000
 matched (739,000 `no_change`, 19,000 `charging_station`) and 2.30
