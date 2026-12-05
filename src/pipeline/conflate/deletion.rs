@@ -598,6 +598,15 @@ fn swiss_ifopts(value: &str) -> impl Iterator<Item = String> + '_ {
         .filter(|id| id.starts_with("ch:"))
 }
 
+/// Whether an ATP feature with `tags` has a Swiss IFOPT ID, as the
+/// features of the Swiss register do. `edits_context` attributes the
+/// candidates of the Swiss signals to the spiders of such features.
+pub(in crate::pipeline) fn has_swiss_ifopt<'a>(
+    mut tags: impl Iterator<Item = (&'a str, &'a str)>,
+) -> bool {
+    tags.any(|(key, value)| IFOPT_KEYS.contains(&key) && swiss_ifopts(value).next().is_some())
+}
+
 /// The Swiss UIC codes in a `uic_ref` value.
 fn swiss_uics(value: &str) -> impl Iterator<Item = &str> {
     split_values(value).filter(|code| code.starts_with("85"))
@@ -796,6 +805,83 @@ fn brand_tags<'a>(tags: impl Iterator<Item = (&'a str, &'a str)> + Clone) -> Opt
         kind,
         category,
     })
+}
+
+/// What kind of place a feature is, as the Wikidata and name signals
+/// compare an OSM feature with the ATP features of its brand, network
+/// or operator. `edits_context` uses it to attribute a deletion
+/// candidate to the spiders whose features made a signal apply.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(in crate::pipeline) struct PlaceKind {
+    /// The bits of the match mask; 0 for street infrastructure.
+    mask: u16,
+    /// For street infrastructure, its [infrastructure_kind].
+    infrastructure: Option<&'static str>,
+    /// The [main_category], except for street infrastructure.
+    category: Option<String>,
+}
+
+impl PlaceKind {
+    /// The kind of an ATP feature with `tags`, as [AtpCoverage::add]
+    /// counts it.
+    pub(in crate::pipeline) fn of_atp<'a>(
+        tags: impl Iterator<Item = (&'a str, &'a str)> + Clone,
+    ) -> PlaceKind {
+        let mut mask = MatchMask::default();
+        for (key, value) in tags.clone() {
+            mask.add_tag(key, value);
+        }
+        match infrastructure_of(mask, tags.clone()) {
+            Some(kind) => PlaceKind {
+                mask: 0,
+                infrastructure: Some(kind),
+                category: None,
+            },
+            None => PlaceKind {
+                mask: mask.0,
+                infrastructure: None,
+                category: main_category(tags),
+            },
+        }
+    }
+
+    /// The kind of an OSM feature with `tags`, as [deletion_reason]
+    /// looks it up, or `None` if no signal of brand, network or
+    /// operator could make it a candidate.
+    pub(in crate::pipeline) fn of_osm<'a>(
+        tags: impl Iterator<Item = (&'a str, &'a str)> + Clone,
+    ) -> Option<PlaceKind> {
+        let brand = brand_tags(tags)?;
+        Some(match brand.kind {
+            Kind::Mask(mask) => PlaceKind {
+                mask: mask.0,
+                infrastructure: None,
+                category: brand.category,
+            },
+            Kind::Infrastructure(kind) => PlaceKind {
+                mask: 0,
+                infrastructure: Some(kind),
+                category: None,
+            },
+        })
+    }
+
+    /// Whether an ATP feature of this kind says that ATP would list an
+    /// OSM feature of kind `osm`, as [AtpCoverage::kinds_cover] and
+    /// the infrastructure kinds decide it.
+    pub(in crate::pipeline) fn covers(&self, osm: &PlaceKind) -> bool {
+        match (self.infrastructure, osm.infrastructure) {
+            (Some(a), Some(b)) => a == b,
+            (None, None) => {
+                MatchMask(self.mask).intersects(&MatchMask(osm.mask))
+                    && match (&self.category, &osm.category) {
+                        (Some(a), Some(b)) => categories_agree(a, b),
+                        _ => true,
+                    }
+            }
+            _ => false,
+        }
+    }
 }
 
 /// The [normalize_name]d `brand`, `network` and `operator` names that

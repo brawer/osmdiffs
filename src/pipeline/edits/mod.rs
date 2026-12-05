@@ -156,6 +156,13 @@ pub(crate) struct Source {
     pub rule: Option<String>,
     pub score: Option<f32>,
     pub distance_m: Option<f32>,
+    /// `match.evidence.position`: how the ATP position was corrected
+    /// before matching, today only `google_camera_coords`; `None` if it
+    /// wasn't.
+    pub position: Option<String>,
+    /// `match.evidence.position_shift_deg`: degrees of longitude the
+    /// ATP position was moved east by [`Self::position`].
+    pub position_shift_deg: Option<f32>,
     pub importance: f32,
     /// ATP's representative point, as (longitude, latitude).
     pub atp_point: Option<(f64, f64)>,
