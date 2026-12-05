@@ -293,6 +293,35 @@ fn assert_publish_artifacts(workdir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The spider of each row of `conflated.parquet`, in row order;
+/// `None` for a row without an AllThePlaces feature.
+fn conflated_spiders(path: &Path) -> Result<Vec<Option<String>>> {
+    use arrow::array::{Array, StringArray, StructArray};
+    use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+
+    let reader = ParquetRecordBatchReaderBuilder::try_new(std::fs::File::open(path)?)?.build()?;
+    let mut spiders = Vec::new();
+    for batch in reader {
+        let batch = batch?;
+        let atp = batch
+            .column_by_name("atp")
+            .and_then(|c| c.as_any().downcast_ref::<StructArray>())
+            .context("atp")?;
+        let fetched = atp
+            .column_by_name("fetched")
+            .and_then(|c| c.as_any().downcast_ref::<StructArray>())
+            .context("atp.fetched")?;
+        let spider = fetched
+            .column_by_name("spider")
+            .and_then(|c| c.as_any().downcast_ref::<StringArray>())
+            .context("atp.fetched.spider")?;
+        spiders.extend(
+            (0..batch.num_rows()).map(|i| atp.is_valid(i).then(|| spider.value(i).to_string())),
+        );
+    }
+    Ok(spiders)
+}
+
 /// Checks `spider-stats.parquet` against the fixture: one row per
 /// spider, in order, with the counts that `assert_conflated_parquet`
 /// expects of `conflated.parquet`.
@@ -1307,6 +1336,7 @@ fn assert_edits_tile_layers(workdir: &Path) -> Result<()> {
     }
 
     let detail = read_features("edits-detail.jsonl")?;
+    let conflated_spiders = conflated_spiders(&workdir.join("conflated.parquet"))?;
     let (points, links): (Vec<_>, Vec<_>) = detail
         .iter()
         .partition(|f| f["properties"].get("part").is_none());
@@ -1333,6 +1363,13 @@ fn assert_edits_tile_layers(workdir: &Path) -> Result<()> {
         for source in sources.as_array().context("sources")? {
             assert!(source.get("position").is_none(), "{source}");
             assert!(source.get("position_shift_deg").is_none(), "{source}");
+            // `fid` is the source's row in conflated.parquet.
+            let fid = source["fid"].as_u64().context("fid")? as usize;
+            assert_eq!(
+                conflated_spiders.get(fid).cloned().flatten().as_deref(),
+                source["spider"].as_str(),
+                "{source}"
+            );
         }
         match props["action"].as_str() {
             Some("modify") => assert!(props["osm:version"].is_u64(), "{props}"),

@@ -411,7 +411,7 @@ fn read_changes(changes: &ListArray, row: usize) -> Result<Vec<Value>> {
 }
 
 /// The `sources` of `row`, each with `spider`, `fetched` (the date),
-/// `relation`, and `atp_ref`, `source_url`, `rule`, `distance_m`
+/// `relation`, and `fid`, `atp_ref`, `source_url`, `rule`, `distance_m`
 /// (rounded to decimeters), `position` and `position_shift_deg`
 /// (rounded to 1e-7 degrees, about 1 cm) where they are set.
 fn read_sources(sources: &ListArray, row: usize) -> Result<Vec<Value>> {
@@ -427,9 +427,14 @@ fn read_sources(sources: &ListArray, row: usize) -> Result<Vec<Value>> {
     // Not in files from before the camera correction reached the edits.
     let position = optional_field::<StringArray>(sources, "position")?;
     let shift = optional_field::<Float32Array>(sources, "position_shift_deg")?;
+    // Not in files from before the edits linked their sources.
+    let fid = optional_field::<UInt64Array>(sources, "fid")?;
     (0..sources.len())
         .map(|i| {
             let mut source = Map::new();
+            if let Some(fid) = fid {
+                source.insert("fid".to_string(), Value::from(fid.value(i)));
+            }
             source.insert("spider".to_string(), Value::from(spider.value(i)));
             source.insert(
                 "fetched".to_string(),
@@ -682,8 +687,10 @@ mod tests {
         if with_position {
             fields.push(Field::new("position", DataType::Utf8, true));
             fields.push(Field::new("position_shift_deg", DataType::Float32, true));
+            fields.push(Field::new("fid", DataType::UInt64, false));
             columns.push(strings([Some("google_camera_coords"), None]));
             columns.push(Arc::new(Float32Array::from(vec![Some(0.002_211_6), None])));
+            columns.push(Arc::new(UInt64Array::from(vec![7, 9])));
         }
         let values = StructArray::new(fields.clone().into(), columns, None);
         ListArray::new(
@@ -700,6 +707,8 @@ mod tests {
         assert_eq!(sources[0]["position"], "google_camera_coords");
         assert_eq!(sources[0]["position_shift_deg"], Value::from(0.0022116));
         assert_eq!(sources[0]["distance_m"], Value::from(3.0));
+        assert_eq!(sources[0]["fid"], Value::from(7));
+        assert_eq!(sources[1]["fid"], Value::from(9));
         for key in ["position", "position_shift_deg", "distance_m"] {
             assert!(sources[1].get(key).is_none(), "{}", sources[1]);
         }
@@ -712,6 +721,7 @@ mod tests {
         for source in &sources {
             assert!(source.get("position").is_none(), "{source}");
             assert!(source.get("position_shift_deg").is_none(), "{source}");
+            assert!(source.get("fid").is_none(), "{source}");
         }
         Ok(())
     }

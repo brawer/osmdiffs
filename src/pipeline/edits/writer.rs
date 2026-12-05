@@ -7,7 +7,7 @@ use crate::geometry::GeometryTally;
 use anyhow::Result;
 use arrow::array::{
     ArrayRef, BinaryBuilder, Float32Builder, ListArray, MapBuilder, RecordBatch, StringBuilder,
-    StructArray, TimestampMillisecondBuilder, UInt32Builder, UInt64Builder,
+    StructArray, TimestampMillisecondBuilder, UInt32Builder, UInt64Array, UInt64Builder,
 };
 use arrow::buffer::{NullBuffer, OffsetBuffer};
 use arrow_schema::{DataType, Field, Fields, Schema, SchemaRef, TimeUnit};
@@ -201,6 +201,7 @@ fn source_fields() -> Fields {
         Field::new("distance_m", DataType::Float32, NULLABLE),
         Field::new("position", DataType::Utf8, NULLABLE),
         Field::new("position_shift_deg", DataType::Float32, NULLABLE),
+        Field::new("fid", DataType::UInt64, NOT_NULLABLE),
     ]
     .into()
 }
@@ -458,6 +459,7 @@ fn sources_column(field: &Field, edits: &[Edit]) -> ArrayRef {
             Arc::new(distance.finish()),
             strings(all().map(|s| s.position.as_deref())),
             Arc::new(shift.finish()),
+            Arc::new(UInt64Array::from_iter_values(all().map(|s| s.fid))),
         ],
         None,
     );
@@ -610,6 +612,7 @@ mod tests {
                 Reason::MissingInOsm,
             )],
             sources: vec![Source {
+                fid: 42,
                 spider: "bakery_ch".into(),
                 relation: "same".into(),
                 position: Some("google_camera_coords".into()),
@@ -700,6 +703,7 @@ mod tests {
             crate::utils::parquet::get_optional_f32(sources, "position_shift_deg", 0)?,
             Some(0.002_211_6)
         );
+        assert_eq!(crate::utils::parquet::get_u64(sources, "fid", 0)?, 42);
         Ok(())
     }
 }

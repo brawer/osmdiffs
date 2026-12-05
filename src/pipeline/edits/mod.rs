@@ -144,6 +144,10 @@ impl Change {
 /// One `conflated.parquet` row that feeds an edit.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Source {
+    /// The row's ordinal in `conflated.parquet`, the `fid` of its
+    /// feature in `conflated.pmtiles` and in the `context` layer of
+    /// `edits.pmtiles`.
+    pub fid: u64,
     pub spider: String,
     /// `atp.fetched.timestamp`, in Unix milliseconds.
     pub fetched_millis: i64,
