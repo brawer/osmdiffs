@@ -1169,9 +1169,11 @@ fn assert_edits_by_key(workdir: &Path) -> Result<()> {
             .num_rows() as usize
     };
     assert_eq!(edits_in_spiders.len(), num_edits);
-    // Every context point has a spider, so it is in that spider's key.
+    // Every context point with a spider is in that spider's key; the
+    // deletion candidates have none.
     let num_context_points = std::fs::read_to_string(workdir.join("edits-context-detail.jsonl"))?
         .lines()
+        .filter(|line| !line.contains(r#""kind":"deletion_candidate""#))
         .count() as u64;
     assert!(num_context_points > 0);
     assert_eq!(num_context, num_context_points);
@@ -1308,11 +1310,12 @@ fn assert_edits_tile_layers(workdir: &Path) -> Result<()> {
     // The `context` layer: what led to no edit. In the fixtures, the
     // Misenso and Winterthur spiders lost features since the previous
     // week, so the edits step leaves them out; the other matches each
-    // got a modify, so they aren't here.
+    // got a modify, so they aren't here. The second Denner, which the
+    // Denner spider doesn't list, is a deletion candidate.
     let context = read_features("edits-context.jsonl")?;
     let context_detail = read_features("edits-context-detail.jsonl")?;
     assert_eq!(context.len(), context_detail.len());
-    assert_eq!(context.len(), 5, "{context_detail:#?}");
+    assert_eq!(context.len(), 6, "{context_detail:#?}");
     for feature in &context {
         assert_eq!(feature["geometry"]["type"], "Point", "{feature}");
         let mut keys: Vec<&str> = feature["properties"]
@@ -1328,6 +1331,33 @@ fn assert_edits_tile_layers(workdir: &Path) -> Result<()> {
     for feature in &context_detail {
         let props = &feature["properties"];
         assert!(props["fid"].is_u64(), "{props}");
+        assert!(props["class"].is_string(), "{props}");
+        let kind = props["kind"].as_str().context("kind")?;
+        *kinds.entry(kind.to_string()).or_insert(0) += 1;
+        if kind == "deletion_candidate" {
+            // At the OpenStreetMap node, with the rule that flagged it,
+            // and no AllThePlaces side.
+            assert_eq!(props["osm:type"], "node", "{props}");
+            assert_eq!(props["osm:id"], 13426824598_u64, "{props}");
+            assert_eq!(props["osm:version"], 1, "{props}");
+            assert_eq!(props["osm:name"], "Denner", "{props}");
+            assert_eq!(props["rule"], "wikidata", "{props}");
+            assert_eq!(props["local_share"], 0.5, "{props}");
+            assert_eq!(props["class"], "shopping", "{props}");
+            assert!(props["icon"].is_string(), "{props}");
+            for key in ["reason", "spider", "relation", "fetched"] {
+                assert!(props.get(key).is_none(), "{props}");
+            }
+            assert!(
+                !props
+                    .as_object()
+                    .context("properties")?
+                    .keys()
+                    .any(|k| k.starts_with("atp:")),
+                "{props}"
+            );
+            continue;
+        }
         assert_eq!(props["reason"], "unhealthy_spider", "{props}");
         assert!(props["spider"].is_string(), "{props}");
         // Only the AllThePlaces tags that label the point; a viewer
@@ -1337,9 +1367,6 @@ fn assert_edits_tile_layers(workdir: &Path) -> Result<()> {
                 assert!(["name", "brand"].contains(&tag), "{props}");
             }
         }
-        assert!(props["class"].is_string(), "{props}");
-        let kind = props["kind"].as_str().context("kind")?;
-        *kinds.entry(kind.to_string()).or_insert(0) += 1;
         match kind {
             // The Misenso shop inside its host: drawn at the host, a
             // modify that the edits step left out.
@@ -1358,7 +1385,11 @@ fn assert_edits_tile_layers(workdir: &Path) -> Result<()> {
     }
     assert_eq!(
         kinds,
-        BTreeMap::from([("matched".to_string(), 1), ("unmatched".to_string(), 4)])
+        BTreeMap::from([
+            ("deletion_candidate".to_string(), 1),
+            ("matched".to_string(), 1),
+            ("unmatched".to_string(), 4)
+        ])
     );
     Ok(())
 }

@@ -19,7 +19,8 @@ edits, use [`edits.parquet`](EDITS_PARQUET.md) instead.
 ## Layers
 
 Two layers: **`edits`**, the suggested edits, and **`context`**, the
-AllThePlaces features that led to no edit, from z10 on; see
+AllThePlaces features that led to no edit and the OpenStreetMap
+features that may be gone, from z10 on; see
 [The context layer](#the-context-layer).
 
 The `edits` layer is built like `conflated.pmtiles` as two
@@ -114,6 +115,17 @@ an AllThePlaces side that led to no edit is one point:
   (`missing_in_osm`, or a tenant `located_in` its host), and it
   became no create. The point is at the AllThePlaces position.
 
+Each row without an AllThePlaces side is one point too:
+
+- **`kind: "deletion_candidate"`** — an OpenStreetMap feature that
+  nothing in AllThePlaces matched, but that may be gone (see
+  [deletion candidates](../notes/2026-11-05-deletion-candidates.md)).
+  The point is at the OpenStreetMap feature. These are all the
+  deletion candidates until the edits step suggests deleting some
+  ([#1044](https://github.com/brawer/osmdiffs/issues/1044)); then the
+  layer will keep only those that became no `delete` edit. On
+  `conflated.pmtiles`, they are the `deletion_candidate` layer.
+
 There are about twice as many of these as edits, so the layer starts
 at **z10**, where a tile covers about 40 km, and is built in passes of
 its own: in the same pass, tippecanoe would drop edits at coarse zooms
@@ -132,8 +144,8 @@ picture at country scale of where AllThePlaces is matched, see
 ### z10–12
 
 Only `kind`, `class` (as for an edit, from the OpenStreetMap tags of a
-matched feature and the AllThePlaces tags otherwise; see
-[Classes](#classes)) and `importance`.
+matched feature or deletion candidate and the AllThePlaces tags
+otherwise; see [Classes](#classes)) and `importance`.
 
 ### z13–14
 
@@ -157,10 +169,21 @@ What a viewer needs to show a clicked point:
     `shared_position`, `twin`,
     `moved`, `matched_site`, `host_far`, `coarse_position`,
     `incomplete` or `unnamed`.
+
+  A deletion candidate has no `reason` yet; once the edits step
+  suggests deleting some, it may say why the others got no `delete`.
 - `spider`, `fetched` (the date), `relation`, and `rule` and
-  `distance_m` (rounded to 0.1 m) of the match, where set.
-- `osm:type`, `osm:id`, `osm:version` — for a matched feature, which a
-  viewer fetches from the OpenStreetMap API, as for an edit.
+  `distance_m` (rounded to 0.1 m) of the match, where set. A deletion
+  candidate has only `rule`, the rule that flagged it: `wikidata`,
+  `name`, `swiss_transit_id` or `swiss_transit_stop`. For `wikidata`
+  and `name`, `local_share` (rounded to two decimals) is the share of
+  the brand's OpenStreetMap features nearby that AllThePlaces matched,
+  as in `conflated.pmtiles`.
+- `osm:type`, `osm:id`, `osm:version` — for a matched feature or a
+  deletion candidate, which a viewer fetches from the OpenStreetMap
+  API, as for an edit.
+- `osm:name` — the name of a deletion candidate, which has no
+  AllThePlaces tags to label it.
 - `host:type`, `host:id`, `host:name` — for an unmatched tenant, the
   place it is in.
 - `atp:name`, `atp:brand` — the AllThePlaces tags that label the
@@ -181,6 +204,16 @@ min 9 s for the overview and 4 min for the detail, on a machine with
 4 cores. These were measured without unhealthy spiders and with empty
 lists of nondescript contacts, so the counts differ a little from a
 production run.
+
+The deletion candidates add 186,542 points on the same planet:
+173,350 by `wikidata`, 11,815 by `name`, 1,204 by `swiss_transit_id`
+and 173 by `swiss_transit_stop`. Built in the same passes as the
+context points that the published `edits.pmtiles` of that run holds,
+they make the overview 125 MB instead of 116 MB, and the detail 576
+MB instead of 545 MB. The largest tile grows from 163 KB to 175 KB at
+z10 and from 157 KB to 162 KB at z13, so neither pass drops anything.
+The passes take 5 s and 14 s longer. See
+[the measurements](../notes/2026-12-05-context-deletion-candidates.md).
 
 ## Icons
 
@@ -251,7 +284,7 @@ Wikidata ID as brand, operator or network. The coarse zooms of
 every edit of the key from this archive and renders them in the
 browser. A spider's file also has the spider's
 [context points](#the-context-layer), the features that led to no
-edit, so that a spider page shows all of the spider's features at
+edit (but not the deletion candidates, which have no spider), so that a spider page shows all of the spider's features at
 every zoom, matched or not, where the `context` layer of the tiles
 starts at z10 and has no spider to filter on below z13
 ([#1113](https://github.com/brawer/osmdiffs/issues/1113)). ⚠️ Like the

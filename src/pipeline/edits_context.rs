@@ -1,7 +1,8 @@
 //! The `context` layer of `edits.pmtiles`: the AllThePlaces features
 //! that led to no edit, so that a map of the edits also shows where
 //! AllThePlaces and OpenStreetMap already agree, and which AllThePlaces
-//! features we left alone. See `docs/outputs/EDITS_TILES.md`.
+//! features we left alone, and the OpenStreetMap features that may be
+//! gone. See `docs/outputs/EDITS_TILES.md`.
 //!
 //! Each row of `conflated.parquet` with an AllThePlaces side that led
 //! to no edit becomes one point:
@@ -13,6 +14,12 @@
 //!
 //! with `reason` saying why there's no edit. For create candidates, the
 //! edits step records the reason per row (`edits::create::Outcome`).
+//!
+//! Each row without an AllThePlaces side, an OpenStreetMap feature that
+//! may be gone (see `conflate::deletion`), becomes a point of
+//! `kind: "deletion_candidate"` at the OpenStreetMap feature, with the
+//! `rule` that flagged it. All of them, until the edits step suggests
+//! deleting some ([#1044](https://github.com/brawer/osmdiffs/issues/1044)).
 //!
 //! There are about twice as many of these points as edits, so they
 //! start at [`CONTEXT_MIN_ZOOM`], in passes of their own: sharing the
@@ -110,28 +117,61 @@ struct OsmSide {
     point: Option<geo::Point<f64>>,
 }
 
+/// What a point of the layer stands for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    /// AllThePlaces matched an OpenStreetMap feature that got no modify.
+    Matched,
+    /// OpenStreetMap lacks the AllThePlaces feature, which became no
+    /// create.
+    Unmatched,
+    /// An OpenStreetMap feature that nothing in AllThePlaces matched,
+    /// but that may be gone.
+    DeletionCandidate,
+}
+
+impl Kind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Kind::Matched => "matched",
+            Kind::Unmatched => "unmatched",
+            Kind::DeletionCandidate => "deletion_candidate",
+        }
+    }
+}
+
+/// The AllThePlaces side of a point, `None` for a deletion candidate.
+struct AtpSide {
+    reason: Reason,
+    spider: String,
+    fetched: Option<String>,
+    relation: String,
+    distance_m: Option<f32>,
+    tags: Vec<(String, String)>,
+}
+
 /// One point of the layer.
 struct ContextPoint {
     /// The row in `conflated.parquet`.
     fid: u64,
-    matched: bool,
-    reason: Reason,
+    kind: Kind,
     icon: String,
     class: &'static str,
     importance: f32,
-    spider: String,
-    fetched: Option<String>,
-    relation: String,
+    /// `match.evidence.rule`.
     rule: Option<String>,
-    distance_m: Option<f32>,
-    atp_tags: Vec<(String, String)>,
+    /// `match.evidence.local_share`, for a deletion candidate of the
+    /// brand rules: the share of OpenStreetMap features of the brand
+    /// nearby that AllThePlaces matched.
+    local_share: Option<f32>,
+    atp: Option<AtpSide>,
     osm: Option<OsmSide>,
     point: geo::Point<f64>,
 }
 
 impl ContextPoint {
     fn kind(&self) -> &'static str {
-        if self.matched { "matched" } else { "unmatched" }
+        self.kind.as_str()
     }
 
     /// The overview feature: only `kind`, `class` and `importance`.
@@ -151,39 +191,63 @@ impl ContextPoint {
         let mut p = Map::new();
         p.insert("fid".to_string(), Value::from(self.fid));
         p.insert("kind".to_string(), Value::from(self.kind()));
-        p.insert("reason".to_string(), Value::from(self.reason.as_str()));
+        if let Some(atp) = &self.atp {
+            p.insert("reason".to_string(), Value::from(atp.reason.as_str()));
+        }
         p.insert("class".to_string(), Value::from(self.class));
         p.insert("icon".to_string(), Value::from(self.icon.as_str()));
         p.insert(
             "importance".to_string(),
             Value::from(round_importance(self.importance)),
         );
-        p.insert("spider".to_string(), Value::from(self.spider.as_str()));
-        if let Some(fetched) = &self.fetched {
-            p.insert("fetched".to_string(), Value::from(fetched.as_str()));
+        if let Some(atp) = &self.atp {
+            p.insert("spider".to_string(), Value::from(atp.spider.as_str()));
+            if let Some(fetched) = &atp.fetched {
+                p.insert("fetched".to_string(), Value::from(fetched.as_str()));
+            }
+            p.insert("relation".to_string(), Value::from(atp.relation.as_str()));
         }
-        p.insert("relation".to_string(), Value::from(self.relation.as_str()));
         if let Some(rule) = &self.rule {
             p.insert("rule".to_string(), Value::from(rule.as_str()));
         }
-        if let Some(d) = self.distance_m {
+        if let Some(d) = self.atp.as_ref().and_then(|atp| atp.distance_m) {
             let d = (f64::from(d) * 10.0).round() / 10.0;
             p.insert("distance_m".to_string(), Value::from(d));
         }
+        if let Some(share) = self.local_share {
+            p.insert(
+                "local_share".to_string(),
+                Value::from(round_importance(share)),
+            );
+        }
         if let Some(osm) = &self.osm {
-            // The matched feature, or a tenant's host.
-            let prefix = if self.matched { "osm" } else { "host" };
+            // The matched feature or deletion candidate, or a tenant's
+            // host.
+            let own = self.kind != Kind::Unmatched;
+            let prefix = if own { "osm" } else { "host" };
             p.insert(format!("{prefix}:type"), Value::from(osm.osm_type.as_str()));
             p.insert(format!("{prefix}:id"), Value::from(osm.osm_id));
-            if self.matched {
+            if own {
                 p.insert("osm:version".to_string(), Value::from(osm.version));
-            } else if let Some((_, name)) = osm.tags.iter().find(|(k, _)| k == "name") {
-                p.insert("host:name".to_string(), Value::from(name.as_str()));
+            }
+            let name = osm.tags.iter().find(|(k, _)| k == "name");
+            match (self.kind, name) {
+                // A deletion candidate has no AllThePlaces name to
+                // label it.
+                (Kind::DeletionCandidate, Some((_, name))) => {
+                    p.insert("osm:name".to_string(), Value::from(name.as_str()));
+                }
+                (Kind::Unmatched, Some((_, name))) => {
+                    p.insert("host:name".to_string(), Value::from(name.as_str()));
+                }
+                _ => {}
             }
         }
-        for (k, v) in &self.atp_tags {
-            if ATP_KEYS.contains(&k.as_str()) {
-                p.insert(format!("atp:{k}"), Value::from(v.as_str()));
+        if let Some(atp) = &self.atp {
+            for (k, v) in &atp.tags {
+                if ATP_KEYS.contains(&k.as_str()) {
+                    p.insert(format!("atp:{k}"), Value::from(v.as_str()));
+                }
             }
         }
         geometry_to_geojson_line(&geo::Geometry::Point(self.point), p)
@@ -199,38 +263,78 @@ struct RowContext<'a> {
     presets: &'a Presets,
 }
 
+/// The OpenStreetMap side of `row`, or `None` if it has none.
+fn osm_side(batch: &RecordBatch, row: usize) -> Result<Option<OsmSide>> {
+    let osm_struct = get_struct(batch, "osm")?;
+    if osm_struct.is_null(row) {
+        return Ok(None);
+    }
+    let wkb = get_binary(batch, "osm_geometry", row)?;
+    Ok(Some(OsmSide {
+        osm_type: get_string(osm_struct, "type", row)?,
+        osm_id: get_u64(osm_struct, "id", row)?,
+        version: get_u32(get_struct(osm_struct, "modified")?, "version", row)?,
+        tags: get_tags(osm_struct, "tags", row)?,
+        point: read_wkb(&wkb)
+            .ok()
+            .and_then(|g| g.to_geometry().interior_point()),
+    }))
+}
+
+/// The point of a deletion candidate, `row` in `conflated.parquet` (at
+/// `fid`): at the OpenStreetMap feature, with the rule that flagged
+/// it. `None` if the feature has no position.
+fn deletion_point(
+    batch: &RecordBatch,
+    row: usize,
+    fid: u64,
+    ctx: &RowContext,
+) -> Result<Option<ContextPoint>> {
+    let Some(osm) = osm_side(batch, row)? else {
+        return Ok(None);
+    };
+    let Some(point) = osm.point else {
+        return Ok(None);
+    };
+    let evidence = get_struct(get_struct(batch, "match")?, "evidence")?;
+    let place = ctx
+        .presets
+        .place(&osm.tags, Geometry::of_osm_type(&osm.osm_type));
+    Ok(Some(ContextPoint {
+        fid,
+        kind: Kind::DeletionCandidate,
+        icon: place.icon.to_string(),
+        class: place.class.as_str(),
+        importance: get_f32(batch, "importance", row)?,
+        rule: get_optional_string(evidence, "rule", row)?,
+        local_share: get_optional_f32(evidence, "local_share", row)?,
+        atp: None,
+        osm: Some(osm),
+        point: round_point(point),
+    }))
+}
+
 /// The point of `row` in `conflated.parquet` (at `fid`), or `None` if
-/// the row led to an edit or has no AllThePlaces side.
+/// the row led to an edit.
 fn context_point(
     batch: &RecordBatch,
     row: usize,
     fid: u64,
     ctx: &RowContext,
 ) -> Result<Option<ContextPoint>> {
-    let atp = get_struct(batch, "atp")?;
-    if atp.is_null(row) {
-        return Ok(None);
-    }
     let matching = get_struct(batch, "match")?;
     let relation = get_string(matching, "relation", row)?;
+    let atp = get_struct(batch, "atp")?;
+    if atp.is_null(row) {
+        return match relation.as_str() {
+            "deletion_candidate" => deletion_point(batch, row, fid, ctx),
+            _ => Ok(None),
+        };
+    }
     if !matches!(relation.as_str(), "same" | "located_in" | "missing_in_osm") {
         return Ok(None);
     }
-    let osm_struct = get_struct(batch, "osm")?;
-    let osm = if osm_struct.is_null(row) {
-        None
-    } else {
-        let wkb = get_binary(batch, "osm_geometry", row)?;
-        Some(OsmSide {
-            osm_type: get_string(osm_struct, "type", row)?,
-            osm_id: get_u64(osm_struct, "id", row)?,
-            version: get_u32(get_struct(osm_struct, "modified")?, "version", row)?,
-            tags: get_tags(osm_struct, "tags", row)?,
-            point: read_wkb(&wkb)
-                .ok()
-                .and_then(|g| g.to_geometry().interior_point()),
-        })
-    };
+    let osm = osm_side(batch, row)?;
     let outcome = ctx.outcomes.get(fid);
     if outcome == Outcome::Created {
         return Ok(None);
@@ -295,17 +399,24 @@ fn context_point(
         .map(|t| t.date().to_string());
     Ok(Some(ContextPoint {
         fid,
-        matched,
-        reason,
+        kind: if matched {
+            Kind::Matched
+        } else {
+            Kind::Unmatched
+        },
         icon: place.icon.to_string(),
         class: place.class.as_str(),
         importance: get_f32(batch, "importance", row)?,
-        spider,
-        fetched,
-        relation,
         rule,
-        distance_m: get_optional_f32(evidence, "distance_m", row)?,
-        atp_tags,
+        local_share: None,
+        atp: Some(AtpSide {
+            reason,
+            spider,
+            fetched,
+            relation,
+            distance_m: get_optional_f32(evidence, "distance_m", row)?,
+            tags: atp_tags,
+        }),
         osm,
         point: round_point(point),
     }))
@@ -388,10 +499,10 @@ pub fn extract_context_layers(
     let mut overview_w = BufWriter::with_capacity(32768, File::create(&overview_tmp)?);
     let mut detail_w = BufWriter::with_capacity(32768, File::create(&detail_tmp)?);
 
-    let (mut base, mut num_matched, mut num_unmatched) = (0u64, 0u64, 0u64);
+    let (mut base, mut num_matched, mut num_unmatched, mut num_deletion) = (0u64, 0u64, 0u64, 0u64);
     for batch in builder.build()? {
         let batch = batch?;
-        let lines: Vec<Option<(bool, String, String)>> = (0..batch.num_rows())
+        let lines: Vec<Option<(Kind, String, String)>> = (0..batch.num_rows())
             .into_par_iter()
             .map(|row| {
                 let fid = base + row as u64;
@@ -401,17 +512,17 @@ pub fn extract_context_layers(
                     return Ok(None);
                 };
                 Ok(Some((
-                    point.matched,
+                    point.kind,
                     point.to_overview_geojson_line()?,
                     point.to_detail_geojson_line()?,
                 )))
             })
             .collect::<Result<_>>()?;
-        for (matched, overview, detail) in lines.into_iter().flatten() {
-            if matched {
-                num_matched += 1;
-            } else {
-                num_unmatched += 1;
+        for (kind, overview, detail) in lines.into_iter().flatten() {
+            match kind {
+                Kind::Matched => num_matched += 1,
+                Kind::Unmatched => num_unmatched += 1,
+                Kind::DeletionCandidate => num_deletion += 1,
             }
             overview_w.write_all(overview.as_bytes())?;
             detail_w.write_all(detail.as_bytes())?;
@@ -425,12 +536,14 @@ pub fn extract_context_layers(
     rename(&overview_tmp, &layers.overview.path)?;
     rename(&detail_tmp, &layers.detail.path)?;
     progress_bar.finish_with_message(format!(
-        "{num_matched} matched, {num_unmatched} unmatched without an edit"
+        "{num_matched} matched, {num_unmatched} unmatched without an edit, \
+         {num_deletion} deletion candidates"
     ));
     log::info!(
         elapsed_seconds = start.elapsed().as_secs_f64(),
         matched = num_matched,
-        unmatched = num_unmatched;
+        unmatched = num_unmatched,
+        deletion_candidates = num_deletion;
         "edits_context: done"
     );
     Ok(layers)

@@ -191,34 +191,40 @@ struct ContextGeometry {
     coordinates: (f64, f64),
 }
 
+/// `spider` and `reason` are `None` for a deletion candidate, which has
+/// no AllThePlaces side and so is in no key.
 #[derive(Deserialize)]
 struct ContextProperties {
     fid: u64,
     kind: String,
-    reason: String,
+    reason: Option<String>,
     class: String,
     importance: f64,
-    spider: String,
+    spider: Option<String>,
 }
 
 impl ContextLine {
-    /// The spider and the point of `line`.
-    fn parse(line: &str) -> Result<(String, KeyContext)> {
+    /// The spider and the point of `line`, or `None` for a point
+    /// without a spider, a deletion candidate.
+    fn parse(line: &str) -> Result<Option<(String, KeyContext)>> {
         let parsed: ContextLine = serde_json::from_str(line)?;
         let p = parsed.properties;
+        let Some(spider) = p.spider else {
+            return Ok(None);
+        };
         let (x, y) = parsed.geometry.coordinates;
-        Ok((
-            p.spider,
+        Ok(Some((
+            spider,
             KeyContext {
                 fid: p.fid,
                 kind: p.kind,
-                reason: p.reason,
+                reason: p.reason.unwrap_or_default(),
                 class: p.class,
                 importance: p.importance,
                 x,
                 y,
             },
-        ))
+        )))
     }
 }
 
@@ -423,16 +429,18 @@ pub fn build_edits_by_key(
         if chunk.is_empty() {
             break;
         }
-        let points: Vec<(String, KeyFeature)> = chunk
+        let points: Vec<Option<(String, KeyFeature)>> = chunk
             .par_iter()
             .map(|line| {
-                let (spider, point) = ContextLine::parse(line)
+                let parsed = ContextLine::parse(line)
                     .with_context(|| format!("could not parse {context:?}: {line}"))?;
-                Ok((spider, KeyFeature::Context(point)))
+                Ok(parsed.map(|(spider, point)| (spider, KeyFeature::Context(point))))
             })
             .collect::<Result<_>>()?;
-        for (spider, feature) in points {
-            if is_spider_name(&spider) {
+        for point in points {
+            if let Some((spider, feature)) = point
+                && is_spider_name(&spider)
+            {
                 push(format!("{}/{spider}", KINDS[0]), seq, &feature)?;
                 num_context += 1;
             }
@@ -1222,13 +1230,20 @@ mod tests {
     #[test]
     fn context_line_parses_detail() -> Result<()> {
         let line = r#"{"type":"Feature","geometry":{"type":"Point","coordinates":[8.5,47.4]},"properties":{"fid":3,"kind":"unmatched","reason":"kind","class":"infrastructure","icon":"temaki-post_box","importance":0.12,"spider":"royal_mail_gb","relation":"missing_in_osm"}}"#;
-        let (spider, point) = ContextLine::parse(line)?;
+        let (spider, point) = ContextLine::parse(line)?.expect("has a spider");
         assert_eq!(spider, "royal_mail_gb");
         assert_eq!((point.fid, point.x, point.y), (3, 8.5, 47.4));
         assert_eq!(
             (point.kind.as_str(), point.reason.as_str()),
             ("unmatched", "kind")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn context_line_skips_deletion_candidate() -> Result<()> {
+        let line = r#"{"type":"Feature","geometry":{"type":"Point","coordinates":[8.5,47.4]},"properties":{"fid":4,"kind":"deletion_candidate","class":"shop","icon":"maki-shop","importance":0.3,"rule":"wikidata","osm:type":"node","osm:id":1,"osm:version":2}}"#;
+        assert!(ContextLine::parse(line)?.is_none());
         Ok(())
     }
 
