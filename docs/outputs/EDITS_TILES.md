@@ -87,10 +87,10 @@ shows every edit (no random dot-dropping).
 - `warnings` — the edit's `warnings`, joined with `;`. Only on edits
   that have any; see [Warnings](EDITS_PARQUET.md#warnings).
 - `sources` — the edit's `sources` as a JSON string: an array of
-  objects with `spider`, `fetched` (the date, such as `2026-11-20`) and
-  `relation`, and `atp_ref`, `source_url`, `rule`, `distance_m`
-  (rounded to 0.1 m), `position` and `position_shift_deg` where
-  `edits.parquet` has them. `position` is `"google_camera_coords"`
+  objects with `fid`, `spider`, `fetched` (the date, such as
+  `2026-11-20`) and `relation`, and `atp_ref`, `source_url`, `rule`,
+  `distance_m` (rounded to 0.1 m), `position` and `position_shift_deg`
+  where `edits.parquet` has them. `position` is `"google_camera_coords"`
   where the source matched at a corrected AllThePlaces position, and
   `position_shift_deg` (rounded to seven decimals, about 1 cm) how many
   degrees of longitude it was moved east, as on the `part: "atp"`
@@ -99,6 +99,10 @@ shows every edit (no random dot-dropping).
   `position_shift_deg` from its longitude to get where AllThePlaces put
   the place
   ([#1114](https://github.com/brawer/osmdiffs/issues/1114)).
+  `fid` is the source's row in `conflated.parquet`, so a viewer finds
+  all of the source's AllThePlaces tags under that `fid` in
+  [`conflated.pmtiles`](CONFLATED_TILES.md)
+  ([#1138](https://github.com/brawer/osmdiffs/issues/1138)).
 - `host:type`, `host:id`, `host:name` — for a create inside another
   place, the OpenStreetMap element it goes into, and its name if it
   has one.

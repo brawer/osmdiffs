@@ -275,6 +275,7 @@ fn first_pass_row(
         .map(str::to_string)
         .or(get_optional_string(fetched, "source_uri", row)?);
     let source = Source {
+        fid: 0, // The row ordinal, set by first_pass.
         spider,
         fetched_millis: fetched_millis(fetched, row)?,
         atp_ref: get_tag(&atp_tags, "ref").map(str::to_string),
@@ -356,6 +357,7 @@ fn create_row(
         .map(str::to_string)
         .or(get_optional_string(fetched, "source_uri", row)?);
     let source = Source {
+        fid: 0, // The row ordinal, set by first_pass.
         spider,
         fetched_millis: fetched_millis(fetched, row)?,
         atp_ref: get_tag(&atp_tags, "ref").map(str::to_string),
@@ -424,9 +426,10 @@ pub(super) fn first_pass(
                         key,
                         osm_tags,
                         position,
-                        source,
+                        mut source,
                         country,
                     } = *m;
+                    source.fid = row_index;
                     if let Some(country) = country {
                         pass.country_positions
                             .add(&source.spider, country, source.distance_m);
@@ -449,7 +452,8 @@ pub(super) fn first_pass(
                     pass.modifies
                         .push((osm_type, osm_id, row_index), &(osm_tags, position, source))?;
                 }
-                FirstPassRow::Create(candidate) => {
+                FirstPassRow::Create(mut candidate) => {
+                    candidate.source.fid = row_index;
                     pass.positions.add(
                         &candidate.source.spider,
                         candidate.point,
