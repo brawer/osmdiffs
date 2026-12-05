@@ -36,6 +36,11 @@
 //!   mall (`shop=mall`), or within [MALL_NODE_METERS] of a mall that OSM
 //!   maps as a node; see [mall_host]. This is only tried when the
 //!   feature has no other host in OSM.
+//! - Likewise any other ATP feature that nothing matched, inside an
+//!   OSM department store (`shop=department_store`), such as a LUSH in
+//!   the Tsuruya department store in Kumamoto; see
+//!   [department_store_host]. This is only tried when the feature is
+//!   in no mall.
 //! - A fast-food restaurant or café ([COUNTER_CATEGORIES]) that nothing
 //!   matched, inside an OSM convenience store or fuel station
 //!   ([COUNTER_HOST_CATEGORIES]), or within [COUNTER_METERS] of one;
@@ -44,7 +49,8 @@
 //!   only when the feature has no other host in OSM.
 //!
 //! See `docs/notes/2026-11-09-departments.md` and
-//! `docs/notes/2026-11-28-mall-tenants.md`.
+//! `docs/notes/2026-11-28-mall-tenants.md` and
+//! `docs/notes/2026-12-05-department-store-tenants.md`.
 
 use crate::matchers::category::{categories, categories_agree, main_category};
 use crate::matchers::host_service::{self, Service, ServiceBrand, ServiceHost};
@@ -185,8 +191,15 @@ pub(super) const CHARGING_STATION_METERS: f64 = 50.0;
 /// to a host node up to 30 m away (`HOST_NODE_RADIUS_M`).
 pub(super) const MALL_NODE_METERS: f64 = 30.0;
 
-/// The kinds of ATP features that can be `located_in` a mall; see
-/// [mall_host].
+/// The main category of a shopping mall; see [mall_host].
+const MALL: &str = "shop=mall";
+
+/// The main category of a department store; see
+/// [department_store_host].
+const DEPARTMENT_STORE: &str = "shop=department_store";
+
+/// The kinds of ATP features that can be `located_in` a mall or
+/// department store; see [mall_host].
 const MALL_TENANTS: MatchMask = MatchMask(
     MatchMask::SHOP.0 | MatchMask::RESTAURANT.0 | MatchMask::LODGING.0 | MatchMask::SCHOOL.0,
 );
@@ -262,8 +275,9 @@ pub(super) enum Host {
     /// service matcher looks; never sent as a host, see
     /// [mapped_atm].
     MappedAtm(ServiceBrand),
-    /// The shopping mall (`shop=mall`) around an ATP feature that
-    /// nothing matched, unless the mall has one of these
+    /// The shopping mall (`shop=mall`) or department store
+    /// (`shop=department_store`), by its main `category`, around an
+    /// ATP feature that nothing matched, unless the mall has one of these
     /// `brand:wikidata` IDs, or a `name` or `brand` like one of these
     /// normalized `names` (see [same_business_name]), those of the ATP
     /// feature: OSM sometimes tags a store as `shop=mall`, such as the
@@ -273,6 +287,7 @@ pub(super) enum Host {
     /// that OSM tags `amenity=post_office` and `shop=mall`; see
     /// [mall_host].
     Mall {
+        category: &'static str,
         brands: Vec<u64>,
         names: Vec<String>,
         categories: Vec<String>,
@@ -300,6 +315,7 @@ impl Host {
             Host::Service(_) => "service",
             Host::AtmBank(_) => "atm_bank",
             Host::MappedAtm(_) => "mapped_atm",
+            Host::Mall { category, .. } if *category == DEPARTMENT_STORE => "department_store",
             Host::Mall { .. } => "mall",
             Host::Counter { .. } => "counter",
         }
@@ -332,9 +348,11 @@ impl Host {
                 mask.add_tag("amenity", "charging_station");
                 mask
             }
-            Host::Mall { .. } => {
+            Host::Mall { category, .. } => {
                 let mut mask = MatchMask::default();
-                mask.add_tag("shop", "mall");
+                if let Some((k, v)) = category.split_once('=') {
+                    mask.add_tag(k, v);
+                }
                 mask
             }
             Host::Counter { .. } => {
@@ -386,9 +404,19 @@ impl Host {
 
     /// How far a host mapped as a node may be from the ATP feature, if
     /// a host mapped as an area must contain it rather than just be
-    /// near it: [MALL_NODE_METERS] for a mall, `None` for the others.
+    /// near it: [MALL_NODE_METERS] for a mall, 0 for a department
+    /// store, `None` for the others. An OSM department store that is a
+    /// node near an ATP feature is often not around it: in the eval
+    /// for [brawer/osmdiffs#992](https://github.com/brawer/osmdiffs/issues/992),
+    /// department-store nodes took 56 of 102 tenants in Berlin,
+    /// Switzerland and the UAE, about half of them wrongly, such as
+    /// shops in a mall next to a TK Maxx, Woolworth or HEMA node.
     pub(super) fn enclosing_or_node_meters(&self) -> Option<f64> {
-        matches!(self, Host::Mall { .. }).then_some(MALL_NODE_METERS)
+        match self {
+            Host::Mall { category, .. } if *category == DEPARTMENT_STORE => Some(0.0),
+            Host::Mall { .. } => Some(MALL_NODE_METERS),
+            _ => None,
+        }
     }
 
     /// How far the host's geometry, its outline or its node, may be
@@ -496,16 +524,17 @@ impl Host {
                     && brand.agrees(&ServiceBrand::of_osm(tags))
             }
             Host::Mall {
+                category,
                 brands,
                 names,
                 categories: own,
             } => {
                 main_category(tags.clone())
-                    .is_some_and(|c| category_values(&c).any(|c| c == "shop=mall"))
+                    .is_some_and(|c| category_values(&c).any(|c| c == *category))
                     && !brand_ids(tags.clone()).any(|id| brands.contains(&id))
                     && !categories(tags.clone())
                         .iter()
-                        .filter(|c| *c != "shop=mall")
+                        .filter(|c| *c != category)
                         .any(|c| own.iter().any(|o| categories_agree(o, c)))
                     && !tags
                         .filter(|(k, _)| is_name_key(k))
@@ -624,11 +653,28 @@ pub(super) fn mapped_atm(place: &Place) -> Option<Host> {
 /// lockers and bike-share docks, often stands in a mall's car park or
 /// at its doors, and a transit stop or charging station is no tenant.
 pub(super) fn mall_host(place: &Place) -> Option<Host> {
+    tenant_host(place, MALL)
+}
+
+/// The host of an ATP feature that nothing matched and that has no
+/// other host in OSM: the department store it is in, if OSM has one;
+/// see [Host::Mall]. Like [mall_host], but `None` for a department
+/// store itself. Many Japanese chains have shops in department stores,
+/// such as LUSH in the Tsuruya in Kumamoto, which OSM maps as
+/// `shop=department_store`, not as a mall; see
+/// [brawer/osmdiffs#992](https://github.com/brawer/osmdiffs/issues/992).
+pub(super) fn department_store_host(place: &Place) -> Option<Host> {
+    tenant_host(place, DEPARTMENT_STORE)
+}
+
+/// The host of a tenant in an OSM feature of main category `category`;
+/// see [mall_host] and [department_store_host].
+fn tenant_host(place: &Place, category: &'static str) -> Option<Host> {
     let tags = || place.tags.iter().map(|(k, v)| (k.as_str(), v.as_str()));
     if !place.mask.intersects(&MALL_TENANTS)
         || post_partner::is_post_partner(tags())
         || host_service::service_of(tags()).is_some()
-        || tags().any(|(k, v)| k == "shop" && v == "mall")
+        || tags().any(|(k, v)| category.split_once('=') == Some((k, v)))
     {
         return None;
     }
@@ -640,6 +686,7 @@ pub(super) fn mall_host(place: &Place) -> Option<Host> {
     names.sort();
     names.dedup();
     Some(Host::Mall {
+        category,
         brands: brand_ids(tags()).collect(),
         names,
         categories: categories(tags()),
@@ -1353,6 +1400,7 @@ mod tests {
         assert_eq!(
             host,
             Host::Mall {
+                category: "shop=mall",
                 brands: vec![485814],
                 names: vec!["ａｕショップ イオンモール羽生".into()],
                 categories: vec!["shop=mobile_phone".into()],
@@ -1445,6 +1493,62 @@ mod tests {
         assert_eq!(mall_host(&stop), None);
         let cafe = place(&[("amenity", "cafe")], MatchMask::RESTAURANT);
         assert!(mall_host(&cafe).is_some());
+    }
+
+    #[test]
+    fn test_department_store_host() {
+        // https://github.com/brawer/osmdiffs/issues/992
+        let place = |tags: &[(&str, &str)]| {
+            let coord = geo::Coord { x: 130.7, y: 32.8 };
+            Place::new(
+                &coord,
+                "lush".to_string(),
+                MatchMask::SHOP,
+                tags.iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
+                &geo::Point::from(coord).into(),
+                crate::utils::UtcTimestamp(
+                    time::UtcDateTime::from_unix_timestamp(1_770_000_000).unwrap(),
+                ),
+            )
+            .unwrap()
+        };
+        let lush = place(&[
+            ("shop", "cosmetics"),
+            ("brand", "LUSH"),
+            ("brand:wikidata", "Q1585448"),
+            ("name", "LUSH 鶴屋"),
+        ]);
+        let host = department_store_host(&lush).expect("a department store host");
+        assert_eq!(host.rule(), "department_store");
+        assert_eq!(host.search_meters(), MALL_SEARCH_METERS);
+        assert_eq!(host.enclosing_or_node_meters(), Some(0.0));
+        assert!(!host.counts_as_matched() && host.keeps_from_deletion());
+        assert!(!host.excludes([("shop", "department_store")].into_iter()));
+        let tsuruya = [("shop", "department_store"), ("name", "鶴屋百貨店")];
+        assert!(host.is_host(tsuruya.iter().copied()));
+        assert!(!host.is_host([("shop", "mall"), ("name", "鶴屋")].into_iter()));
+        assert!(!host.is_host([("shop", "supermarket")].into_iter()));
+        assert_eq!(mall_host(&lush).expect("a mall host").rule(), "mall");
+
+        // A department store isn't in another, or in itself.
+        let daimaru = place(&[
+            ("shop", "department_store"),
+            ("brand", "大丸"),
+            ("name", "大丸 心斎橋店"),
+        ]);
+        assert_eq!(department_store_host(&daimaru), None);
+        let loft = department_store_host(&place(&[
+            ("shop", "variety_store"),
+            ("brand", "Loft"),
+            ("name", "Loft 梅田"),
+        ]))
+        .expect("a department store host");
+        assert!(!loft.is_host([("shop", "department_store"), ("name", "LOFT")].into_iter()));
+        assert!(loft.is_host([("shop", "department_store"), ("name", "阪急百貨店")].into_iter()));
+        let partner = place(&[("post_office", "post_partner")]);
+        assert_eq!(department_store_host(&partner), None);
     }
 
     #[test]
