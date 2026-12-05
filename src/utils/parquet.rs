@@ -165,3 +165,29 @@ pub(crate) fn get_optional_f32(
     }
     get_f32(src, name, row).map(Some)
 }
+
+/// Like [`get_optional_string`], but also `None` if `src` has no
+/// column `name`, as in files written before it was added.
+pub(crate) fn get_string_if_present(
+    src: &impl ColumnSource,
+    name: &str,
+    row: usize,
+) -> Result<Option<String>> {
+    if src.column_by_name(name).is_none() {
+        return Ok(None);
+    }
+    get_optional_string(src, name, row)
+}
+
+/// Like [`get_optional_f32`], but also `None` if `src` has no column
+/// `name`, as in files written before it was added.
+pub(crate) fn get_f32_if_present(
+    src: &impl ColumnSource,
+    name: &str,
+    row: usize,
+) -> Result<Option<f32>> {
+    if src.column_by_name(name).is_none() {
+        return Ok(None);
+    }
+    get_optional_f32(src, name, row)
+}

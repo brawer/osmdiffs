@@ -121,6 +121,8 @@ sources       LIST<STRUCT>         non-null, at least one
   rule        UTF8                 nullable, match.evidence.rule in conflated.parquet
   score       FLOAT                nullable
   distance_m  FLOAT                nullable
+  position    UTF8                 nullable, match.evidence.position in conflated.parquet
+  position_shift_deg FLOAT         nullable, match.evidence.position_shift_deg in conflated.parquet
 
 geometry      BINARY (WKB)         non-null, the OSM shape; for a create, the new node's point
 atp_geometry  BINARY (WKB)         nullable, the AllThePlaces point(s), for display
@@ -140,6 +142,14 @@ file, so printed with 7 decimals it gives back OSM's coordinates.
 `source_url` is the feature's `website` or `contact:website` in
 AllThePlaces if it has one, else the page the spider read, which is
 sometimes an API rather than a page for people.
+
+A source's `position` is `google_camera_coords` where the
+AllThePlaces position was corrected before matching, as
+`match.evidence.position` in
+[`conflated.parquet`](CONFLATED_PARQUET.md) explains; then
+`atp_geometry` and `distance_m` are of the corrected position, and
+`position_shift_deg` says how many degrees of longitude it was moved
+east. Both are null otherwise, which is nearly always.
 
 ### Stable IDs
 

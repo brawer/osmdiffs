@@ -12,8 +12,8 @@ use super::{Decision, Element, Source, Tags};
 use crate::tables::{RecordReader, RecordWriter};
 use crate::utils::countries::Country;
 use crate::utils::parquet::{
-    get_binary, get_f32, get_optional_f32, get_optional_string, get_string, get_struct, get_tags,
-    get_u32, get_u64,
+    get_binary, get_f32, get_f32_if_present, get_optional_f32, get_optional_string, get_string,
+    get_string_if_present, get_struct, get_tags, get_u32, get_u64,
 };
 use anyhow::{Context, Result};
 use arrow::array::{
@@ -283,6 +283,8 @@ fn first_pass_row(
         rule,
         score: get_optional_f32(matching, "score", row)?,
         distance_m: get_optional_f32(evidence, "distance_m", row)?,
+        position: get_string_if_present(evidence, "position", row)?,
+        position_shift_deg: get_f32_if_present(evidence, "position_shift_deg", row)?,
         importance: get_f32(batch, "importance", row)?,
         atp_point: centroid(&get_binary(batch, "atp_geometry", row)?),
         tags: rule_tags(&atp_tags),
@@ -362,6 +364,8 @@ fn create_row(
         rule,
         score: None,
         distance_m: get_optional_f32(evidence, "distance_m", row)?,
+        position: get_string_if_present(evidence, "position", row)?,
+        position_shift_deg: get_f32_if_present(evidence, "position_shift_deg", row)?,
         importance: get_f32(batch, "importance", row)?,
         atp_point: Some(point),
         tags: atp_tags,

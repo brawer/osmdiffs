@@ -199,6 +199,8 @@ fn source_fields() -> Fields {
         Field::new("rule", DataType::Utf8, NULLABLE),
         Field::new("score", DataType::Float32, NULLABLE),
         Field::new("distance_m", DataType::Float32, NULLABLE),
+        Field::new("position", DataType::Utf8, NULLABLE),
+        Field::new("position_shift_deg", DataType::Float32, NULLABLE),
     ]
     .into()
 }
@@ -436,10 +438,12 @@ fn sources_column(field: &Field, edits: &[Edit]) -> ArrayRef {
     let mut fetched = TimestampMillisecondBuilder::new().with_timezone("UTC");
     let mut score = Float32Builder::new();
     let mut distance = Float32Builder::new();
+    let mut shift = Float32Builder::new();
     for s in all() {
         fetched.append_value(s.fetched_millis);
         score.append_option(s.score);
         distance.append_option(s.distance_m);
+        shift.append_option(s.position_shift_deg);
     }
     let values = StructArray::new(
         source_fields(),
@@ -452,6 +456,8 @@ fn sources_column(field: &Field, edits: &[Edit]) -> ArrayRef {
             strings(all().map(|s| s.rule.as_deref())),
             Arc::new(score.finish()),
             Arc::new(distance.finish()),
+            strings(all().map(|s| s.position.as_deref())),
+            Arc::new(shift.finish()),
         ],
         None,
     );
@@ -606,6 +612,8 @@ mod tests {
             sources: vec![Source {
                 spider: "bakery_ch".into(),
                 relation: "same".into(),
+                position: Some("google_camera_coords".into()),
+                position_shift_deg: Some(0.002_211_6),
                 ..Source::default()
             }],
             geometry_wkb: point(8.5, 47.4),
@@ -675,6 +683,23 @@ mod tests {
         let host = crate::utils::parquet::get_struct(batch, "host")?;
         assert_eq!((host.is_valid(0), host.is_valid(2)), (false, true));
         assert_eq!(crate::utils::parquet::get_u64(host, "id", 2)?, 11);
+        let sources = batch
+            .column_by_name("sources")
+            .and_then(|c| c.as_any().downcast_ref::<ListArray>())
+            .expect("sources is a list")
+            .value(0);
+        let sources = sources
+            .as_any()
+            .downcast_ref::<StructArray>()
+            .expect("sources are structs");
+        assert_eq!(
+            crate::utils::parquet::get_optional_string(sources, "position", 0)?.as_deref(),
+            Some("google_camera_coords")
+        );
+        assert_eq!(
+            crate::utils::parquet::get_optional_f32(sources, "position_shift_deg", 0)?,
+            Some(0.002_211_6)
+        );
         Ok(())
     }
 }

@@ -27,27 +27,35 @@
 //! row's AllThePlaces side, the deletion candidates are written after
 //! all the other points.
 //!
+//! In the detail, a matched point whose AllThePlaces position is
+//! [`MIN_CONNECTOR_LENGTH_METERS`] or more away also gets a line from
+//! there (`part: "link"`), as an edit does, and a point whose
+//! AllThePlaces position was corrected before matching carries
+//! `position` and `position_shift_deg`, as the `part: "atp"` features
+//! of `conflated.pmtiles` do, so that a viewer can draw where
+//! AllThePlaces put the place.
+//!
 //! There are about twice as many of these points as edits, so they
 //! start at [`CONTEXT_MIN_ZOOM`], in passes of their own: sharing the
 //! edits' tiles, they would make tippecanoe drop edits at coarse zooms
 //! to keep tiles small.
 
 use super::conflate::deletion::{PlaceKind, atp_names, candidate_names, has_swiss_ifopt};
-use super::conflated_tiles::geometry_to_geojson_line;
+use super::conflated_tiles::{MIN_CONNECTOR_LENGTH_METERS, geometry_to_geojson_line};
 use super::edits::create::{self, CreateOutcomes, Outcome};
-use super::edits_tiles::wikidata_ids;
+use super::edits_tiles::{round_shift, wikidata_ids};
 use super::id_presets::{Geometry, Presets};
 use super::spider_stats::wikidata_ids as wikidata_numbers;
 use super::tiles::round_importance;
 use crate::utils::countries::{Country, country};
 use crate::utils::parquet::{
-    get_binary, get_f32, get_optional_f32, get_optional_string, get_string, get_struct, get_tags,
-    get_u32, get_u64,
+    get_binary, get_f32, get_f32_if_present, get_optional_f32, get_optional_string, get_string,
+    get_string_if_present, get_struct, get_tags, get_u32, get_u64,
 };
 use crate::{TileLayer, make_progress_bar};
 use anyhow::{Context, Result};
 use arrow::array::{Array, RecordBatch, StructArray, TimestampMillisecondArray};
-use geo::{Centroid, InteriorPoint};
+use geo::{Centroid, Distance, Haversine, InteriorPoint};
 use geo_traits::to_geo::ToGeoGeometry;
 use indicatif::MultiProgress;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
@@ -157,6 +165,15 @@ struct AtpSide {
     fetched: Option<String>,
     relation: String,
     distance_m: Option<f32>,
+    /// `match.evidence.position`: how the AllThePlaces position was
+    /// corrected before matching, today only `google_camera_coords`.
+    position: Option<String>,
+    /// `match.evidence.position_shift_deg`: degrees of longitude the
+    /// AllThePlaces position was moved east by [`Self::position`].
+    position_shift_deg: Option<f32>,
+    /// The centroid of `atp_geometry`, rounded to 1e-7 degrees: where
+    /// a matched point's link starts.
+    point: Option<geo::Point<f64>>,
     tags: Vec<(String, String)>,
 }
 
@@ -199,8 +216,31 @@ impl ContextPoint {
         geometry_to_geojson_line(&geo::Geometry::Point(self.point), properties)
     }
 
-    /// The detail feature, with what a viewer shows for a click.
-    fn to_detail_geojson_line(&self) -> Result<String> {
+    /// The detail features: the point, with what a viewer shows for a
+    /// click, and for a matched point, a `part: "link"` line from the
+    /// AllThePlaces position if that is at least
+    /// [`MIN_CONNECTOR_LENGTH_METERS`] away.
+    fn to_detail_geojson_lines(&self) -> Result<Vec<String>> {
+        let mut lines = vec![self.to_detail_point_geojson_line()?];
+        if self.kind == Kind::Matched
+            && let Some(atp_point) = self.atp.as_ref().and_then(|atp| atp.point)
+            && Haversine.distance(atp_point, self.point) >= MIN_CONNECTOR_LENGTH_METERS
+        {
+            let link = geo::Geometry::LineString(geo::LineString::new(vec![
+                atp_point.into(),
+                self.point.into(),
+            ]));
+            let mut p = Map::new();
+            p.insert("fid".to_string(), Value::from(self.fid));
+            p.insert("kind".to_string(), Value::from(self.kind()));
+            p.insert("part".to_string(), Value::from("link"));
+            lines.push(geometry_to_geojson_line(&link, p)?);
+        }
+        Ok(lines)
+    }
+
+    /// The detail point, with what a viewer shows for a click.
+    fn to_detail_point_geojson_line(&self) -> Result<String> {
         let mut p = Map::new();
         p.insert("fid".to_string(), Value::from(self.fid));
         p.insert("kind".to_string(), Value::from(self.kind()));
@@ -229,6 +269,17 @@ impl ContextPoint {
         if let Some(d) = self.atp.as_ref().and_then(|atp| atp.distance_m) {
             let d = (f64::from(d) * 10.0).round() / 10.0;
             p.insert("distance_m".to_string(), Value::from(d));
+        }
+        if let Some(atp) = &self.atp {
+            if let Some(position) = &atp.position {
+                p.insert("position".to_string(), Value::from(position.as_str()));
+            }
+            if let Some(shift) = atp.position_shift_deg {
+                p.insert(
+                    "position_shift_deg".to_string(),
+                    Value::from(round_shift(shift)),
+                );
+            }
         }
         if let Some(share) = self.local_share {
             p.insert(
@@ -637,6 +688,10 @@ fn context_point(
             fetched,
             relation,
             distance_m: get_optional_f32(evidence, "distance_m", row)?,
+            // Not in files from before the camera correction.
+            position: get_string_if_present(evidence, "position", row)?,
+            position_shift_deg: get_f32_if_present(evidence, "position_shift_deg", row)?,
+            point: atp_point.map(round_point),
             tags: atp_tags,
         }),
         osm,
@@ -723,11 +778,12 @@ pub fn extract_context_layers(
     let mut detail_w = BufWriter::with_capacity(32768, File::create(&detail_tmp)?);
 
     let (mut base, mut num_matched, mut num_unmatched) = (0u64, 0u64, 0u64);
+    let mut num_links = 0u64;
     let mut index = SpiderIndex::default();
     let mut deletions = Vec::new();
     for batch in builder.build()? {
         let batch = batch?;
-        type Lines = (Option<AtpKeys>, Option<(Kind, String, String)>);
+        type Lines = (Option<AtpKeys>, Option<(Kind, String, Vec<String>)>);
         let rows: Vec<(Lines, Option<(ContextPoint, Attribution)>)> = (0..batch.num_rows())
             .into_par_iter()
             .map(|row| {
@@ -746,7 +802,7 @@ pub fn extract_context_layers(
                             Some((
                                 point.kind,
                                 point.to_overview_geojson_line()?,
-                                point.to_detail_geojson_line()?,
+                                point.to_detail_geojson_lines()?,
                             )),
                         ),
                         None,
@@ -768,7 +824,10 @@ pub fn extract_context_layers(
                 num_unmatched += 1;
             }
             overview_w.write_all(overview.as_bytes())?;
-            detail_w.write_all(detail.as_bytes())?;
+            num_links += detail.len() as u64 - 1;
+            for line in detail {
+                detail_w.write_all(line.as_bytes())?;
+            }
         }
         base += batch.num_rows() as u64;
         progress_bar.inc(batch.num_rows() as u64);
@@ -781,7 +840,9 @@ pub fn extract_context_layers(
             num_attributed += 1;
         }
         overview_w.write_all(point.to_overview_geojson_line()?.as_bytes())?;
-        detail_w.write_all(point.to_detail_geojson_line()?.as_bytes())?;
+        for line in point.to_detail_geojson_lines()? {
+            detail_w.write_all(line.as_bytes())?;
+        }
     }
     overview_w.flush()?;
     detail_w.flush()?;
@@ -790,14 +851,15 @@ pub fn extract_context_layers(
     rename(&detail_tmp, &layers.detail.path)?;
     progress_bar.finish_with_message(format!(
         "{num_matched} matched, {num_unmatched} unmatched without an edit, \
-         {num_deletion} deletion candidates"
+         {num_deletion} deletion candidates, {num_links} links"
     ));
     log::info!(
         elapsed_seconds = start.elapsed().as_secs_f64(),
         matched = num_matched,
         unmatched = num_unmatched,
         deletion_candidates = num_deletion,
-        deletion_candidates_with_spider = num_attributed;
+        deletion_candidates_with_spider = num_attributed,
+        links = num_links;
         "edits_context: done"
     );
     Ok(layers)
@@ -899,5 +961,98 @@ mod tests {
         }
         let a = attribution("some_future_rule", ch, SUPERMARKET, &[379911], &["denner"]);
         assert!(index.spiders_of(&a).is_empty());
+    }
+
+    /// A matched point at a supermarket in Zurich, whose AllThePlaces
+    /// position is `atp_point`.
+    fn matched(atp_point: Option<geo::Point<f64>>) -> ContextPoint {
+        ContextPoint {
+            fid: 7,
+            kind: Kind::Matched,
+            icon: "maki-grocery".to_string(),
+            class: "shopping",
+            importance: 0.5,
+            rule: Some("brand".to_string()),
+            local_share: None,
+            atp: Some(AtpSide {
+                reason: Reason::NoChange,
+                spider: "denner_ch".to_string(),
+                fetched: None,
+                relation: "same".to_string(),
+                distance_m: Some(12.0),
+                position: None,
+                position_shift_deg: None,
+                point: atp_point,
+                tags: Vec::new(),
+            }),
+            osm: None,
+            point: geo::point!(x: 8.54, y: 47.37),
+            spiders: Vec::new(),
+        }
+    }
+
+    fn parse(line: &str) -> Value {
+        serde_json::from_str(line).expect("valid GeoJSON")
+    }
+
+    #[test]
+    fn matched_point_has_link() -> Result<()> {
+        let lines = matched(Some(geo::point!(x: 8.5401, y: 47.37))).to_detail_geojson_lines()?;
+        assert_eq!(lines.len(), 2);
+        let point = parse(&lines[0]);
+        assert_eq!(point["geometry"]["type"], "Point");
+        assert!(point["properties"].get("part").is_none());
+        let link = parse(&lines[1]);
+        assert_eq!(link["geometry"]["type"], "LineString");
+        assert_eq!(
+            link["geometry"]["coordinates"],
+            serde_json::json!([[8.5401, 47.37], [8.54, 47.37]])
+        );
+        assert_eq!(
+            link["properties"],
+            serde_json::json!({"fid": 7, "kind": "matched", "part": "link"})
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn no_link_when_close_or_unmatched() -> Result<()> {
+        // Under 5 m apart.
+        let close = matched(Some(geo::point!(x: 8.54001, y: 47.37)));
+        assert_eq!(close.to_detail_geojson_lines()?.len(), 1);
+        assert_eq!(matched(None).to_detail_geojson_lines()?.len(), 1);
+        // An unmatched point is at the AllThePlaces position already.
+        let unmatched = ContextPoint {
+            kind: Kind::Unmatched,
+            ..matched(Some(geo::point!(x: 8.5401, y: 47.37)))
+        };
+        assert_eq!(unmatched.to_detail_geojson_lines()?.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn corrected_position() -> Result<()> {
+        let mut point = matched(Some(geo::point!(x: 8.5401, y: 47.37)));
+        let lines = point.to_detail_geojson_lines()?;
+        for line in &lines {
+            let props = &parse(line)["properties"];
+            assert!(props.get("position").is_none(), "{props}");
+            assert!(props.get("position_shift_deg").is_none(), "{props}");
+        }
+        let atp = point.atp.as_mut().expect("atp side");
+        atp.position = Some("google_camera_coords".to_string());
+        atp.position_shift_deg = Some(0.002_211_6);
+        let lines = point.to_detail_geojson_lines()?;
+        let props = &parse(&lines[0])["properties"];
+        assert_eq!(props["position"], "google_camera_coords");
+        assert_eq!(props["position_shift_deg"], Value::from(0.0022116));
+        // Only the point carries them, as only the `part: "atp"`
+        // feature does in `conflated.pmtiles`.
+        let link = &parse(&lines[1])["properties"];
+        assert!(link.get("position").is_none(), "{link}");
+        // Never in the overview.
+        let overview = parse(&point.to_overview_geojson_line()?);
+        assert!(overview["properties"].get("position").is_none());
+        Ok(())
     }
 }
