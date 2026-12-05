@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.9.6](https://github.com/brawer/osmdiffs/compare/v0.9.5...v0.9.6) (2026-12-05)
+
+
+### 🆕 Enhancements
+
+* **edits:** add each source's fid to edits.parquet and edits.pmtiles ([#1139](https://github.com/brawer/osmdiffs/issues/1139)) ([432b8c5](https://github.com/brawer/osmdiffs/commit/432b8c51c0af1fdf357ad432f77693f97a1908da))
+
+
+### 🐞 Bug Fixes
+
+* **edits:** create stores that are also postal partners ([#1142](https://github.com/brawer/osmdiffs/issues/1142)) ([a7a7711](https://github.com/brawer/osmdiffs/commit/a7a7711b7302defe685cf95a02c5db5cd1608390))
+
 ## [0.9.5](https://github.com/brawer/osmdiffs/compare/v0.9.4...v0.9.5) (2026-12-05)
 
 
