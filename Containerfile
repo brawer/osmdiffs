@@ -18,7 +18,7 @@
 #  Stage 1.1: Setup
 # ----------------------------------------------------------------------------
 
-FROM rust:1.100.0-alpine3.24 AS builder
+FROM rust:1.100.1-alpine3.24 AS builder
 
 ARG BUILD_TIMESTAMP
 ARG IMAGE_NAME=brawer/osmdiffs
