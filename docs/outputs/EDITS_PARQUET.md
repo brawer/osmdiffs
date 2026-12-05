@@ -141,8 +141,10 @@ node's `geometry` is a float64 point taken straight from the planet
 file, so printed with 7 decimals it gives back OSM's coordinates.
 
 `source_url` is the feature's `website` or `contact:website` in
-AllThePlaces if it has one, else the page the spider read, which is
-sometimes an API rather than a page for people.
+AllThePlaces, or null if it has neither. It is never the page the
+spider read (ATP's `@source_uri`, which `conflated.parquet` keeps as
+`atp.fetched.source_uri`), because that is almost always an API
+endpoint or a list of all stores rather than a page for people.
 
 A source's `position` is `google_camera_coords` where the
 AllThePlaces position was corrected before matching, as

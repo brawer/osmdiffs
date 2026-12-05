@@ -77,6 +77,18 @@ fn get_tag<'a>(tags: &'a [(String, String)], key: &str) -> Option<&'a str> {
         .filter(|v| !v.trim().is_empty())
 }
 
+/// A page a person can check for an AllThePlaces feature: its `website`,
+/// else its `contact:website`. Never `atp.fetched.source_uri`: in the
+/// 2026-11-28 AllThePlaces run, 99.4% of the features without a website
+/// shared their `@source_uri` with other features of the same spider, as
+/// an API endpoint or a store list, and most of the rest were API calls
+/// too (osmdiffs-app#90).
+fn source_url(atp_tags: &[(String, String)]) -> Option<String> {
+    get_tag(atp_tags, "website")
+        .or_else(|| get_tag(atp_tags, "contact:website"))
+        .map(str::to_string)
+}
+
 /// The centroid of a WKB geometry, as (longitude, latitude).
 fn centroid(wkb: &[u8]) -> Option<(f64, f64)> {
     let geometry = wkb::reader::read_wkb(wkb).ok()?.to_geometry();
@@ -270,10 +282,7 @@ fn first_pass_row(
     } else {
         None
     };
-    let source_url = get_tag(&atp_tags, "website")
-        .or_else(|| get_tag(&atp_tags, "contact:website"))
-        .map(str::to_string)
-        .or(get_optional_string(fetched, "source_uri", row)?);
+    let source_url = source_url(&atp_tags);
     let source = Source {
         fid: 0, // The row ordinal, set by first_pass.
         spider,
@@ -352,10 +361,7 @@ fn create_row(
     } else {
         None
     };
-    let source_url = get_tag(&atp_tags, "website")
-        .or_else(|| get_tag(&atp_tags, "contact:website"))
-        .map(str::to_string)
-        .or(get_optional_string(fetched, "source_uri", row)?);
+    let source_url = source_url(&atp_tags);
     let source = Source {
         fid: 0, // The row ordinal, set by first_pass.
         spider,
@@ -746,5 +752,34 @@ mod tests {
         ] {
             assert!(!is_rule_key(key), "{key}");
         }
+    }
+
+    #[test]
+    fn test_source_url() {
+        let tags = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        assert_eq!(
+            source_url(&tags(&[
+                ("website", "https://a.example/store/1"),
+                ("contact:website", "https://b.example/"),
+            ]))
+            .as_deref(),
+            Some("https://a.example/store/1")
+        );
+        assert_eq!(
+            source_url(&tags(&[
+                ("website", " "),
+                ("contact:website", "https://b.example/")
+            ]))
+            .as_deref(),
+            Some("https://b.example/")
+        );
+        // ATP's `@source_uri` is not a tag here, so a feature without a
+        // website has no `source_url` (osmdiffs-app#90).
+        assert_eq!(source_url(&tags(&[("shop", "bakery")])), None);
     }
 }
