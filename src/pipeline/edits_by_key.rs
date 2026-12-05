@@ -3,7 +3,9 @@
 //! filtered mode of the webapp's map. A spider's file also has the
 //! spider's features that led to no edit, the `context` layer of
 //! `edits.pmtiles` (see `pipeline::edits_context`), so that a spider
-//! page shows all of the spider's features at every zoom. See
+//! page shows all of the spider's features at every zoom, and the
+//! deletion candidates that the spider's omissions make; a Wikidata
+//! ID's file has the deletion candidates that refer to it. See
 //! `docs/outputs/EDITS_TILES.md` and the plan in
 //! `docs/notes/2026-11-28-edits-map.md`.
 //!
@@ -19,8 +21,11 @@
 //!
 //! An edit is in the key of each spider among its `sources`, and in the
 //! key of each Wikidata ID in `brand:wikidata`, `operator:wikidata` or
-//! `network:wikidata` before or after the edit. A context point is in
-//! the key of its spider.
+//! `network:wikidata` before or after the edit. A matched or unmatched
+//! context point is in the key of its spider, and a deletion candidate
+//! in the keys of the spiders it is attributed to (see
+//! `edits_context::SpiderIndex`) and of each Wikidata ID in its
+//! `brand:wikidata`, `operator:wikidata` or `network:wikidata`.
 //!
 //! Memory doesn't grow with the edits. The scan writes one compact
 //! record per feature and key to an external sort, keyed by the
@@ -191,28 +196,47 @@ struct ContextGeometry {
     coordinates: (f64, f64),
 }
 
+/// `reason` is `None` for a deletion candidate, which has no
+/// AllThePlaces side, and so is `spider` if no spider is responsible
+/// for it; a deletion candidate's `spider` may list several, separated
+/// by `;`. `wikidata` is set only for a deletion candidate.
 #[derive(Deserialize)]
 struct ContextProperties {
     fid: u64,
     kind: String,
-    reason: String,
+    reason: Option<String>,
     class: String,
     importance: f64,
-    spider: String,
+    spider: Option<String>,
+    wikidata: Option<String>,
 }
 
 impl ContextLine {
-    /// The spider and the point of `line`.
-    fn parse(line: &str) -> Result<(String, KeyContext)> {
+    /// The keys and the point of `line`: a point is in the keys of its
+    /// spiders, and a deletion candidate also in the keys of its
+    /// Wikidata IDs.
+    fn parse(line: &str) -> Result<(Vec<String>, KeyContext)> {
         let parsed: ContextLine = serde_json::from_str(line)?;
         let p = parsed.properties;
+        let spiders = p
+            .spider
+            .iter()
+            .flat_map(|spiders| spiders.split(';'))
+            .filter(|spider| is_spider_name(spider))
+            .map(|spider| format!("{}/{spider}", KINDS[0]));
+        let wikidata = p
+            .wikidata
+            .iter()
+            .flat_map(|ids| ids.split(';'))
+            .filter(|id| !id.is_empty() && is_spider_name(id))
+            .map(|id| format!("{}/{id}", KINDS[1]));
         let (x, y) = parsed.geometry.coordinates;
         Ok((
-            p.spider,
+            spiders.chain(wikidata).collect(),
             KeyContext {
                 fid: p.fid,
                 kind: p.kind,
-                reason: p.reason,
+                reason: p.reason.unwrap_or_default(),
                 class: p.class,
                 importance: p.importance,
                 x,
@@ -245,8 +269,9 @@ impl KeyFeature {
     /// The feature in its key's FeatureCollection. An edit has `id`,
     /// `action`, `topics` (joined with `;`), `icon`, `class` and
     /// `importance` (rounded to two decimals), as in the detail of
-    /// `edits.pmtiles`; a context point has `fid`, `kind`, `reason`,
-    /// `class` and `importance`, as in the detail of the context layer.
+    /// `edits.pmtiles`; a context point has `fid`, `kind`, `reason`
+    /// (but not a deletion candidate), `class` and `importance`, as in
+    /// the detail of the context layer.
     fn feature_json(&self) -> String {
         let properties = match self {
             KeyFeature::Edit(e) => json!({
@@ -257,13 +282,19 @@ impl KeyFeature {
                 "class": e.class,
                 "importance": e.importance,
             }),
-            KeyFeature::Context(c) => json!({
-                "fid": c.fid,
-                "kind": c.kind,
-                "reason": c.reason,
-                "class": c.class,
-                "importance": c.importance,
-            }),
+            KeyFeature::Context(c) => {
+                let mut p = json!({
+                    "fid": c.fid,
+                    "kind": c.kind,
+                    "reason": c.reason,
+                    "class": c.class,
+                    "importance": c.importance,
+                });
+                if c.reason.is_empty() {
+                    p.as_object_mut().map(|p| p.remove("reason"));
+                }
+                p
+            }
         };
         let (x, y) = self.xy();
         json!({
@@ -335,7 +366,7 @@ struct IndexedKey {
     /// AllThePlaces; see `brand_totals::read_names`.
     display_name: Option<String>,
     edits: u64,
-    /// The number of context points, for a spider.
+    /// The number of context points.
     context: u64,
     /// Which of the stored entries holds the key's data; another key's,
     /// if the data came out the same.
@@ -423,18 +454,20 @@ pub fn build_edits_by_key(
         if chunk.is_empty() {
             break;
         }
-        let points: Vec<(String, KeyFeature)> = chunk
+        let points: Vec<(Vec<String>, KeyFeature)> = chunk
             .par_iter()
             .map(|line| {
-                let (spider, point) = ContextLine::parse(line)
+                let (keys, point) = ContextLine::parse(line)
                     .with_context(|| format!("could not parse {context:?}: {line}"))?;
-                Ok((spider, KeyFeature::Context(point)))
+                Ok((keys, KeyFeature::Context(point)))
             })
             .collect::<Result<_>>()?;
-        for (spider, feature) in points {
-            if is_spider_name(&spider) {
-                push(format!("{}/{spider}", KINDS[0]), seq, &feature)?;
+        for (keys, feature) in points {
+            if !keys.is_empty() {
                 num_context += 1;
+            }
+            for key in keys {
+                push(key, seq, &feature)?;
             }
             seq += 1;
         }
@@ -820,8 +853,9 @@ fn data_offsets(stored: &[StoredEntry], first_header: usize) -> Vec<usize> {
 }
 
 /// The text of `index.json`: for each key, the offset, length and
-/// format of its data in the file, its number of edits, and for a
-/// spider its number of context points.
+/// format of its data in the file, its number of edits, and its number
+/// of context points, for a spider always and for a Wikidata ID when it
+/// has some.
 fn index_json(keys: &[IndexedKey], stored: &[StoredEntry], offsets: &[usize]) -> String {
     let mut kinds: [Map<String, serde_json::Value>; 2] = Default::default();
     for key in keys {
@@ -833,7 +867,7 @@ fn index_json(keys: &[IndexedKey], stored: &[StoredEntry], offsets: &[usize]) ->
             "format": stored.format.as_str(),
             "edits": key.edits,
         });
-        if key.kind == KINDS[0] {
+        if key.kind == KINDS[0] || key.context > 0 {
             entry["context"] = json!(key.context);
         }
         if let Some(name) = &key.display_name {
@@ -1222,13 +1256,33 @@ mod tests {
     #[test]
     fn context_line_parses_detail() -> Result<()> {
         let line = r#"{"type":"Feature","geometry":{"type":"Point","coordinates":[8.5,47.4]},"properties":{"fid":3,"kind":"unmatched","reason":"kind","class":"infrastructure","icon":"temaki-post_box","importance":0.12,"spider":"royal_mail_gb","relation":"missing_in_osm"}}"#;
-        let (spider, point) = ContextLine::parse(line)?;
-        assert_eq!(spider, "royal_mail_gb");
+        let (keys, point) = ContextLine::parse(line)?;
+        assert_eq!(keys, ["spider/royal_mail_gb"]);
         assert_eq!((point.fid, point.x, point.y), (3, 8.5, 47.4));
         assert_eq!(
             (point.kind.as_str(), point.reason.as_str()),
             ("unmatched", "kind")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn context_line_puts_deletion_candidate_in_its_keys() -> Result<()> {
+        let line = r#"{"type":"Feature","geometry":{"type":"Point","coordinates":[8.5,47.4]},"properties":{"fid":4,"kind":"deletion_candidate","class":"shopping","icon":"maki-shop","importance":0.3,"rule":"wikidata","osm:type":"node","osm:id":1,"osm:version":2,"spider":"a_ch;b_ch","wikidata":"Q1;Q2"}}"#;
+        let (keys, point) = ContextLine::parse(line)?;
+        assert_eq!(
+            keys,
+            ["spider/a_ch", "spider/b_ch", "wikidata/Q1", "wikidata/Q2"]
+        );
+        assert_eq!(point.reason, "");
+        let feature: Value = serde_json::from_str(&KeyFeature::Context(point).feature_json())?;
+        assert_eq!(
+            feature["properties"],
+            json!({"fid": 4, "kind": "deletion_candidate", "class": "shopping", "importance": 0.3})
+        );
+        // Without a spider or a Wikidata ID, it is in no key.
+        let line = line.replace(r#","spider":"a_ch;b_ch","wikidata":"Q1;Q2""#, "");
+        assert!(ContextLine::parse(&line)?.0.is_empty());
         Ok(())
     }
 

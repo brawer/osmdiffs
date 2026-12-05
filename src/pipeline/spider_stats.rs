@@ -787,7 +787,7 @@ fn wkb_offset(atp: &[u8], osm: &[u8]) -> Option<(f32, f32)> {
 }
 
 /// The distinct brand, operator and network Wikidata IDs in `tags`.
-fn wikidata_ids<'a>(tags: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<u64> {
+pub(super) fn wikidata_ids<'a>(tags: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<u64> {
     let mut ids: Vec<u64> = tags
         .filter(|(k, _)| WIKIDATA_KEYS.contains(k))
         .flat_map(|(_, v)| parse_wikidata_ids(v))

@@ -464,7 +464,7 @@ fn run_pipeline_steps(
         )
     })?;
     // The matches and unmatched AllThePlaces features that led to no
-    // edit, in a `context` layer of their own from
+    // edit, and the deletion candidates, in a `context` layer of their own from
     // `edits_context::CONTEXT_MIN_ZOOM` on, built in passes of their own
     // so that they never crowd out edits. See `edits_context`.
     let context_layers = run_step("extract_edits_context", || {
