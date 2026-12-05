@@ -298,14 +298,19 @@ fn read(path: &Path) -> Result<HashMap<String, Week>> {
         let batch = batch.with_context(|| format!("could not read {path:?}"))?;
         let spider = strings(&batch, "spider")?;
         let features = numbers(&batch, "atp_features")?;
-        let reason = strings(&batch, "fallback_reason")?;
+        // Older files have no `fallback_reason` column; read it as all
+        // null (#1124).
+        let reason = match batch.column_by_name("fallback_reason") {
+            Some(_) => Some(strings(&batch, "fallback_reason")?),
+            None => None,
+        };
         let (rows, same, located_in) = (
             numbers(&batch, "rows")?,
             numbers(&batch, "same")?,
             numbers(&batch, "located_in")?,
         );
         for i in 0..batch.num_rows() {
-            let fallback = match reason.is_valid(i).then(|| reason.value(i)) {
+            let fallback = match reason.and_then(|r| r.is_valid(i).then(|| r.value(i))) {
                 None => None,
                 Some("unfinished") => Some(Breakage::Unfinished),
                 Some("dropped") => Some(Breakage::Dropped),
@@ -375,21 +380,19 @@ fn try_summarize(current: &Path, previous: &str, workdir: &Path) -> Result<()> {
 /// The spiders whose data this week doesn't look healthy, so that the
 /// edits step leaves them out: spiders that lost features since last
 /// week and don't use older data instead, and spiders whose match rate
-/// dropped, which usually means they changed their tags. Empty if
-/// there is no previous file or it can't be read; [summarize] logs that.
+/// dropped, which usually means they changed their tags. An error
+/// says why there was nothing to compare with: no previous file, or one
+/// of the two files can't be read. The caller should warn about it,
+/// since then no spider gets left out (#1124).
 pub fn unhealthy_spiders(
     current: &Path,
     previous: Option<&str>,
     workdir: &Path,
-) -> std::collections::BTreeSet<String> {
-    let Some(previous) = previous else {
-        return Default::default();
-    };
-    let weeks = || -> Result<_> { Ok((read(&workdir.join(previous))?, read(current)?)) };
-    let Ok((old, new)) = weeks() else {
-        return Default::default();
-    };
-    unhealthy(&old, &new)
+) -> Result<std::collections::BTreeSet<String>> {
+    let previous = previous.context("no previous spider-stats.parquet to compare with")?;
+    let old = read(&workdir.join(previous))?;
+    let new = read(current)?;
+    Ok(unhealthy(&old, &new))
 }
 
 fn unhealthy(
@@ -581,6 +584,73 @@ mod tests {
         );
         summarize(&current, None, workdir.path());
         assert!(try_summarize(&current, "missing.parquet", workdir.path()).is_err());
+        Ok(())
+    }
+
+    /// Writes a `spider-stats.parquet` with the columns that [read]
+    /// needs, and `fallback_reason` only if `reasons` is given, as in
+    /// files from before that column existed.
+    fn write_stats(path: &Path, spiders: &[(&str, u64)], reasons: Option<&[Option<&str>]>) {
+        use arrow::datatypes::{DataType, Field, Schema};
+        use std::sync::Arc;
+        let n = |f: fn(u64) -> u64| -> Arc<dyn Array> {
+            Arc::new(UInt64Array::from_iter_values(
+                spiders.iter().map(|(_, rows)| f(*rows)),
+            ))
+        };
+        let mut fields = vec![
+            Field::new("spider", DataType::Utf8, false),
+            Field::new("atp_features", DataType::UInt64, true),
+            Field::new("rows", DataType::UInt64, false),
+            Field::new("same", DataType::UInt64, false),
+            Field::new("located_in", DataType::UInt64, false),
+        ];
+        let mut columns: Vec<Arc<dyn Array>> = vec![
+            Arc::new(StringArray::from_iter_values(
+                spiders.iter().map(|(s, _)| *s),
+            )),
+            n(|rows| rows),
+            n(|rows| rows),
+            n(|rows| rows * 9 / 10),
+            n(|_| 0),
+        ];
+        if let Some(reasons) = reasons {
+            fields.push(Field::new("fallback_reason", DataType::Utf8, true));
+            columns.push(Arc::new(StringArray::from(reasons.to_vec())));
+        }
+        let batch = RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).unwrap();
+        let mut writer =
+            parquet::arrow::ArrowWriter::try_new(File::create(path).unwrap(), batch.schema(), None)
+                .unwrap();
+        writer.write(&batch).unwrap();
+        writer.close().unwrap();
+    }
+
+    #[test]
+    fn test_read_without_fallback_reason() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let old = dir.path().join("old.parquet");
+        write_stats(&old, &[("a", 1000), ("b", 1000)], None);
+        let weeks = read(&old)?;
+        assert_eq!(weeks.len(), 2);
+        assert!(weeks.values().all(|w| w.fallback.is_none()));
+
+        let new = dir.path().join("new.parquet");
+        write_stats(&new, &[("a", 1000), ("b", 10)], Some(&[None, None]));
+        let got = unhealthy_spiders(&new, Some("old.parquet"), dir.path())?;
+        assert_eq!(got.into_iter().collect::<Vec<_>>(), ["b"]);
+        Ok(())
+    }
+
+    #[test]
+    fn test_unhealthy_spiders_says_why_not_checked() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let current = dir.path().join("spider-stats.parquet");
+        write_stats(&current, &[("a", 1000)], Some(&[Some("dropped")]));
+        let err = unhealthy_spiders(&current, None, dir.path()).unwrap_err();
+        assert!(format!("{err:#}").contains("no previous spider-stats.parquet"));
+        let err = unhealthy_spiders(&current, Some("missing.parquet"), dir.path()).unwrap_err();
+        assert!(format!("{err:#}").contains("missing.parquet"));
         Ok(())
     }
 

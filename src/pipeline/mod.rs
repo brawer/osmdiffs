@@ -401,7 +401,16 @@ fn run_pipeline_steps(
         Ok(())
     })?;
     // Proposed edits, leaving out spiders that look broken this week.
-    let unhealthy = spider_churn::unhealthy_spiders(&spider_stats, previous_spider_stats, workdir);
+    // Without last week to compare with, no spider gets left out, so
+    // say so where the weekly review looks (#1124).
+    let unhealthy = spider_churn::unhealthy_spiders(&spider_stats, previous_spider_stats, workdir)
+        .unwrap_or_else(|err| {
+            log::warn!(
+                error = format!("{err:#}").as_str();
+                "make_edits: not checking spider health"
+            );
+            Default::default()
+        });
     let edits = run_step("make_edits", || {
         if !unhealthy.is_empty() {
             log::info!(
