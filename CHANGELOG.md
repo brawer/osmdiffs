@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.9.5](https://github.com/brawer/osmdiffs/compare/v0.9.4...v0.9.5) (2026-12-05)
+
+
+### 🆕 Enhancements
+
+* **edits-tiles:** add camera correction and match links to the context layer ([#1135](https://github.com/brawer/osmdiffs/issues/1135)) ([517bf8c](https://github.com/brawer/osmdiffs/commit/517bf8c77f8b2168549a7834f06b8643d0c854f8))
+* **edits-tiles:** show deletion candidates in the context layer ([#1133](https://github.com/brawer/osmdiffs/issues/1133)) ([704896d](https://github.com/brawer/osmdiffs/commit/704896db2739205123f200605b6229faefb86ebb))
+
+
+### 🐞 Bug Fixes
+
+* **pipeline:** warn when the edits step can't check spider health ([#1137](https://github.com/brawer/osmdiffs/issues/1137)) ([314662c](https://github.com/brawer/osmdiffs/commit/314662c8d256eba8c59b797e74806a5c252e0baa)), closes [#1124](https://github.com/brawer/osmdiffs/issues/1124)
+
+
+### 📚 Documentation
+
+* **edits-tiles:** measure the context links and positions on the planet ([#1136](https://github.com/brawer/osmdiffs/issues/1136)) ([71f4863](https://github.com/brawer/osmdiffs/commit/71f48637d14a894c649d46f3e9e574b3f30ebd04))
+
+
+### 🚧 Maintenance
+
+* **deps:** Bump rust from 1.100.0-alpine3.24 to 1.100.1-alpine3.24 ([#1132](https://github.com/brawer/osmdiffs/issues/1132)) ([6a4bc10](https://github.com/brawer/osmdiffs/commit/6a4bc10657b5d062421c29d1bfde1102a3b8f660))
+
 ## [0.9.4](https://github.com/brawer/osmdiffs/compare/v0.9.3...v0.9.4) (2026-12-03)
 
 
