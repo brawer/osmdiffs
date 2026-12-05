@@ -134,9 +134,12 @@ pub fn compute_spider_stats(
     let fallbacks = fallback::read(workdir)?.unwrap_or_default();
     let fallbacks = fallbacks.by_spider();
     // A spider whose features come from an older run gets that run's
-    // statistics, which describe its features.
+    // statistics, which describe its features. Its source file is still
+    // the one the latest run names, since that is where it lives now.
     for f in fallbacks.values() {
-        run_stats.insert(f.spider.clone(), f.run_stats());
+        let mut stats = f.run_stats();
+        stats.filename = run_stats.get(&f.spider).and_then(|s| s.filename.clone());
+        run_stats.insert(f.spider.clone(), stats);
     }
     let latest_run = super::read_cached_atp_metadata(workdir)
         .map(|m| m.start_time)
@@ -1017,6 +1020,7 @@ pub(super) fn schema() -> Schema {
             true,
         ),
         Field::new("fallback_reason", DataType::Utf8, true),
+        Field::new("atp_source_file", DataType::Utf8, true),
         Field::new("dump_features", DataType::UInt64, true),
         Field::new("not_for_osm", DataType::UInt64, true),
         Field::new("held_back", DataType::UInt64, true),
@@ -1101,6 +1105,7 @@ fn batch(rows: &[Row], lookups: &Lookups, schema: &Arc<Schema>) -> Result<Record
     let mut atp_errors = UInt64Builder::new();
     let mut atp_run = TimestampMillisecondBuilder::new().with_timezone("UTC");
     let mut fallback_reason = StringBuilder::new();
+    let mut atp_source_file = StringBuilder::new();
     let mut dump_features = UInt64Builder::new();
     let mut not_for_osm = UInt64Builder::new();
     let mut held_back = UInt64Builder::new();
@@ -1175,6 +1180,7 @@ fn batch(rows: &[Row], lookups: &Lookups, schema: &Arc<Schema>) -> Result<Record
                 .map(|t| (t.unix_timestamp_nanos() / 1_000_000) as i64),
         );
         fallback_reason.append_option(row.fallback.map(|f| f.breakage.as_str()));
+        atp_source_file.append_option(row.run_stats.and_then(|r| r.filename.as_deref()));
         dump_features.append_option(row.counts.map(|c| c.features));
         not_for_osm.append_option(row.counts.map(|c| c.not_for_osm));
         held_back.append_option(row.counts.map(|c| c.held_back));
@@ -1397,6 +1403,7 @@ fn batch(rows: &[Row], lookups: &Lookups, schema: &Arc<Schema>) -> Result<Record
         Arc::new(atp_errors.finish()),
         Arc::new(atp_run.finish()),
         Arc::new(fallback_reason.finish()),
+        Arc::new(atp_source_file.finish()),
         Arc::new(dump_features.finish()),
         Arc::new(not_for_osm.finish()),
         Arc::new(held_back.finish()),
@@ -1784,11 +1791,17 @@ mod tests {
             features: 7,
             errors: 0,
         };
+        let run_stats = run_stats::SpiderRunStats {
+            spider: "denner".into(),
+            features: 7,
+            errors: 0,
+            filename: Some("locations/spiders/denner_ch.py".into()),
+        };
         let rows = [
             Row {
                 spider: "denner",
                 counts: Some(&counts),
-                run_stats: None,
+                run_stats: Some(&run_stats),
                 fallback: Some(&fallback),
                 atp_run: Some(fallback.start_time),
                 diagnostics: None,
@@ -1880,7 +1893,7 @@ mod tests {
         assert!((offset.value(0) - -0.0022).abs() < 1e-7);
         assert!(offset.is_null(1));
         assert!(u64s("no_matcher").is_null(1));
-        assert!(u64s("atp_features").is_null(0));
+        assert_eq!(u64s("atp_features").value(0), 7);
         assert_eq!(u64s("missing_taken").value(1), 0);
         assert_eq!(u64s("shared_positions_same_kind").value(0), 0);
         assert_eq!(u64s("shared_osm_features_same_kind").value(1), 0);
@@ -1912,6 +1925,10 @@ mod tests {
         assert_eq!(
             strings("fallback_reason"),
             [Some("unfinished".to_string()), None]
+        );
+        assert_eq!(
+            strings("atp_source_file"),
+            [Some("locations/spiders/denner_ch.py".to_string()), None]
         );
 
         let attributes = get_tags(&batch, "dataset_attributes", 0)?;

@@ -516,6 +516,7 @@ mod tests {
             spider: spider.into(),
             features,
             errors,
+            filename: None,
         };
         let run_stats: HashMap<String, SpiderRunStats> = [
             stats("china", 5, 0),

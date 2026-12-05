@@ -156,6 +156,7 @@ impl Fallback {
             spider: self.spider.clone(),
             features: self.features,
             errors: self.errors,
+            filename: None,
         }
     }
 }
@@ -526,6 +527,7 @@ pub(super) mod tests {
                         spider: s.to_string(),
                         features: *f,
                         errors: 1,
+                        filename: None,
                     },
                 )
             })
