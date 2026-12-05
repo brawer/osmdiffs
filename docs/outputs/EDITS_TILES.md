@@ -244,6 +244,13 @@ line from it to the point, with only `fid`, `kind` and
 unmatched point, already at the AllThePlaces position, has no link.
 `edits-by-key.zip` leaves the links out.
 
+On the 2026-11-23 planet, 606,020 of the 823,566 matched points get a
+link, and 1,148 have a corrected position. The links make the detail
+23 MB larger (545 MB to 568 MB), and its largest tile grows from 157
+KB to 165 KB, so nothing is dropped. The corrected positions of the
+3,065 sources of edits add 0.26 MB to the edits' detail. See
+[the measurements](../notes/2026-12-05-context-links.md).
+
 On the 2026-11-23 planet, the layer has 3.06 million points: 758,000
 matched (739,000 `no_change`, 19,000 `charging_station`) and 2.30
 million unmatched, mostly `kind` (1.04 million: post boxes, parcel
