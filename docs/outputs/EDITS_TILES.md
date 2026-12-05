@@ -126,6 +126,30 @@ Each row without an AllThePlaces side is one point too:
   layer will keep only those that became no `delete` edit. On
   `conflated.pmtiles`, they are the `deletion_candidate` layer.
 
+A deletion candidate exists because some spider lacks the feature:
+its brand, network or operator is in AllThePlaces, of the same kind
+and in the same country, but this place isn't. So each one is
+attributed to the spiders whose features made its rule apply, as
+`conflate::deletion` decides it:
+
+- by `wikidata`, to every spider with a feature of one of the
+  candidate's Wikidata IDs in its country, of a kind that the rule
+  compares as the same (its match mask and main category, or for
+  street furniture its finer kind: a spider of post boxes is not
+  responsible for a post office);
+- by `name`, likewise, to every spider with such a feature of one of
+  the candidate's normalized names;
+- if no spider has a feature of the same kind, as when only several
+  spiders' features together made the rule apply, to every spider with
+  the ID or name in the country;
+- by `swiss_transit_id` or `swiss_transit_stop`, to the spiders of the
+  Swiss public transport register.
+
+This is how [`spider-stats.parquet`](SPIDER_STATS.md) counts a
+brand's `deletion_candidates` and `deletion_candidates_by_name`,
+except that those don't compare kinds. Where several spiders share a
+brand in a country, the candidate goes to each.
+
 There are about twice as many of these as edits, so the layer starts
 at **z10**, where a tile covers about 40 km, and is built in passes of
 its own: in the same pass, tippecanoe would drop edits at coarse zooms
@@ -172,7 +196,10 @@ What a viewer needs to show a clicked point:
 
   A deletion candidate has no `reason` yet; once the edits step
   suggests deleting some, it may say why the others got no `delete`.
-- `spider`, `fetched` (the date), `relation`, and `rule` and
+- `spider` — the spider of the AllThePlaces feature, or for a deletion
+  candidate, the spiders it is attributed to, sorted and separated by
+  `;` if there are several.
+- `fetched` (the date), `relation`, and `rule` and
   `distance_m` (rounded to 0.1 m) of the match, where set. A deletion
   candidate has only `rule`, the rule that flagged it: `wikidata`,
   `name`, `swiss_transit_id` or `swiss_transit_stop`. For `wikidata`
@@ -184,6 +211,10 @@ What a viewer needs to show a clicked point:
   API, as for an edit.
 - `osm:name` — the name of a deletion candidate, which has no
   AllThePlaces tags to label it.
+- `wikidata` — for a deletion candidate, the Wikidata IDs in its
+  `brand:wikidata`, `operator:wikidata` and `network:wikidata`, sorted
+  and separated by `;`: its keys in
+  [`edits-by-key.zip`](#edits-by-keyzip).
 - `host:type`, `host:id`, `host:name` — for an unmatched tenant, the
   place it is in.
 - `atp:name`, `atp:brand` — the AllThePlaces tags that label the
@@ -207,12 +238,16 @@ production run.
 
 The deletion candidates add 186,542 points on the same planet:
 173,350 by `wikidata`, 11,815 by `name`, 1,204 by `swiss_transit_id`
-and 173 by `swiss_transit_stop`. Built in the same passes as the
-context points that the published `edits.pmtiles` of that run holds,
-they make the overview 125 MB instead of 116 MB, and the detail 576
-MB instead of 545 MB. The largest tile grows from 163 KB to 175 KB at
-z10 and from 157 KB to 162 KB at z13, so neither pass drops anything.
-The passes take 5 s and 14 s longer. See
+and 173 by `swiss_transit_stop`. Every one is attributed to a spider,
+and 90.6% to just one; most of the rest are brands that several
+spiders list, such as `subway_south_america` and `subway_us` (2,209),
+or fuel stations that also accept a fuel card, such as `shell` and
+`duck_thru_us` (1,138). Built in the same passes as the context points
+that the published `edits.pmtiles` of that run holds, they make the
+overview 125 MB instead of 116 MB, and the detail 584 MB instead of
+545 MB. The largest tile grows from 163 KB to 175 KB at z10 and from
+157 KB to 163 KB at z13, so neither pass drops anything. The passes
+take 8 s and 18 s longer. See
 [the measurements](../notes/2026-12-05-context-deletion-candidates.md).
 
 ## Icons
@@ -284,8 +319,9 @@ Wikidata ID as brand, operator or network. The coarse zooms of
 every edit of the key from this archive and renders them in the
 browser. A spider's file also has the spider's
 [context points](#the-context-layer), the features that led to no
-edit (but not the deletion candidates, which have no spider), so that a spider page shows all of the spider's features at
-every zoom, matched or not, where the `context` layer of the tiles
+edit and the deletion candidates attributed to it, so that a spider
+page shows all of the spider's features at every zoom, matched or
+not, and where it may have lost places, where the `context` layer of the tiles
 starts at z10 and has no spider to filter on below z13
 ([#1113](https://github.com/brawer/osmdiffs/issues/1113)). ⚠️ Like the
 tiles, it's for visualization only, and may change or go away without
@@ -295,8 +331,10 @@ An edit counts for each spider among its `sources`, and for each
 Wikidata ID in `brand:wikidata`, `operator:wikidata` or
 `network:wikidata` before or after the edit: a create counts for the
 IDs it adds, a modify for those OpenStreetMap has and those it adds. A
-list such as `Q1;Q2` counts for each ID. A context point counts for
-its spider only.
+list such as `Q1;Q2` counts for each ID. A matched or unmatched
+context point counts for its spider only; a deletion candidate for
+each spider it is attributed to, and for each Wikidata ID in its
+`wikidata`.
 
 The archive is a standard ZIP, so `unzip -l` lists it and `unzip -p`
 prints an entry. Every GeoJSON entry is deflated, at the highest
@@ -313,7 +351,8 @@ files:
     for GeoJSON.
   - `format` — `geojson` or `pmtiles`; see below.
   - `edits` — the number of edits.
-  - `context` — for a spider, the number of context points.
+  - `context` — the number of context points: always for a spider,
+    and for a Wikidata ID that has deletion candidates.
   - `name` — for a Wikidata ID, a name to show for it, such as
     `Migros`, where OpenStreetMap or AllThePlaces has one: the most
     common in Latin script, or else the most common, as in
@@ -328,11 +367,11 @@ files:
   says. First come the edits, in the order of `edits.parquet`, at the
   same spot as in the tiles, with `id`, `action`, `topics` (joined
   with `;`), `icon`, `class` and `importance`, as in
-  [the detail](#z1314-the-detail). Then, for a spider, its context
-  points, in the order of `conflated.parquet`, with `fid`, `kind`,
-  `reason`, `class` and `importance`, as in
-  [the context layer's detail](#z1314). An edit has `action`, a
-  context point `kind`.
+  [the detail](#z1314-the-detail). Then the context points, in the
+  order of the context layer (the deletion candidates last), with
+  `fid`, `kind`, `reason` (but not a deletion candidate), `class` and
+  `importance`, as in [the context layer's detail](#z1314). An edit
+  has `action`, a context point `kind`.
 - `spider/<spider>.pmtiles` and `wikidata/<Q-ID>.pmtiles`, for a key
   with more than 100,000 features (edits and context points), too many
   for a browser to draw at once: a PMTiles archive from z0 to z12 with
@@ -384,6 +423,14 @@ inflated). No Wikidata ID has more than 100,000 edits. Building takes
 2 min 28 s, against 1 min 36 s with every key as GeoJSON, on a machine
 with 4 cores. See
 [the measurements](../notes/2026-12-03-edits-by-key-context.md).
+
+The deletion candidates add 208,527 points to 3,661 spider keys and
+180,237 to 3,777 Wikidata keys, 227 of which have no edits. The most go
+to `deutsche_post_de` (7,634), `maes_dkv` (5,994) and `shell` (3,537),
+and no key crosses 100,000 features: the six keys with tiles gain
+1,222 to 7,634 points each. At the 15 bytes per point that context
+points take as deflated GeoJSON, they should add about 6 MB to the
+archive; this is an estimate, not a measured build.
 
 ## Size
 

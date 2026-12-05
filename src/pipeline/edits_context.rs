@@ -20,16 +20,26 @@
 //! `kind: "deletion_candidate"` at the OpenStreetMap feature, with the
 //! `rule` that flagged it. All of them, until the edits step suggests
 //! deleting some ([#1044](https://github.com/brawer/osmdiffs/issues/1044)).
+//! A deletion candidate exists because some spider lacks the feature,
+//! so it gets the spiders whose features made the rule apply, as
+//! `spider_stats` counts them ([`SpiderIndex`]): a spider page can then
+//! show where the spider may have lost places. Since that takes every
+//! row's AllThePlaces side, the deletion candidates are written after
+//! all the other points.
 //!
 //! There are about twice as many of these points as edits, so they
 //! start at [`CONTEXT_MIN_ZOOM`], in passes of their own: sharing the
 //! edits' tiles, they would make tippecanoe drop edits at coarse zooms
 //! to keep tiles small.
 
+use super::conflate::deletion::{PlaceKind, atp_names, candidate_names, has_swiss_ifopt};
 use super::conflated_tiles::geometry_to_geojson_line;
 use super::edits::create::{self, CreateOutcomes, Outcome};
+use super::edits_tiles::wikidata_ids;
 use super::id_presets::{Geometry, Presets};
+use super::spider_stats::wikidata_ids as wikidata_numbers;
 use super::tiles::round_importance;
+use crate::utils::countries::{Country, country};
 use crate::utils::parquet::{
     get_binary, get_f32, get_optional_f32, get_optional_string, get_string, get_struct, get_tags,
     get_u32, get_u64,
@@ -43,7 +53,7 @@ use indicatif::MultiProgress;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use rayon::prelude::*;
 use serde_json::{Map, Value};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{File, rename};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -167,6 +177,9 @@ struct ContextPoint {
     atp: Option<AtpSide>,
     osm: Option<OsmSide>,
     point: geo::Point<f64>,
+    /// For a deletion candidate, the spiders that it is attributed to;
+    /// see [`SpiderIndex`].
+    spiders: Vec<String>,
 }
 
 impl ContextPoint {
@@ -207,6 +220,9 @@ impl ContextPoint {
             }
             p.insert("relation".to_string(), Value::from(atp.relation.as_str()));
         }
+        if !self.spiders.is_empty() {
+            p.insert("spider".to_string(), Value::from(self.spiders.join(";")));
+        }
         if let Some(rule) = &self.rule {
             p.insert("rule".to_string(), Value::from(rule.as_str()));
         }
@@ -241,6 +257,16 @@ impl ContextPoint {
                     p.insert("host:name".to_string(), Value::from(name.as_str()));
                 }
                 _ => {}
+            }
+        }
+        if self.kind == Kind::DeletionCandidate
+            && let Some(osm) = &self.osm
+        {
+            // The keys of `edits-by-key.zip` that the deletion candidate
+            // is in, as for an edit.
+            let ids = wikidata_ids(&osm.tags, &[]);
+            if !ids.is_empty() {
+                p.insert("wikidata".to_string(), Value::from(ids.join(";")));
             }
         }
         if let Some(atp) = &self.atp {
@@ -281,15 +307,188 @@ fn osm_side(batch: &RecordBatch, row: usize) -> Result<Option<OsmSide>> {
     }))
 }
 
+/// What a deletion candidate is attributed to spiders by, as
+/// `spider_stats` counts it: the country of the OpenStreetMap feature
+/// (of its centroid), and the Wikidata IDs or names that the rule went
+/// by.
+struct Attribution {
+    country: Option<Country>,
+    rule: Option<String>,
+    wikidata: Vec<u64>,
+    names: Vec<String>,
+    kind: Option<PlaceKind>,
+}
+
+/// What an AllThePlaces feature tells about which deletion candidates
+/// its spider is responsible for.
+struct AtpKeys {
+    spider: String,
+    /// The country of the feature (of its centroid).
+    country: Option<Country>,
+    /// Its `brand:wikidata`, `operator:wikidata` and
+    /// `network:wikidata`.
+    wikidata: Vec<u64>,
+    /// Its normalized `brand`, `operator` and `network`; see
+    /// [`atp_names`].
+    names: Vec<String>,
+    /// Whether it is a stop of the Swiss register; see
+    /// [`has_swiss_ifopt`].
+    swiss: bool,
+    kind: PlaceKind,
+}
+
+/// The spiders whose omissions make deletion candidates, by what their
+/// features carry. As `conflate::deletion` decides, a candidate by
+/// `wikidata` is attributed to every spider with a feature of one of
+/// its Wikidata IDs in the same country and of the same kind
+/// ([`PlaceKind::covers`]), and one by `name` to every spider with
+/// such a feature of one of its names; if no spider has a feature of
+/// the same kind, as when the kinds of several spiders' features only
+/// together made the rule apply, to every spider with the ID or name
+/// in the country. A candidate by a Swiss transit rule goes to the
+/// spiders of the Swiss register.
+/// The spiders, and the kinds of their features, that have a Wikidata
+/// ID or name in a country, as indices into [`SpiderIndex`].
+type SpiderKinds = BTreeSet<(u32, u32)>;
+
+#[derive(Default)]
+struct SpiderIndex {
+    spiders: Vec<String>,
+    spider_ids: HashMap<String, u32>,
+    kinds: Vec<PlaceKind>,
+    kind_ids: HashMap<PlaceKind, u32>,
+    /// By country and Wikidata ID, the spiders and kinds of features.
+    by_wikidata: HashMap<(Option<Country>, u64), SpiderKinds>,
+    /// By country and name, the spiders and kinds of features.
+    by_name: HashMap<(Option<Country>, String), SpiderKinds>,
+    swiss: BTreeSet<u32>,
+}
+
+impl SpiderIndex {
+    fn add(&mut self, keys: AtpKeys) {
+        let id = match self.spider_ids.get(&keys.spider) {
+            Some(&id) => id,
+            None => {
+                let id = self.spiders.len() as u32;
+                self.spider_ids.insert(keys.spider.clone(), id);
+                self.spiders.push(keys.spider);
+                id
+            }
+        };
+        let kind = match self.kind_ids.get(&keys.kind) {
+            Some(&kind) => kind,
+            None => {
+                let kind = self.kinds.len() as u32;
+                self.kind_ids.insert(keys.kind.clone(), kind);
+                self.kinds.push(keys.kind);
+                kind
+            }
+        };
+        for qid in keys.wikidata {
+            self.by_wikidata
+                .entry((keys.country, qid))
+                .or_default()
+                .insert((id, kind));
+        }
+        for name in keys.names {
+            self.by_name
+                .entry((keys.country, name))
+                .or_default()
+                .insert((id, kind));
+        }
+        if keys.swiss {
+            self.swiss.insert(id);
+        }
+    }
+
+    /// The spiders that a candidate is attributed to, sorted.
+    fn spiders_of(&self, a: &Attribution) -> Vec<String> {
+        let found: Vec<&SpiderKinds> = match a.rule.as_deref() {
+            Some("wikidata") => a
+                .wikidata
+                .iter()
+                .filter_map(|&qid| self.by_wikidata.get(&(a.country, qid)))
+                .collect(),
+            Some("name") => a
+                .names
+                .iter()
+                .filter_map(|name| self.by_name.get(&(a.country, name.clone())))
+                .collect(),
+            Some("swiss_transit_id" | "swiss_transit_stop") => {
+                return self.names_of(self.swiss.iter().copied());
+            }
+            _ => Vec::new(),
+        };
+        let all = || found.iter().copied().flatten();
+        let same_kind: BTreeSet<u32> = all()
+            .filter(|&&(_, kind)| {
+                a.kind
+                    .as_ref()
+                    .is_some_and(|osm| self.kinds[kind as usize].covers(osm))
+            })
+            .map(|&(spider, _)| spider)
+            .collect();
+        if same_kind.is_empty() {
+            self.names_of(all().map(|&(spider, _)| spider))
+        } else {
+            self.names_of(same_kind.into_iter())
+        }
+    }
+
+    /// The names of the spiders `ids`, sorted and without duplicates.
+    fn names_of(&self, ids: impl Iterator<Item = u32>) -> Vec<String> {
+        let ids: BTreeSet<u32> = ids.collect();
+        let mut spiders: Vec<String> = ids
+            .into_iter()
+            .map(|id| self.spiders[id as usize].clone())
+            .collect();
+        spiders.sort_unstable();
+        spiders
+    }
+}
+
+/// The [`AtpKeys`] of `row`, or `None` if it has no AllThePlaces side.
+fn atp_keys(batch: &RecordBatch, row: usize) -> Result<Option<AtpKeys>> {
+    let atp = get_struct(batch, "atp")?;
+    if atp.is_null(row) {
+        return Ok(None);
+    }
+    let tags = get_tags(atp, "tags", row)?;
+    let refs = || tags.iter().map(|(k, v)| (k.as_str(), v.as_str()));
+    let country = read_wkb(&get_binary(batch, "atp_geometry", row)?)
+        .ok()
+        .and_then(|g| g.to_geometry().centroid())
+        .and_then(|c| country(c.x(), c.y()));
+    let swiss = has_swiss_ifopt(refs());
+    // Outside Switzerland and Liechtenstein, the Swiss register's
+    // features don't count for the Wikidata and name signals.
+    let abroad = swiss
+        && !country.is_some_and(|c| [Country::SWITZERLAND, Country::LIECHTENSTEIN].contains(&c));
+    let (wikidata, names) = if abroad {
+        (Vec::new(), Vec::new())
+    } else {
+        (wikidata_numbers(refs()), atp_names(refs()))
+    };
+    Ok(Some(AtpKeys {
+        spider: get_string(get_struct(atp, "fetched")?, "spider", row)?,
+        country,
+        wikidata,
+        names,
+        swiss,
+        kind: PlaceKind::of_atp(refs()),
+    }))
+}
+
 /// The point of a deletion candidate, `row` in `conflated.parquet` (at
-/// `fid`): at the OpenStreetMap feature, with the rule that flagged
-/// it. `None` if the feature has no position.
+/// `fid`), at the OpenStreetMap feature, with the rule that flagged it,
+/// and what to attribute it to spiders by. `None` if the feature has
+/// no position.
 fn deletion_point(
     batch: &RecordBatch,
     row: usize,
     fid: u64,
     ctx: &RowContext,
-) -> Result<Option<ContextPoint>> {
+) -> Result<Option<(ContextPoint, Attribution)>> {
     let Some(osm) = osm_side(batch, row)? else {
         return Ok(None);
     };
@@ -297,21 +496,43 @@ fn deletion_point(
         return Ok(None);
     };
     let evidence = get_struct(get_struct(batch, "match")?, "evidence")?;
+    let rule = get_optional_string(evidence, "rule", row)?;
+    let refs = || osm.tags.iter().map(|(k, v)| (k.as_str(), v.as_str()));
+    let attribution = Attribution {
+        country: read_wkb(&get_binary(batch, "osm_geometry", row)?)
+            .ok()
+            .and_then(|g| g.to_geometry().centroid())
+            .and_then(|c| country(c.x(), c.y())),
+        rule: rule.clone(),
+        wikidata: wikidata_numbers(refs()),
+        names: candidate_names(refs()),
+        kind: PlaceKind::of_osm(refs()),
+    };
     let place = ctx
         .presets
         .place(&osm.tags, Geometry::of_osm_type(&osm.osm_type));
-    Ok(Some(ContextPoint {
+    let point = ContextPoint {
         fid,
         kind: Kind::DeletionCandidate,
         icon: place.icon.to_string(),
         class: place.class.as_str(),
         importance: get_f32(batch, "importance", row)?,
-        rule: get_optional_string(evidence, "rule", row)?,
+        rule,
         local_share: get_optional_f32(evidence, "local_share", row)?,
         atp: None,
         osm: Some(osm),
         point: round_point(point),
-    }))
+        spiders: Vec::new(),
+    };
+    Ok(Some((point, attribution)))
+}
+
+/// What a row of `conflated.parquet` adds to the layer.
+enum RowPoint {
+    /// A matched or unmatched point, ready to write.
+    Atp(ContextPoint),
+    /// A deletion candidate, written once the spiders are known.
+    Deletion(ContextPoint, Attribution),
 }
 
 /// The point of `row` in `conflated.parquet` (at `fid`), or `None` if
@@ -321,13 +542,14 @@ fn context_point(
     row: usize,
     fid: u64,
     ctx: &RowContext,
-) -> Result<Option<ContextPoint>> {
+) -> Result<Option<RowPoint>> {
     let matching = get_struct(batch, "match")?;
     let relation = get_string(matching, "relation", row)?;
     let atp = get_struct(batch, "atp")?;
     if atp.is_null(row) {
         return match relation.as_str() {
-            "deletion_candidate" => deletion_point(batch, row, fid, ctx),
+            "deletion_candidate" => Ok(deletion_point(batch, row, fid, ctx)?
+                .map(|(point, attribution)| RowPoint::Deletion(point, attribution))),
             _ => Ok(None),
         };
     }
@@ -397,7 +619,7 @@ fn context_point(
         .filter(|c| c.is_valid(row))
         .and_then(|c| time::UtcDateTime::from_unix_timestamp(c.value(row).div_euclid(1000)).ok())
         .map(|t| t.date().to_string());
-    Ok(Some(ContextPoint {
+    Ok(Some(RowPoint::Atp(ContextPoint {
         fid,
         kind: if matched {
             Kind::Matched
@@ -419,7 +641,8 @@ fn context_point(
         }),
         osm,
         point: round_point(point),
-    }))
+        spiders: Vec::new(),
+    })))
 }
 
 /// Rounds to 1e-7 degrees, about 1 cm, like the edits.
@@ -499,36 +722,66 @@ pub fn extract_context_layers(
     let mut overview_w = BufWriter::with_capacity(32768, File::create(&overview_tmp)?);
     let mut detail_w = BufWriter::with_capacity(32768, File::create(&detail_tmp)?);
 
-    let (mut base, mut num_matched, mut num_unmatched, mut num_deletion) = (0u64, 0u64, 0u64, 0u64);
+    let (mut base, mut num_matched, mut num_unmatched) = (0u64, 0u64, 0u64);
+    let mut index = SpiderIndex::default();
+    let mut deletions = Vec::new();
     for batch in builder.build()? {
         let batch = batch?;
-        let lines: Vec<Option<(Kind, String, String)>> = (0..batch.num_rows())
+        type Lines = (Option<AtpKeys>, Option<(Kind, String, String)>);
+        let rows: Vec<(Lines, Option<(ContextPoint, Attribution)>)> = (0..batch.num_rows())
             .into_par_iter()
             .map(|row| {
                 let fid = base + row as u64;
-                let Some(point) = context_point(&batch, row, fid, &ctx)
-                    .with_context(|| format!("could not read row {fid}"))?
-                else {
-                    return Ok(None);
-                };
-                Ok(Some((
-                    point.kind,
-                    point.to_overview_geojson_line()?,
-                    point.to_detail_geojson_line()?,
-                )))
+                let keys = atp_keys(&batch, row)?;
+                let point = context_point(&batch, row, fid, &ctx)
+                    .with_context(|| format!("could not read row {fid}"))?;
+                Ok(match point {
+                    None => ((keys, None), None),
+                    Some(RowPoint::Deletion(point, attribution)) => {
+                        ((keys, None), Some((point, attribution)))
+                    }
+                    Some(RowPoint::Atp(point)) => (
+                        (
+                            keys,
+                            Some((
+                                point.kind,
+                                point.to_overview_geojson_line()?,
+                                point.to_detail_geojson_line()?,
+                            )),
+                        ),
+                        None,
+                    ),
+                })
             })
             .collect::<Result<_>>()?;
-        for (kind, overview, detail) in lines.into_iter().flatten() {
-            match kind {
-                Kind::Matched => num_matched += 1,
-                Kind::Unmatched => num_unmatched += 1,
-                Kind::DeletionCandidate => num_deletion += 1,
+        for ((keys, lines), deletion) in rows {
+            if let Some(keys) = keys {
+                index.add(keys);
+            }
+            deletions.extend(deletion);
+            let Some((kind, overview, detail)) = lines else {
+                continue;
+            };
+            if kind == Kind::Matched {
+                num_matched += 1;
+            } else {
+                num_unmatched += 1;
             }
             overview_w.write_all(overview.as_bytes())?;
             detail_w.write_all(detail.as_bytes())?;
         }
         base += batch.num_rows() as u64;
         progress_bar.inc(batch.num_rows() as u64);
+    }
+    let num_deletion = deletions.len() as u64;
+    let mut num_attributed = 0u64;
+    for (mut point, attribution) in deletions {
+        point.spiders = index.spiders_of(&attribution);
+        if !point.spiders.is_empty() {
+            num_attributed += 1;
+        }
+        overview_w.write_all(point.to_overview_geojson_line()?.as_bytes())?;
+        detail_w.write_all(point.to_detail_geojson_line()?.as_bytes())?;
     }
     overview_w.flush()?;
     detail_w.flush()?;
@@ -543,8 +796,108 @@ pub fn extract_context_layers(
         elapsed_seconds = start.elapsed().as_secs_f64(),
         matched = num_matched,
         unmatched = num_unmatched,
-        deletion_candidates = num_deletion;
+        deletion_candidates = num_deletion,
+        deletion_candidates_with_spider = num_attributed;
         "edits_context: done"
     );
     Ok(layers)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SUPERMARKET: &[(&str, &str)] = &[("shop", "supermarket")];
+    const POST_OFFICE: &[(&str, &str)] = &[("amenity", "post_office")];
+    const POST_BOX: &[(&str, &str)] = &[("amenity", "post_box")];
+
+    fn refs<'a>(
+        tags: &'a [(&'a str, &'a str)],
+    ) -> impl Iterator<Item = (&'a str, &'a str)> + Clone {
+        tags.iter().copied()
+    }
+
+    fn keys(
+        spider: &str,
+        country: Option<Country>,
+        tags: &[(&str, &str)],
+        wikidata: &[u64],
+        names: &[&str],
+    ) -> AtpKeys {
+        AtpKeys {
+            spider: spider.to_string(),
+            country,
+            wikidata: wikidata.to_vec(),
+            names: names.iter().map(|n| n.to_string()).collect(),
+            swiss: false,
+            kind: PlaceKind::of_atp(refs(tags)),
+        }
+    }
+
+    fn attribution(
+        rule: &str,
+        country: Option<Country>,
+        tags: &[(&str, &str)],
+        wikidata: &[u64],
+        names: &[&str],
+    ) -> Attribution {
+        let mut osm_tags: Vec<(&str, &str)> = tags.to_vec();
+        osm_tags.push(("brand", "X"));
+        Attribution {
+            country,
+            rule: Some(rule.to_string()),
+            wikidata: wikidata.to_vec(),
+            names: names.iter().map(|n| n.to_string()).collect(),
+            kind: PlaceKind::of_osm(osm_tags.iter().copied()),
+        }
+    }
+
+    #[test]
+    fn test_spider_index() {
+        let (ch, de) = (Some(Country::SWITZERLAND), country(13.4, 52.5));
+        let mut index = SpiderIndex::default();
+        index.add(keys("denner_ch", ch, SUPERMARKET, &[379911], &["denner"]));
+        index.add(keys("denner_ch", ch, SUPERMARKET, &[379911], &["denner"]));
+        index.add(keys("migros_ch", ch, SUPERMARKET, &[680727], &["migros"]));
+        index.add(keys("b_ch", ch, SUPERMARKET, &[379911], &[]));
+        index.add(keys("denner_de", de, SUPERMARKET, &[379911], &["denner"]));
+        index.add(keys("post_ch", ch, POST_OFFICE, &[614803], &["die post"]));
+        index.add(keys(
+            "post_boxes_ch",
+            ch,
+            POST_BOX,
+            &[614803],
+            &["die post"],
+        ));
+        index.add(AtpKeys {
+            swiss: true,
+            ..keys("opentransportdata_swiss", ch, &[], &[], &[])
+        });
+
+        // By Wikidata ID and country, every spider with the ID there.
+        let a = attribution("wikidata", ch, SUPERMARKET, &[379911], &[]);
+        assert_eq!(index.spiders_of(&a), ["b_ch", "denner_ch"]);
+        let a = attribution("wikidata", de, SUPERMARKET, &[379911, 680727], &[]);
+        assert_eq!(index.spiders_of(&a), ["denner_de"]);
+        // Only the spiders with features of the same kind.
+        let a = attribution("wikidata", ch, POST_OFFICE, &[614803], &[]);
+        assert_eq!(index.spiders_of(&a), ["post_ch"]);
+        let a = attribution("wikidata", ch, POST_BOX, &[614803], &[]);
+        assert_eq!(index.spiders_of(&a), ["post_boxes_ch"]);
+        // If none has, all of them.
+        let a = attribution("wikidata", ch, &[("amenity", "atm")], &[614803], &[]);
+        assert_eq!(index.spiders_of(&a), ["post_boxes_ch", "post_ch"]);
+        // By name, only the spiders with the name in the country.
+        let a = attribution("name", ch, SUPERMARKET, &[], &["denner"]);
+        assert_eq!(index.spiders_of(&a), ["denner_ch"]);
+        let a = attribution("name", ch, SUPERMARKET, &[], &["coop"]);
+        assert!(index.spiders_of(&a).is_empty());
+        // The Swiss rules, to the spiders of the register.
+        for rule in ["swiss_transit_id", "swiss_transit_stop"] {
+            let a = attribution(rule, ch, &[], &[], &[]);
+            assert_eq!(index.spiders_of(&a), ["opentransportdata_swiss"]);
+        }
+        let a = attribution("some_future_rule", ch, SUPERMARKET, &[379911], &["denner"]);
+        assert!(index.spiders_of(&a).is_empty());
+    }
 }

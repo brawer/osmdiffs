@@ -1103,6 +1103,8 @@ fn assert_edits_by_key(workdir: &Path) -> Result<()> {
 
     let mut edits_in_spiders = std::collections::BTreeSet::new();
     let mut num_context = 0;
+    let mut wikidata_context = Vec::new();
+    let mut spider_deletions = Vec::new();
     for (kind, keys) in index.as_object().context("index")? {
         for (key, entry) in keys.as_object().context("keys")? {
             let offset = entry["offset"].as_u64().context("offset")? as usize;
@@ -1114,13 +1116,21 @@ fn assert_edits_by_key(workdir: &Path) -> Result<()> {
             assert_eq!(entry["format"], "geojson", "{kind}/{key}");
             let num_key_edits = entry["edits"].as_u64().context("edits")?;
             let num_key_context = entry["context"].as_u64().unwrap_or(0);
-            assert_eq!(entry.get("context").is_some(), kind == "spider");
+            // A Wikidata ID has `context` only for its deletion
+            // candidates.
+            assert_eq!(
+                entry.get("context").is_some(),
+                kind == "spider" || num_key_context > 0,
+                "{kind}/{key}"
+            );
             assert_eq!(
                 features.len() as u64,
                 num_key_edits + num_key_context,
                 "{kind}/{key}"
             );
-            num_context += num_key_context;
+            if kind == "spider" {
+                num_context += num_key_context;
+            }
             assert!(entry.get("bbox").is_none(), "{entry}");
             let mut south = f64::INFINITY;
             let mut north = f64::NEG_INFINITY;
@@ -1135,6 +1145,14 @@ fn assert_edits_by_key(workdir: &Path) -> Result<()> {
                 props.sort();
                 let expected: &[&str] = if is_edit {
                     &["action", "class", "icon", "id", "importance", "topics"]
+                } else if kind == "wikidata" {
+                    // Only deletion candidates, which have no reason.
+                    assert_eq!(f["properties"]["kind"], "deletion_candidate", "{f}");
+                    wikidata_context.push(key.clone());
+                    &["class", "fid", "importance", "kind"]
+                } else if f["properties"]["kind"] == "deletion_candidate" {
+                    spider_deletions.push(key.clone());
+                    &["class", "fid", "importance", "kind"]
                 } else {
                     &["class", "fid", "importance", "kind", "reason"]
                 };
@@ -1169,14 +1187,24 @@ fn assert_edits_by_key(workdir: &Path) -> Result<()> {
             .num_rows() as usize
     };
     assert_eq!(edits_in_spiders.len(), num_edits);
-    // Every context point with a spider is in that spider's key; the
-    // deletion candidates have none.
+    // Every context point is in the key of each of its spiders.
     let num_context_points = std::fs::read_to_string(workdir.join("edits-context-detail.jsonl"))?
         .lines()
-        .filter(|line| !line.contains(r#""kind":"deletion_candidate""#))
-        .count() as u64;
+        .map(|line| -> Result<u64> {
+            let feature: serde_json::Value = serde_json::from_str(line)?;
+            Ok(feature["properties"]["spider"]
+                .as_str()
+                .map_or(0, |s| s.split(';').count() as u64))
+        })
+        .sum::<Result<u64>>()?;
     assert!(num_context_points > 0);
     assert_eq!(num_context, num_context_points);
+    // The deletion candidate is in the key of the spider that lacks it.
+    assert_eq!(spider_deletions, ["denner_ch"]);
+    // The deletion candidate is in the key of its brand's Wikidata ID.
+    let deletion_wikidata = context_wikidata(workdir)?;
+    assert!(!deletion_wikidata.is_empty());
+    assert_eq!(wikidata_context, deletion_wikidata);
     assert!(
         !index["wikidata"]
             .as_object()
@@ -1343,9 +1371,14 @@ fn assert_edits_tile_layers(workdir: &Path) -> Result<()> {
             assert_eq!(props["osm:name"], "Denner", "{props}");
             assert_eq!(props["rule"], "wikidata", "{props}");
             assert_eq!(props["local_share"], 0.5, "{props}");
+            // Its brand's Wikidata ID, and the spider that lists the
+            // brand's other shops but not this one: its keys in
+            // `edits-by-key.zip`.
+            assert!(props["wikidata"].is_string(), "{props}");
+            assert_eq!(props["spider"], "denner_ch", "{props}");
             assert_eq!(props["class"], "shopping", "{props}");
             assert!(props["icon"].is_string(), "{props}");
-            for key in ["reason", "spider", "relation", "fetched"] {
+            for key in ["reason", "relation", "fetched"] {
                 assert!(props.get(key).is_none(), "{props}");
             }
             assert!(
@@ -1615,4 +1648,20 @@ fn test_help_flag() {
         .success()
         .stdout(predicates::str::contains("run"))
         .stdout(predicates::str::contains("--version"));
+}
+
+/// The Wikidata IDs of the deletion candidates in the detail of the
+/// `context` layer, in order.
+fn context_wikidata(workdir: &Path) -> Result<Vec<String>> {
+    let mut ids = Vec::new();
+    for line in std::fs::read_to_string(workdir.join("edits-context-detail.jsonl"))?.lines() {
+        let feature: serde_json::Value = serde_json::from_str(line)?;
+        let props = &feature["properties"];
+        if props["kind"] == "deletion_candidate"
+            && let Some(wikidata) = props["wikidata"].as_str()
+        {
+            ids.extend(wikidata.split(';').map(str::to_string));
+        }
+    }
+    Ok(ids)
 }

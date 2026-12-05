@@ -363,7 +363,7 @@ const WIKIDATA_KEYS: [&str; 3] = ["brand:wikidata", "operator:wikidata", "networ
 /// The Wikidata IDs in [`WIKIDATA_KEYS`] of `before` or `after`, sorted
 /// and without duplicates. A list like `Q1;Q2` counts for each ID, and
 /// values that aren't Q-IDs are left out.
-fn wikidata_ids(before: &[(String, String)], after: &[(String, String)]) -> Vec<String> {
+pub(super) fn wikidata_ids(before: &[(String, String)], after: &[(String, String)]) -> Vec<String> {
     let mut ids: Vec<String> = before
         .iter()
         .chain(after)
