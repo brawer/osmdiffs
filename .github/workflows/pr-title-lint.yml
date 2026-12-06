@@ -20,9 +20,17 @@ on:
 
 permissions: {}
 
+# cancel-in-progress stays false on purpose. release-please and Dependabot
+# push a commit and edit the PR in the same second, so `synchronize` and
+# `edited` arrive together; with cancel-in-progress: true the second run
+# cancelled the first every time, and each release PR showed a "cancelled"
+# Lint PR title run (e.g. run 47614403675 on #1140) although its twin
+# passed. With false, the second run waits for the first and both finish,
+# in order, so the newest title's result is still the one that lands last.
+# A third event while one run is waiting still replaces the waiting run.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   lint-pr-title:
