@@ -222,6 +222,27 @@ pub(crate) fn kind_name<'a>(
     Kind::from_tags(tags).map(Kind::name)
 }
 
+/// Whether `tags` describe a fountain or drinking water point
+/// (`amenity=fountain`, `amenity=drinking_water` or
+/// `man_made=drinking_fountain`), which [InfrastructureMatcher]
+/// matches as one kind.
+pub(crate) fn is_fountain<'a>(tags: impl Iterator<Item = (&'a str, &'a str)>) -> bool {
+    Kind::from_tags(tags) == Some(Kind::Fountain)
+}
+
+/// The OSM `ref` of a fountain of `spider` whose AllThePlaces `ref` is
+/// `atp_ref`, if the matcher compares this spider's refs with OSM's by
+/// dropping a prefix: Zürich's fountain `wvz-22` is OSM's `ref=22`.
+/// `None` for spiders whose refs OSM doesn't carry.
+pub(crate) fn fountain_osm_ref(spider: &str, atp_ref: &str) -> Option<(&'static str, String)> {
+    let settings = Settings::for_spider(Kind::Fountain, spider);
+    let RefRule::StripPrefix(prefix) = settings.refs else {
+        return None;
+    };
+    let value = atp_ref.trim().strip_prefix(prefix)?.trim();
+    (!value.is_empty()).then(|| (settings.osm_ref_key, value.to_string()))
+}
+
 /// How ATP and OSM refs of a spider compare.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RefRule {
