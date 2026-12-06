@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.9.6](https://github.com/brawer/osmdiffs/compare/v0.9.5...v0.9.6) (2026-12-06)
+
+
+### 🆕 Enhancements
+
+* **conflate:** located_in department stores for unmatched shops ([#1144](https://github.com/brawer/osmdiffs/issues/1144)) ([1551a1b](https://github.com/brawer/osmdiffs/commit/1551a1bafce6ccbc30362da1d6bc84d46d74611c))
+* **edits:** add each source's fid to edits.parquet and edits.pmtiles ([#1139](https://github.com/brawer/osmdiffs/issues/1139)) ([432b8c5](https://github.com/brawer/osmdiffs/commit/432b8c51c0af1fdf357ad432f77693f97a1908da))
+* **edits:** suggest materials and numbers of fountains ([#1147](https://github.com/brawer/osmdiffs/issues/1147)) ([0192448](https://github.com/brawer/osmdiffs/commit/0192448c8ae74fd8b6f7915c429f0e354c33c46c))
+* **spider-stats:** add each spider's source file as atp_source_file ([#1145](https://github.com/brawer/osmdiffs/issues/1145)) ([2812016](https://github.com/brawer/osmdiffs/commit/28120167466f0d257d1f4c189b415e825dff2d1a))
+
+
+### 🐞 Bug Fixes
+
+* **edits:** create stores that are also postal partners ([#1142](https://github.com/brawer/osmdiffs/issues/1142)) ([a7a7711](https://github.com/brawer/osmdiffs/commit/a7a7711b7302defe685cf95a02c5db5cd1608390))
+* **edits:** give unique ids to creates of spiders that repeat refs ([#1146](https://github.com/brawer/osmdiffs/issues/1146)) ([f8b6d75](https://github.com/brawer/osmdiffs/commit/f8b6d75d835094849eca9770cdcd94bd97b39f2a))
+* **edits:** stop using [@source](https://github.com/source)_uri as source_url ([#1143](https://github.com/brawer/osmdiffs/issues/1143)) ([2eeeb6f](https://github.com/brawer/osmdiffs/commit/2eeeb6f98c9a982647dbba472c9e64a6949ee252))
+
 ## [0.9.5](https://github.com/brawer/osmdiffs/compare/v0.9.4...v0.9.5) (2026-12-05)
 
 
