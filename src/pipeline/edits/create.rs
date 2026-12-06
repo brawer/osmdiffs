@@ -1539,7 +1539,7 @@ pub(super) fn hours_outside_host(tenant: &str, host: &str) -> bool {
 pub(super) fn create_id(sources: &[Source]) -> String {
     let mut parts: Vec<String> = sources
         .iter()
-        .map(|s| match &s.atp_ref {
+        .map(|s| match s.unique_ref() {
             Some(r) => format!("{}/{r}", s.spider),
             None => {
                 let (x, y) = s.atp_point.unwrap_or_default();
@@ -2079,7 +2079,7 @@ mod tests {
         let nondescript = Nondescript::none();
         let mut positions = Positions::default();
         for c in &candidates {
-            positions.add(&c.source.spider, c.point, c.source.atp_ref.as_deref());
+            positions.add(&c.source.spider, c.point, c.source.unique_ref());
         }
         let spiders: Vec<&str> = candidates
             .iter()
@@ -2106,7 +2106,7 @@ mod tests {
         let nondescript = Nondescript::none();
         let mut positions = Positions::default();
         for c in &candidates {
-            positions.add(&c.source.spider, c.point, c.source.atp_ref.as_deref());
+            positions.add(&c.source.spider, c.point, c.source.unique_ref());
         }
         let spiders: Vec<&str> = candidates
             .iter()
@@ -2193,6 +2193,50 @@ mod tests {
         assert_eq!(all_stats.candidates(), stats.candidates());
         assert_eq!(all_stats.merged, stats.merged);
         streamed
+    }
+
+    #[test]
+    fn repeated_refs_get_ids_from_positions() {
+        // As croma_in: two stores 20 m apart, too far for twins, that
+        // the spider gives one ref (#1121).
+        let stores = |ref_repeats: bool| {
+            let mut candidates = Vec::new();
+            for (i, p) in [ZURICH, (ZURICH.0, ZURICH.1 + 0.00018)]
+                .into_iter()
+                .enumerate()
+            {
+                let name = format!("Croma {i}");
+                let mut c = candidate(
+                    "croma",
+                    "A587",
+                    p,
+                    &[("shop", "bakery"), ("name", &name), ("brand", "Croma")],
+                );
+                c.source.ref_repeats = ref_repeats;
+                candidates.push(c);
+            }
+            run_both(candidates)
+        };
+        let edits = stores(false);
+        assert_eq!(edits.len(), 2);
+        assert_eq!(edits[0].id, edits[1].id, "one ref, one id");
+        let edits = stores(true);
+        assert_eq!(edits.len(), 2);
+        assert_ne!(edits[0].id, edits[1].id);
+        for edit in &edits {
+            let (x, y) = edit.sources[0].atp_point.expect("a point");
+            assert_eq!(
+                edit.id,
+                create_id(&[Source {
+                    spider: "croma".to_string(),
+                    atp_point: Some((x, y)),
+                    ..Source::default()
+                }]),
+                "same as without a ref"
+            );
+            // The ref stays in the output, for whoever checks.
+            assert_eq!(edit.sources[0].atp_ref.as_deref(), Some("A587"));
+        }
     }
 
     #[test]

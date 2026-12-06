@@ -19,6 +19,7 @@ use super::brand_totals;
 use super::conflate::deletion::{atp_names, candidate_names};
 use super::conflate::diagnostics::{self, SpiderDiagnostics};
 use super::conflate::evidence::{compared_tags, has_compared_tag};
+use super::edits::spill::Spill;
 use super::wikidata_ids::WIKIDATA_KEYS;
 use crate::make_progress_bar;
 use crate::matchers::category::main_category;
@@ -53,6 +54,83 @@ use wkb::reader::read_wkb;
 /// Filename, within `workdir`, of the file [compute_spider_stats]
 /// writes.
 const FILENAME: &str = "spider-stats.parquet";
+
+/// Filename, within `workdir`, of the side file that names the refs
+/// each spider repeats; see [read_repeated_refs].
+const REPEATED_REFS_FILENAME: &str = "spider-stats.repeated-refs.json";
+
+/// Share of a spider's features with a repeated `ref` from which
+/// [compute_spider_stats] warns: enough to flag a spider whose refs
+/// aren't IDs, such as one that gives every store the URL of its store
+/// list, but not one where two features out of a thousand share one.
+const REPEATED_REFS_WARN_SHARE: f64 = 0.01;
+
+/// The refs that each spider gives to more than one of its features,
+/// by spider. Such a `ref` doesn't identify a feature, so the edits
+/// take it for no `ref` at all; see brawer/osmdiffs#1121.
+pub(in crate::pipeline) type RepeatedRefs = HashMap<String, HashSet<String>>;
+
+/// Path, within `workdir`, of the side file that [compute_spider_stats]
+/// writes with the refs that each spider repeats.
+pub(in crate::pipeline) fn repeated_refs_path(workdir: &Path) -> PathBuf {
+    workdir.join(REPEATED_REFS_FILENAME)
+}
+
+/// The refs that each spider repeats, from the side file at `path`
+/// that [compute_spider_stats] writes.
+pub(in crate::pipeline) fn read_repeated_refs(path: &Path) -> Result<RepeatedRefs> {
+    let file = File::open(path).with_context(|| format!("could not open {path:?}"))?;
+    let refs: std::collections::BTreeMap<String, Vec<String>> =
+        serde_json::from_reader(std::io::BufReader::new(file))
+            .with_context(|| format!("could not parse {path:?}"))?;
+    Ok(refs
+        .into_iter()
+        .map(|(spider, refs)| (spider, refs.into_iter().collect()))
+        .collect())
+}
+
+/// Writes the refs that each spider of `scanned` repeats to `path`, as
+/// a JSON object from spider to sorted refs, leaving out spiders that
+/// repeat none.
+fn write_repeated_refs(scanned: &Scanned, path: &Path) -> Result<()> {
+    let refs: std::collections::BTreeMap<&str, Vec<&str>> = scanned
+        .spiders
+        .iter()
+        .filter(|(_, s)| !s.repeated_refs.is_empty())
+        .map(|(spider, s)| {
+            let refs: Vec<&str> = s.repeated_refs.iter().map(String::as_str).collect();
+            (spider.as_str(), refs)
+        })
+        .collect();
+    let tmp = path.with_extension("json.tmp");
+    serde_json::to_writer(std::io::BufWriter::new(File::create(&tmp)?), &refs)
+        .with_context(|| format!("could not write {tmp:?}"))?;
+    std::fs::rename(&tmp, path).with_context(|| format!("could not rename {tmp:?}"))?;
+    Ok(())
+}
+
+/// Warns about each spider that gives the same `ref` to many of its
+/// features, so that the weekly review can report it to AllThePlaces.
+fn warn_repeated_refs(scanned: &Scanned) {
+    let mut spiders: Vec<(&String, &Spider)> = scanned
+        .spiders
+        .iter()
+        .filter(|(_, s)| {
+            s.duplicate_ref_rows() as f64 >= REPEATED_REFS_WARN_SHARE * s.rows as f64
+                && s.duplicate_refs() > 0
+        })
+        .collect();
+    spiders.sort_by_key(|(spider, _)| *spider);
+    for (spider, s) in spiders {
+        log::warn!(
+            spider = spider.as_str(),
+            rows = s.rows,
+            duplicate_refs = s.duplicate_refs(),
+            duplicate_ref_rows = s.duplicate_ref_rows();
+            "compute_spider_stats: spider repeats refs"
+        );
+    }
+}
 
 /// Spiders per row group: few, so that a web page fetching one spider
 /// with HTTP range requests reads little more than that spider.
@@ -121,7 +199,8 @@ pub fn compute_spider_stats(
     workdir: &Path,
 ) -> Result<PathBuf> {
     let out = workdir.join(FILENAME);
-    if out.exists() && super::modified(&out)? >= super::modified(conflated)? {
+    let repeated_refs = repeated_refs_path(workdir);
+    if super::is_current(&[&out, &repeated_refs], &[conflated])? {
         return Ok(out);
     }
 
@@ -148,7 +227,9 @@ pub fn compute_spider_stats(
     let names = brand_totals::read_names(workdir)?;
     let diagnostics = diagnostics::read(&diagnostics::path(workdir))?;
 
-    let stats = scan_conflated(conflated, progress)?;
+    let stats = scan_conflated(conflated, progress, workdir)?;
+    warn_repeated_refs(&stats);
+    write_repeated_refs(&stats, &repeated_refs)?;
 
     let mut spiders: BTreeSet<&str> = counts.keys().map(String::as_str).collect();
     spiders.extend(run_stats.keys().map(String::as_str));
@@ -179,6 +260,11 @@ pub fn compute_spider_stats(
         conflated_rows = stats.rows,
         deletion_candidates = stats.deletions.values().sum::<u64>(),
         name_deletion_candidates = stats.name_candidates,
+        spiders_repeating_refs = stats
+            .spiders
+            .values()
+            .filter(|s| s.duplicate_refs() > 0)
+            .count(),
         distinct_values = stats
             .spiders
             .values()
@@ -230,6 +316,8 @@ struct RowInfo {
     position: Option<u64>,
     /// The centroid of the ATP geometry, as longitude and latitude.
     location: Option<(f64, f64)>,
+    /// ATP's `ref`, the spider's own ID for the feature, unless blank.
+    atp_ref: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -316,6 +404,13 @@ struct Spider {
     locations: Vec<(f64, f64)>,
     /// By country and Wikidata ID; 0 for features without one.
     brands: HashMap<(Option<Country>, u64), Brand>,
+    /// Refs that more than one row has; see [add_repeated_refs].
+    duplicate_refs: u64,
+    /// Rows whose `ref` another row has too.
+    duplicate_ref_rows: u64,
+    /// The refs that more than one row has, sorted; see
+    /// brawer/osmdiffs#1121.
+    repeated_refs: Vec<String>,
 }
 
 impl Spider {
@@ -438,6 +533,16 @@ impl Spider {
     /// same [kind].
     fn shared_positions_same_kind(&self) -> u64 {
         self.positions_same_kind.values().filter(|&&n| n > 1).sum()
+    }
+
+    /// Refs that more than one feature of this spider has.
+    fn duplicate_refs(&self) -> u64 {
+        self.duplicate_refs
+    }
+
+    /// ATP features whose `ref` another feature of this spider has too.
+    fn duplicate_ref_rows(&self) -> u64 {
+        self.duplicate_ref_rows
     }
 
     /// The most common `opening_hours` of the ATP features, or `None`
@@ -612,11 +717,19 @@ impl Scanned {
     }
 }
 
-fn scan_conflated(conflated: &Path, progress: &MultiProgress) -> Result<Scanned> {
+/// Bytes of `(spider, ref)` pairs that [scan_conflated] buffers before
+/// it sorts them and writes them to disk; see [Spill].
+const REFS_SPILL_BYTES: usize = super::EXTERNAL_SORT_CHUNK_BYTES / 8;
+
+/// Reads `conflated`, spilling the refs of its features to a temporary
+/// file in `workdir` to find those that repeat, so that the heap never
+/// holds the refs of all features.
+fn scan_conflated(conflated: &Path, progress: &MultiProgress, workdir: &Path) -> Result<Scanned> {
     let builder = ParquetRecordBatchReaderBuilder::try_new(File::open(conflated)?)?;
     let num_rows = builder.metadata().file_metadata().num_rows() as u64;
     let bar = make_progress_bar(progress, "spider_stats", num_rows, "conflated rows");
     let mut scanned = Scanned::default();
+    let mut refs: Spill<(String, String), ()> = Spill::new(workdir, "refs", REFS_SPILL_BYTES)?;
     for batch in builder.build()? {
         let batch = batch?;
         let rows: Vec<RowInfo> = (0..batch.num_rows())
@@ -624,12 +737,47 @@ fn scan_conflated(conflated: &Path, progress: &MultiProgress) -> Result<Scanned>
             .map(|i| row_info(&batch, i))
             .collect::<Result<_>>()?;
         bar.inc(rows.len() as u64);
-        for row in rows {
+        for mut row in rows {
+            if let (Some(spider), Some(r)) = (&row.spider, row.atp_ref.take()) {
+                refs.push((spider.clone(), r), &())?;
+            }
             scanned.add(row);
         }
     }
+    add_repeated_refs(&mut scanned, refs.sorted()?.map(|r| r.map(|(key, ())| key)))?;
     bar.finish();
     Ok(scanned)
+}
+
+/// Counts the refs that each spider repeats from `refs`, the
+/// `(spider, ref)` of every feature that has a ref, sorted.
+fn add_repeated_refs(
+    scanned: &mut Scanned,
+    refs: impl Iterator<Item = Result<(String, String)>>,
+) -> Result<()> {
+    let mut finish = |key: Option<(String, String)>, n: u64| {
+        if let Some((spider, r)) = key
+            && n > 1
+            && let Some(s) = scanned.spiders.get_mut(&spider)
+        {
+            s.duplicate_refs += 1;
+            s.duplicate_ref_rows += n;
+            s.repeated_refs.push(r);
+        }
+    };
+    let mut current: Option<(String, String)> = None;
+    let mut n = 0u64;
+    for key in refs {
+        let key = key?;
+        if current.as_ref() == Some(&key) {
+            n += 1;
+        } else {
+            finish(current.replace(key), n);
+            n = 1;
+        }
+    }
+    finish(current, n);
+    Ok(())
 }
 
 fn row_info(batch: &RecordBatch, row: usize) -> Result<RowInfo> {
@@ -762,6 +910,9 @@ fn row_info(batch: &RecordBatch, row: usize) -> Result<RowInfo> {
         offset,
         position: Some(position),
         location,
+        atp_ref: atp_tag_refs()
+            .find(|(k, v)| *k == "ref" && !v.trim().is_empty())
+            .map(|(_, v)| v.to_string()),
     })
 }
 
@@ -1044,6 +1195,8 @@ pub(super) fn schema() -> Schema {
         u64_field("shared_positions"),
         u64_field("shared_osm_features_same_kind"),
         u64_field("shared_positions_same_kind"),
+        u64_field("duplicate_refs"),
+        u64_field("duplicate_ref_rows"),
         Field::new("offset_east_m", DataType::Float32, true),
         Field::new("offset_north_m", DataType::Float32, true),
         bbox_field(),
@@ -1138,6 +1291,8 @@ fn batch(rows: &[Row], lookups: &Lookups, schema: &Arc<Schema>) -> Result<Record
     let mut shared_positions = UInt64Builder::new();
     let mut shared_same_kind = UInt64Builder::new();
     let mut shared_positions_same_kind = UInt64Builder::new();
+    let mut duplicate_refs = UInt64Builder::new();
+    let mut duplicate_ref_rows = UInt64Builder::new();
     let mut offset_east = Float32Builder::new();
     let mut offset_north = Float32Builder::new();
     let DataType::Struct(bbox_fields) = bbox_field().data_type().clone() else {
@@ -1227,6 +1382,8 @@ fn batch(rows: &[Row], lookups: &Lookups, schema: &Arc<Schema>) -> Result<Record
         shared_positions.append_value(s.shared_positions());
         shared_same_kind.append_value(s.shared_osm_features_same_kind());
         shared_positions_same_kind.append_value(s.shared_positions_same_kind());
+        duplicate_refs.append_value(s.duplicate_refs());
+        duplicate_ref_rows.append_value(s.duplicate_ref_rows());
         let offset = median_offset(&s.offsets);
         offset_east.append_option(offset.map(|o| o.0));
         offset_north.append_option(offset.map(|o| o.1));
@@ -1427,6 +1584,8 @@ fn batch(rows: &[Row], lookups: &Lookups, schema: &Arc<Schema>) -> Result<Record
         Arc::new(shared_positions.finish()),
         Arc::new(shared_same_kind.finish()),
         Arc::new(shared_positions_same_kind.finish()),
+        Arc::new(duplicate_refs.finish()),
+        Arc::new(duplicate_ref_rows.finish()),
         Arc::new(offset_east.finish()),
         Arc::new(offset_north.finish()),
         Arc::new(bbox.finish()),
@@ -1473,7 +1632,60 @@ mod tests {
             offset: Some((distance_m, -1.0)),
             position: Some(osm_ref),
             location: Some((8.5 + f64::from(distance_m) / 1024.0, 47.375)),
+            atp_ref: None,
         }
+    }
+
+    #[test]
+    fn test_repeated_refs() {
+        let row = |spider: &str, r: Option<&str>| RowInfo {
+            spider: Some(spider.into()),
+            relation: Relation::MissingInOsm,
+            atp_ref: r.map(str::to_string),
+            ..Default::default()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut scanned = Scanned::default();
+        // A tiny budget, so that the refs go to disk in many runs.
+        let mut refs: Spill<(String, String), ()> = Spill::new(dir.path(), "refs", 64).unwrap();
+        let mut add = |mut row: RowInfo| {
+            if let (Some(spider), Some(r)) = (&row.spider, row.atp_ref.take()) {
+                refs.push((spider.clone(), r), &()).unwrap();
+            }
+            scanned.add(row);
+        };
+        // As united_dairy_farmers_us: every store has the URL of the
+        // store list as its ref.
+        let list = "https://www.udfinc.com/our-stores";
+        for r in [Some("1"), Some("2")] {
+            add(row("fine", r));
+        }
+        for _ in 0..3 {
+            add(row("udf", Some(list)));
+        }
+        for r in [Some("A587"), Some("A1"), None, Some("A587"), None] {
+            add(row("croma", r));
+        }
+        // Another spider's ref is not a repeat.
+        add(row("fine", Some("A587")));
+        add_repeated_refs(
+            &mut scanned,
+            refs.sorted().unwrap().map(|r| r.map(|(k, ())| k)),
+        )
+        .unwrap();
+        let udf = &scanned.spiders["udf"];
+        assert_eq!((udf.duplicate_refs(), udf.duplicate_ref_rows()), (1, 3));
+        let croma = &scanned.spiders["croma"];
+        assert_eq!((croma.duplicate_refs(), croma.duplicate_ref_rows()), (1, 2));
+        let fine = &scanned.spiders["fine"];
+        assert_eq!((fine.duplicate_refs(), fine.duplicate_ref_rows()), (0, 0));
+
+        let path = repeated_refs_path(dir.path());
+        write_repeated_refs(&scanned, &path).unwrap();
+        let refs = read_repeated_refs(&path).unwrap();
+        assert_eq!(refs.len(), 2);
+        assert!(refs["udf"].contains(list));
+        assert_eq!(refs["croma"], HashSet::from(["A587".to_string()]));
     }
 
     #[test]
