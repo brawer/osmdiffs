@@ -1373,8 +1373,15 @@ fn assert_edits_tile_layers(workdir: &Path) -> Result<()> {
         }
         match props["action"].as_str() {
             Some("modify") => assert!(props["osm:version"].is_u64(), "{props}"),
-            Some("create") => assert!(props.get("osm:id").is_none(), "{props}"),
+            Some("create") => {
+                assert!(props.get("osm:id").is_none(), "{props}");
+                // Every create is named, after the place or its brand.
+                assert!(props["name"].is_string(), "{props}");
+            }
             other => panic!("unexpected action {other:?}"),
+        }
+        if let Some(name) = props.get("name") {
+            assert!(!name.as_str().context("name")?.is_empty(), "{props}");
         }
     }
 

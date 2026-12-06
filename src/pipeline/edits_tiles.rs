@@ -72,6 +72,10 @@ pub(super) struct EditTileRow {
     /// Empty if no preset matches.
     pub(super) class: &'static str,
     pub(super) importance: f32,
+    /// What to call the place after the edit: the first of `name`,
+    /// `brand` and `operator` in the tags after the edit; see
+    /// [`place_name`].
+    name: Option<String>,
     /// `osm.type`, `osm.id` and `osm.modified.version`; `None` for a
     /// create.
     osm: Option<(String, u64, u32)>,
@@ -126,6 +130,9 @@ impl EditTileRow {
             "importance".to_string(),
             Value::from(round_importance(self.importance)),
         );
+        if let Some(name) = &self.name {
+            properties.insert("name".to_string(), Value::String(name.clone()));
+        }
         if let Some((osm_type, osm_id, version)) = &self.osm {
             properties.insert("osm:type".to_string(), Value::String(osm_type.clone()));
             properties.insert("osm:id".to_string(), Value::from(*osm_id));
@@ -291,6 +298,7 @@ pub(super) fn read_edit(batch: &RecordBatch, row: usize, presets: &Presets) -> R
     let place = presets.place(&after, geometry_kind);
     let (icon, class) = (place.icon.to_string(), place.class.as_str());
     let wikidata = wikidata_ids(&osm_tags, &after);
+    let name = place_name(&after);
     let host = column::<StructArray>(batch, "host")?;
     let host = if host.is_null(row) {
         None
@@ -330,6 +338,7 @@ pub(super) fn read_edit(batch: &RecordBatch, row: usize, presets: &Presets) -> R
         icon,
         class,
         importance: column::<Float32Array>(batch, "importance")?.value(row),
+        name,
         osm,
         changes,
         sources: read_sources(column::<ListArray>(batch, "sources")?, row)?,
@@ -354,6 +363,19 @@ fn tags_after(mut tags: Vec<(String, String)>, changes: &[Value]) -> Vec<(String
         }
     }
     tags
+}
+
+/// The tag keys that name a place, by preference; see [`place_name`].
+const NAME_KEYS: [&str; 3] = ["name", "brand", "operator"];
+
+/// What to call a place with `tags`: the value of the first of
+/// [`NAME_KEYS`] that is set and not blank, or `None`.
+fn place_name(tags: &[(String, String)]) -> Option<String> {
+    NAME_KEYS.iter().find_map(|key| {
+        tags.iter()
+            .find(|(k, v)| k == key && !v.trim().is_empty())
+            .map(|(_, v)| v.clone())
+    })
 }
 
 /// The tag keys whose Wikidata IDs make an edit part of a key in
@@ -537,6 +559,7 @@ mod tests {
             icon: String::new(),
             class: "food",
             importance: 0.98765,
+            name: Some("Avec".to_string()),
             osm: Some(("way".to_string(), 42, 7)),
             changes: vec![serde_json::json!({
                 "key": "fax", "old": "+41 1", "new": null, "reason": "differs"
@@ -577,6 +600,7 @@ mod tests {
         let props = &point["properties"];
         assert_eq!(props["id"], "m-abc");
         assert_eq!(props["topics"], "contact;wikidata");
+        assert_eq!(props["name"], "Avec");
         assert_eq!(props["osm:type"], "way");
         assert_eq!(props["osm:id"], 42);
         assert_eq!(props["osm:version"], 7);
@@ -604,6 +628,7 @@ mod tests {
         edit.action = "create".to_string();
         edit.osm = None;
         edit.warnings.clear();
+        edit.name = None;
         edit.host = Some(("way".to_string(), 9, Some("Glatt".to_string())));
         edit.atp_point = Some(edit.point);
         let lines = edit.to_detail_geojson_lines()?;
@@ -611,10 +636,39 @@ mod tests {
         let props = &parse(&lines[0])["properties"];
         assert!(props.get("osm:id").is_none(), "{props}");
         assert!(props.get("warnings").is_none(), "{props}");
+        assert!(props.get("name").is_none(), "{props}");
         assert_eq!(props["host:type"], "way");
         assert_eq!(props["host:id"], 9);
         assert_eq!(props["host:name"], "Glatt");
         Ok(())
+    }
+
+    #[test]
+    fn test_place_name() {
+        let tags = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        assert_eq!(place_name(&tags(&[])), None);
+        assert_eq!(place_name(&tags(&[("shop", "kiosk")])), None);
+        assert_eq!(
+            place_name(&tags(&[("operator", "Valora"), ("brand", "k kiosk")])),
+            Some("k kiosk".to_string())
+        );
+        assert_eq!(
+            place_name(&tags(&[
+                ("operator", "Valora"),
+                ("brand", "k kiosk"),
+                ("name", "k kiosk Bahnhof")
+            ])),
+            Some("k kiosk Bahnhof".to_string())
+        );
+        assert_eq!(
+            place_name(&tags(&[("name", " "), ("operator", "Valora")])),
+            Some("Valora".to_string())
+        );
     }
 
     #[test]
