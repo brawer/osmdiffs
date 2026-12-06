@@ -74,8 +74,9 @@ use deletion::{AtpCoverage, Candidate, Reason, deletion_reason, local_keys, plac
 use diagnostics::{Diagnostics, Missing};
 use local_coverage::{LocalCoverage, LocalKey, MIN_LOCAL_SHARE};
 use located_in::{
-    Host, atm_bank_host, charging_station_host, counter_host, department_brands, enclosing_host,
-    find_departments, located_in_tag, mall_host, mapped_atm, post_partner_host, service_host,
+    Host, atm_bank_host, charging_station_host, counter_host, department_brands,
+    department_store_host, enclosing_host, find_departments, located_in_tag, mall_host, mapped_atm,
+    post_partner_host, service_host,
 };
 use s2_util::MergedCellRanges;
 use writer::{MatchInfo, ParquetRow, ParquetWriter};
@@ -427,9 +428,18 @@ fn produce_rows(
             found = find_host(atp, &bank, osm)?.map(|r| (r, bank));
         }
         // A feature that would be missing may still be a counter in a
-        // convenience store or fuel station, or in a mall.
+        // convenience store or fuel station, or in a mall or department
+        // store. The mall goes first: ATP often puts a mall's tenants
+        // at one point of the mall, which may lie in a department
+        // store inside it, such as 18 shops of the South Shore Plaza in
+        // Braintree, MA, in its Target.
         if found.is_none() && report_missing {
-            for fallback in [counter_host(atp), mall_host(atp)].into_iter().flatten() {
+            let fallbacks = [
+                counter_host(atp),
+                mall_host(atp),
+                department_store_host(atp),
+            ];
+            for fallback in fallbacks.into_iter().flatten() {
                 if let Some(r) = find_host(atp, &fallback, osm)? {
                     found = Some((r, fallback));
                     break;
@@ -1201,7 +1211,8 @@ fn find_host(atp: &Place, host: &Host, osm: &OsmFeatures) -> Result<Option<Local
             } else {
                 center.distance(&s2::point::Point::from(ll)).rad()
             };
-            // A mall must contain the feature, or be a node close by.
+            // A mall or department store must contain the feature, or
+            // be a node close by.
             if let Some(node_meters) = node_meters
                 && !encloses
                 && (!matches!(geometry, geo::Geometry::Point(_)) || d > node_meters / 6_371_000.0)
@@ -1658,6 +1669,39 @@ mod find_host_tests {
         assert_eq!(find(1000.0)?, Some(22));
         assert_eq!(find(2000.0)?, None);
         assert_eq!(find(3000.0)?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn test_find_department_store() -> Result<()> {
+        // https://github.com/brawer/osmdiffs/issues/992
+        let dir = tempfile::tempdir()?;
+        let store: &[(&str, &str)] = &[("shop", "department_store"), ("name", "鶴屋百貨店")];
+        let mall: &[(&str, &str)] = &[("shop", "mall"), ("name", "イオンモール")];
+        let osm = build_osm(
+            dir.path(),
+            &[
+                // A department store inside a mall, both around the shop.
+                (mall, square(-200.0, -200.0, 400.0)),
+                (store, square(-50.0, -50.0, 100.0)),
+                // A department store close by, but not around the shop.
+                (store, square(1005.0, 0.0, 50.0)),
+                // A department store node 10 m away, such as a TK Maxx
+                // inside a mall, and a mall around both.
+                (store, geo::Point::from(at(2000.0, 10.0)).into()),
+                (mall, square(1900.0, -100.0, 200.0)),
+            ],
+        )?;
+        let find = |east, host: fn(&Place) -> Option<Host>| -> Result<Option<u64>> {
+            let atp = place(&[("shop", "cosmetics"), ("name", "LUSH")], at(east, 0.0));
+            let host = host(&atp).expect("a host");
+            Ok(osm_id(&osm, find_host(&atp, &host, &osm)?))
+        };
+        assert_eq!(find(0.0, department_store_host)?, Some(12));
+        assert_eq!(find(0.0, mall_host)?, Some(2));
+        assert_eq!(find(1000.0, department_store_host)?, None);
+        assert_eq!(find(2000.0, department_store_host)?, None);
+        assert_eq!(find(2000.0, mall_host)?, Some(42));
         Ok(())
     }
 
