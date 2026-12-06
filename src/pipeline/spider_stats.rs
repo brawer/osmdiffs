@@ -19,6 +19,7 @@ use super::brand_totals;
 use super::conflate::deletion::{atp_names, candidate_names};
 use super::conflate::diagnostics::{self, SpiderDiagnostics};
 use super::conflate::evidence::{compared_tags, has_compared_tag};
+use super::edits::spill::Spill;
 use super::wikidata_ids::WIKIDATA_KEYS;
 use crate::make_progress_bar;
 use crate::matchers::category::main_category;
@@ -97,8 +98,7 @@ fn write_repeated_refs(scanned: &Scanned, path: &Path) -> Result<()> {
         .iter()
         .filter(|(_, s)| !s.repeated_refs.is_empty())
         .map(|(spider, s)| {
-            let mut refs: Vec<&str> = s.repeated_refs.iter().map(String::as_str).collect();
-            refs.sort_unstable();
+            let refs: Vec<&str> = s.repeated_refs.iter().map(String::as_str).collect();
             (spider.as_str(), refs)
         })
         .collect();
@@ -227,7 +227,7 @@ pub fn compute_spider_stats(
     let names = brand_totals::read_names(workdir)?;
     let diagnostics = diagnostics::read(&diagnostics::path(workdir))?;
 
-    let stats = scan_conflated(conflated, progress)?;
+    let stats = scan_conflated(conflated, progress, workdir)?;
     warn_repeated_refs(&stats);
     write_repeated_refs(&stats, &repeated_refs)?;
 
@@ -404,10 +404,12 @@ struct Spider {
     locations: Vec<(f64, f64)>,
     /// By country and Wikidata ID; 0 for features without one.
     brands: HashMap<(Option<Country>, u64), Brand>,
-    /// Rows by a hash of their `ref`.
-    refs: HashMap<u64, u32>,
-    /// The refs that more than one row has, in the order we saw them
-    /// repeat; see brawer/osmdiffs#1121.
+    /// Refs that more than one row has; see [add_repeated_refs].
+    duplicate_refs: u64,
+    /// Rows whose `ref` another row has too.
+    duplicate_ref_rows: u64,
+    /// The refs that more than one row has, sorted; see
+    /// brawer/osmdiffs#1121.
     repeated_refs: Vec<String>,
 }
 
@@ -476,15 +478,6 @@ impl Spider {
         if let Some(l) = row.location {
             self.locations.push(l);
         }
-        if let Some(r) = row.atp_ref {
-            let mut hasher = std::hash::DefaultHasher::new();
-            r.hash(&mut hasher);
-            let n = self.refs.entry(hasher.finish()).or_default();
-            *n += 1;
-            if *n == 2 {
-                self.repeated_refs.push(r);
-            }
-        }
         let ids = if row.wikidata.is_empty() {
             vec![0]
         } else {
@@ -544,16 +537,12 @@ impl Spider {
 
     /// Refs that more than one feature of this spider has.
     fn duplicate_refs(&self) -> u64 {
-        self.refs.values().filter(|&&n| n > 1).count() as u64
+        self.duplicate_refs
     }
 
     /// ATP features whose `ref` another feature of this spider has too.
     fn duplicate_ref_rows(&self) -> u64 {
-        self.refs
-            .values()
-            .filter(|&&n| n > 1)
-            .map(|&n| u64::from(n))
-            .sum()
+        self.duplicate_ref_rows
     }
 
     /// The most common `opening_hours` of the ATP features, or `None`
@@ -728,11 +717,19 @@ impl Scanned {
     }
 }
 
-fn scan_conflated(conflated: &Path, progress: &MultiProgress) -> Result<Scanned> {
+/// Bytes of `(spider, ref)` pairs that [scan_conflated] buffers before
+/// it sorts them and writes them to disk; see [Spill].
+const REFS_SPILL_BYTES: usize = super::EXTERNAL_SORT_CHUNK_BYTES / 8;
+
+/// Reads `conflated`, spilling the refs of its features to a temporary
+/// file in `workdir` to find those that repeat, so that the heap never
+/// holds the refs of all features.
+fn scan_conflated(conflated: &Path, progress: &MultiProgress, workdir: &Path) -> Result<Scanned> {
     let builder = ParquetRecordBatchReaderBuilder::try_new(File::open(conflated)?)?;
     let num_rows = builder.metadata().file_metadata().num_rows() as u64;
     let bar = make_progress_bar(progress, "spider_stats", num_rows, "conflated rows");
     let mut scanned = Scanned::default();
+    let mut refs: Spill<(String, String), ()> = Spill::new(workdir, "refs", REFS_SPILL_BYTES)?;
     for batch in builder.build()? {
         let batch = batch?;
         let rows: Vec<RowInfo> = (0..batch.num_rows())
@@ -740,12 +737,47 @@ fn scan_conflated(conflated: &Path, progress: &MultiProgress) -> Result<Scanned>
             .map(|i| row_info(&batch, i))
             .collect::<Result<_>>()?;
         bar.inc(rows.len() as u64);
-        for row in rows {
+        for mut row in rows {
+            if let (Some(spider), Some(r)) = (&row.spider, row.atp_ref.take()) {
+                refs.push((spider.clone(), r), &())?;
+            }
             scanned.add(row);
         }
     }
+    add_repeated_refs(&mut scanned, refs.sorted()?.map(|r| r.map(|(key, ())| key)))?;
     bar.finish();
     Ok(scanned)
+}
+
+/// Counts the refs that each spider repeats from `refs`, the
+/// `(spider, ref)` of every feature that has a ref, sorted.
+fn add_repeated_refs(
+    scanned: &mut Scanned,
+    refs: impl Iterator<Item = Result<(String, String)>>,
+) -> Result<()> {
+    let mut finish = |key: Option<(String, String)>, n: u64| {
+        if let Some((spider, r)) = key
+            && n > 1
+            && let Some(s) = scanned.spiders.get_mut(&spider)
+        {
+            s.duplicate_refs += 1;
+            s.duplicate_ref_rows += n;
+            s.repeated_refs.push(r);
+        }
+    };
+    let mut current: Option<(String, String)> = None;
+    let mut n = 0u64;
+    for key in refs {
+        let key = key?;
+        if current.as_ref() == Some(&key) {
+            n += 1;
+        } else {
+            finish(current.replace(key), n);
+            n = 1;
+        }
+    }
+    finish(current, n);
+    Ok(())
 }
 
 fn row_info(batch: &RecordBatch, row: usize) -> Result<RowInfo> {
@@ -1612,19 +1644,35 @@ mod tests {
             atp_ref: r.map(str::to_string),
             ..Default::default()
         };
+        let dir = tempfile::tempdir().unwrap();
         let mut scanned = Scanned::default();
+        // A tiny budget, so that the refs go to disk in many runs.
+        let mut refs: Spill<(String, String), ()> = Spill::new(dir.path(), "refs", 64).unwrap();
+        let mut add = |mut row: RowInfo| {
+            if let (Some(spider), Some(r)) = (&row.spider, row.atp_ref.take()) {
+                refs.push((spider.clone(), r), &()).unwrap();
+            }
+            scanned.add(row);
+        };
         // As united_dairy_farmers_us: every store has the URL of the
         // store list as its ref.
         let list = "https://www.udfinc.com/our-stores";
+        for r in [Some("1"), Some("2")] {
+            add(row("fine", r));
+        }
         for _ in 0..3 {
-            scanned.add(row("udf", Some(list)));
+            add(row("udf", Some(list)));
         }
-        for r in [Some("A587"), Some("A587"), Some("A1"), None, None] {
-            scanned.add(row("croma", r));
+        for r in [Some("A587"), Some("A1"), None, Some("A587"), None] {
+            add(row("croma", r));
         }
-        for r in ["1", "2", "3"] {
-            scanned.add(row("fine", Some(r)));
-        }
+        // Another spider's ref is not a repeat.
+        add(row("fine", Some("A587")));
+        add_repeated_refs(
+            &mut scanned,
+            refs.sorted().unwrap().map(|r| r.map(|(k, ())| k)),
+        )
+        .unwrap();
         let udf = &scanned.spiders["udf"];
         assert_eq!((udf.duplicate_refs(), udf.duplicate_ref_rows()), (1, 3));
         let croma = &scanned.spiders["croma"];
@@ -1632,7 +1680,6 @@ mod tests {
         let fine = &scanned.spiders["fine"];
         assert_eq!((fine.duplicate_refs(), fine.duplicate_ref_rows()), (0, 0));
 
-        let dir = tempfile::tempdir().unwrap();
         let path = repeated_refs_path(dir.path());
         write_repeated_refs(&scanned, &path).unwrap();
         let refs = read_repeated_refs(&path).unwrap();

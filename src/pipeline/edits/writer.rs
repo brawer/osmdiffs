@@ -2,6 +2,7 @@
 //! format. The `osm` struct is the same as in `conflated.parquet`, so
 //! that the two files read alike.
 
+use super::spill::Spill;
 use super::{Change, Source};
 use crate::geometry::GeometryTally;
 use anyhow::Result;
@@ -19,9 +20,8 @@ use parquet::file::properties::WriterProperties;
 use parquet_geospatial::{WkbEdges, WkbMetadata, WkbType};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::fs::File;
-use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -98,24 +98,27 @@ pub(super) struct Stats {
     /// Edits whose `id` an earlier edit has too, which should never
     /// happen; see brawer/osmdiffs#1121.
     pub duplicate_ids: usize,
-    /// The first `id` that came twice, for the log.
+    /// The smallest `id` that came twice, for the log.
     pub first_duplicate_id: Option<String>,
-    /// The ids seen so far, as numbers: an `id` is 16 hex digits.
-    ids: HashSet<u64>,
 }
 
+/// Bytes of edit ids that [write] buffers before it sorts them and
+/// writes them to disk, to find ids that repeat; see [Spill].
+const IDS_SPILL_BYTES: usize = 16 * 1024 * 1024;
+
 impl Stats {
-    fn count_id(&mut self, id: &str) {
-        let key = u64::from_str_radix(id, 16).unwrap_or_else(|_| {
-            let mut hasher = std::hash::DefaultHasher::new();
-            id.hash(&mut hasher);
-            hasher.finish()
-        });
-        if !self.ids.insert(key) {
-            self.duplicate_ids += 1;
-            self.first_duplicate_id
-                .get_or_insert_with(|| id.to_string());
+    /// Counts the ids in `ids`, sorted, that equal the one before.
+    fn count_duplicate_ids(&mut self, ids: impl Iterator<Item = Result<String>>) -> Result<()> {
+        let mut last: Option<String> = None;
+        for id in ids {
+            let id = id?;
+            if last.as_ref() == Some(&id) {
+                self.duplicate_ids += 1;
+                self.first_duplicate_id.get_or_insert_with(|| id.clone());
+            }
+            last = Some(id);
         }
+        Ok(())
     }
 
     pub fn topic(&self, topic: &str) -> usize {
@@ -542,12 +545,14 @@ pub(super) fn write(
     let mut writer =
         ArrowWriter::try_new_with_options(File::create(&tmp)?, schema.clone(), options)?;
     let mut stats = Stats::default();
+    let workdir = path.parent().unwrap_or(Path::new("."));
+    let mut ids: Spill<String, ()> = Spill::new(workdir, "ids", IDS_SPILL_BYTES)?;
     let (mut geometry_tally, mut atp_tally) = (GeometryTally::default(), GeometryTally::default());
     let mut chunk: Vec<Edit> = Vec::with_capacity(ROWS_PER_GROUP);
     for edit in edits {
         let edit = edit?;
         stats.edits += 1;
-        stats.count_id(&edit.id);
+        ids.push(edit.id.clone(), &())?;
         stats.changes += edit.changes.len();
         for topic in &edit.topics {
             *stats.topics.entry(topic).or_default() += 1;
@@ -565,6 +570,7 @@ pub(super) fn write(
     if !chunk.is_empty() {
         writer.write(&batch(&schema, &chunk)?)?;
     }
+    stats.count_duplicate_ids(ids.sorted()?.map(|r| r.map(|(id, ())| id)))?;
     let column = |tally: &GeometryTally| {
         json!({
             "encoding": "WKB",
@@ -613,16 +619,18 @@ mod tests {
     #[test]
     fn counts_duplicate_ids() {
         let mut stats = Stats::default();
-        for id in [
-            "a186627ccfc94f83",
+        let ids = [
             "0000000000000001",
             "a186627ccfc94f83",
+            "a186627ccfc94f83",
             "odd",
             "odd",
-        ] {
-            stats.count_id(id);
-        }
-        assert_eq!(stats.duplicate_ids, 2);
+            "odd",
+        ];
+        stats
+            .count_duplicate_ids(ids.iter().map(|id| Ok(id.to_string())))
+            .unwrap();
+        assert_eq!(stats.duplicate_ids, 3);
         assert_eq!(
             stats.first_duplicate_id.as_deref(),
             Some("a186627ccfc94f83")
