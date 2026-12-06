@@ -24,6 +24,7 @@ pub(crate) mod post_partner;
 pub(crate) mod street;
 mod transit_matcher;
 pub(crate) use infrastructure_matcher::kind_name as infrastructure_kind;
+pub(crate) use infrastructure_matcher::{fountain_osm_ref, is_fountain};
 pub(crate) use transit_matcher::{IFOPT_KEYS, is_stop as is_transit_stop, split_values, swiss_uic};
 
 /// Mean Earth radius, in meters -- used throughout this module to turn

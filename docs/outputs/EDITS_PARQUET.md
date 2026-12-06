@@ -41,6 +41,18 @@ these topics:
   or more fuels counts as `no` for a fuel it doesn't list, and that
   doesn't give one value to 98% of its matched stations there. See
   [the evaluation](../notes/2026-12-01-fuel-stations.md).
+- `fountain`: on an OpenStreetMap fountain or drinking water point
+  (`amenity=fountain`, `amenity=drinking_water` or
+  `man_made=drinking_fountain`) that an AllThePlaces fountain matched,
+  what its parts are made of, `trough:material`, `column:material` and
+  `sculpture:material`, with their `:wikidata` IDs, and for spiders
+  whose numbers OpenStreetMap carries, the fountain's `ref`, such as
+  `ref=322` for Zürich's fountain `wvz-322`. Each only if
+  OpenStreetMap has no value; a material's Wikidata ID only if
+  OpenStreetMap has no material for that part, or the same one.
+  Nothing for a fountain whose `ref` in OpenStreetMap is another
+  number. Always with the warning `needs_street_level_verification`.
+  See [the evaluation](../notes/2026-12-06-fountains.md).
 - `brand`: on an OpenStreetMap feature whose brand AllThePlaces'
   brand replaced, such as a 出光 (Idemitsu) or Shell fuel station in
   Japan that is now apollostation, AllThePlaces' `brand`,
@@ -90,7 +102,7 @@ above, for tools that never read this page.
 ```text
 id            UTF8                 non-null, stable across weeks (see below)
 action        UTF8                 non-null: "modify" | "create"
-topics        LIST<UTF8>           non-null: "contact", "wikidata", "opening_hours", "fuel", "brand", "post_partner", "atm", "money_transfer", "new_poi"
+topics        LIST<UTF8>           non-null: "contact", "wikidata", "opening_hours", "fuel", "fountain", "brand", "post_partner", "atm", "money_transfer", "new_poi"
 
 osm           STRUCT               nullable; null only for creates, which don't exist yet
   type        UTF8                 non-null: "node" | "way" | "relation"
@@ -300,6 +312,7 @@ networks gets `post_office:brand=DHL;DPD`.
 | `wikidata_unmatched` | Lining up the Wikidata IDs would drop one of OSM's IDs, so they aren't edited. |
 | `cash_differs` | The edit changes a bitcoin ATM's `cash_in` or `cash_out`. Most spiders give one value for all ATMs of the brand, such as `cash_out=no`, while a mapper who was there may know that this one pays out cash. |
 | `former_brand` | The edit replaces a brand that AllThePlaces' brand replaced. The place may still carry the old brand's signs for a while. Before applying, check recent street-level imagery, or the place itself, for the brand on the sign; older imagery may predate the rebranding. |
+| `needs_street_level_verification` | The edit adds details that aerial imagery doesn't show and that few mappers have mapped, such as what a fountain's trough is made of. Check them on the ground or on street-level photos, such as Mapillary or Panoramax, before applying. |
 | `hours_outside_host` | A new place inside another is open at times when its host, per OSM's `opening_hours`, is closed. One of them may be wrong. |
 
 Warnings appear on an edit whose other changes still go out.

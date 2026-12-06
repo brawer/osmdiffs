@@ -8,7 +8,8 @@
 //! matched: contact tags ([contact]), the Wikidata IDs of brands,
 //! operators and networks ([wikidata]), opening hours
 //! ([opening_hours]), the fuels and amenities of fuel stations
-//! ([fuel]), the brand of a feature that still has a former brand
+//! ([fuel]), the materials and numbers of fountains
+//! ([fountain]), the brand of a feature that still has a former brand
 //! ([rebrand]), and the service tags of postal partners
 //! ([post_partner]), ATMs and money transfer agents ([host_service])
 //! on their hosts.
@@ -40,6 +41,7 @@
 mod agreement;
 mod contact;
 pub(crate) mod create;
+mod fountain;
 mod fuel;
 mod host_service;
 mod opening_hours;
@@ -210,6 +212,13 @@ pub(crate) struct Element {
     pub position: Option<(f64, f64)>,
     pub sources: Vec<Source>,
 }
+
+/// The warning on an edit of details that only a look at the place
+/// itself, or at street-level photos, can confirm, such as what a
+/// fountain's trough is made of: aerial imagery doesn't show them, and
+/// few mappers have mapped them. So far set by [fountain]; meant for
+/// any such details of street furniture.
+pub(crate) const NEEDS_STREET_LEVEL_VERIFICATION: &str = "needs_street_level_verification";
 
 /// What the rules decided for one OSM feature.
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -389,6 +398,20 @@ pub(crate) fn decide(element: &mut Element, ctx: &RuleContext) -> Option<Decisio
     let changes = fuel::fuel_changes(osm, &hours_sources, ctx.fuel);
     if !changes.is_empty() {
         decision.topics.push(fuel::TOPIC);
+        decision.changes.extend(changes);
+    }
+    // A fountain matched as `same`: what its parts are made of, and
+    // more, from a city's register of fountains.
+    let fountain_sources: Vec<(&str, &Tags)> = business
+        .iter()
+        .map(|s| (s.spider.as_str(), &s.tags))
+        .collect();
+    let changes = fountain::fountain_changes(osm, &fountain_sources);
+    if !changes.is_empty() {
+        decision.topics.push(fountain::TOPIC);
+        decision
+            .warnings
+            .push(NEEDS_STREET_LEVEL_VERIFICATION.to_string());
         decision.changes.extend(changes);
     }
 

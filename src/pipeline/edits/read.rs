@@ -61,6 +61,7 @@ pub(super) fn is_rule_key(key: &str) -> bool {
         || key == "heritage:website"
         || key == "opening_hours"
         || super::fuel::is_fuel_key(key)
+        || super::fountain::is_fountain_key(key)
         || super::rebrand::is_rebrand_key(key)
 }
 
@@ -757,6 +758,8 @@ mod tests {
             "opening_hours",
             "fuel:diesel",
             "car_wash",
+            "trough:material",
+            "column:material:wikidata",
             "brand:ja",
             "name:en",
             "short_name",
