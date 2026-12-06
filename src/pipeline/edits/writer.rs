@@ -19,8 +19,9 @@ use parquet::file::properties::WriterProperties;
 use parquet_geospatial::{WkbEdges, WkbMetadata, WkbType};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -94,9 +95,29 @@ pub(super) struct Stats {
     pub edits: usize,
     pub changes: usize,
     pub topics: BTreeMap<&'static str, usize>,
+    /// Edits whose `id` an earlier edit has too, which should never
+    /// happen; see brawer/osmdiffs#1121.
+    pub duplicate_ids: usize,
+    /// The first `id` that came twice, for the log.
+    pub first_duplicate_id: Option<String>,
+    /// The ids seen so far, as numbers: an `id` is 16 hex digits.
+    ids: HashSet<u64>,
 }
 
 impl Stats {
+    fn count_id(&mut self, id: &str) {
+        let key = u64::from_str_radix(id, 16).unwrap_or_else(|_| {
+            let mut hasher = std::hash::DefaultHasher::new();
+            id.hash(&mut hasher);
+            hasher.finish()
+        });
+        if !self.ids.insert(key) {
+            self.duplicate_ids += 1;
+            self.first_duplicate_id
+                .get_or_insert_with(|| id.to_string());
+        }
+    }
+
     pub fn topic(&self, topic: &str) -> usize {
         self.topics.get(topic).copied().unwrap_or(0)
     }
@@ -526,6 +547,7 @@ pub(super) fn write(
     for edit in edits {
         let edit = edit?;
         stats.edits += 1;
+        stats.count_id(&edit.id);
         stats.changes += edit.changes.len();
         for topic in &edit.topics {
             *stats.topics.entry(topic).or_default() += 1;
@@ -586,6 +608,25 @@ mod tests {
 
     fn point(x: f64, y: f64) -> Vec<u8> {
         crate::geometry::encode_wkb(&geo::Geometry::Point(geo::Point::new(x, y)))
+    }
+
+    #[test]
+    fn counts_duplicate_ids() {
+        let mut stats = Stats::default();
+        for id in [
+            "a186627ccfc94f83",
+            "0000000000000001",
+            "a186627ccfc94f83",
+            "odd",
+            "odd",
+        ] {
+            stats.count_id(id);
+        }
+        assert_eq!(stats.duplicate_ids, 2);
+        assert_eq!(
+            stats.first_duplicate_id.as_deref(),
+            Some("a186627ccfc94f83")
+        );
     }
 
     #[test]
@@ -658,6 +699,7 @@ mod tests {
         assert_eq!(stats.changes, 3);
         assert_eq!(stats.topic("contact"), 2);
         assert_eq!(stats.topic("new_poi"), 1);
+        assert_eq!(stats.duplicate_ids, 0);
 
         let builder = ParquetRecordBatchReaderBuilder::try_new(File::open(&path)?)?;
         let metadata = builder

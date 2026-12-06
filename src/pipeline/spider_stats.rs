@@ -54,6 +54,84 @@ use wkb::reader::read_wkb;
 /// writes.
 const FILENAME: &str = "spider-stats.parquet";
 
+/// Filename, within `workdir`, of the side file that names the refs
+/// each spider repeats; see [read_repeated_refs].
+const REPEATED_REFS_FILENAME: &str = "spider-stats.repeated-refs.json";
+
+/// Share of a spider's features with a repeated `ref` from which
+/// [compute_spider_stats] warns: enough to flag a spider whose refs
+/// aren't IDs, such as one that gives every store the URL of its store
+/// list, but not one where two features out of a thousand share one.
+const REPEATED_REFS_WARN_SHARE: f64 = 0.01;
+
+/// The refs that each spider gives to more than one of its features,
+/// by spider. Such a `ref` doesn't identify a feature, so the edits
+/// take it for no `ref` at all; see brawer/osmdiffs#1121.
+pub(in crate::pipeline) type RepeatedRefs = HashMap<String, HashSet<String>>;
+
+/// Path, within `workdir`, of the side file that [compute_spider_stats]
+/// writes with the refs that each spider repeats.
+pub(in crate::pipeline) fn repeated_refs_path(workdir: &Path) -> PathBuf {
+    workdir.join(REPEATED_REFS_FILENAME)
+}
+
+/// The refs that each spider repeats, from the side file at `path`
+/// that [compute_spider_stats] writes.
+pub(in crate::pipeline) fn read_repeated_refs(path: &Path) -> Result<RepeatedRefs> {
+    let file = File::open(path).with_context(|| format!("could not open {path:?}"))?;
+    let refs: std::collections::BTreeMap<String, Vec<String>> =
+        serde_json::from_reader(std::io::BufReader::new(file))
+            .with_context(|| format!("could not parse {path:?}"))?;
+    Ok(refs
+        .into_iter()
+        .map(|(spider, refs)| (spider, refs.into_iter().collect()))
+        .collect())
+}
+
+/// Writes the refs that each spider of `scanned` repeats to `path`, as
+/// a JSON object from spider to sorted refs, leaving out spiders that
+/// repeat none.
+fn write_repeated_refs(scanned: &Scanned, path: &Path) -> Result<()> {
+    let refs: std::collections::BTreeMap<&str, Vec<&str>> = scanned
+        .spiders
+        .iter()
+        .filter(|(_, s)| !s.repeated_refs.is_empty())
+        .map(|(spider, s)| {
+            let mut refs: Vec<&str> = s.repeated_refs.iter().map(String::as_str).collect();
+            refs.sort_unstable();
+            (spider.as_str(), refs)
+        })
+        .collect();
+    let tmp = path.with_extension("json.tmp");
+    serde_json::to_writer(std::io::BufWriter::new(File::create(&tmp)?), &refs)
+        .with_context(|| format!("could not write {tmp:?}"))?;
+    std::fs::rename(&tmp, path).with_context(|| format!("could not rename {tmp:?}"))?;
+    Ok(())
+}
+
+/// Warns about each spider that gives the same `ref` to many of its
+/// features, so that the weekly review can report it to AllThePlaces.
+fn warn_repeated_refs(scanned: &Scanned) {
+    let mut spiders: Vec<(&String, &Spider)> = scanned
+        .spiders
+        .iter()
+        .filter(|(_, s)| {
+            s.duplicate_ref_rows() as f64 >= REPEATED_REFS_WARN_SHARE * s.rows as f64
+                && s.duplicate_refs() > 0
+        })
+        .collect();
+    spiders.sort_by_key(|(spider, _)| *spider);
+    for (spider, s) in spiders {
+        log::warn!(
+            spider = spider.as_str(),
+            rows = s.rows,
+            duplicate_refs = s.duplicate_refs(),
+            duplicate_ref_rows = s.duplicate_ref_rows();
+            "compute_spider_stats: spider repeats refs"
+        );
+    }
+}
+
 /// Spiders per row group: few, so that a web page fetching one spider
 /// with HTTP range requests reads little more than that spider.
 const ROWS_PER_GROUP: usize = 64;
@@ -121,7 +199,8 @@ pub fn compute_spider_stats(
     workdir: &Path,
 ) -> Result<PathBuf> {
     let out = workdir.join(FILENAME);
-    if out.exists() && super::modified(&out)? >= super::modified(conflated)? {
+    let repeated_refs = repeated_refs_path(workdir);
+    if super::is_current(&[&out, &repeated_refs], &[conflated])? {
         return Ok(out);
     }
 
@@ -149,6 +228,8 @@ pub fn compute_spider_stats(
     let diagnostics = diagnostics::read(&diagnostics::path(workdir))?;
 
     let stats = scan_conflated(conflated, progress)?;
+    warn_repeated_refs(&stats);
+    write_repeated_refs(&stats, &repeated_refs)?;
 
     let mut spiders: BTreeSet<&str> = counts.keys().map(String::as_str).collect();
     spiders.extend(run_stats.keys().map(String::as_str));
@@ -179,6 +260,11 @@ pub fn compute_spider_stats(
         conflated_rows = stats.rows,
         deletion_candidates = stats.deletions.values().sum::<u64>(),
         name_deletion_candidates = stats.name_candidates,
+        spiders_repeating_refs = stats
+            .spiders
+            .values()
+            .filter(|s| s.duplicate_refs() > 0)
+            .count(),
         distinct_values = stats
             .spiders
             .values()
@@ -230,6 +316,8 @@ struct RowInfo {
     position: Option<u64>,
     /// The centroid of the ATP geometry, as longitude and latitude.
     location: Option<(f64, f64)>,
+    /// ATP's `ref`, the spider's own ID for the feature, unless blank.
+    atp_ref: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -316,6 +404,11 @@ struct Spider {
     locations: Vec<(f64, f64)>,
     /// By country and Wikidata ID; 0 for features without one.
     brands: HashMap<(Option<Country>, u64), Brand>,
+    /// Rows by a hash of their `ref`.
+    refs: HashMap<u64, u32>,
+    /// The refs that more than one row has, in the order we saw them
+    /// repeat; see brawer/osmdiffs#1121.
+    repeated_refs: Vec<String>,
 }
 
 impl Spider {
@@ -383,6 +476,15 @@ impl Spider {
         if let Some(l) = row.location {
             self.locations.push(l);
         }
+        if let Some(r) = row.atp_ref {
+            let mut hasher = std::hash::DefaultHasher::new();
+            r.hash(&mut hasher);
+            let n = self.refs.entry(hasher.finish()).or_default();
+            *n += 1;
+            if *n == 2 {
+                self.repeated_refs.push(r);
+            }
+        }
         let ids = if row.wikidata.is_empty() {
             vec![0]
         } else {
@@ -438,6 +540,20 @@ impl Spider {
     /// same [kind].
     fn shared_positions_same_kind(&self) -> u64 {
         self.positions_same_kind.values().filter(|&&n| n > 1).sum()
+    }
+
+    /// Refs that more than one feature of this spider has.
+    fn duplicate_refs(&self) -> u64 {
+        self.refs.values().filter(|&&n| n > 1).count() as u64
+    }
+
+    /// ATP features whose `ref` another feature of this spider has too.
+    fn duplicate_ref_rows(&self) -> u64 {
+        self.refs
+            .values()
+            .filter(|&&n| n > 1)
+            .map(|&n| u64::from(n))
+            .sum()
     }
 
     /// The most common `opening_hours` of the ATP features, or `None`
@@ -762,6 +878,9 @@ fn row_info(batch: &RecordBatch, row: usize) -> Result<RowInfo> {
         offset,
         position: Some(position),
         location,
+        atp_ref: atp_tag_refs()
+            .find(|(k, v)| *k == "ref" && !v.trim().is_empty())
+            .map(|(_, v)| v.to_string()),
     })
 }
 
@@ -1044,6 +1163,8 @@ pub(super) fn schema() -> Schema {
         u64_field("shared_positions"),
         u64_field("shared_osm_features_same_kind"),
         u64_field("shared_positions_same_kind"),
+        u64_field("duplicate_refs"),
+        u64_field("duplicate_ref_rows"),
         Field::new("offset_east_m", DataType::Float32, true),
         Field::new("offset_north_m", DataType::Float32, true),
         bbox_field(),
@@ -1138,6 +1259,8 @@ fn batch(rows: &[Row], lookups: &Lookups, schema: &Arc<Schema>) -> Result<Record
     let mut shared_positions = UInt64Builder::new();
     let mut shared_same_kind = UInt64Builder::new();
     let mut shared_positions_same_kind = UInt64Builder::new();
+    let mut duplicate_refs = UInt64Builder::new();
+    let mut duplicate_ref_rows = UInt64Builder::new();
     let mut offset_east = Float32Builder::new();
     let mut offset_north = Float32Builder::new();
     let DataType::Struct(bbox_fields) = bbox_field().data_type().clone() else {
@@ -1227,6 +1350,8 @@ fn batch(rows: &[Row], lookups: &Lookups, schema: &Arc<Schema>) -> Result<Record
         shared_positions.append_value(s.shared_positions());
         shared_same_kind.append_value(s.shared_osm_features_same_kind());
         shared_positions_same_kind.append_value(s.shared_positions_same_kind());
+        duplicate_refs.append_value(s.duplicate_refs());
+        duplicate_ref_rows.append_value(s.duplicate_ref_rows());
         let offset = median_offset(&s.offsets);
         offset_east.append_option(offset.map(|o| o.0));
         offset_north.append_option(offset.map(|o| o.1));
@@ -1427,6 +1552,8 @@ fn batch(rows: &[Row], lookups: &Lookups, schema: &Arc<Schema>) -> Result<Record
         Arc::new(shared_positions.finish()),
         Arc::new(shared_same_kind.finish()),
         Arc::new(shared_positions_same_kind.finish()),
+        Arc::new(duplicate_refs.finish()),
+        Arc::new(duplicate_ref_rows.finish()),
         Arc::new(offset_east.finish()),
         Arc::new(offset_north.finish()),
         Arc::new(bbox.finish()),
@@ -1473,7 +1600,45 @@ mod tests {
             offset: Some((distance_m, -1.0)),
             position: Some(osm_ref),
             location: Some((8.5 + f64::from(distance_m) / 1024.0, 47.375)),
+            atp_ref: None,
         }
+    }
+
+    #[test]
+    fn test_repeated_refs() {
+        let row = |spider: &str, r: Option<&str>| RowInfo {
+            spider: Some(spider.into()),
+            relation: Relation::MissingInOsm,
+            atp_ref: r.map(str::to_string),
+            ..Default::default()
+        };
+        let mut scanned = Scanned::default();
+        // As united_dairy_farmers_us: every store has the URL of the
+        // store list as its ref.
+        let list = "https://www.udfinc.com/our-stores";
+        for _ in 0..3 {
+            scanned.add(row("udf", Some(list)));
+        }
+        for r in [Some("A587"), Some("A587"), Some("A1"), None, None] {
+            scanned.add(row("croma", r));
+        }
+        for r in ["1", "2", "3"] {
+            scanned.add(row("fine", Some(r)));
+        }
+        let udf = &scanned.spiders["udf"];
+        assert_eq!((udf.duplicate_refs(), udf.duplicate_ref_rows()), (1, 3));
+        let croma = &scanned.spiders["croma"];
+        assert_eq!((croma.duplicate_refs(), croma.duplicate_ref_rows()), (1, 2));
+        let fine = &scanned.spiders["fine"];
+        assert_eq!((fine.duplicate_refs(), fine.duplicate_ref_rows()), (0, 0));
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = repeated_refs_path(dir.path());
+        write_repeated_refs(&scanned, &path).unwrap();
+        let refs = read_repeated_refs(&path).unwrap();
+        assert_eq!(refs.len(), 2);
+        assert!(refs["udf"].contains(list));
+        assert_eq!(refs["croma"], HashSet::from(["A587".to_string()]));
     }
 
     #[test]

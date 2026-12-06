@@ -153,6 +153,9 @@ pub(crate) struct Source {
     pub fetched_millis: i64,
     /// ATP's `ref`, the spider's own ID for the feature.
     pub atp_ref: Option<String>,
+    /// Whether the spider gives `atp_ref` to other features too, so
+    /// that it identifies none; see [Source::unique_ref].
+    pub ref_repeats: bool,
     /// A page a human can check: ATP's `website`, else `contact:website`.
     /// Not `atp.fetched.source_uri`, which is mostly an API endpoint.
     pub source_url: Option<String>,
@@ -180,6 +183,19 @@ pub(crate) struct Source {
 }
 
 impl Source {
+    /// `atp_ref` if it identifies the feature, `None` if there is none
+    /// or the spider gives it to other features too, as some spiders
+    /// give each store the URL of their store list (#1121). Whatever
+    /// keys on the spider and its `ref`, such as the ID of a create,
+    /// goes by this.
+    pub fn unique_ref(&self) -> Option<&str> {
+        if self.ref_repeats {
+            None
+        } else {
+            self.atp_ref.as_deref()
+        }
+    }
+
     fn order_key(&self) -> (&str, Option<&str>, i64) {
         (&self.spider, self.atp_ref.as_deref(), self.fetched_millis)
     }
@@ -601,7 +617,8 @@ pub fn make_edits(
     let sidecar = super::spider_creates::sidecar_path(workdir);
     let outcomes_path = create::outcomes_path(workdir);
     let extra = inputs(workdir);
-    let mut all_inputs: Vec<&Path> = vec![conflated, spider_stats];
+    let repeated_refs_path = super::spider_stats::repeated_refs_path(workdir);
+    let mut all_inputs: Vec<&Path> = vec![conflated, spider_stats, &repeated_refs_path];
     all_inputs.extend(extra.iter().map(PathBuf::as_path));
     if super::is_current(&[&out, &sidecar, &outcomes_path], &all_inputs)? {
         return Ok(out);
@@ -615,6 +632,7 @@ pub fn make_edits(
     } else {
         NsiNames::default()
     };
+    let repeated_refs = super::spider_stats::read_repeated_refs(&repeated_refs_path)?;
     let bar = make_progress_bar(progress, "edits.collect", 0, "rows");
     let read::FirstPass {
         modifies,
@@ -626,7 +644,7 @@ pub fn make_edits(
         country_positions,
         early_skips,
         mut outcomes,
-    } = read::first_pass(conflated, unhealthy, workdir, &bar)?;
+    } = read::first_pass(conflated, unhealthy, &repeated_refs, workdir, &bar)?;
     bar.finish();
     log_memory("make_edits: first pass");
     let scratch = tempfile::Builder::new()
@@ -752,6 +770,18 @@ pub fn make_edits(
     )
     .context("could not write edits")?;
     drop(scratch);
+    if stats.duplicate_ids > 0 {
+        log::warn!(
+            duplicate_ids = stats.duplicate_ids,
+            first = stats.first_duplicate_id.as_deref();
+            "make_edits: edits share an id"
+        );
+    }
+    debug_assert_eq!(
+        stats.duplicate_ids, 0,
+        "edit ids must be unique, but {:?} repeats",
+        stats.first_duplicate_id
+    );
     log::info!(
         elapsed_seconds = start.elapsed().as_secs_f64(),
         matched_rows = num_rows,

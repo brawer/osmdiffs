@@ -171,7 +171,10 @@ week keeps the status of its tasks. For a modify, it is made from the
 element's type and ID and the sorted keys in `changes`. For a create,
 it is made from the sorted spiders and refs of its `sources` (or the
 spider and position, rounded to five decimals, for a feature without
-a ref), so it stays the same while the place stays missing.
+a ref), so it stays the same while the place stays missing. A ref that
+the spider gives to more than one of its features, such as the URL of
+its store list, counts as no ref here; `atp_ref` in `sources` still
+shows it. No two edits of one file share an `id`.
 
 ## Reasons
 

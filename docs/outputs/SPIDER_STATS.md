@@ -76,6 +76,8 @@ shared_osm_features      UINT64   non-null — same rows whose OSM feature anoth
 shared_positions         UINT64   non-null — features at the same position as another feature of the spider
 shared_osm_features_same_kind UINT64 non-null — shared_osm_features, only among features of the same kind and brand
 shared_positions_same_kind UINT64 non-null — shared_positions, only among features of the same kind and brand
+duplicate_refs           UINT64   non-null — refs that more than one feature of the spider has
+duplicate_ref_rows       UINT64   non-null — features whose ref another feature of the spider has too
 offset_east_m            FLOAT    nullable — median of how far same rows lie east of their OSM feature
 offset_north_m           FLOAT    nullable — ... and north
 bbox                     STRUCT   nullable — where the spider's features are, see below
@@ -292,6 +294,17 @@ and `office` that the feature has), and the same brand, operator and
 network Wikidata IDs. A spider that puts features it can't place at a
 default position still shows there, since those features are of one
 kind. Files from before brawer/osmdiffs#975 lack these columns.
+
+`duplicate_refs` counts the values of `ref` that more than one feature
+of the spider has, and `duplicate_ref_rows` the features with such a
+`ref`. A spider's `ref` should identify one place, but some spiders
+give every store the URL of their store list, or a postal code. The
+edits take a repeated `ref` for no `ref` at all, so that two places
+never get one edit `id` (see
+[EDITS_PARQUET.md](EDITS_PARQUET.md#stable-ids)), and the pipeline
+logs a warning for each spider where at least 1% of the features have
+one, for the weekly review to report to AllThePlaces. Files from
+before brawer/osmdiffs#1121 lack these columns.
 
 `offset_east_m` and `offset_north_m` are the medians of how far the
 AllThePlaces feature of a `same` row lies east and north of its

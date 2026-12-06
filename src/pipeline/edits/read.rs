@@ -9,6 +9,7 @@ use super::post_partner::{PostPartnerEditSuggester, has_partner_edits};
 use super::spill::Spill;
 use super::writer::{Edit, OsmSide, RelationMember};
 use super::{Decision, Element, Source, Tags};
+use crate::pipeline::spider_stats::RepeatedRefs;
 use crate::tables::{RecordReader, RecordWriter};
 use crate::utils::countries::Country;
 use crate::utils::parquet::{
@@ -87,6 +88,16 @@ fn source_url(atp_tags: &[(String, String)]) -> Option<String> {
     get_tag(atp_tags, "website")
         .or_else(|| get_tag(atp_tags, "contact:website"))
         .map(str::to_string)
+}
+
+/// Whether `spider` gives the `ref` of `atp_tags` to other features
+/// too, as [crate::pipeline::spider_stats] found.
+fn ref_repeats(spider: &str, atp_tags: &[(String, String)], repeated_refs: &RepeatedRefs) -> bool {
+    get_tag(atp_tags, "ref").is_some_and(|r| {
+        repeated_refs
+            .get(spider)
+            .is_some_and(|refs| refs.contains(r))
+    })
 }
 
 /// The centroid of a WKB geometry, as (longitude, latitude).
@@ -222,6 +233,7 @@ fn first_pass_row(
     batch: &RecordBatch,
     row: usize,
     unhealthy: &BTreeSet<String>,
+    repeated_refs: &RepeatedRefs,
 ) -> Result<Option<FirstPassRow>> {
     let atp = get_struct(batch, "atp")?;
     let osm = get_struct(batch, "osm")?;
@@ -261,7 +273,7 @@ fn first_pass_row(
     if relation == "missing_in_osm" || (relation == "located_in" && !partner && !service) {
         // A tenant inside its host becomes a create, never an edit of
         // the host.
-        return create_row(batch, row, spider, relation, rule, atp_tags);
+        return create_row(batch, row, spider, relation, rule, atp_tags, repeated_refs);
     }
     let Some(osm_tags) = osm_tags else {
         return Ok(None);
@@ -283,11 +295,13 @@ fn first_pass_row(
         None
     };
     let source_url = source_url(&atp_tags);
+    let ref_repeats = ref_repeats(&spider, &atp_tags, repeated_refs);
     let source = Source {
         fid: 0, // The row ordinal, set by first_pass.
         spider,
         fetched_millis: fetched_millis(fetched, row)?,
         atp_ref: get_tag(&atp_tags, "ref").map(str::to_string),
+        ref_repeats,
         source_url,
         relation,
         rule,
@@ -333,6 +347,7 @@ fn create_row(
     relation: String,
     rule: Option<String>,
     atp_tags: Tags,
+    repeated_refs: &RepeatedRefs,
 ) -> Result<Option<FirstPassRow>> {
     let Some(category) = super::create::create_category(&atp_tags) else {
         return Ok(None);
@@ -362,11 +377,13 @@ fn create_row(
         None
     };
     let source_url = source_url(&atp_tags);
+    let ref_repeats = ref_repeats(&spider, &atp_tags, repeated_refs);
     let source = Source {
         fid: 0, // The row ordinal, set by first_pass.
         spider,
         fetched_millis: fetched_millis(fetched, row)?,
         atp_ref: get_tag(&atp_tags, "ref").map(str::to_string),
+        ref_repeats,
         source_url,
         relation,
         rule,
@@ -393,10 +410,12 @@ fn create_row(
 /// First pass: the rows that matched OSM features, and the ATP
 /// features that may become creates, leaving out the rows of
 /// `unhealthy` spiders, spilled to disk below `workdir`; and the
-/// statistics that the create rules need.
+/// statistics that the create rules need. A `ref` in `repeated_refs`
+/// counts as none where we key on refs; see [Source::unique_ref].
 pub(super) fn first_pass(
     conflated: &Path,
     unhealthy: &BTreeSet<String>,
+    repeated_refs: &RepeatedRefs,
     workdir: &Path,
     bar: &ProgressBar,
 ) -> Result<FirstPass> {
@@ -419,7 +438,7 @@ pub(super) fn first_pass(
         bar.inc_length(batch.num_rows() as u64);
         let rows: Vec<Option<FirstPassRow>> = (0..batch.num_rows())
             .into_par_iter()
-            .map(|row| first_pass_row(&batch, row, unhealthy))
+            .map(|row| first_pass_row(&batch, row, unhealthy, repeated_refs))
             .collect::<Result<_>>()?;
         for (i, row) in rows.into_iter().enumerate() {
             let Some(row) = row else {
@@ -463,7 +482,7 @@ pub(super) fn first_pass(
                     pass.positions.add(
                         &candidate.source.spider,
                         candidate.point,
-                        candidate.source.atp_ref.as_deref(),
+                        candidate.source.unique_ref(),
                     );
                     // Kinds we never create, and places that OSM
                     // likely has, are only counted, to save disk.
