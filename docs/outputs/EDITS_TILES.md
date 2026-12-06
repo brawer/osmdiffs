@@ -75,6 +75,12 @@ shows every edit (no random dot-dropping).
   `contact;wikidata`.
 - `icon`, `class` — as in the overview.
 - `importance` — as in the overview.
+- `name` — what to call the place after the edit: the first of
+  `name`, `brand` and `operator` in the tags after the edit (the
+  OpenStreetMap tags with `changes` applied, or for a create, the new
+  node's tags). Omitted if none is set. A viewer can title a clicked
+  edit with it before the OpenStreetMap API answers
+  ([#1148](https://github.com/brawer/osmdiffs/issues/1148)).
 - `osm:type`, `osm:id`, `osm:version` — the element and the version
   the edit was made for (`osm.modified.version`). Modifies only. An
   editor compares `osm:version` with the live element to tell whether
@@ -490,6 +496,12 @@ id-tagging-schema 7.3.0, on a machine with 4 cores:
 - The largest tile is 430 KB, at z3 and z5, under tippecanoe's 500 KB
   limit. The largest detail tile is 120 KB at z13 and 48 KB at z14,
   so the detail drops nothing.
+- `name` makes the detail 39 MB larger. On the 2026-12-02 planet
+  run, 1.78 million of the 1.82 million edits have one (every create,
+  and 96% of the modifies), and the detail pass grew from 887 MB to
+  926 MB. Its largest tile grows from 131 KB to 137 KB at z13 and
+  from 51 KB to 54 KB at z14, so it still drops nothing. See
+  [the measurements](../notes/2026-12-06-edit-names.md).
 - Building takes about 8 minutes: 28 s to write the GeoJSON layers,
   1 min 51 s for the overview, 2 min 59 s for the detail, and 2 min
   46 s for `tile-join`.
