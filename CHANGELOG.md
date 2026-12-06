@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.9.7](https://github.com/brawer/osmdiffs/compare/v0.9.6...v0.9.7) (2026-12-06)
+
+
+### 🆕 Enhancements
+
+* put the place's name on edits.pmtiles detail points ([#1151](https://github.com/brawer/osmdiffs/issues/1151)) ([853ee0f](https://github.com/brawer/osmdiffs/commit/853ee0fda3812f30c43742f38d4c01eeeccd88b1)), closes [#1148](https://github.com/brawer/osmdiffs/issues/1148)
+
+
+### 🚧 Maintenance
+
+* stop Lint PR title from cancelling its own twin run ([#1150](https://github.com/brawer/osmdiffs/issues/1150)) ([0e3bfe7](https://github.com/brawer/osmdiffs/commit/0e3bfe79c5f5ff461d7e845bb913974d83909859))
+
 ## [0.9.6](https://github.com/brawer/osmdiffs/compare/v0.9.5...v0.9.6) (2026-12-06)
 
 
