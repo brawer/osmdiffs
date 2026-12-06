@@ -52,6 +52,7 @@ atp_features             UINT64   nullable — features AllThePlaces says the sp
 atp_errors               UINT64   nullable — errors AllThePlaces says the spider logged
 atp_run                  TIMESTAMP(MILLIS, UTC) nullable — start of the AllThePlaces run the spider's features come from
 fallback_reason          UTF8     nullable — why they come from an older run: `unfinished` or `dropped`
+atp_source_file          UTF8     nullable — the spider's source file in AllThePlaces, such as `locations/spiders/denner_ch.py`
 dump_features            UINT64   nullable — features in the spider's file of the dump
 not_for_osm              UINT64   nullable — left out: license doesn't allow OpenStreetMap
 held_back                UINT64   nullable — left out: spider held back until AllThePlaces fixes it
@@ -171,6 +172,14 @@ Up to version 0.8.19, most of these were counted as `invalid`, which
 for the run. `atp_features` normally equals `dump_features`. Where it
 doesn't, something went wrong between the spider and the dump. A
 spider that crashed often has errors and no features at all.
+
+`atp_source_file` is the spider's file in the
+[AllThePlaces repository](https://github.com/alltheplaces/alltheplaces),
+as the latest run's statistics name it, so that one can link to
+`https://github.com/alltheplaces/alltheplaces/blob/master/` followed by
+it. Most spiders live in `locations/spiders/`, but some in subfolders
+such as `locations/spiders/infrastructure/`. It is null for a spider
+that the latest run statistics don't list.
 
 A spider that is broken in the latest run takes its features from its
 most recent healthy run of the last four weeks instead, so that the

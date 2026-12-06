@@ -153,8 +153,8 @@ pub(crate) struct Source {
     pub fetched_millis: i64,
     /// ATP's `ref`, the spider's own ID for the feature.
     pub atp_ref: Option<String>,
-    /// A page a human can check: ATP's `website` or `contact:website`,
-    /// else `atp.fetched.source_uri`.
+    /// A page a human can check: ATP's `website`, else `contact:website`.
+    /// Not `atp.fetched.source_uri`, which is mostly an API endpoint.
     pub source_url: Option<String>,
     pub relation: String,
     pub rule: Option<String>,

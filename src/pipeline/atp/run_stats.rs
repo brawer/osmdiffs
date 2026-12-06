@@ -21,6 +21,11 @@ pub(in crate::pipeline) struct SpiderRunStats {
     /// failed to load or parse.
     #[serde(default)]
     pub errors: u64,
+
+    /// The spider's source file in the AllThePlaces repository, such as
+    /// `locations/spiders/infrastructure/511_nl_ca.py`.
+    #[serde(default)]
+    pub filename: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -65,12 +70,14 @@ mod tests {
                 SpiderRunStats {
                     spider: "365_bank_sk".into(),
                     features: 283,
-                    errors: 0
+                    errors: 0,
+                    filename: Some("locations/spiders/365_bank_sk.py".into()),
                 },
                 SpiderRunStats {
                     spider: "broken".into(),
                     features: 0,
-                    errors: 3
+                    errors: 3,
+                    filename: None,
                 },
             ]
         );
