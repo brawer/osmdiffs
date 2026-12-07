@@ -18,9 +18,12 @@ edits, use [`edits.parquet`](EDITS_PARQUET.md) instead.
 
 ## Layers
 
-Two layers: **`edits`**, the suggested edits, and **`context`**, the
+Three layers: **`edits`**, the suggested edits; **`edit_cells`**,
+how many edits of each class there are in each part of a tile, from
+z0 to z12, for counting the edits in view; and **`context`**, the
 AllThePlaces features that led to no edit and the OpenStreetMap
-features that may be gone, from z10 on; see
+features that may be gone, from z10 on. See
+[The edit cells](#the-edit-cells) and
 [The context layer](#the-context-layer).
 
 The `edits` layer is built like `conflated.pmtiles` as two
@@ -117,6 +120,40 @@ Where the AllThePlaces position (the centroid of `atp_geometry`) is 5
 m or more from the edit's point, the detail also has a line from it to
 the point, with only `id`, `action` and `part: "link"`. The points
 have no `part`.
+
+## The edit cells
+
+The overview leaves out edits: at z0–3 it shows only the most
+important ones, and up to z7 `--drop-densest-as-needed` thins out the
+densest tiles. So a map that counts the edits it draws gets numbers
+that are far too low. **`edit_cells`** has the counts instead.
+
+At each zoom z from 0 to 12, the layer splits every tile into a grid
+of 16 × 16 cells, each a tile of zoom z + 4, so a cell is 32 pixels
+wide on a 512-pixel tile. Each cell that holds an edit is one point,
+at the centroid of its edits, with these properties:
+
+- one property for each [class](#classes) that the cell has edits of,
+  such as `food` or `shopping`, with how many there are: `{"food": 3,
+  "shopping": 12}`. `other` counts the edits without a class. A class
+  that has no edits in the cell is left out.
+- `z` — the zoom that the point is for. Each point is in the tiles of
+  that zoom only.
+
+Every zoom counts every edit once, whatever the overview shows. It is
+built in a tippecanoe pass of its own that never drops anything. From
+z13 on, the detail has every edit, so a map counts the edits there
+instead.
+
+To count the edits in view, add up the cells whose point is in view.
+The count is exact, except for the cells cut by the edge of the
+view: such a cell counts fully if its point is in view, and not at
+all otherwise.
+
+On the 2026-12-02 planet run, with 1.82 million edits, the layer has
+2.50 million points (908,000 at z12 and 625,000 at z11) and comes to
+48 MB, about 3% of `edits.pmtiles`. The largest tile is 5.7 KB, at
+z4.
 
 ## The context layer
 

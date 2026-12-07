@@ -611,7 +611,7 @@ impl SpiderCells {
 
 /// The x and y of the Web Mercator tile at `zoom` that holds
 /// `(lon, lat)`, clamped to the map at the poles and the antimeridian.
-fn tile_of(lon: f64, lat: f64, zoom: u8) -> (u32, u32) {
+pub(super) fn tile_of(lon: f64, lat: f64, zoom: u8) -> (u32, u32) {
     let n = f64::from(1u32 << zoom);
     let lat = lat.clamp(-85.051_128_78, 85.051_128_78).to_radians();
     let x = (lon + 180.0) / 360.0 * n;
