@@ -60,6 +60,7 @@ pub(super) fn is_rule_key(key: &str) -> bool {
         || key.starts_with("post_office:")
         || key == "heritage:website"
         || key == "opening_hours"
+        || key == "collection_times"
         || super::fuel::is_fuel_key(key)
         || super::fountain::is_fountain_key(key)
         || super::rebrand::is_rebrand_key(key)
@@ -756,6 +757,7 @@ mod tests {
             "addr:country",
             "url",
             "opening_hours",
+            "collection_times",
             "fuel:diesel",
             "car_wash",
             "trough:material",
