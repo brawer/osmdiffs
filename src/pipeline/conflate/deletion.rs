@@ -795,6 +795,14 @@ fn brand_tags<'a>(tags: impl Iterator<Item = (&'a str, &'a str)> + Clone) -> Opt
         if kind == "charge_point" {
             return None;
         }
+        // Nor does a recycling container, for now. Ecopack and
+        // Ecobulpack give rough positions, often 20–50 m from OSM's
+        // containers, so many of the OSM containers that none of
+        // theirs took are still there; see
+        // `docs/notes/2026-12-07-recycling-containers.md`.
+        if kind == "recycling_container" {
+            return None;
+        }
         Kind::Infrastructure(kind)
     } else {
         Kind::Mask(mask)
@@ -1289,6 +1297,21 @@ mod tests {
             add(&mut atp, &place(&charge_point, ZURICH_HB));
         }
         assert_eq!(reason(&atp, &charge_point, ZURICH_NORTH), None);
+    }
+
+    #[test]
+    fn test_recycling_container_never_flagged() {
+        let mut atp = AtpCoverage::default();
+        let container = [
+            ("amenity", "recycling"),
+            ("recycling_type", "container"),
+            ("operator", "Екопак"),
+            ("operator:wikidata", "Q116687081"),
+        ];
+        for _ in 0..MIN_NAME_FEATURES {
+            add(&mut atp, &place(&container, ZURICH_HB));
+        }
+        assert_eq!(reason(&atp, &container, ZURICH_NORTH), None);
     }
 
     #[test]

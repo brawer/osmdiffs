@@ -1,8 +1,8 @@
 //! Matches street infrastructure: post boxes, defibrillators (AEDs),
 //! benches, fire hydrants, public bookcases, bicycle parking, waste
 //! baskets, fountains, toilets, bike-share stations, the charge
-//! points of charging stations and parcel lockers for now, with street
-//! lamps and the like to follow.
+//! points of charging stations, parcel lockers and recycling
+//! containers for now, with street lamps and the like to follow.
 //!
 //! Such features have no brand and rarely a name, and many of them
 //! stand close together, so the match rests on position. Each kind has
@@ -58,6 +58,13 @@ const PARCEL_LOCKER_REF_MAX_METERS: f64 = 100.0;
 /// ([alltheplaces#20728](https://github.com/alltheplaces/alltheplaces/issues/20728)).
 const PARTIAL_LOCKER_SPIDERS: &[&str] = &["allegro_one_box_pl"];
 
+/// Spiders whose recycling containers we don't match. `oxfam_be`
+/// gives no materials and no operator, and positions that seem to come
+/// from street addresses: none of its 309 containers has an OSM
+/// container within 8 m, and of the 24 that had one within 20 m, 11
+/// were glass containers or the clothes banks of other charities.
+const UNMATCHED_CONTAINER_SPIDERS: &[&str] = &["oxfam_be"];
+
 /// The brand of the parcel lockers of a spider that gives them none:
 /// Deutsche Post's Packstations only have `operator=Deutsche Post`,
 /// where OSM has `brand=DHL Packstation` and `operator=DHL`, and
@@ -110,20 +117,34 @@ enum Kind {
     /// Paczkomat or a DHL Packstation. Several networks often stand
     /// side by side, so the brands must agree ([LockerBrand]).
     ParcelLocker,
+    /// A recycling container (`amenity=recycling` with
+    /// `recycling_type=container`, or with none), such as a clothes
+    /// bank or a glass container; not a recycling centre. Containers
+    /// of several operators often stand side by side, so the operators
+    /// must agree, and so must the materials ([recycling_materials]).
+    RecyclingContainer,
 }
 
 impl Kind {
     fn from_tags<'a>(tags: impl Iterator<Item = (&'a str, &'a str)>) -> Option<Kind> {
         let mut kind = None;
         let mut rental_shop = false;
+        let mut not_container = false;
         for kv in tags {
             if kv == ("bicycle_rental", "shop") {
                 rental_shop = true;
+            } else if kv.0 == "recycling_type" {
+                not_container = kv.1 != "container";
             } else if kind.is_none() {
                 kind = Self::from_tag(kv);
             }
         }
         if rental_shop && kind == Some(Kind::BikeShare) {
+            return None;
+        }
+        // A recycling centre, or an underground or deep container,
+        // which OSM tells apart from the containers that spiders list.
+        if not_container && kind == Some(Kind::RecyclingContainer) {
             return None;
         }
         kind
@@ -144,6 +165,7 @@ impl Kind {
             ("amenity", "bicycle_rental") => Some(Kind::BikeShare),
             ("man_made", "charge_point") => Some(Kind::ChargePoint),
             ("amenity", "parcel_locker") => Some(Kind::ParcelLocker),
+            ("amenity", "recycling") => Some(Kind::RecyclingContainer),
             _ => None,
         }
     }
@@ -162,6 +184,7 @@ impl Kind {
             Kind::BikeShare => "bicycle_rental",
             Kind::ChargePoint => "charge_point",
             Kind::ParcelLocker => "parcel_locker",
+            Kind::RecyclingContainer => "recycling_container",
         }
     }
 
@@ -193,6 +216,9 @@ impl Kind {
             Kind::ChargePoint => &[],
             // The ref is all that tells lockers apart; see [RefRule].
             Kind::ParcelLocker => &[],
+            // The materials rule out a match instead; see
+            // [recycling_materials].
+            Kind::RecyclingContainer => &[],
         }
     }
 
@@ -200,8 +226,13 @@ impl Kind {
     /// match. True for post boxes, where the operator is the postal
     /// service. False for AEDs: ATP's Björn Steiger Stiftung is the
     /// donor, and OSM sometimes names the town or shop that runs it.
+    /// True for recycling containers: in Bulgaria, the clothes banks
+    /// of M-Texx and TexCycle stand next to the packaging containers
+    /// of Ecopack and Ecobulpack, and 12 of the 29 M-Texx banks within
+    /// 20 m of an OSM container with an operator were nearest to
+    /// another operator's.
     fn operator_must_agree(self) -> bool {
-        self == Kind::PostBox
+        matches!(self, Kind::PostBox | Kind::RecyclingContainer)
     }
 
     /// Whether different brands on both sides rule out a match, by
@@ -241,6 +272,47 @@ pub(crate) fn fountain_osm_ref(spider: &str, atp_ref: &str) -> Option<(&'static 
     };
     let value = atp_ref.trim().strip_prefix(prefix)?.trim();
     (!value.is_empty()).then(|| (settings.osm_ref_key, value.to_string()))
+}
+
+/// Whether `tags` describe a recycling container
+/// (`amenity=recycling` with `recycling_type=container` or none),
+/// which [InfrastructureMatcher] matches as one kind.
+pub(crate) fn is_recycling_container<'a>(tags: impl Iterator<Item = (&'a str, &'a str)>) -> bool {
+    Kind::from_tags(tags) == Some(Kind::RecyclingContainer)
+}
+
+/// The groups of materials that a recycling container takes, from its
+/// `recycling:*=yes` tags, so that a clothes bank that OSM tags
+/// `recycling:textiles=yes` still overlaps an AllThePlaces one with
+/// `recycling:clothes=yes`, and a glass container with
+/// `recycling:glass=yes` one with `recycling:glass_bottles=yes`.
+/// Materials outside the groups count on their own.
+pub(crate) fn recycling_materials<'a>(
+    tags: impl Iterator<Item = (&'a str, &'a str)>,
+) -> Vec<&'a str> {
+    let mut groups: Vec<&str> = tags
+        .filter(|(_, v)| v.trim() == "yes")
+        .filter_map(|(k, _)| k.strip_prefix("recycling:"))
+        .map(material_group)
+        .collect();
+    groups.sort_unstable();
+    groups.dedup();
+    groups
+}
+
+/// The group of a recycling material, for [recycling_materials].
+fn material_group(material: &str) -> &str {
+    match material {
+        "clothes" | "shoes" | "textiles" | "bags" => "textiles",
+        "glass" | "glass_bottles" | "glass_jars" => "glass",
+        "paper" | "paper_packaging" | "cardboard" | "newspaper" | "magazines" | "cartons"
+        | "beverage_cartons" => "paper",
+        "cans" | "metal" | "metal_packaging" | "scrap_metal" | "aluminium" => "metal",
+        "plastic" | "plastic_packaging" | "plastic_bottles" | "pet_drink_bottles" | "PET" => {
+            "plastic"
+        }
+        other => other,
+    }
 }
 
 /// How ATP and OSM refs of a spider compare.
@@ -306,6 +378,16 @@ impl Settings {
             (Kind::Fountain, "stadt_zuerich_ch") => Some((10.0, RefRule::StripPrefix("wvz-"))),
             (Kind::Toilets, "stadt_zuerich_ch") => Some((20.0, RefRule::Ignore)),
             (Kind::Toilets, "changing_places_gb") => Some((100.0, RefRule::Ignore)),
+            // Rinki's eco points and TexCycle's clothes banks are often
+            // 20–30 m from OSM's: 52 of Rinki's in Finland and 14 of
+            // TexCycle's in Bulgaria, against none when they are moved
+            // 2 km. Ecopack and Ecobulpack give rough positions: 113
+            // and 101 of theirs have an OSM container that may match
+            // 20–30 m away, against 9 and 15 by chance.
+            (
+                Kind::RecyclingContainer,
+                "rinki_fi" | "texcycle_bg" | "ecopack_bg" | "ecobulpack_bg",
+            ) => Some((30.0, RefRule::Ignore)),
             // In Mazowieckie, 97% of the InPost lockers and 17% of the
             // Allegro ones have their ref in OSM, and 99% of the
             // nearest same-brand lockers within 30 m have the same
@@ -371,6 +453,10 @@ impl Settings {
             // most 1% when the ATP lockers are moved 2 km away. See
             // `docs/notes/2026-11-22-parcel-lockers.md`.
             Kind::ParcelLocker => (30.0, RefRule::Ignore),
+            // Refs are the operator's own, such as Rinki's `02-10001`;
+            // OSM has them on 7 of 507 matched eco points. See
+            // `docs/notes/2026-12-07-recycling-containers.md`.
+            Kind::RecyclingContainer => (20.0, RefRule::Ignore),
         });
         Settings {
             max_meters,
@@ -504,6 +590,56 @@ fn brand_names_agree(atp: &[String], osm: &[String]) -> bool {
         })
 }
 
+/// Words that say nothing about who runs a recycling container, for
+/// [operator_words].
+const GENERIC_OPERATOR_WORDS: &[&str] = &[
+    "ab",
+    "ad",
+    "asbl",
+    "bulgaria",
+    "gmbh",
+    "inc",
+    "ltd",
+    "oy",
+    "recycling",
+    "the",
+    "vzw",
+];
+
+/// The words of the `brand` and `operator` of a recycling container,
+/// lowercased, of at least two letters or digits, without
+/// [GENERIC_OPERATOR_WORDS]; and the initials of each name with
+/// three words or more, so that `Entsorgung + Recycling Zürich` gives
+/// `erz`, which OSM has as `operator=ERZ` on 145 of the 152 matched
+/// collection points in Zürich.
+fn operator_words<'a>(tags: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<String> {
+    let mut words = Vec::new();
+    for (key, value) in tags {
+        if key != "brand" && key != "operator" {
+            continue;
+        }
+        for name in value.split(';') {
+            let parts: Vec<String> = name
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|w| !w.is_empty())
+                .map(str::to_lowercase)
+                .collect();
+            if parts.len() >= 3 {
+                words.push(parts.iter().filter_map(|w| w.chars().next()).collect());
+            }
+            words.extend(
+                parts
+                    .into_iter()
+                    .filter(|w| w.chars().count() >= 2)
+                    .filter(|w| !GENERIC_OPERATOR_WORDS.contains(&w.as_str())),
+            );
+        }
+    }
+    words.sort();
+    words.dedup();
+    words
+}
+
 /// A tag value without spaces, lowercased, so that
 /// `Mo-Fr 17:30; Sa 08:00` equals `Mo-Fr 17:30;Sa 08:00`.
 fn normalize_value(value: &str) -> String {
@@ -519,6 +655,9 @@ fn normalize_value(value: &str) -> String {
 ///
 /// - Different `operator:wikidata` on both sides, for kinds where the
 ///   operator must agree ([Kind::operator_must_agree]): no match.
+/// - For recycling containers, materials on both sides that share no
+///   group ([recycling_materials]), or brands and operators on both
+///   sides that share no word ([operator_words]): no match.
 /// - The same ref, for spiders whose refs OSM uses ([RefRule]):
 ///   [SAME_REF_MIN_SCORE] plus the rest times the distance score.
 ///   A ref never widens the search radius, since short refs repeat:
@@ -575,6 +714,12 @@ pub struct InfrastructureMatcher {
     station_code: Option<String>,
     /// For parcel lockers, the ATP brand.
     locker_brand: Option<LockerBrand>,
+    /// For recycling containers, the [recycling_materials] of the ATP
+    /// container.
+    materials: Vec<String>,
+    /// For recycling containers, the [operator_words] of the ATP
+    /// container.
+    operator_words: Vec<String>,
     /// Whether the feature counts for deletion candidates; see
     /// [PARTIAL_LOCKER_SPIDERS].
     counts_for_coverage: bool,
@@ -647,6 +792,23 @@ impl InfrastructureMatcher {
         if kind == Kind::ParcelLocker && !has_brand {
             return None;
         }
+        // An AllThePlaces recycling feature without `recycling_type`
+        // is a container only if it says what it takes, as the clothes
+        // banks of M-Texx or TexCycle do. Without either, it is mostly
+        // a recycling centre or a waste station, such as those of
+        // `ptv_fi` and `helsinki_servicemap_fi`, or a deposit return
+        // point of `vinnies_au`.
+        if kind == Kind::RecyclingContainer
+            && tag("recycling_type").is_none()
+            && !tags().any(|(k, _)| k == "recycling" || k.starts_with("recycling:"))
+        {
+            return None;
+        }
+        if kind == Kind::RecyclingContainer
+            && UNMATCHED_CONTAINER_SPIDERS.contains(&place.spider.as_str())
+        {
+            return None;
+        }
         Some(InfrastructureMatcher {
             center: Cell::from(CellID(place.s2_cell_id)).center(),
             kind,
@@ -687,6 +849,19 @@ impl InfrastructureMatcher {
                 .filter(|code| code.chars().count() >= 3),
             name_words: if kind == Kind::BikeShare {
                 tag("name").map(name_words).unwrap_or_default()
+            } else {
+                Vec::new()
+            },
+            materials: if kind == Kind::RecyclingContainer {
+                recycling_materials(tags())
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect()
+            } else {
+                Vec::new()
+            },
+            operator_words: if kind == Kind::RecyclingContainer {
+                operator_words(tags())
             } else {
                 Vec::new()
             },
@@ -768,6 +943,25 @@ impl InfrastructureMatcher {
             && !atp.agrees(&LockerBrand::from_tags(candidate.tags()))
         {
             return (0.0, 0.0);
+        }
+        // A clothes bank isn't the glass container next to it: of the
+        // closest pairs within 30 m whose containers both list
+        // materials, 6 of 401 Rinki eco points share none with OSM's,
+        // against 9 of 32 M-Texx clothes banks.
+        if !self.materials.is_empty() {
+            let osm = recycling_materials(candidate.tags());
+            if !osm.is_empty() && !osm.iter().any(|m| self.materials.iter().any(|a| a == m)) {
+                return (0.0, 0.0);
+            }
+        }
+        // Nor is the clothes bank of another charity, which OSM often
+        // names without a Wikidata ID: next to Oxfam's addresses in
+        // Belgium, OSM has the banks of Terre and Les Petits Riens.
+        if !self.operator_words.is_empty() {
+            let osm = operator_words(candidate.tags());
+            if !osm.is_empty() && !osm.iter().any(|w| self.operator_words.contains(w)) {
+                return (0.0, 0.0);
+            }
         }
         if self.same_ref(candidate) {
             return (1.0, SAME_REF_MIN_SCORE);
@@ -2033,10 +2227,128 @@ mod tests {
 
     #[test]
     fn test_no_matcher_for_other_kinds() {
-        assert!(
-            InfrastructureMatcher::for_place(&place("x", &[("amenity", "recycling")])).is_none()
-        );
         assert!(InfrastructureMatcher::for_place(&place("x", &[("shop", "bakery")])).is_none());
+    }
+
+    const TEXCYCLE_BANK: &[(&str, &str)] = &[
+        ("amenity", "recycling"),
+        ("recycling:clothes", "yes"),
+        ("recycling:shoes", "yes"),
+        ("operator", "TexCycle"),
+        ("operator:wikidata", "Q85614408"),
+    ];
+
+    #[test]
+    fn test_recycling_container_kind() {
+        fn kind(tags: &[(&str, &str)]) -> Option<&'static str> {
+            kind_name(tags.iter().copied())
+        }
+        let container = [("amenity", "recycling"), ("recycling_type", "container")];
+        assert_eq!(kind(&container), Some("recycling_container"));
+        assert_eq!(
+            kind(&[("amenity", "recycling")]),
+            Some("recycling_container")
+        );
+        let centre = [("recycling_type", "centre"), ("amenity", "recycling")];
+        assert_eq!(kind(&centre), None);
+        let underground = [("amenity", "recycling"), ("recycling_type", "underground")];
+        assert_eq!(kind(&underground), None);
+        assert!(is_recycling_container(container.iter().copied()));
+        assert!(!is_recycling_container(centre.iter().copied()));
+    }
+
+    #[test]
+    fn test_recycling_container_needs_type_or_materials() {
+        let matcher = |tags: &[(&str, &str)]| InfrastructureMatcher::for_place(&place("x", tags));
+        assert!(matcher(TEXCYCLE_BANK).is_some());
+        assert!(matcher(&[("amenity", "recycling"), ("recycling_type", "container")]).is_some());
+        // Zürich's collection points list their materials in one key.
+        assert!(matcher(&[("amenity", "recycling"), ("recycling", "glass_bottles")]).is_some());
+        // A waste station of `ptv_fi`, with neither.
+        let station = [("amenity", "recycling"), ("name", "Puumalan pienjäteasema")];
+        assert!(matcher(&station).is_none());
+        let oxfam = [
+            ("amenity", "recycling"),
+            ("recycling_type", "container"),
+            ("brand", "Oxfam"),
+        ];
+        assert!(InfrastructureMatcher::for_place(&place("oxfam_be", &oxfam)).is_none());
+    }
+
+    #[test]
+    fn test_operator_words() {
+        fn words(tags: &[(&str, &str)]) -> Vec<String> {
+            operator_words(tags.iter().copied())
+        }
+        assert_eq!(
+            words(&[
+                ("operator", "Entsorgung + Recycling Zürich"),
+                ("phone", "x")
+            ]),
+            ["entsorgung", "erz", "zürich"]
+        );
+        assert_eq!(words(&[("operator", "Rinki Oy")]), ["rinki"]);
+        assert_eq!(
+            words(&[("brand", "Oxfam"), ("name", "Book Bank")]),
+            ["oxfam"]
+        );
+        assert!(words(&[("operator:wikidata", "Q267941")]).is_empty());
+    }
+
+    #[test]
+    fn test_recycling_materials() {
+        fn groups<'a>(tags: &[(&'a str, &'a str)]) -> Vec<&'a str> {
+            recycling_materials(tags.iter().copied())
+        }
+        assert_eq!(groups(TEXCYCLE_BANK), ["textiles"]);
+        let osm = [
+            ("recycling:glass", "yes"),
+            ("recycling:glass_bottles", "yes"),
+            ("recycling:cans", "yes"),
+            ("recycling:plastic", "no"),
+            ("recycling:batteries", "yes"),
+        ];
+        assert_eq!(groups(&osm), ["batteries", "glass", "metal"]);
+    }
+
+    #[test]
+    fn test_recycling_container_vetoes() {
+        let bank = |extra: &[(&'static str, &'static str)]| {
+            let mut tags = vec![("amenity", "recycling"), ("recycling_type", "container")];
+            tags.extend_from_slice(extra);
+            tags
+        };
+        let near = |osm: &[(&str, &str)]| score("texcycle_bg", TEXCYCLE_BANK, osm, 5.0);
+        // The same operator, or none, and materials that overlap or
+        // aren't given: a match.
+        assert!(near(&bank(&[("operator:wikidata", "Q85614408")])).unwrap() > 0.5);
+        assert!(near(&bank(&[("recycling:textiles", "yes")])).unwrap() > 0.5);
+        assert!(near(&bank(&[])).unwrap() > 0.5);
+        // Ecopack's packaging container next to it.
+        assert_eq!(
+            near(&bank(&[("operator:wikidata", "Q116687081")])),
+            Some(0.0)
+        );
+        // A glass container of no stated operator.
+        let glass = bank(&[
+            ("recycling:glass_bottles", "yes"),
+            ("recycling:clothes", "no"),
+        ]);
+        assert_eq!(near(&glass), Some(0.0));
+        // Another operator's bank, named without a Wikidata ID.
+        assert_eq!(near(&bank(&[("operator", "Булекопак")])), Some(0.0));
+        assert!(near(&bank(&[("operator", "TexCycle Bulgaria")])).unwrap() > 0.5);
+        // Not a recycling centre.
+        let centre = [("amenity", "recycling"), ("recycling_type", "centre")];
+        assert_eq!(near(&centre), Some(0.0));
+    }
+
+    #[test]
+    fn test_recycling_container_radius() {
+        let osm = [("amenity", "recycling"), ("recycling:clothes", "yes")];
+        assert!(score("texcycle_bg", TEXCYCLE_BANK, &osm, 25.0).unwrap() > 0.0);
+        assert_eq!(score("texcycle_ro", TEXCYCLE_BANK, &osm, 25.0), Some(0.0));
+        assert!(score("texcycle_ro", TEXCYCLE_BANK, &osm, 15.0).unwrap() > 0.0);
     }
 
     #[test]
