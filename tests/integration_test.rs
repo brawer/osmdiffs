@@ -1241,7 +1241,7 @@ fn assert_edits_by_key(workdir: &Path) -> Result<()> {
             .is_empty(),
         "{index}"
     );
-    // Wikidata IDs have names, from OSM or AllThePlaces; spiders don't.
+    // Wikidata IDs have names, from OSM or AllThePlaces.
     assert!(
         index["wikidata"]
             .as_object()
@@ -1250,14 +1250,15 @@ fn assert_edits_by_key(workdir: &Path) -> Result<()> {
             .any(|key| key["name"].is_string()),
         "{index}"
     );
-    assert!(
-        index["spider"]
-            .as_object()
-            .context("spider")?
-            .values()
-            .all(|key| key.get("name").is_none()),
+    // Spiders have names too: from the attribution in their dataset
+    // attributes, or else from the one brand of all their features.
+    let spider_name = |spider: &str| index["spider"][spider]["name"].as_str();
+    assert_eq!(
+        spider_name("winterthur_ch"),
+        Some("City of Winterthur"),
         "{index}"
     );
+    assert_eq!(spider_name("denner_ch"), Some("Denner"), "{index}");
     // Dated with the pipeline's anchor timestamp, not 1980.
     let dos_date = u16_at(12);
     assert!(dos_date >> 9 > 0, "DOS date {dos_date:#x}");

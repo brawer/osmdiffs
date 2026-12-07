@@ -382,8 +382,10 @@ struct IndexedKey {
     kind: &'static str,
     /// The spider or Wikidata ID.
     name: String,
-    /// For a Wikidata ID, a name to show for it, from OpenStreetMap or
-    /// AllThePlaces; see `brand_totals::read_names`.
+    /// A name to show for the key: for a Wikidata ID, from
+    /// OpenStreetMap or AllThePlaces (see `brand_totals::read_names`);
+    /// for a spider, its attribution or the name of its one brand (see
+    /// `spider_stats::read_display_names`).
     display_name: Option<String>,
     edits: u64,
     /// The number of context points.
@@ -409,23 +411,31 @@ struct StoredEntry {
 /// (`edits_context::ContextLayers::detail`) once each, and writes
 /// `edits-by-key.zip` into `workdir`, with icons from the
 /// id-tagging-schema presets in `presets`, names for the Wikidata IDs
-/// from `brand-names.tsv` in `workdir`, and every entry dated
+/// from `brand-names.tsv` in `workdir`, names for the spiders from
+/// `spider_stats` (`spider-stats.parquet`), and every entry dated
 /// `modified`, the pipeline's anchor timestamp; see the module docs.
 pub fn build_edits_by_key(
     edits: &Path,
     context: &Path,
     presets: &Path,
+    spider_stats: &Path,
     modified: time::UtcDateTime,
     progress: &MultiProgress,
     workdir: &Path,
 ) -> Result<PathBuf> {
     let out = workdir.join("edits-by-key.zip");
     let names_path = super::brand_totals::names_path(workdir);
-    if super::is_current(&[&out], &[edits, context, presets, &names_path])? {
+    if super::is_current(
+        &[&out],
+        &[edits, context, presets, spider_stats, &names_path],
+    )? {
         return Ok(out);
     }
     let presets = Presets::open(presets)?;
-    let names = super::brand_totals::read_names(workdir)?;
+    let names = Names {
+        wikidata: super::brand_totals::read_names(workdir)?,
+        spiders: super::spider_stats::read_display_names(spider_stats)?,
+    };
 
     let start = Instant::now();
     let file = File::open(edits).with_context(|| format!("could not open {edits:?}"))?;
@@ -555,11 +565,11 @@ pub fn build_edits_by_key(
 /// collection, or for a key with more than `tiles_min_features`
 /// features, a PMTiles archive built in `workdir`. Data that came out
 /// the same as an earlier key's is written once. `stats` has each
-/// key's counts and bounds, and `names` the names of Wikidata IDs.
+/// key's counts and bounds, and `names` the names to show for keys.
 fn write_keys(
     mut features: impl Iterator<Item = Result<((String, u64), KeyFeature)>>,
     mut stats: HashMap<String, KeyStats>,
-    names: &HashMap<u64, String>,
+    names: &Names,
     tiles_min_features: u64,
     progress: &MultiProgress,
     workdir: &Path,
@@ -639,10 +649,7 @@ fn write_keys(
                 }
             }
         };
-        let display_name = (kind == KINDS[1])
-            .then(|| key.strip_prefix('Q')?.parse::<u64>().ok())
-            .flatten()
-            .and_then(|id| names.get(&id).cloned());
+        let display_name = names.of(kind, key);
         keys.push(IndexedKey {
             kind,
             name: key.to_string(),
@@ -653,6 +660,26 @@ fn write_keys(
         });
     }
     Ok((keys, stored))
+}
+
+/// Names to show for keys.
+#[derive(Debug, Default)]
+struct Names {
+    /// By Wikidata ID, from `brand_totals::read_names`.
+    wikidata: HashMap<u64, String>,
+    /// By spider, from `spider_stats::read_display_names`.
+    spiders: HashMap<String, String>,
+}
+
+impl Names {
+    /// The name of `key`, a key of `kind`, if there is one.
+    fn of(&self, kind: &str, key: &str) -> Option<String> {
+        if kind == KINDS[0] {
+            return self.spiders.get(key).cloned();
+        }
+        let id = key.strip_prefix('Q')?.parse::<u64>().ok()?;
+        self.wikidata.get(&id).cloned()
+    }
 }
 
 /// Where the features of one key go.
@@ -1158,7 +1185,10 @@ mod tests {
                 sorted.push(Ok(((name.to_string(), i as u64), feature)));
             }
         }
-        let names = HashMap::from([(680727, "Migros".to_string())]);
+        let names = Names {
+            wikidata: HashMap::from([(680727, "Migros".to_string())]),
+            spiders: HashMap::from([("denner_ch".to_string(), "Denner".to_string())]),
+        };
         let mut data = Vec::new();
         let (keys, stored) = write_keys(
             sorted.into_iter(),
@@ -1216,7 +1246,7 @@ mod tests {
 
         assert_eq!(index["wikidata"]["Q680727"]["name"], "Migros");
         assert!(index["wikidata"]["Q1000"].get("name").is_none());
-        assert!(denner.get("name").is_none());
+        assert_eq!(denner["name"], "Denner");
         let migros = read_key(&zip, &index["wikidata"]["Q680727"])?;
         assert_eq!(migros["features"].as_array().map(Vec::len), Some(1));
         Ok(())

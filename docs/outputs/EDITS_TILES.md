@@ -393,7 +393,16 @@ files:
   - `name` — for a Wikidata ID, a name to show for it, such as
     `Migros`, where OpenStreetMap or AllThePlaces has one: the most
     common in Latin script, or else the most common, as in
-    [`spider-stats.parquet`](SPIDER_STATS.md).
+    [`spider-stats.parquet`](SPIDER_STATS.md). For a spider, a name
+    to show for it, such as `OurAirports Data` or `Denner`: the
+    `attribution:name` of its dataset attributes (or else
+    `attribution:name:en`, or else the first other
+    `attribution:name:*` by key), unless it reads as a credit line
+    such as `Contains public sector information licensed under ...`;
+    or else, if every one of its features refers to the same single
+    brand, operator or network Wikidata ID, that ID's name. A spider
+    with features that refer to several IDs, or some to none, gets no
+    name this way.
 - `spider/<spider>.geojson` and `wikidata/<Q-ID>.geojson`, in the
   order of the index: a GeoJSON FeatureCollection with one point per
   feature, and one feature per line, like the GeoJSON of AllThePlaces.

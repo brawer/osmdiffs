@@ -544,6 +544,7 @@ fn run_pipeline_steps(
             &edits,
             &context_layers.detail.path,
             &id_presets::path(workdir),
+            &spider_stats,
             anchor,
             progress,
             workdir,
