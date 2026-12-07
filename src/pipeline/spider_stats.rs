@@ -1606,6 +1606,138 @@ fn batch(rows: &[Row], lookups: &Lookups, schema: &Arc<Schema>) -> Result<Record
     Ok(RecordBatch::try_new(schema.clone(), columns)?)
 }
 
+/// A name to show for each spider in `spider_stats`, a file that
+/// [compute_spider_stats] wrote, where there is one; see
+/// [spider_display_name].
+pub(super) fn read_display_names(spider_stats: &Path) -> Result<HashMap<String, String>> {
+    let file =
+        File::open(spider_stats).with_context(|| format!("could not open {spider_stats:?}"))?;
+    let builder = ParquetRecordBatchReaderBuilder::try_new(file)?;
+    let roots: Vec<usize> = ["spider", "dataset_attributes", "brands"]
+        .iter()
+        .map(|name| {
+            builder
+                .parquet_schema()
+                .root_schema()
+                .get_fields()
+                .iter()
+                .position(|f| f.name() == *name)
+                .with_context(|| format!("{spider_stats:?} has no column {name}"))
+        })
+        .collect::<Result<_>>()?;
+    let mask = parquet::arrow::ProjectionMask::roots(builder.parquet_schema(), roots);
+    let mut out = HashMap::new();
+    for batch in builder.with_projection(mask).build()? {
+        let batch = batch?;
+        let brands = batch
+            .column_by_name("brands")
+            .and_then(|c| c.as_any().downcast_ref::<ListArray>())
+            .context("column 'brands' is not a list")?;
+        for row in 0..batch.num_rows() {
+            let spider = get_string(&batch, "spider", row)?;
+            let attributes = get_tags(&batch, "dataset_attributes", row)?;
+            let brand = brands.value(row);
+            let brand = brand
+                .as_any()
+                .downcast_ref::<arrow::array::StructArray>()
+                .context("'brands' items are not structs")?;
+            let string_field = |name: &str| -> Result<&StringArray> {
+                brand
+                    .column_by_name(name)
+                    .and_then(|c| c.as_any().downcast_ref::<StringArray>())
+                    .with_context(|| format!("'brands' has no string field {name}"))
+            };
+            let (ids, names) = (string_field("wikidata_id")?, string_field("name")?);
+            let brands: Vec<(Option<&str>, Option<&str>)> = (0..brand.len())
+                .map(|i| {
+                    (
+                        (!ids.is_null(i)).then(|| ids.value(i)),
+                        (!names.is_null(i)).then(|| names.value(i)),
+                    )
+                })
+                .collect();
+            if let Some(name) = spider_display_name(&attributes, &brands) {
+                out.insert(spider, name);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// A name to show for a spider with dataset attributes `attributes`
+/// and features of `brands`, its per-country entries of Wikidata ID
+/// and name (`None` for the features without an ID).
+///
+/// The first of these that is there and looks like a name (see
+/// [is_attribution_name]):
+///
+/// 1. `attribution:name` among the attributes, whom AllThePlaces asks
+///    its users to credit for the data, such as `OurAirports Data`;
+/// 2. `attribution:name:en`, then the first other `attribution:name:*`
+///    by key, for spiders that only give the name in some languages;
+/// 3. the name of the one brand, operator or network that every
+///    feature of the spider refers to, as for `denner_ch`. A spider
+///    with any feature that refers to another ID, or to none, gets no
+///    name this way: a register of fuel stations that sets
+///    `brand:wikidata` only for the brands it knows isn't the one brand
+///    it happens to know.
+fn spider_display_name(
+    attributes: &[(String, String)],
+    brands: &[(Option<&str>, Option<&str>)],
+) -> Option<String> {
+    let attribute = |key: &str| {
+        attributes
+            .iter()
+            .find(|(k, v)| k == key && is_attribution_name(v))
+            .map(|(_, v)| v.trim().to_string())
+    };
+    if let Some(name) = attribute("attribution:name").or_else(|| attribute("attribution:name:en")) {
+        return Some(name);
+    }
+    let mut localized: Vec<&(String, String)> = attributes
+        .iter()
+        .filter(|(k, v)| k.starts_with("attribution:name:") && is_attribution_name(v))
+        .collect();
+    localized.sort();
+    if let Some((_, name)) = localized.first() {
+        return Some(name.trim().to_string());
+    }
+    let (first_id, name) = brands.first()?;
+    let id = (*first_id)?;
+    if brands.iter().any(|(other, _)| *other != Some(id)) {
+        return None;
+    }
+    // The same ID has the same name in every country.
+    name.map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+}
+
+/// Whether an `attribution:name` reads as the name of whom to credit,
+/// rather than a whole credit line: not blank, at most
+/// [MAX_ATTRIBUTION_NAME_CHARS] characters, and not starting the way
+/// credit lines do. On the 2026-12-02 planet, 26 of the 62 spiders
+/// with an attribution name have a credit line there, such as
+/// "Contains public sector information licensed under the Open
+/// Government Licence v3.0." or "Source: Urban tree database of the
+/// City of Helsinki"; the first would show the same text for a dozen
+/// unrelated spiders, and three run to over 390 characters.
+fn is_attribution_name(value: &str) -> bool {
+    let value = value.trim();
+    let lower = value.to_lowercase();
+    !value.is_empty()
+        && value.chars().count() <= MAX_ATTRIBUTION_NAME_CHARS
+        && !["contains ", "source:", "©", "(c)"]
+            .iter()
+            .any(|prefix| lower.starts_with(prefix))
+}
+
+/// The longest `attribution:name` that [is_attribution_name] takes;
+/// the longest real names on the 2026-12-02 planet, such as
+/// `Istituto Centrale per il Catalogo Unico delle Biblioteche Italiane
+/// e per le Informazioni Bibliografiche`, have about 100.
+const MAX_ATTRIBUTION_NAME_CHARS: usize = 120;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2216,6 +2348,77 @@ mod tests {
         assert_eq!(bbox_of(bbox, 1), None);
         let brand_bbox = brand.column_by_name("bbox").unwrap();
         assert_eq!(bbox_of(brand_bbox, 0), Some([x, 47.375, x, 47.375]));
+
+        // The only brand of denner's features names it; `unknown` has
+        // no features, and no name.
+        assert_eq!(
+            read_display_names(&out)?,
+            HashMap::from([("denner".to_string(), "Denner".to_string())])
+        );
         Ok(())
+    }
+
+    #[test]
+    fn test_spider_display_name() {
+        let attrs = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        let denner = [(Some("Q379911"), Some("Denner"))];
+        let name = |a: &[(&str, &str)], b: &[(Option<&str>, Option<&str>)]| {
+            spider_display_name(&attrs(a), b)
+        };
+
+        // The attribution comes first, then English, then any language.
+        let all = [
+            ("attribution", "required"),
+            ("attribution:name", " OurAirports Data "),
+            ("attribution:name:en", "City of Zurich"),
+        ];
+        assert_eq!(name(&all, &denner).as_deref(), Some("OurAirports Data"));
+        assert_eq!(name(&all[2..], &denner).as_deref(), Some("City of Zurich"));
+        let localized = [
+            ("attribution:name:fr", "Ville de Zurich"),
+            ("attribution:name:de", "Stadt Zürich"),
+        ];
+        assert_eq!(name(&localized, &[]).as_deref(), Some("Stadt Zürich"));
+        assert_eq!(
+            name(&[("attribution:name", " "), ("license", "CC0")], &denner).as_deref(),
+            Some("Denner")
+        );
+
+        // Credit lines aren't names.
+        let ogl =
+            "Contains public sector information licensed under the Open Government Licence v3.0.";
+        assert_eq!(name(&[("attribution:name", ogl)], &[]), None);
+        assert_eq!(
+            name(
+                &[
+                    ("attribution:name", "© City"),
+                    ("attribution:name:en", "City")
+                ],
+                &[]
+            )
+            .as_deref(),
+            Some("City")
+        );
+        let long = "x".repeat(MAX_ATTRIBUTION_NAME_CHARS + 1);
+        assert_eq!(
+            name(&[("attribution:name", &long)], &denner).as_deref(),
+            Some("Denner")
+        );
+
+        // One brand, also in several countries.
+        let two_countries = [denner[0], denner[0]];
+        assert_eq!(name(&[], &two_countries).as_deref(), Some("Denner"));
+
+        // Several IDs, or some features without one, or no name.
+        assert_eq!(name(&[], &[denner[0], (Some("Q2"), Some("Other"))]), None);
+        assert_eq!(name(&[], &[denner[0], (None, None)]), None);
+        assert_eq!(name(&[], &[(None, None)]), None);
+        assert_eq!(name(&[], &[(Some("Q379911"), None)]), None);
+        assert_eq!(name(&[], &[]), None);
     }
 }
