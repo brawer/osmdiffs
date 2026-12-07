@@ -62,6 +62,17 @@ these topics:
   at least half of at least 10 matched features: postal services move
   their collection times, and OpenStreetMap lags behind. Not on post
   offices. See [the evaluation](../notes/2026-12-07-collection-times.md).
+- `recycling`: on an OpenStreetMap recycling container
+  (`amenity=recycling` with `recycling_type=container`, or none) that
+  an AllThePlaces container matched, the materials it takes, as
+  `recycling:<material>=yes`, where OpenStreetMap has no value for
+  that material. Also its `operator` and `operator:wikidata`, where
+  OpenStreetMap names no operator and lists a material of the same
+  kind, so that a bare container next to a clothes bank doesn't get
+  the clothes bank's operator. Only from a spider whose materials
+  have no `no` in OpenStreetMap on at least 90% of at least 10
+  matched containers. See
+  [the evaluation](../notes/2026-12-07-recycling-containers.md).
 - `brand`: on an OpenStreetMap feature whose brand AllThePlaces'
   brand replaced, such as a 出光 (Idemitsu) or Shell fuel station in
   Japan that is now apollostation, AllThePlaces' `brand`,
@@ -111,7 +122,7 @@ above, for tools that never read this page.
 ```text
 id            UTF8                 non-null, stable across weeks (see below)
 action        UTF8                 non-null: "modify" | "create"
-topics        LIST<UTF8>           non-null: "contact", "wikidata", "opening_hours", "fuel", "fountain", "collection_times", "brand", "post_partner", "atm", "money_transfer", "new_poi"
+topics        LIST<UTF8>           non-null: "contact", "wikidata", "opening_hours", "fuel", "fountain", "collection_times", "recycling", "brand", "post_partner", "atm", "money_transfer", "new_poi"
 
 osm           STRUCT               nullable; null only for creates, which don't exist yet
   type        UTF8                 non-null: "node" | "way" | "relation"

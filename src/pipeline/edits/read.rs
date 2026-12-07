@@ -63,6 +63,7 @@ pub(super) fn is_rule_key(key: &str) -> bool {
         || key == "collection_times"
         || super::fuel::is_fuel_key(key)
         || super::fountain::is_fountain_key(key)
+        || super::recycling::is_recycling_key(key)
         || super::rebrand::is_rebrand_key(key)
 }
 
@@ -762,6 +763,8 @@ mod tests {
             "car_wash",
             "trough:material",
             "column:material:wikidata",
+            "recycling_type",
+            "recycling:clothes",
             "brand:ja",
             "name:en",
             "short_name",
