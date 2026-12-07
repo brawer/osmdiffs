@@ -470,6 +470,16 @@ files:
   in the PMTiles header and directories. From z13 on, a map overzooms
   the z12 tiles, which keep every feature.
 
+  Since that pass thins out the edits, the archive also has the
+  layer `edit_count_cells` for the key's edits, as in
+  [`edits.pmtiles`](#the-edit-count-cells), built in a pass of its
+  own that drops nothing and joined in with `tile-join`, so that a map
+  can count the key's edits in view. A key without edits has none. On
+  the 2026-12-02 planet run, the spider with the most edits,
+  `royal_mail_gb` (97,951 edits), gets 191,000 cells over z0–12, about
+  3.6 MB at the size per cell of `edits.pmtiles`; most tiled keys get
+  half as many or fewer.
+
 A key whose data would be the same as an earlier key's, as for a
 spider without context points that is the only one with edits for its
 brand, isn't stored again: the index gives it the earlier key's

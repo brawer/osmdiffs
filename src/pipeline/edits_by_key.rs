@@ -49,7 +49,10 @@
 
 use super::conflated_tiles::{DETAIL_MIN_ZOOM, geometry_to_geojson_line};
 use super::edits::spill::Spill;
-use super::edits_tiles::{EditTileRow, read_edit};
+use super::edits_tiles::{
+    EDIT_COUNT_CELL_ZOOM_ATTR, EDIT_COUNT_CELLS_LAYER_NAME, EDIT_COUNT_CELLS_MAX_ZOOM,
+    EditCountCells, EditTileRow, read_edit,
+};
 use super::id_presets::Presets;
 use super::tiles::{self, round_importance};
 use crate::TileLayer;
@@ -754,11 +757,14 @@ impl Collection {
 
 /// The two GeoJSON Lines layers of a key's tiles, `edits` and
 /// `context`, in a temporary directory, with a digest of both so that a
-/// key whose tiles would come out the same isn't rendered again.
+/// key whose tiles would come out the same isn't rendered again, and
+/// the counts of the key's edits per grid cell, for its
+/// `edit_count_cells` layer.
 struct TileInput {
     dir: tempfile::TempDir,
     edits: BufWriter<File>,
     context: BufWriter<File>,
+    cells: EditCountCells,
     digest: aws_lc_rs::digest::Context,
 }
 
@@ -777,6 +783,7 @@ impl TileInput {
         Ok(Self {
             edits: layer(Self::EDITS)?,
             context: layer(Self::CONTEXT)?,
+            cells: EditCountCells::default(),
             dir,
             digest: aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA256),
         })
@@ -784,6 +791,9 @@ impl TileInput {
 
     fn add(&mut self, feature: &KeyFeature) -> Result<()> {
         let line = feature.overview_line()?;
+        if let KeyFeature::Edit(e) = feature {
+            self.cells.add(&e.class, geo::point!(x: e.x, y: e.y));
+        }
         let (tag, w) = match feature {
             KeyFeature::Edit(_) => (b"e", &mut self.edits),
             KeyFeature::Context(_) => (b"c", &mut self.context),
@@ -804,7 +814,10 @@ impl TileInput {
     /// Both layers share one pass, with `--drop-densest-as-needed` and
     /// no importance filter: for a single key, every zoom is meant to
     /// show where its features are. Past the last zoom, a map
-    /// overzooms the z12 tiles, which keep every feature.
+    /// overzooms the z12 tiles, which keep every feature. Since that
+    /// pass leaves out edits, the key's `edit_count_cells` get a pass
+    /// of their own that drops nothing, joined in with `tile-join`, so
+    /// that a map can count the key's edits in view.
     fn render(mut self, progress: &MultiProgress, data: &mut impl Write) -> Result<(u32, usize)> {
         self.edits.flush()?;
         self.context.flush()?;
@@ -825,6 +838,35 @@ impl TileInput {
                 importance_attr: None,
             },
         )?;
+        // A key of context points only, such as a spider whose every
+        // feature led to no edit, has no cells.
+        let path = if self.cells.is_empty() {
+            path
+        } else {
+            let cells_layer = TileLayer {
+                name: EDIT_COUNT_CELLS_LAYER_NAME.to_string(),
+                path: self.dir.path().join("edit-count-cells.jsonl"),
+            };
+            let mut cells_w = BufWriter::with_capacity(1 << 16, File::create(&cells_layer.path)?);
+            self.cells.write(&mut cells_w)?;
+            cells_w.flush()?;
+            drop(cells_w);
+            let cells_path = tiles::render_tiles(
+                std::slice::from_ref(&cells_layer),
+                progress,
+                self.dir.path(),
+                "key-edit-count-cells.pmtiles",
+                tiles::ZoomRange {
+                    min: 0,
+                    max: EDIT_COUNT_CELLS_MAX_ZOOM,
+                },
+                tiles::Thinning::Never {
+                    zoom_attr: Some(EDIT_COUNT_CELL_ZOOM_ATTR),
+                    max_zoom: EDIT_COUNT_CELLS_MAX_ZOOM,
+                },
+            )?;
+            tiles::join_tiles(&[path, cells_path], self.dir.path(), "key-joined.pmtiles")?
+        };
         let mut reader = BufReader::with_capacity(1 << 20, File::open(&path)?);
         let mut crc = flate2::Crc::new();
         let mut buf = vec![0u8; 1 << 20];
@@ -1394,6 +1436,25 @@ mod tests {
         assert_eq!(&pmtiles[..7], b"PMTiles");
         assert_eq!(pmtiles[7], 3, "spec version");
         assert_eq!((pmtiles[100], pmtiles[101]), (0, 12), "zooms");
+        // Its metadata names the layers: the edit count cells too, so
+        // that a map can count the key's edits in view where the
+        // `edits` layer is thinned out.
+        let u64_at =
+            |at: usize| u64::from_le_bytes(pmtiles[at..at + 8].try_into().expect("8 bytes"));
+        let (meta_offset, meta_len) = (u64_at(24) as usize, u64_at(32) as usize);
+        assert_eq!(pmtiles[97], 2, "gzip-compressed metadata");
+        let mut metadata = String::new();
+        flate2::read::GzDecoder::new(&pmtiles[meta_offset..meta_offset + meta_len])
+            .read_to_string(&mut metadata)?;
+        let metadata: Value = serde_json::from_str(&metadata)?;
+        let mut layers: Vec<&str> = metadata["vector_layers"]
+            .as_array()
+            .context("vector_layers")?
+            .iter()
+            .filter_map(|layer| layer["id"].as_str())
+            .collect();
+        layers.sort_unstable();
+        assert_eq!(layers, ["context", "edit_count_cells", "edits"]);
         let header = offset - 30 - "spider/big.pmtiles".len();
         assert_eq!(u32_at(&zip, header), 0x0403_4b50);
         assert_eq!(u16_at(&zip, header + 8), 0, "stored");
@@ -1407,6 +1468,18 @@ mod tests {
             b"spider/big.pmtiles",
             "named for its format"
         );
+        Ok(())
+    }
+
+    /// Needs `tippecanoe` on the `PATH`, as the pipeline does.
+    #[test]
+    fn large_key_without_edits_gets_tiles_without_cells() -> Result<()> {
+        let only_context: Vec<KeyFeature> = (0..4)
+            .map(|i| context(i, 8.0 + f64::from(i as u32) / 100.0, 47.0))
+            .collect();
+        let zip = archive_with_tiles(vec![("spider/quiet", only_context)], 3)?;
+        let index = read_index(&zip)?;
+        assert_eq!(index["spider"]["quiet"]["format"], "pmtiles");
         Ok(())
     }
 
