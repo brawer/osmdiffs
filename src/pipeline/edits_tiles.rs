@@ -20,8 +20,8 @@
 //!   (`part: "link"`) where the two are at least
 //!   `MIN_CONNECTOR_LENGTH_METERS` apart.
 //!
-//! - the **edit cells** (`edit_cells`, z0 to `DETAIL_MIN_ZOOM - 1`):
-//!   for each cell of a grid [`EDIT_CELL_ZOOM_OFFSET`] zooms finer than
+//! - the **edit count cells** (`edit_count_cells`, z0 to `DETAIL_MIN_ZOOM - 1`):
+//!   for each cell of a grid [`EDIT_COUNT_CELL_ZOOM_OFFSET`] zooms finer than
 //!   the tile, one point at the centroid of the edits in the cell, with
 //!   how many there are of each `class`. Built in its own tippecanoe
 //!   pass that never drops anything, so that a map can count the edits
@@ -60,23 +60,23 @@ use wkb::reader::read_wkb;
 const EDITS_LAYER_NAME: &str = "edits";
 
 /// The tippecanoe layer name of [`EditsLayers::cells`].
-const EDIT_CELLS_LAYER_NAME: &str = "edit_cells";
+const EDIT_COUNT_CELLS_LAYER_NAME: &str = "edit_count_cells";
 
-/// Highest zoom level of the `edit_cells` layer: the last zoom of the
+/// Highest zoom level of the `edit_count_cells` layer: the last zoom of the
 /// overview. From `DETAIL_MIN_ZOOM` on, the tiles hold every edit, so a
 /// map can count the edits themselves.
-pub(crate) const EDIT_CELLS_MAX_ZOOM: u8 = DETAIL_MIN_ZOOM - 1;
+pub(crate) const EDIT_COUNT_CELLS_MAX_ZOOM: u8 = DETAIL_MIN_ZOOM - 1;
 
-/// At zoom `z`, the `edit_cells` layer has one point in each tile of
-/// zoom `z + EDIT_CELL_ZOOM_OFFSET` that holds any edit, so at most 256
+/// At zoom `z`, the `edit_count_cells` layer has one point in each tile of
+/// zoom `z + EDIT_COUNT_CELL_ZOOM_OFFSET` that holds any edit, so at most 256
 /// in a tile: on a 512-pixel tile, a cell is 32 pixels wide.
-const EDIT_CELL_ZOOM_OFFSET: u8 = 4;
+const EDIT_COUNT_CELL_ZOOM_OFFSET: u8 = 4;
 
-/// The property of an `edit_cells` feature that holds the one zoom
+/// The property of an `edit_count_cells` feature that holds the one zoom
 /// level at which it is shown; see `tiles::Thinning::Never`.
-pub(crate) const EDIT_CELL_ZOOM_ATTR: &str = "z";
+pub(crate) const EDIT_COUNT_CELL_ZOOM_ATTR: &str = "z";
 
-/// The property of an `edit_cells` feature that counts the edits
+/// The property of an `edit_count_cells` feature that counts the edits
 /// without a `class`.
 const OTHER_CLASS: &str = "other";
 
@@ -86,23 +86,23 @@ pub struct EditsLayers {
     pub overview: TileLayer,
     /// Fed to the detail pass, `DETAIL_MIN_ZOOM` to `DETAIL_MAX_ZOOM`.
     pub detail: TileLayer,
-    /// Fed to its own pass, z0 to [`EDIT_CELLS_MAX_ZOOM`], that never
+    /// Fed to its own pass, z0 to [`EDIT_COUNT_CELLS_MAX_ZOOM`], that never
     /// drops anything: per grid cell, one point with the number of
-    /// edits of each class; see [`EditCells`].
+    /// edits of each class; see [`EditCountCells`].
     pub cells: TileLayer,
 }
 
-/// The `edit_cells` layer, accumulated edit by edit at the finest grid,
+/// The `edit_count_cells` layer, accumulated edit by edit at the finest grid,
 /// and summed up into the coarser ones when written.
 #[derive(Default)]
-struct EditCells {
+struct EditCountCells {
     /// By the x and y of the cell at the finest grid, the cells of
-    /// [`EDIT_CELLS_MAX_ZOOM`].
-    cells: HashMap<(u32, u32), EditCell>,
+    /// [`EDIT_COUNT_CELLS_MAX_ZOOM`].
+    cells: HashMap<(u32, u32), EditCountCell>,
 }
 
 #[derive(Debug, Default)]
-struct EditCell {
+struct EditCountCell {
     /// Edits by `class`, with [`OTHER_CLASS`] for those without one.
     counts: BTreeMap<&'static str, u64>,
     n: u64,
@@ -110,8 +110,8 @@ struct EditCell {
     sum_lat: f64,
 }
 
-impl EditCell {
-    fn merge(&mut self, other: &EditCell) {
+impl EditCountCell {
+    fn merge(&mut self, other: &EditCountCell) {
         for (class, count) in &other.counts {
             *self.counts.entry(class).or_default() += count;
         }
@@ -121,10 +121,10 @@ impl EditCell {
     }
 }
 
-impl EditCells {
+impl EditCountCells {
     /// Adds an edit of `class` (empty for none) at `point`.
     fn add(&mut self, class: &'static str, point: geo::Point<f64>) {
-        let finest = EDIT_CELLS_MAX_ZOOM + EDIT_CELL_ZOOM_OFFSET;
+        let finest = EDIT_COUNT_CELLS_MAX_ZOOM + EDIT_COUNT_CELL_ZOOM_OFFSET;
         let cell = self
             .cells
             .entry(tile_of(point.x(), point.y(), finest))
@@ -139,13 +139,13 @@ impl EditCells {
     /// Writes one GeoJSON Lines feature per cell and zoom, sorted by
     /// zoom and cell, so that the output is reproducible: at the
     /// centroid of its edits, with a count for each class that has
-    /// any, and its zoom as [`EDIT_CELL_ZOOM_ATTR`], so that tippecanoe
+    /// any, and its zoom as [`EDIT_COUNT_CELL_ZOOM_ATTR`], so that tippecanoe
     /// shows it at that zoom only. Returns how many it wrote.
     fn write(&self, out: &mut dyn Write) -> Result<u64> {
         let mut written = 0;
-        for zoom in 0..=EDIT_CELLS_MAX_ZOOM {
-            let shift = EDIT_CELLS_MAX_ZOOM - zoom;
-            let mut cells: BTreeMap<(u32, u32), EditCell> = BTreeMap::new();
+        for zoom in 0..=EDIT_COUNT_CELLS_MAX_ZOOM {
+            let shift = EDIT_COUNT_CELLS_MAX_ZOOM - zoom;
+            let mut cells: BTreeMap<(u32, u32), EditCountCell> = BTreeMap::new();
             for (&(x, y), cell) in &self.cells {
                 cells
                     .entry((x >> shift, y >> shift))
@@ -163,7 +163,7 @@ impl EditCells {
                 for (class, count) in &cell.counts {
                     properties.insert(class.to_string(), Value::from(*count));
                 }
-                properties.insert(EDIT_CELL_ZOOM_ATTR.to_string(), Value::from(zoom));
+                properties.insert(EDIT_COUNT_CELL_ZOOM_ATTR.to_string(), Value::from(zoom));
                 out.write_all(geometry_to_geojson_line(&point, properties)?.as_bytes())?;
                 written += 1;
             }
@@ -315,8 +315,8 @@ pub fn extract_edits_layers(
             path: workdir.join("edits-detail.jsonl"),
         },
         cells: TileLayer {
-            name: String::from(EDIT_CELLS_LAYER_NAME),
-            path: workdir.join("edit-cells.jsonl"),
+            name: String::from(EDIT_COUNT_CELLS_LAYER_NAME),
+            path: workdir.join("edit-count-cells.jsonl"),
         },
     };
     if super::is_current(
@@ -349,7 +349,7 @@ pub fn extract_edits_layers(
     let cells_tmp = tmp(&layers.cells);
     let mut overview_w = BufWriter::with_capacity(32768, File::create(&overview_tmp)?);
     let mut detail_w = BufWriter::with_capacity(32768, File::create(&detail_tmp)?);
-    let mut cells = EditCells::default();
+    let mut cells = EditCountCells::default();
 
     let (mut num_edits, mut num_links, mut num_without_icon) = (0u64, 0u64, 0u64);
     for batch in builder.build()? {
@@ -779,8 +779,8 @@ mod tests {
     }
 
     #[test]
-    fn edit_cells_count_classes_per_cell_and_zoom() -> Result<()> {
-        let mut cells = EditCells::default();
+    fn edit_count_cells_count_classes_per_cell_and_zoom() -> Result<()> {
+        let mut cells = EditCountCells::default();
         // Two edits in Zürich, one in Geneva, and one without a class.
         cells.add("food", geo::point!(x: 8.54, y: 47.37));
         cells.add("food", geo::point!(x: 8.56, y: 47.39));
@@ -793,7 +793,7 @@ mod tests {
         let at = |zoom: u8| -> Vec<&Value> {
             features
                 .iter()
-                .filter(|f| f["properties"][EDIT_CELL_ZOOM_ATTR] == zoom)
+                .filter(|f| f["properties"][EDIT_COUNT_CELL_ZOOM_ATTR] == zoom)
                 .collect()
         };
 
@@ -812,7 +812,7 @@ mod tests {
 
         // At the last zoom, Zürich and Geneva are separate cells, and
         // only the classes that a cell has are in it.
-        let last = at(EDIT_CELLS_MAX_ZOOM);
+        let last = at(EDIT_COUNT_CELLS_MAX_ZOOM);
         assert_eq!(last.len(), 3, "{last:?}");
         let geneva: Vec<_> = last
             .iter()
@@ -820,21 +820,21 @@ mod tests {
             .collect();
         assert_eq!(
             geneva[0]["properties"],
-            serde_json::json!({"shopping": 1, "z": EDIT_CELLS_MAX_ZOOM})
+            serde_json::json!({"shopping": 1, "z": EDIT_COUNT_CELLS_MAX_ZOOM})
         );
 
         // Every zoom counts every edit.
-        for zoom in 0..=EDIT_CELLS_MAX_ZOOM {
+        for zoom in 0..=EDIT_COUNT_CELLS_MAX_ZOOM {
             let total: u64 = at(zoom)
                 .iter()
                 .flat_map(|f| f["properties"].as_object().expect("object").iter())
-                .filter(|(k, _)| k.as_str() != EDIT_CELL_ZOOM_ATTR)
+                .filter(|(k, _)| k.as_str() != EDIT_COUNT_CELL_ZOOM_ATTR)
                 .map(|(_, v)| v.as_u64().expect("count"))
                 .sum();
             assert_eq!(total, 4, "zoom {zoom}");
         }
         // Sorted by zoom.
-        assert_eq!(features[0]["properties"][EDIT_CELL_ZOOM_ATTR], 0);
+        assert_eq!(features[0]["properties"][EDIT_COUNT_CELL_ZOOM_ATTR], 0);
         Ok(())
     }
 

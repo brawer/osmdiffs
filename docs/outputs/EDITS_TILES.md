@@ -18,12 +18,12 @@ edits, use [`edits.parquet`](EDITS_PARQUET.md) instead.
 
 ## Layers
 
-Three layers: **`edits`**, the suggested edits; **`edit_cells`**,
+Three layers: **`edits`**, the suggested edits; **`edit_count_cells`**,
 how many edits of each class there are in each part of a tile, from
 z0 to z12, for counting the edits in view; and **`context`**, the
 AllThePlaces features that led to no edit and the OpenStreetMap
 features that may be gone, from z10 on. See
-[The edit cells](#the-edit-cells) and
+[The edit count cells](#the-edit-count-cells) and
 [The context layer](#the-context-layer).
 
 The `edits` layer is built like `conflated.pmtiles` as two
@@ -121,12 +121,12 @@ m or more from the edit's point, the detail also has a line from it to
 the point, with only `id`, `action` and `part: "link"`. The points
 have no `part`.
 
-## The edit cells
+## The edit count cells
 
 The overview leaves out edits: at z0–3 it shows only the most
 important ones, and up to z7 `--drop-densest-as-needed` thins out the
 densest tiles. So a map that counts the edits it draws gets numbers
-that are far too low. **`edit_cells`** has the counts instead.
+that are far too low. **`edit_count_cells`** has the counts instead.
 
 At each zoom z from 0 to 12, the layer splits every tile into a grid
 of 16 × 16 cells, each a tile of zoom z + 4, so a cell is 32 pixels

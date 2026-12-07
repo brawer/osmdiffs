@@ -8,10 +8,10 @@ tiles. So the counts were far too low whenever the map was zoomed
 out. From z13 on, the detail has every edit, and the counts were
 right.
 
-**Result:** a new layer, `edit_cells`, from z0 to z12, has one point
+**Result:** a new layer, `edit_count_cells`, from z0 to z12, has one point
 for each grid cell with edits, with how many edits of each class are
 in it (see
-[`EDITS_TILES.md`](../outputs/EDITS_TILES.md#the-edit-cells)). On the
+[`EDITS_TILES.md`](../outputs/EDITS_TILES.md#the-edit-count-cells)). On the
 2026-12-02 planet run, it adds 48 MB to `edits.pmtiles`, about 3%.
 Its largest tile is 5.7 KB, and building it takes about 70 s.
 
@@ -52,13 +52,13 @@ about a third of the size.
 We used `edits-20261202-8686e582.parquet` of the 2026-12-02 planet
 run, with its 1,823,884 edits, and the latest id-tagging-schema. We
 wrote the layers with `edits_tiles::extract_edits_layers`, and then
-built `edit-cells.jsonl` as `tiles::render_tiles` does, with
+built `edit-count-cells.jsonl` as `tiles::render_tiles` does, with
 Tippecanoe 2.49.0, on a machine with 4 cores:
 
 ```sh
 tippecanoe --read-parallel --force -Z0 -z12 -r 1 -j "$ZOOM_FILTER" \
   --no-feature-limit --no-tile-size-limit \
-  --named-layer=edit_cells:edit-cells.jsonl --output edit-cells.pmtiles
+  --named-layer=edit_count_cells:edit-count-cells.jsonl --output edit-count-cells.pmtiles
 ```
 
 | zoom | tiles | points | size | largest tile |
