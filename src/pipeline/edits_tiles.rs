@@ -60,7 +60,7 @@ use wkb::reader::read_wkb;
 const EDITS_LAYER_NAME: &str = "edits";
 
 /// The tippecanoe layer name of [`EditsLayers::cells`].
-const EDIT_COUNT_CELLS_LAYER_NAME: &str = "edit_count_cells";
+pub(super) const EDIT_COUNT_CELLS_LAYER_NAME: &str = "edit_count_cells";
 
 /// Highest zoom level of the `edit_count_cells` layer: the last zoom of the
 /// overview. From `DETAIL_MIN_ZOOM` on, the tiles hold every edit, so a
@@ -95,7 +95,7 @@ pub struct EditsLayers {
 /// The `edit_count_cells` layer, accumulated edit by edit at the finest grid,
 /// and summed up into the coarser ones when written.
 #[derive(Default)]
-struct EditCountCells {
+pub(super) struct EditCountCells {
     /// By the x and y of the cell at the finest grid, the cells of
     /// [`EDIT_COUNT_CELLS_MAX_ZOOM`].
     cells: HashMap<(u32, u32), EditCountCell>,
@@ -104,7 +104,7 @@ struct EditCountCells {
 #[derive(Debug, Default)]
 struct EditCountCell {
     /// Edits by `class`, with [`OTHER_CLASS`] for those without one.
-    counts: BTreeMap<&'static str, u64>,
+    counts: BTreeMap<String, u64>,
     n: u64,
     sum_lon: f64,
     sum_lat: f64,
@@ -113,7 +113,7 @@ struct EditCountCell {
 impl EditCountCell {
     fn merge(&mut self, other: &EditCountCell) {
         for (class, count) in &other.counts {
-            *self.counts.entry(class).or_default() += count;
+            *self.counts.entry(class.clone()).or_default() += count;
         }
         self.n += other.n;
         self.sum_lon += other.sum_lon;
@@ -122,15 +122,25 @@ impl EditCountCell {
 }
 
 impl EditCountCells {
+    /// Whether no edit has been added.
+    pub(super) fn is_empty(&self) -> bool {
+        self.cells.is_empty()
+    }
+
     /// Adds an edit of `class` (empty for none) at `point`.
-    fn add(&mut self, class: &'static str, point: geo::Point<f64>) {
+    pub(super) fn add(&mut self, class: &str, point: geo::Point<f64>) {
         let finest = EDIT_COUNT_CELLS_MAX_ZOOM + EDIT_COUNT_CELL_ZOOM_OFFSET;
         let cell = self
             .cells
             .entry(tile_of(point.x(), point.y(), finest))
             .or_default();
         let class = if class.is_empty() { OTHER_CLASS } else { class };
-        *cell.counts.entry(class).or_default() += 1;
+        match cell.counts.get_mut(class) {
+            Some(count) => *count += 1,
+            None => {
+                cell.counts.insert(class.to_string(), 1);
+            }
+        }
         cell.n += 1;
         cell.sum_lon += point.x();
         cell.sum_lat += point.y();
@@ -141,7 +151,7 @@ impl EditCountCells {
     /// centroid of its edits, with a count for each class that has
     /// any, and its zoom as [`EDIT_COUNT_CELL_ZOOM_ATTR`], so that tippecanoe
     /// shows it at that zoom only. Returns how many it wrote.
-    fn write(&self, out: &mut dyn Write) -> Result<u64> {
+    pub(super) fn write(&self, out: &mut dyn Write) -> Result<u64> {
         let mut written = 0;
         for zoom in 0..=EDIT_COUNT_CELLS_MAX_ZOOM {
             let shift = EDIT_COUNT_CELLS_MAX_ZOOM - zoom;
@@ -161,7 +171,7 @@ impl EditCountCells {
                 ));
                 let mut properties = Map::new();
                 for (class, count) in &cell.counts {
-                    properties.insert(class.to_string(), Value::from(*count));
+                    properties.insert(class.clone(), Value::from(*count));
                 }
                 properties.insert(EDIT_COUNT_CELL_ZOOM_ATTR.to_string(), Value::from(zoom));
                 out.write_all(geometry_to_geojson_line(&point, properties)?.as_bytes())?;
