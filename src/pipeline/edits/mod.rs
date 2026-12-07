@@ -10,8 +10,9 @@
 //! ([opening_hours]), the fuels and amenities of fuel stations
 //! ([fuel]), the materials and numbers of fountains
 //! ([fountain]), the collection times of post boxes
-//! ([collection_times]), the brand of a feature that still has a former brand
-//! ([rebrand]), and the service tags of postal partners
+//! ([collection_times]), the materials and operators of recycling
+//! containers ([recycling]), the brand of a feature that still has a
+//! former brand ([rebrand]), and the service tags of postal partners
 //! ([post_partner]), ATMs and money transfer agents ([host_service])
 //! on their hosts.
 //!
@@ -50,6 +51,7 @@ mod opening_hours;
 mod post_partner;
 mod read;
 mod rebrand;
+mod recycling;
 pub(crate) mod spill;
 mod wikidata;
 mod writer;
@@ -247,6 +249,8 @@ pub(crate) struct RuleContext<'a> {
     /// The spiders whose collection times of post boxes and parcel
     /// lockers we trust.
     pub collection_times: &'a collection_times::Gate,
+    /// The spiders whose materials of recycling containers we trust.
+    pub recycling: &'a recycling::Gate,
 }
 
 /// What [opening_hours::Gate] says about one spider.
@@ -431,6 +435,13 @@ pub(crate) fn decide(element: &mut Element, ctx: &RuleContext) -> Option<Decisio
         decision.topics.push(collection_times::TOPIC);
         decision.changes.extend(changes);
     }
+    // A recycling container matched as `same`: what it takes, and who
+    // runs it.
+    let changes = recycling::recycling_changes(osm, &same_sources, ctx.recycling);
+    if !changes.is_empty() {
+        decision.topics.push(recycling::TOPIC);
+        decision.changes.extend(changes);
+    }
 
     // A postal partner, ATM or money transfer agent, in its host or on
     // its own: service tags only.
@@ -612,14 +623,16 @@ fn shared_values(
     Ok(shared)
 }
 
-/// Which spiders may edit which keys of fuel stations, and which may
-/// edit collection times, from the features in `grouped`; see
-/// [fuel::Gate] and [collection_times::Gate].
+/// Which spiders may edit which keys of fuel stations, which may edit
+/// collection times, and which recycling containers, from the features
+/// in `grouped`; see [fuel::Gate], [collection_times::Gate] and
+/// [recycling::Gate].
 fn attribute_gates(
     grouped: &crate::tables::RecordReader,
-) -> Result<(fuel::Gate, collection_times::Gate)> {
+) -> Result<(fuel::Gate, collection_times::Gate, recycling::Gate)> {
     let mut gate = fuel::Gate::default();
     let mut collection = collection_times::Gate::default();
+    let mut recycling = recycling::Gate::default();
     for g in read::grouped_elements(grouped)? {
         let element = g?.element;
         let sources: Vec<(&str, &Tags)> = element
@@ -630,10 +643,12 @@ fn attribute_gates(
             .collect();
         gate.add(&element.tags, &sources);
         collection.add(&element.tags, &sources);
+        recycling.add(&element.tags, &sources);
     }
     gate.finish();
     collection.finish();
-    Ok((gate, collection))
+    recycling.finish();
+    Ok((gate, collection, recycling))
 }
 
 /// The files `make_edits` reads besides `conflated.parquet`.
@@ -703,7 +718,7 @@ pub fn make_edits(
     let shared_osm_values = shared_values(&grouped, workdir, scratch.path())?;
     log_memory("make_edits: shared values");
     let hours_gate = opening_hours::Gate::open(spider_stats)?;
-    let (fuel_gate, collection_gate) = attribute_gates(&grouped)?;
+    let (fuel_gate, collection_gate, recycling_gate) = attribute_gates(&grouped)?;
     let ctx = RuleContext {
         nondescript: &nondescript,
         nsi: &nsi,
@@ -711,6 +726,7 @@ pub fn make_edits(
         opening_hours: &hours_gate,
         fuel: &fuel_gate,
         collection_times: &collection_gate,
+        recycling: &recycling_gate,
     };
 
     // The edits, sorted as in the file; see [read::EditKey].
@@ -841,6 +857,7 @@ pub fn make_edits(
         opening_hours = stats.topic("opening_hours"),
         fuel = stats.topic(fuel::TOPIC),
         collection_times = stats.topic(collection_times::TOPIC),
+        recycling = stats.topic(recycling::TOPIC),
         brand = stats.topic(rebrand::TOPIC),
         post_partner = stats.topic("post_partner"),
         atm = stats.topic("atm"),
@@ -883,6 +900,7 @@ mod tests {
                 opening_hours: &opening_hours::Gate::trusting(&["valora"]),
                 fuel: &fuel::Gate::trusting(&[("eni", "IT", "fuel:lpg")]),
                 collection_times: &collection_times::Gate::trusting(&["royal_mail_gb"]),
+                recycling: &recycling::Gate::trusting(&["texcycle_bg"]),
             },
         )
     }
@@ -942,6 +960,43 @@ mod tests {
                 Some("Mo-Fr 09:00; Sa 07:00".to_string()),
                 Reason::Over60Min
             )]
+        );
+        assert!(decision.warnings.is_empty());
+    }
+
+    #[test]
+    fn clothes_bank_materials_and_operator() {
+        let mut element = Element {
+            tags: tags(&[
+                ("amenity", "recycling"),
+                ("recycling_type", "container"),
+                ("recycling:clothes", "yes"),
+            ]),
+            sources: vec![source(
+                "texcycle_bg",
+                "same",
+                &[
+                    ("amenity", "recycling"),
+                    ("recycling:clothes", "yes"),
+                    ("recycling:shoes", "yes"),
+                    ("operator", "TexCycle"),
+                    ("operator:wikidata", "Q85614408"),
+                ],
+            )],
+            ..Element::default()
+        };
+        let decision = ctx_decide(&mut element).expect("an edit");
+        assert_eq!(decision.topics, ["recycling"]);
+        let added = |key: &str, value: &str| {
+            Change::new(key, None, Some(value.to_string()), Reason::MissingInOsm)
+        };
+        assert_eq!(
+            decision.changes,
+            [
+                added("operator", "TexCycle"),
+                added("operator:wikidata", "Q85614408"),
+                added("recycling:shoes", "yes"),
+            ]
         );
         assert!(decision.warnings.is_empty());
     }
