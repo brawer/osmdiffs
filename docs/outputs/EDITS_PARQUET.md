@@ -53,6 +53,15 @@ these topics:
   Nothing for a fountain whose `ref` in OpenStreetMap is another
   number. Always with the warning `needs_street_level_verification`.
   See [the evaluation](../notes/2026-12-06-fountains.md).
+- `collection_times`: on an OpenStreetMap post box or parcel locker
+  (`amenity=post_box` or `amenity=parcel_locker`) that an AllThePlaces
+  feature of the same kind matched, when post is collected, compared
+  as a weekly schedule and keeping OpenStreetMap's rule for public
+  holidays, as for opening hours. Only from a spider whose values
+  agree with OpenStreetMap's, or differ by an hour a day at most, on
+  at least half of at least 10 matched features: postal services move
+  their collection times, and OpenStreetMap lags behind. Not on post
+  offices. See [the evaluation](../notes/2026-12-07-collection-times.md).
 - `brand`: on an OpenStreetMap feature whose brand AllThePlaces'
   brand replaced, such as a 出光 (Idemitsu) or Shell fuel station in
   Japan that is now apollostation, AllThePlaces' `brand`,
@@ -102,7 +111,7 @@ above, for tools that never read this page.
 ```text
 id            UTF8                 non-null, stable across weeks (see below)
 action        UTF8                 non-null: "modify" | "create"
-topics        LIST<UTF8>           non-null: "contact", "wikidata", "opening_hours", "fuel", "fountain", "brand", "post_partner", "atm", "money_transfer", "new_poi"
+topics        LIST<UTF8>           non-null: "contact", "wikidata", "opening_hours", "fuel", "fountain", "collection_times", "brand", "post_partner", "atm", "money_transfer", "new_poi"
 
 osm           STRUCT               nullable; null only for creates, which don't exist yet
   type        UTF8                 non-null: "node" | "way" | "relation"
@@ -198,11 +207,11 @@ shows it. No two edits of one file share an `id`.
 | `added_value` | OSM lists several values; we add AllThePlaces' value to the list rather than replacing it. |
 | `misaligned` | OSM's `brand:wikidata` (or `operator:`, `network:`) doesn't line up value by value with `brand`; we rebuild the list in the order of the names, never dropping one of OSM's IDs. |
 | `wikidata_only` | Every change of the edit is a `:wikidata` key. A reviewer may want to handle these separately, since they don't change what a map shows. |
-| `small` | `opening_hours`: open on the same days, and on each day the times differ by an hour or less in all. |
-| `over_60_min` | `opening_hours`: open on the same days, but on some day the times differ by more than an hour. |
-| `other_days` | `opening_hours`: open on some day in one value and closed in the other. |
-| `public_holidays` | `opening_hours`: the same week, but AllThePlaces has other hours on public holidays. |
-| `needs_review` | `opening_hours`: OSM's value has rules that we don't rewrite by machine, such as seasons (`Apr-Oct`), comments, `sunrise` or syntax we can't parse. `new` is the same as `old`, so applying the change does nothing; `atp` holds AllThePlaces' value, for a person to decide. Never apply these automatically. |
+| `small` | `opening_hours`: open on the same days, and on each day the times differ by an hour or less in all. `collection_times`: collected on the same days, as often, and each collection moves by an hour or less. |
+| `over_60_min` | `opening_hours`: open on the same days, but on some day the times differ by more than an hour. `collection_times`: collected on the same days, but on some day a collection moves by more than an hour, or there is one more or fewer. |
+| `other_days` | `opening_hours`: open on some day in one value and closed in the other. `collection_times`: collected on some day in one value and not in the other. |
+| `public_holidays` | `opening_hours` and `collection_times`: the same week, but AllThePlaces has other times on public holidays. |
+| `needs_review` | `opening_hours` and `collection_times`: OSM's value has rules that we don't rewrite by machine, such as seasons (`Apr-Oct`), comments, `sunrise` or syntax we can't parse. `new` is the same as `old`, so applying the change does nothing; `atp` holds AllThePlaces' value, for a person to decide. Never apply these automatically. |
 
 A challenge can start with the large `opening_hours` differences,
 `other_days` and `over_60_min`, and leave `small` ones for later.
@@ -306,7 +315,7 @@ networks gets `post_office:brand=DHL;DPD`.
 
 | `warning` | Meaning |
 | --- | --- |
-| `sources_disagree:<family>` | Sources gave different values for `phone`, `fax`, `email`, `website`, `heritage:website` or `opening_hours`, so that key isn't edited. |
+| `sources_disagree:<family>` | Sources gave different values for `phone`, `fax`, `email`, `website`, `heritage:website`, `opening_hours` or `collection_times`, so that key isn't edited. |
 | `replaces_email` | The edit replaces an email address that isn't generic. Both may be right, such as a hotel's own address and its chain's; look before applying. |
 | `personal_email` | A new email address looks like a person's, such as `first.last@example.com`. The store published it, but look before it goes into OSM. Some store addresses get this warning too. |
 | `wikidata_unmatched` | Lining up the Wikidata IDs would drop one of OSM's IDs, so they aren't edited. |
