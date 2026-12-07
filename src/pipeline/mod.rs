@@ -472,6 +472,25 @@ fn run_pipeline_steps(
             },
         )
     })?;
+    // Per grid cell, one point with the number of edits of each class,
+    // never dropped, so that the map can count the edits in view at
+    // zooms where the overview is thinned out. See `edits_tiles`.
+    let edit_count_cells = run_step("render_edit_count_cells", || {
+        tiles::render_tiles(
+            std::slice::from_ref(&edits_layers.cells),
+            progress,
+            workdir,
+            "edit-count-cells.pmtiles",
+            tiles::ZoomRange {
+                min: 0,
+                max: edits_tiles::EDIT_COUNT_CELLS_MAX_ZOOM,
+            },
+            tiles::Thinning::Never {
+                zoom_attr: Some(edits_tiles::EDIT_COUNT_CELL_ZOOM_ATTR),
+                max_zoom: edits_tiles::EDIT_COUNT_CELLS_MAX_ZOOM,
+            },
+        )
+    })?;
     // The matches and unmatched AllThePlaces features that led to no
     // edit, and the deletion candidates, in a `context` layer of their own from
     // `edits_context::CONTEXT_MIN_ZOOM` on, built in passes of their own
@@ -522,6 +541,7 @@ fn run_pipeline_steps(
             &[
                 edits_overview,
                 edits_detail,
+                edit_count_cells,
                 context_overview,
                 context_detail,
             ],

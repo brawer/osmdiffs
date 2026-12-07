@@ -1287,6 +1287,32 @@ fn assert_edits_tile_layers(workdir: &Path) -> Result<()> {
 
     let overview = read_features("edits.jsonl")?;
     assert_eq!(overview.len(), num_edits);
+
+    // The edit count cells count every edit once at each zoom of the
+    // overview, by class, so that a map can count the edits in view
+    // where the overview is thinned out.
+    let edit_count_cells = read_features("edit-count-cells.jsonl")?;
+    let mut by_class = std::collections::BTreeMap::<String, u64>::new();
+    for feature in &overview {
+        let class = feature["properties"]["class"].as_str().context("class")?;
+        let class = if class.is_empty() { "other" } else { class };
+        *by_class.entry(class.to_string()).or_default() += 1;
+    }
+    for zoom in 0..=12u64 {
+        let mut counted = std::collections::BTreeMap::<String, u64>::new();
+        for feature in edit_count_cells
+            .iter()
+            .filter(|f| f["properties"]["z"] == zoom)
+        {
+            assert_eq!(feature["geometry"]["type"], "Point", "{feature}");
+            for (key, value) in feature["properties"].as_object().context("properties")? {
+                if key != "z" {
+                    *counted.entry(key.clone()).or_default() += value.as_u64().context("count")?;
+                }
+            }
+        }
+        assert_eq!(counted, by_class, "zoom {zoom}");
+    }
     for feature in &overview {
         assert_eq!(feature["geometry"]["type"], "Point", "{feature}");
         let mut keys: Vec<&str> = feature["properties"]
