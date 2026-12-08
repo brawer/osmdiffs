@@ -22,6 +22,7 @@
 
 use crate::make_download_bar;
 use crate::pipeline::datapackage::{self, PublishedFile};
+use crate::pipeline::gc;
 use crate::pipeline::provenance;
 use anyhow::{Context, Result};
 use indicatif::MultiProgress;
@@ -265,7 +266,7 @@ fn upload_file_with_config(
     // day published something else under the same name, and the CDN will
     // serve stale bytes until the long TTL expires. Warn, don't fail: a
     // mid-run retry legitimately re-uploads its own partial objects.
-    if destination != "data/datapackage.json"
+    if destination != gc::MANIFEST_KEY
         && let Ok(existing) = client.objects().head(&config.bucket, destination).send()
     {
         log::warn!(
@@ -580,23 +581,60 @@ pub fn upload_conflated_bom(
 /// Builds `data/datapackage.json` over everything published this run and
 /// uploads it -- **last**, so "listed in the manifest" always implies
 /// "already uploaded". The one object at a stable key.
+///
+/// Just before, adds the release it replaces to the history that
+/// [`collect_garbage`] goes by (see [`gc`]); `replaced_predecessor` is
+/// the `spider-stats.parquet` that the replaced release's file names.
 pub fn upload_datapackage(
     workdir: &Path,
     anchor: time::UtcDateTime,
     published: &[PublishedFile],
+    replaced_predecessor: Option<&str>,
     progress: &MultiProgress,
 ) -> Result<()> {
     let doc = datapackage::build_datapackage(workdir, anchor, published)?;
     verify_manifest(&doc, published)?;
     let path = workdir.join("datapackage.json");
     write_json_pretty(&path, &doc)?;
+    // Before the manifest is replaced, keep a record of the release it
+    // lists, so that `collect_garbage` keeps that release's files for
+    // people who still have it open.
+    if let Some(config) = S3Config::from_env(Bucket::Public)? {
+        let files: Vec<String> = published.iter().map(|f| f.path.clone()).collect();
+        gc::record_superseded(
+            &config.client()?,
+            &config.bucket,
+            &files,
+            replaced_predecessor,
+            UtcDateTime::now(),
+        )?;
+    }
     upload_file(
         Bucket::Public,
         &path,
-        "data/datapackage.json",
+        gc::MANIFEST_KEY,
         "application/json",
         "upload.datapackage",
         progress,
+    )
+}
+
+/// Deletes files from the public bucket that no release needs any more,
+/// once this run's manifest, listing `published`, is live. `predecessor`
+/// is the `spider-stats.parquet` that this run's file names. See
+/// [`gc`] for what is kept.
+pub fn collect_garbage(published: &[PublishedFile], predecessor: Option<&str>) -> Result<()> {
+    let Some(config) = S3Config::from_env(Bucket::Public)? else {
+        log::warn!("PUBLIC_S3_ENDPOINT not set, skipping garbage collection");
+        return Ok(());
+    };
+    let files: Vec<String> = published.iter().map(|f| f.path.clone()).collect();
+    gc::collect_garbage(
+        &config.client()?,
+        &config.bucket,
+        &files,
+        predecessor,
+        UtcDateTime::now(),
     )
 }
 
