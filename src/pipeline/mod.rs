@@ -35,6 +35,7 @@ mod brand_totals;
 mod conflate;
 mod conflated_tiles;
 mod datapackage;
+mod diskstats;
 mod download;
 mod edits;
 mod edits_by_key;
@@ -99,6 +100,7 @@ pub fn run_pipeline(http_client: &reqwest::Client, workdir: &Path, raw_run_id: &
     // copy of each record from colliding with the progress bars.
     let progress = indicatif::MultiProgress::new();
     logging::init(workdir, &progress)?;
+    diskstats::watch(workdir);
 
     // Before any step runs: pin this run's identity to the workdir, so a
     // restart can't quietly resume a workdir that belongs to a different
@@ -753,6 +755,7 @@ const CGROUP_WARN_THRESHOLD: f64 = 0.85;
 /// "end".
 fn log_snapshot(name: &str, phase: &str, elapsed_seconds: Option<f64>) {
     let stats = memstats::snapshot();
+    let disk = diskstats::snapshot();
     log::info!(
         step = name,
         phase = phase,
@@ -767,7 +770,10 @@ fn log_snapshot(name: &str, phase: &str, elapsed_seconds: Option<f64>) {
         cgroup_peak_bytes = stats.cgroup_peak_bytes,
         cgroup_file_bytes = stats.cgroup_file_bytes,
         cgroup_shmem_bytes = stats.cgroup_shmem_bytes,
-        children_rss_peak_bytes = stats.children_rss_peak_bytes;
+        children_rss_peak_bytes = stats.children_rss_peak_bytes,
+        disk_used_bytes = disk.used_bytes,
+        disk_used_peak_bytes = disk.used_peak_bytes,
+        disk_total_bytes = disk.total_bytes;
         "{name}: {phase}"
     );
     if let Some(fraction) = stats.cgroup_unreclaimable_fraction()

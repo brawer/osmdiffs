@@ -57,10 +57,10 @@ uuid = { version = "1.24.0", default-features = false, features = ["v4", "v5"] }
 webpki-roots = "1.0.6"
 wkb = "0.9.2"
 
-# Only used on macOS, to call getrusage() for src/memstats.rs: the Linux
-# path reads /proc and /sys/fs/cgroup instead, no FFI needed. Scoping it
-# this way keeps it out of the Linux/musl production build entirely.
-[target.'cfg(target_os = "macos")'.dependencies]
+# Used on macOS to call getrusage() for src/pipeline/memstats.rs, and on
+# every Unix to call statvfs() for src/pipeline/diskstats.rs. The Linux
+# build already pulled it in through indicatif and ring.
+[target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [dev-dependencies]
