@@ -1,5 +1,36 @@
 # Changelog
 
+## [0.9.7](https://github.com/brawer/osmdiffs/compare/v0.9.6...v0.9.7) (2026-12-08)
+
+
+### 🆕 Enhancements
+
+* build a street-name index while importing OSM ([#1162](https://github.com/brawer/osmdiffs/issues/1162)) ([aed8b44](https://github.com/brawer/osmdiffs/commit/aed8b440584b76af379e71820c0c8f198251b938))
+* count a large key's edits per grid cell in edits-by-key.zip ([#1157](https://github.com/brawer/osmdiffs/issues/1157)) ([9166de6](https://github.com/brawer/osmdiffs/commit/9166de6ec537a78533c58bf0ee962d7fd5c9f834))
+* count edits per grid cell for the edits map ([#1156](https://github.com/brawer/osmdiffs/issues/1156)) ([e15346a](https://github.com/brawer/osmdiffs/commit/e15346a5b8851ff4ee77f5c90d0a0d6faa3d661f))
+* **edits:** match recycling containers and suggest their materials and operators ([#1155](https://github.com/brawer/osmdiffs/issues/1155)) ([5d61da2](https://github.com/brawer/osmdiffs/commit/5d61da28d4a1d527f5e5437ce5b1e5968a357255))
+* **edits:** suggest collection times of post boxes and parcel lockers ([#1154](https://github.com/brawer/osmdiffs/issues/1154)) ([ff95447](https://github.com/brawer/osmdiffs/commit/ff95447e82a90134509f07793739bd8002794048))
+* give spiders a display name in edits-by-key index.json ([#1153](https://github.com/brawer/osmdiffs/issues/1153)) ([87f305e](https://github.com/brawer/osmdiffs/commit/87f305e467323af48d4a5dedd4cee93148ce0e84))
+* match street names by libpostal phrases and number words ([#1161](https://github.com/brawer/osmdiffs/issues/1161)) ([466d285](https://github.com/brawer/osmdiffs/commit/466d2856dc026ed3a0880c324737a0f5b8503959))
+* put the place's name on edits.pmtiles detail points ([#1151](https://github.com/brawer/osmdiffs/issues/1151)) ([853ee0f](https://github.com/brawer/osmdiffs/commit/853ee0fda3812f30c43742f38d4c01eeeccd88b1)), closes [#1148](https://github.com/brawer/osmdiffs/issues/1148)
+* split one-line addresses into street and house number ([#1160](https://github.com/brawer/osmdiffs/issues/1160)) ([c37e1b4](https://github.com/brawer/osmdiffs/commit/c37e1b49b1e037964c8fde8c72d9a1a5e53a3b7f))
+
+
+### 🐞 Bug Fixes
+
+* **deps:** bump serde_json to 1.0.157 (RUSTSEC-2026-0649, -0650, -0659) ([#1163](https://github.com/brawer/osmdiffs/issues/1163)) ([3cc1f00](https://github.com/brawer/osmdiffs/commit/3cc1f003c2b36b32d2ed96be1ed810d59dec0810))
+* **deps:** bump serde_json to 1.0.157 for RUSTSEC-2026-0649/0650/0659 ([3cc1f00](https://github.com/brawer/osmdiffs/commit/3cc1f003c2b36b32d2ed96be1ed810d59dec0810))
+
+
+### 📚 Documentation
+
+* plan for splitting AllThePlaces addresses into OSM address tags ([#1159](https://github.com/brawer/osmdiffs/issues/1159)) ([fe47ac6](https://github.com/brawer/osmdiffs/commit/fe47ac6c175967a032ebfe84e5072d1445605f02))
+
+
+### 🚧 Maintenance
+
+* stop Lint PR title from cancelling its own twin run ([#1150](https://github.com/brawer/osmdiffs/issues/1150)) ([0e3bfe7](https://github.com/brawer/osmdiffs/commit/0e3bfe79c5f5ff461d7e845bb913974d83909859))
+
 ## [0.9.6](https://github.com/brawer/osmdiffs/compare/v0.9.5...v0.9.6) (2026-12-06)
 
 
