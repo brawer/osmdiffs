@@ -573,6 +573,11 @@ fn prune_ways<'a>(
         street_nodes.len(),
         strings.len()
     ));
+    log::info!(
+        street_nodes = street_nodes.len(),
+        street_nodes_bytes = std::fs::metadata(&street_nodes_path)?.len();
+        "collected street nodes"
+    );
 
     Ok(PruneWaysOutput {
         keep_ways,
@@ -755,6 +760,11 @@ fn prune_nodes<'a>(
         street_coords.len(),
         strings.len()
     ));
+    log::info!(
+        street_coords = street_coords.len(),
+        street_coords_bytes = std::fs::metadata(&street_coords_path)?.len();
+        "collected street coordinates"
+    );
     Ok(PruneNodesOutput {
         keep_nodes,
         coords,
