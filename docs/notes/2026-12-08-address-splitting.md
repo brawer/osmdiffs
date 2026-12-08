@@ -317,7 +317,7 @@ a map rather than fixed fields, because the keys differ by country
 It sits outside `atp`, because `atp.tags` holds what AllThePlaces
 published, unchanged, while `address` mixes ATP's text with OSM's
 spelling. It doesn't say which OSM street confirmed the spelling;
-that could be added later as another nullable column if debugging
+that could be added later as another nullable field of `address` if debugging
 needs it. It's also filled in for `missing_in_osm` rows, so that new
 features could get an address too. Adding a nullable column doesn't
 break the schema, so it's a minor release
