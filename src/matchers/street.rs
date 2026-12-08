@@ -422,8 +422,14 @@ pub(crate) fn same_words(a: &StreetWords, b: &StreetWords) -> bool {
 /// `ulica` is ignored, because Polish street names in OSM leave it
 /// out: `ul. Tucholska` is `Tucholska`.
 pub(crate) fn same_street(a: &str, b: &str) -> bool {
-    let words = |s: &str| street_words(s).without_first(&["ul", "ulica"]);
-    same_words(&words(a), &words(b))
+    same_words(&street_key(a), &street_key(b))
+}
+
+/// The [street_words] that [same_street] compares, for callers that
+/// compare one street with many and want to cut each name only once:
+/// `same_street(a, b)` is `same_words(&street_key(a), &street_key(b))`.
+pub(crate) fn street_key(s: &str) -> StreetWords {
+    street_words(s).without_first(&["ul", "ulica"])
 }
 
 /// Whether the [street_words] of `street` occur, in order and next to

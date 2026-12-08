@@ -11,7 +11,7 @@ use crate::{
     },
     pipeline::EXTERNAL_SORT_CHUNK_BYTES,
     places::{Place, PlaceReader},
-    tables::{Feature, LocalFeatureRef, OsmFeatures},
+    tables::{Feature, LocalFeatureRef, OsmFeatures, StreetTable},
 };
 use anyhow::{Context, Ok, Result};
 use ext_sort::{ExternalSorter, ExternalSorterBuilder, buffer::mem::MemoryLimitedBufferBuilder};
@@ -62,6 +62,7 @@ macro_rules! info_with_memory {
     }};
 }
 
+mod address;
 pub(super) mod deletion;
 pub(super) mod diagnostics;
 pub(super) mod evidence;
@@ -70,6 +71,7 @@ mod located_in;
 mod s2_util;
 mod similar;
 mod writer;
+use address::Streets;
 use deletion::{AtpCoverage, Candidate, Reason, deletion_reason, local_keys, place_country};
 use diagnostics::{Diagnostics, Missing};
 use local_coverage::{LocalCoverage, LocalKey, MIN_LOCAL_SHARE};
@@ -120,6 +122,12 @@ pub fn conflate(
     if nsi_path.exists() {
         inputs.push(&nsi_path);
     }
+    // Without the street-name index, as in some tests, no street is
+    // found, and the `address` column stays empty.
+    let streets_path = super::osm::streets_path(workdir);
+    if streets_path.exists() {
+        inputs.push(&streets_path);
+    }
     let input_modified = last_modified(&inputs)?.max(osm.modified()?);
     let out_path = workdir.join("conflated.parquet");
     let diagnostics_path = diagnostics::path(workdir);
@@ -157,6 +165,11 @@ pub fn conflate(
         importance.osmviews_ranks,
         importance.qrank_quantiles,
     )?;
+    let streets = Streets::new(if streets_path.exists() {
+        Some(StreetTable::open(&streets_path)?)
+    } else {
+        None
+    });
     let atp_reader = PlaceReader::open(atp)?;
     let num_atp_features = atp_reader.total_rows() as u64;
     let producer_progress =
@@ -177,7 +190,10 @@ pub fn conflate(
                     nsi: &nsi,
                     camera_spiders: &camera_spiders,
                 },
-                &signals,
+                &RowInputs {
+                    signals: &signals,
+                    streets: &streets,
+                },
                 producer_progress,
                 tx,
             );
@@ -188,6 +204,7 @@ pub fn conflate(
         });
     });
     writer_result?;
+    streets.log_counts();
     producer_result?.write(&diagnostics_path)?;
 
     Ok(out_path)
@@ -221,7 +238,7 @@ fn send_match(
     info: MatchInfo,
     shift: Option<f64>,
     osm: &OsmFeatures,
-    signals: &Signals,
+    rows: &RowInputs,
     out: &SyncSender<ParquetRow>,
 ) -> Result<()> {
     match shift {
@@ -230,10 +247,10 @@ fn send_match(
             Some(r),
             info.at_camera_corrected(shift),
             osm,
-            signals,
+            rows,
             out,
         ),
-        None => send_row(atp, Some(r), info, osm, signals, out),
+        None => send_row(atp, Some(r), info, osm, rows, out),
     }
 }
 
@@ -243,6 +260,14 @@ struct ConflatedFeature {
     /// See `pipeline::importance::score`.
     score: f32,
     matching: MatchInfo,
+    /// The `addr:*` tags of the `address` column; see [address].
+    address: Option<Vec<(String, String)>>,
+}
+
+/// What [send_row] needs besides the features themselves.
+struct RowInputs<'a> {
+    signals: &'a Signals<'a>,
+    streets: &'a Streets<'a>,
 }
 
 /// How many candidates we keep for an ATP feature with an exclusive
@@ -325,7 +350,7 @@ fn produce_rows(
     atp_reader: &PlaceReader,
     osm: &OsmFeatures,
     lookups: Lookups,
-    signals: &Signals,
+    rows: &RowInputs,
     progress_bar: ProgressBar,
     out: SyncSender<ParquetRow>,
 ) -> Result<Diagnostics> {
@@ -461,7 +486,7 @@ fn produce_rows(
                 Some(r),
                 MatchInfo::located_in(rule).with_similar(similar),
                 osm,
-                signals,
+                rows,
                 &out,
             )?;
             return Ok(false);
@@ -471,7 +496,7 @@ fn produce_rows(
         }
         let similar = similar::nearest_similar(atp, None, osm)?;
         let matching = MatchInfo::missing_in_osm().with_similar(similar);
-        send_row(atp, None, matching, osm, signals, &out)?;
+        send_row(atp, None, matching, osm, rows, &out)?;
         Ok(true)
     };
 
@@ -699,7 +724,7 @@ fn produce_rows(
                 MatchInfo::same(score, rule, rules),
                 shift,
                 osm,
-                signals,
+                rows,
                 &out,
             )
         })?;
@@ -791,7 +816,7 @@ fn produce_rows(
                             MatchInfo::same(score, rule, rules),
                             shift,
                             osm,
-                            signals,
+                            rows,
                             &out,
                         )?;
                     }
@@ -808,7 +833,7 @@ fn produce_rows(
         }
     }
 
-    send_deletion_candidates(osm, &coverage, &matched, &mall_hosts, signals, &out)?;
+    send_deletion_candidates(osm, &coverage, &matched, &mall_hosts, rows.signals, &out)?;
 
     let chance_start = Instant::now();
     diagnostics::chance_pairs(
@@ -903,6 +928,7 @@ fn send_deletion_candidates(
             osm: Some(feature),
             score,
             matching,
+            address: None,
         };
         out.send(ParquetRow::from_conflated(conflated, &osm.strings)?)?;
         Ok(())
@@ -1252,7 +1278,7 @@ fn send_row(
     osm_match: Option<LocalFeatureRef>,
     matching: MatchInfo,
     osm: &OsmFeatures,
-    signals: &Signals,
+    rows: &RowInputs,
     out: &SyncSender<ParquetRow>,
 ) -> Result<()> {
     let feature = osm_match.map(|r| osm.index.get_feature(r)).transpose()?;
@@ -1262,15 +1288,27 @@ fn send_row(
                 feature,
                 strings: &osm.strings,
             };
-            signals.score(atp, candidate.tags())
+            rows.signals.score(atp, candidate.tags())
         }
-        None => signals.score(atp, std::iter::empty()),
+        None => rows.signals.score(atp, std::iter::empty()),
     };
+    let osm_tags = feature.as_ref().map(|feature| {
+        OsmCandidate {
+            feature,
+            strings: &osm.strings,
+        }
+        .tags()
+        .collect::<Vec<_>>()
+    });
+    let address = rows
+        .streets
+        .address(atp, osm_tags.as_ref().map(|t| t.iter().copied()));
     let conflated = ConflatedFeature {
         atp: Some(atp.deep_clone()),
         osm: feature,
         score,
         matching,
+        address,
     };
     out.send(ParquetRow::from_conflated(conflated, &osm.strings)?)?;
     Ok(())

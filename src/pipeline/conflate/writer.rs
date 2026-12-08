@@ -87,6 +87,9 @@ pub struct ParquetWriter {
     match_similar: ListBuilder<StructBuilder>,
 
     importance: Float32Builder,
+
+    address_present: NullBufferBuilder,
+    address_tags: MapBuilder<StringBuilder, StringBuilder>,
 }
 
 /// A builder for a list of non-null strings, such as
@@ -312,6 +315,9 @@ pub struct ParquetRow {
     agreeing: Vec<String>,
     /// See [super::evidence::disagreeing].
     disagreeing: Vec<String>,
+    /// The `addr:*` tags of the `address` column, sorted by key; see
+    /// `conflate::address`.
+    address: Option<Vec<(String, String)>>,
 }
 
 /// Key under which the CycloneDX provenance BOM (see `pipeline::provenance`)
@@ -453,6 +459,9 @@ impl ParquetWriter {
             )),
 
             importance: Float32Builder::with_capacity(max_rows_per_group),
+
+            address_present: NullBufferBuilder::new(max_rows_per_group),
+            address_tags: Self::new_key_value_map_builder(max_rows_per_group),
         })
     }
 
@@ -651,6 +660,22 @@ impl ParquetWriter {
         append_similar(&mut self.match_similar, &row.matching.similar);
 
         self.importance.append_value(importance);
+
+        match row.address {
+            Some(tags) => {
+                self.address_present.append_non_null();
+                for (key, value) in tags {
+                    self.address_tags.keys().append_value(key);
+                    self.address_tags.values().append_value(value);
+                }
+                self.address_tags.append(true)?;
+            }
+            None => {
+                self.address_present.append_null();
+                self.address_tags.append(false)?;
+            }
+        }
+
         self.rows_in_group += 1;
         Ok(())
     }
@@ -853,6 +878,16 @@ impl ParquetWriter {
             None,
         )?;
 
+        let address_fields = match self.schema.field_with_name("address")?.data_type() {
+            DataType::Struct(fields) => fields,
+            _ => panic!("field \"address\" must be DataType::Struct"),
+        };
+        let address_struct = StructArray::try_new(
+            address_fields.clone(),
+            vec![Arc::new(self.address_tags.finish()) as ArrayRef],
+            self.address_present.finish(),
+        )?;
+
         let batch = RecordBatch::try_new(
             self.schema.clone(),
             vec![
@@ -862,6 +897,7 @@ impl ParquetWriter {
                 Arc::new(osm_geometry) as ArrayRef,
                 Arc::new(match_struct) as ArrayRef,
                 Arc::new(self.importance.finish()) as ArrayRef,
+                Arc::new(address_struct) as ArrayRef,
             ],
         )?;
 
@@ -1058,6 +1094,7 @@ impl ParquetRow {
             distance_m,
             agreeing,
             disagreeing,
+            address: cf.address,
         })
     }
 
@@ -1211,6 +1248,11 @@ mod schema {
             NOT_NULLABLE,
         );
 
+        // The street and house number of the ATP feature, as OSM would
+        // tag them; null unless OSM confirmed the street. See
+        // `conflate::address`.
+        let address = Field::new_struct("address", vec![new_key_value_field("tags")], NULLABLE);
+
         Schema::new(vec![
             atp,
             atp_geometry,
@@ -1218,6 +1260,7 @@ mod schema {
             osm_geometry,
             matching,
             importance,
+            address,
         ])
     }
 
@@ -1320,6 +1363,7 @@ mod tests {
             osm: Some(osm),
             score: 0.0,
             matching: super::MatchInfo::same(1.0, "test", Rules::default()),
+            address: None,
         }
     }
 

@@ -21,6 +21,7 @@ mod id_tagging_schema;
 mod index;
 mod prune;
 mod streets;
+pub(crate) use streets::path as streets_path;
 
 use prune::Prunings;
 

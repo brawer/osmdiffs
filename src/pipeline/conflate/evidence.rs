@@ -3,6 +3,7 @@
 //! how far apart they are, and which of their tags agree. This only
 //! describes a match; it doesn't decide one.
 
+use crate::matchers::address::{SplitAddress, split_street_address};
 use crate::matchers::contact::{
     AtpContacts, Nondescript, is_email_key, is_phone_key, is_website_key,
 };
@@ -186,7 +187,7 @@ fn same_streets(a: &str, b: &str) -> bool {
 /// A house number without its formatting: lowercased, without spaces,
 /// and without a `-` or `/` before a single final letter. So `7 a`,
 /// `7A` and `7-a` agree, but `3-5` stays a range.
-fn house_number(value: &str) -> Option<String> {
+pub(super) fn house_number(value: &str) -> Option<String> {
     let mut v: String = value
         .chars()
         .filter(|c| !c.is_whitespace())
@@ -249,52 +250,18 @@ fn split_address<'a>(tags: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<(&'a
     tags
 }
 
-/// `street` without the house number at its end (`Nussdorferplatz 7`,
-/// `Hauptstrasse 12a`, `Via Roma 3-5`) or start (`123 Main St`), and
-/// that number; `None` if neither end looks like a house number, or
-/// nothing would be left of the street.
+/// `street` split into street and house number by the one-line
+/// address splitter ([split_street_address]): `Nussdorferplatz 7`,
+/// `123 Main St`, `Via Roma, 6`, `45-47 High Street`. `None` for a
+/// street corner, or if no house number was found.
 fn split_house_number(street: &str) -> Option<(&str, &str)> {
-    let street = street.trim();
-    if let Some((rest, last)) = street.rsplit_once(char::is_whitespace)
-        && is_house_number(last, true)
-        && !rest.trim().is_empty()
-    {
-        return Some((rest.trim_end(), last));
+    match split_street_address(street) {
+        SplitAddress::Street {
+            street,
+            housenumber,
+        } => Some((street, housenumber)),
+        SplitAddress::Corner | SplitAddress::Unsplit => None,
     }
-    // A letter written apart from the number: `Ruhlebener Str. 1 a`.
-    if let Some((rest, letter)) = street.rsplit_once(char::is_whitespace)
-        && letter.len() == 1
-        && letter.bytes().all(|b| b.is_ascii_alphabetic())
-        && let Some((before, number)) = rest.trim_end().rsplit_once(char::is_whitespace)
-        && is_house_number(number, false)
-        && !before.trim().is_empty()
-    {
-        let start = before.trim_end().len();
-        return Some((before.trim_end(), street[start..].trim_start()));
-    }
-    if let Some((first, rest)) = street.split_once(char::is_whitespace)
-        && is_house_number(first, false)
-        && !rest.trim().is_empty()
-    {
-        return Some((rest.trim_start(), first));
-    }
-    None
-}
-
-/// Whether `token` is digits, then optionally one letter (`12a`), then,
-/// if `range`, optionally `-` and digits (`3-5`).
-fn is_house_number(token: &str, range: bool) -> bool {
-    let (number, to) = match token.split_once('-') {
-        Some((n, to)) if range => (n, Some(to)),
-        Some(_) => return false,
-        None => (token, None),
-    };
-    let digits = number.trim_end_matches(|c: char| c.is_ascii_alphabetic());
-    let letters = number.len() - digits.len();
-    !digits.is_empty()
-        && digits.bytes().all(|b| b.is_ascii_digit())
-        && letters <= 1
-        && to.is_none_or(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
 }
 
 #[cfg(test)]
@@ -414,7 +381,9 @@ mod tests {
         assert_eq!(split("Bahnhofstrasse"), None);
         assert_eq!(split("1st Avenue"), None);
         assert_eq!(split("Avenue 12ab"), None);
-        assert_eq!(split("3-5 Main St"), None);
+        assert_eq!(split("3-5 Main St"), Some(("Main St", "3-5")));
+        assert_eq!(split("Via Roma, 6"), Some(("Via Roma", "6")));
+        assert_eq!(split("Cnr Logan & Charles St"), None);
         assert_eq!(split("42"), None);
         assert_eq!(
             split("Ruhlebener Str. 1 a"),

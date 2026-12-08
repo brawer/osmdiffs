@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
 use wkb::reader::read_wkb;
 
-mod address;
+pub(crate) mod address;
 pub mod brand_domains;
 pub mod brand_names;
 pub mod category;

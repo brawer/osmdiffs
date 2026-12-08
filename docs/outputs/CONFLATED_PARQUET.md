@@ -65,6 +65,9 @@ match                                        STRUCT, non-null
       by        UTF8                         non-null ("category" | "name")
 
 importance    FLOAT                          non-null, 0.0 to 1.0
+
+address                                      STRUCT, nullable — null unless OSM confirmed the street, see below
+  tags        MAP<UTF8, UTF8>                non-null map, non-null keys and values
 ```
 
 A few things worth calling out that aren’t obvious from the above:
@@ -362,6 +365,37 @@ The exact weights and categories are an implementation detail that
 may change; see
 [`src/pipeline/importance.rs`](../../src/pipeline/importance.rs) and
 [#713](https://github.com/brawer/osmdiffs/issues/713).
+
+## Address
+
+`address` is the street and house number of the AllThePlaces
+feature, written as OpenStreetMap would tag them:
+
+```text
+{"tags": {"addr:housenumber": "88", "addr:street": "Rue de Boujean / Bözingenstrasse"}}
+```
+
+AllThePlaces gives addresses in many shapes: as `addr:street` and
+`addr:housenumber`, as one line in `addr:street`,
+`addr:street_address` or `addr:full`, and spelled in many ways
+(`Bahnhofstr. 12`, `123 Main St`, `Via Roma, 6`). We split the line
+into street and house number, and look for an OpenStreetMap street
+with that name within about 1 km. Abbreviations such as `Str.` for
+`Strasse` and `St` for `Street` are allowed, and so are a street's
+names in single languages, such as `name:fr`. When exactly one
+nearby street matches, `addr:street` is that street's `name` in
+OpenStreetMap, and `addr:housenumber` is the house number as
+AllThePlaces gives it.
+
+`address` is null when there is no address, when no street or
+several different streets nearby match, when the address names a
+street corner instead of a house number, or when no house number
+could be found. Postcodes, cities and units such as `Suite 100` are
+left out for now. The row's `relation` doesn't matter: `address` is
+also filled for `missing_in_osm` and `located_in` rows, and for
+street furniture such as post boxes, whose address in AllThePlaces
+is usually that of a nearby building. See
+[the design note](../notes/2026-12-08-address-splitting.md).
 
 ## Geometry
 

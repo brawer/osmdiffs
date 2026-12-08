@@ -427,8 +427,8 @@ fn cut_unit(s: &str) -> &str {
 /// follow the postcode, the last of which isn't an English street type;
 /// otherwise it may be a street with a four- to six-digit house number,
 /// as in `Suite 5, 1234 Main St` or `Eastwood Towne Centre, 3018 Towne
-/// Centre Blvd`. If a city slips through, the street lookup of stage 4
-/// will find no street of that name.
+/// Centre Blvd`. If a city slips through, the street lookup in `conflate`
+/// finds no street of that name.
 fn is_postcode_city(seg: &str, prev: &str) -> bool {
     let b = seg.as_bytes();
     let letters = b

@@ -16,8 +16,8 @@
 //!    [match_names]. This needs the positions from step 2, so it can't
 //!    ride along.
 //!
-//! Nothing reads the index yet; stage 4 of the plan will look streets up
-//! in `conflate`.
+//! `conflate` looks streets up in the index for the `address` column of
+//! `conflated.parquet`; see `pipeline::conflate::address`.
 
 use super::BlobReader;
 use super::prune::Prunings;
@@ -41,7 +41,7 @@ use std::thread;
 const KEEP_EVERY_NTH_NODE: usize = 8;
 
 /// Path, within `workdir`, of the street-name index.
-pub(super) fn path(workdir: &Path) -> PathBuf {
+pub(crate) fn path(workdir: &Path) -> PathBuf {
     workdir.join("osm-streets.table")
 }
 
