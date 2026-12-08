@@ -734,7 +734,7 @@ with several numbers (`28;30` or `28-36`), any one of them counts.
 | Brazil Sudeste | 1,234 | 70 | 20 | 60 | 34 | 1,050 |
 
 Where OSM can tell, the suggestion agrees with it 89% of the time in
-Switzerland, 93% in Berlin and 82% in Massachusetts. Most of the
+Switzerland, 92% in Berlin and 82% in Massachusetts. Most of the
 rest aren't wrong: a building that spans several numbers, where OSM
 has another of them (`Romanshornerstrasse 115` in a building tagged
 `113`), or a shop on a corner whose building OSM gives the other
