@@ -1,15 +1,20 @@
 //! Whether two street names are the same, allowing for abbreviations
 //! and variant spellings: `Darmstädter Str.` and `Darmstädter Straße`,
 //! `Nussdorferplatz` and `Nußdorfer Platz`, `N Main St` and `North Main
-//! Street`, `Av. Paulista` and `Avenida Paulista`. The abbreviations
-//! come from the address dictionaries of
-//! [libpostal](https://github.com/openvenues/libpostal), in all of its
-//! languages; see `scripts/generate_street_abbreviations.py`.
+//! Street`, `Av. Paulista` and `Avenida Paulista`, `Rua Treze de Maio`
+//! and `Rua 13 de Maio`, `Kurfuerstendamm` and `Kurfürstendamm`. The
+//! abbreviations and number words come from the address dictionaries
+//! of [libpostal](https://github.com/openvenues/libpostal), in all of
+//! its languages; see `scripts/generate_street_abbreviations.py`.
 //!
-//! Two words are the same if they are equal, or if the dictionaries
-//! list them on one line, such as `st` and `street`. This isn't
-//! transitive: `st` is the same as `street` and as `saint`, but
-//! `street` and `saint` are different.
+//! As libpostal does, a name is cut into phrases, longest first, and
+//! each phrase stands for the set of its possible full forms: `st` for
+//! `street` and `saint`, `n w` for `northwest`. Two names are the same
+//! if they have as many phrases, and each pair of phrases shares a
+//! form. This isn't transitive: `st` is the same as `street` and as
+//! `saint`, but `street` and `saint` are different. See
+//! `docs/notes/2026-12-08-address-splitting.md` and
+//! [brawer/osmdiffs#1158](https://github.com/brawer/osmdiffs/issues/1158).
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -21,11 +26,20 @@ const MIN_SUFFIX_CHARS: usize = 2;
 /// split off.
 const MIN_STEM_CHARS: usize = 3;
 
+/// Number words shorter than this many characters are left out, such
+/// as the Croatian `st` for 100, which is more often short for street.
+const MIN_NUMBER_WORD_CHARS: usize = 3;
+
 struct Dictionary {
-    /// For each word, the dictionary lines it occurs on.
-    lines: HashMap<String, Vec<u32>>,
+    /// For each phrase, as its [street_fold]ed words joined by a space,
+    /// the full forms it may stand for, written the same way.
+    phrases: HashMap<String, Vec<String>>,
+    /// The most words in a phrase of [Dictionary::phrases].
+    max_phrase_words: usize,
     /// Suffixes that may be joined to the word before, longest first.
     suffixes: Vec<String>,
+    /// Number words and their values, such as `treze` and 13.
+    numbers: HashMap<String, Vec<u32>>,
 }
 
 static DICTIONARY: LazyLock<Dictionary> =
@@ -33,9 +47,10 @@ static DICTIONARY: LazyLock<Dictionary> =
 
 impl Dictionary {
     fn parse(text: &str) -> Dictionary {
-        let mut lines: HashMap<String, Vec<u32>> = HashMap::new();
+        let mut phrases: HashMap<String, Vec<String>> = HashMap::new();
+        let mut numbers: HashMap<String, Vec<u32>> = HashMap::new();
         let mut suffixes = Vec::new();
-        for (i, line) in text.lines().enumerate() {
+        for line in text.lines() {
             if line.starts_with('#') {
                 continue;
             }
@@ -45,34 +60,87 @@ impl Dictionary {
             else {
                 continue;
             };
-            for form in forms.split('|') {
-                let mut words = words(form);
-                let (Some(word), None) = (words.next(), words.next()) else {
-                    continue; // empty, or several words
-                };
-                if kind == "suffix" && word.chars().count() >= MIN_SUFFIX_CHARS {
-                    suffixes.push(word.clone());
+            if kind == "number" {
+                if let (Some(value), [word]) = (
+                    fields.next().and_then(|v| v.parse().ok()),
+                    &folded_words(forms)[..],
+                ) && word.chars().count() >= MIN_NUMBER_WORD_CHARS
+                {
+                    let values = numbers.entry(word.clone()).or_default();
+                    if !values.contains(&value) {
+                        values.push(value);
+                    }
                 }
-                let ids = lines.entry(word).or_default();
-                if !ids.contains(&(i as u32)) {
-                    ids.push(i as u32);
+                continue;
+            }
+            let mut forms = forms.split('|').map(|f| folded_words(f).join(" "));
+            let Some(canonical) = forms.next().filter(|c| !c.is_empty()) else {
+                continue;
+            };
+            for form in std::iter::once(canonical.clone()).chain(forms) {
+                if form.is_empty() {
+                    continue;
+                }
+                if kind == "suffix"
+                    && !form.contains(' ')
+                    && form.chars().count() >= MIN_SUFFIX_CHARS
+                {
+                    suffixes.push(form.clone());
+                }
+                let full = phrases.entry(form).or_default();
+                if !full.contains(&canonical) {
+                    full.push(canonical.clone());
                 }
             }
         }
         suffixes.sort_by(|a, b| b.len().cmp(&a.len()).then(a.cmp(b)));
         suffixes.dedup();
-        Dictionary { lines, suffixes }
+        let max_phrase_words = phrases
+            .keys()
+            .map(|p| p.split(' ').count())
+            .max()
+            .unwrap_or(1);
+        Dictionary {
+            phrases,
+            max_phrase_words,
+            suffixes,
+            numbers,
+        }
     }
 
-    fn same_word(&self, a: &str, b: &str) -> bool {
-        if a == b {
-            return true;
+    /// The values of a number word, such as 13 for `treze`, or 23 for
+    /// the Italian `ventitre` (`venti` and `tre`). Several for a word
+    /// of several languages, such as 3 and 60 (in Danish) for `tres`;
+    /// none if the word isn't a number word.
+    fn numbers(&self, word: &str) -> Vec<u32> {
+        if let Some(values) = self.numbers.get(word) {
+            return values.clone();
         }
-        match (self.lines.get(a), self.lines.get(b)) {
-            (Some(a), Some(b)) => a.iter().any(|id| b.contains(id)),
-            _ => false,
+        let mut out = Vec::new();
+        for (i, _) in word.char_indices().skip(2) {
+            if let (Some(tens), Some(ones)) =
+                (self.numbers.get(&word[..i]), self.numbers.get(&word[i..]))
+            {
+                out.extend(tens_and_ones(tens, ones));
+            }
+        }
+        out
+    }
+}
+
+/// The sums of a multiple of ten from 20 to 90 in `tens` and a number
+/// below ten in `ones`: 23 for `vinte e tres`.
+fn tens_and_ones(tens: &[u32], ones: &[u32]) -> Vec<u32> {
+    let mut out = Vec::new();
+    for t in tens
+        .iter()
+        .filter(|t| (20..100).contains(*t) && *t % 10 == 0)
+    {
+        for o in ones.iter().filter(|o| **o < 10) {
+            out.push(t + o);
         }
     }
+    out
 }
 
 /// `s` lowercased, without accents, and with `ß` as `ss`.
@@ -92,6 +160,44 @@ fn fold(s: &str) -> String {
     out
 }
 
+/// Like [fold], but also with the Latin letters that have no accent to
+/// remove written in ASCII, as CLDR's Latin-ASCII transliteration does:
+/// `Łódzka` gives `lodzka`, `Sørlandet` gives `sorlandet`. Other
+/// scripts stay as they are.
+fn street_fold(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in fold(s).chars() {
+        match c {
+            'æ' => out.push_str("ae"),
+            'œ' => out.push_str("oe"),
+            'þ' => out.push_str("th"),
+            'ø' => out.push('o'),
+            'ł' | 'ƚ' => out.push('l'),
+            'đ' | 'ð' => out.push('d'),
+            'ħ' => out.push('h'),
+            'ı' => out.push('i'),
+            'ĸ' => out.push('k'),
+            'ŋ' => out.push('n'),
+            'ŧ' => out.push('t'),
+            'ſ' => out.push('s'),
+            'ƀ' => out.push('b'),
+            'ǝ' | 'ə' => out.push('e'),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// The [street_fold]ed words of `s`, split at anything not a letter or
+/// digit.
+fn folded_words(s: &str) -> Vec<String> {
+    street_fold(s)
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
 /// The folded words of `s`, split at anything not a letter or digit.
 pub(crate) fn words(s: &str) -> impl Iterator<Item = String> {
     fold(s)
@@ -102,52 +208,233 @@ pub(crate) fn words(s: &str) -> impl Iterator<Item = String> {
         .into_iter()
 }
 
-/// The words of a street name, with a joined suffix split off:
-/// `Nussdorferplatz` gives `nussdorfer`, `platz`.
-pub(crate) fn street_words(s: &str) -> Vec<String> {
+/// A word or phrase of a street name, and the full forms it may stand
+/// for; see [street_words].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct StreetWord {
+    /// The word or phrase as written, folded: `str`, `n w`, `13`.
+    pub(crate) text: String,
+    /// `text` and its possible full forms, sorted: `str`, `straat`,
+    /// `strasse`.
+    forms: Vec<String>,
+}
+
+impl StreetWord {
+    fn new(text: String, mut forms: Vec<String>) -> StreetWord {
+        forms.push(text.clone());
+        forms.sort();
+        forms.dedup();
+        StreetWord { text, forms }
+    }
+
+    /// True if `self` and `other` may stand for the same word. Two
+    /// different single letters never do, although libpostal's
+    /// dictionaries make `o` and `w` both short for `oeste` (in
+    /// Portuguese and Spanish): `O St` and `W St` are different streets.
+    fn same(&self, other: &StreetWord) -> bool {
+        let single = |t: &str| t.chars().nth(1).is_none();
+        if single(&self.text) && single(&other.text) {
+            return self.text == other.text;
+        }
+        let (mut a, mut b) = (self.forms.iter(), other.forms.iter());
+        let (mut x, mut y) = (a.next(), b.next());
+        while let (Some(p), Some(q)) = (x, y) {
+            match p.cmp(q) {
+                std::cmp::Ordering::Equal => return true,
+                std::cmp::Ordering::Less => x = a.next(),
+                std::cmp::Ordering::Greater => y = b.next(),
+            }
+        }
+        false
+    }
+}
+
+/// A street name, cut into words and phrases; see [street_words].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct StreetWords {
+    /// With the longest phrases of libpostal's dictionaries taken
+    /// together: `avenida carrera`, `n w`.
+    phrases: Vec<StreetWord>,
+    /// Word by word, if that differs from `phrases`: `Avenida Carrera`
+    /// is one phrase, but `Av. Carrera` is two words, which match
+    /// `avenida` and `carrera` one by one.
+    words: Option<Vec<StreetWord>>,
+}
+
+impl StreetWords {
+    /// The texts of the phrases, such as `nussdorfer`, `platz`.
+    #[cfg(test)]
+    fn texts(&self) -> Vec<&str> {
+        self.phrases.iter().map(|w| w.text.as_str()).collect()
+    }
+
+    /// The ways to cut the name: by phrases, and word by word.
+    fn cuts(&self) -> impl Iterator<Item = &[StreetWord]> {
+        std::iter::once(self.phrases.as_slice()).chain(self.words.as_deref())
+    }
+
+    /// `self` without its first word, if it is one of `words`, such as
+    /// a Polish `ul.`, and something is left.
+    fn without_first(mut self, words: &[&str]) -> StreetWords {
+        let drop = |cut: &mut Vec<StreetWord>| {
+            if cut.len() > 1 && words.contains(&cut[0].text.as_str()) {
+                cut.remove(0);
+            }
+        };
+        drop(&mut self.phrases);
+        if let Some(cut) = self.words.as_mut() {
+            drop(cut);
+        }
+        self
+    }
+}
+
+/// The words and phrases of a street name, each with the full forms it
+/// may stand for. A joined suffix is split off (`Nussdorferplatz` gives
+/// `nussdorfer`, `platz`). The longest phrase of libpostal's
+/// dictionaries wins (`N.W.` gives one phrase, `n w`, which may stand
+/// for `northwest`), but the name is also kept word by word. Number
+/// words may stand for their digits (`treze` for `13`, `vinte e tres`
+/// for `23`), and a word with `ä`, `ö` or `ü` also for its spelling
+/// with `ae`, `oe` or `ue` (`kurfürsten` for `kurfuersten`).
+pub(crate) fn street_words(s: &str) -> StreetWords {
+    let tokens = tokens(s);
+    let phrases = cut(&tokens, true);
+    let words = Some(cut(&tokens, false)).filter(|w| *w != phrases);
+    StreetWords { phrases, words }
+}
+
+/// The [folded_words] of `s`, with joined suffixes split off, each with
+/// its spelling with `ae`, `oe` or `ue` if it had an umlaut.
+fn tokens(s: &str) -> Vec<(String, Option<String>)> {
     let dict = &*DICTIONARY;
-    let mut out = Vec::new();
-    for word in words(s) {
+    let words = folded_words(s);
+    // German umlauts written as `ae`, `oe`, `ue`, word by word.
+    use unicode_normalization::UnicodeNormalization;
+    let composed: String = s.nfc().collect();
+    let umlauts: Option<Vec<String>> = composed
+        .chars()
+        .any(|c| matches!(c, 'ä' | 'ö' | 'ü' | 'Ä' | 'Ö' | 'Ü'))
+        .then(|| {
+            let expanded: String = composed
+                .chars()
+                .flat_map(|c| match c {
+                    'ä' | 'Ä' => vec!['a', 'e'],
+                    'ö' | 'Ö' => vec!['o', 'e'],
+                    'ü' | 'Ü' => vec!['u', 'e'],
+                    c => vec![c],
+                })
+                .collect();
+            folded_words(&expanded)
+        })
+        .filter(|alt| alt.len() == words.len());
+
+    // Split joined suffixes off, in the umlaut spelling too.
+    let mut tokens: Vec<(String, Option<String>)> = Vec::new();
+    for (i, word) in words.into_iter().enumerate() {
+        let alt = umlauts
+            .as_ref()
+            .map(|u| u[i].clone())
+            .filter(|a| *a != word);
         let stem_len = word.chars().count();
+        // Not off a word of the dictionaries: `northwest` isn't
+        // `northwe` and the Swedish `st` for `stig`.
         let suffix = dict.suffixes.iter().find(|sx| {
-            word.ends_with(sx.as_str()) && stem_len >= sx.chars().count() + MIN_STEM_CHARS
+            word.ends_with(sx.as_str())
+                && stem_len >= sx.chars().count() + MIN_STEM_CHARS
+                && !dict.phrases.contains_key(&word)
         });
         match suffix {
             Some(sx) if !word.chars().all(|c| c.is_numeric()) => {
-                out.push(word[..word.len() - sx.len()].to_string());
-                out.push(sx.clone());
+                let alt = alt
+                    .filter(|a| a.ends_with(sx.as_str()))
+                    .map(|a| a[..a.len() - sx.len()].to_string());
+                tokens.push((word[..word.len() - sx.len()].to_string(), alt));
+                tokens.push((sx.clone(), None));
             }
-            _ => out.push(word),
+            _ => tokens.push((word, alt)),
         }
+    }
+
+    tokens
+}
+
+/// `tokens` as [StreetWord]s, taking the longest phrases of the
+/// dictionaries together if `phrases`.
+fn cut(tokens: &[(String, Option<String>)], phrases: bool) -> Vec<StreetWord> {
+    let dict = &*DICTIONARY;
+    let max_words = if phrases { dict.max_phrase_words } else { 1 };
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        // `vinte e tres`, `twenty and three`
+        if let [(tens, _), (and, _), (ones, _), ..] = &tokens[i..]
+            && matches!(and.as_str(), "e" | "y" | "et" | "and" | "i")
+        {
+            let sums = tens_and_ones(&dict.numbers(tens), &dict.numbers(ones));
+            if !sums.is_empty() {
+                let text = format!("{tens} {and} {ones}");
+                out.push(StreetWord::new(
+                    text,
+                    sums.iter().map(u32::to_string).collect(),
+                ));
+                i += 3;
+                continue;
+            }
+        }
+        let longest = (2..=max_words.min(tokens.len() - i)).rev().find_map(|n| {
+            let phrase = tokens[i..i + n]
+                .iter()
+                .map(|(t, _)| t.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            dict.phrases.get(&phrase).map(|full| (n, phrase, full))
+        });
+        if let Some((n, phrase, full)) = longest {
+            out.push(StreetWord::new(phrase, full.clone()));
+            i += n;
+            continue;
+        }
+        let (word, alt) = &tokens[i];
+        let mut forms = dict.phrases.get(word).cloned().unwrap_or_default();
+        forms.extend(dict.numbers(word).iter().map(u32::to_string));
+        if let Some(alt) = alt {
+            forms.push(alt.clone());
+        }
+        out.push(StreetWord::new(word.clone(), forms));
+        i += 1;
     }
     out
 }
 
-/// Whether two sequences of [street_words] are the same, word by word.
-pub(crate) fn same_words(a: &[String], b: &[String]) -> bool {
-    let dict = &*DICTIONARY;
-    !a.is_empty() && a.len() == b.len() && a.iter().zip(b).all(|(a, b)| dict.same_word(a, b))
+/// Whether two cuts of street names are the same, word by word.
+fn same_cut(a: &[StreetWord], b: &[StreetWord]) -> bool {
+    !a.is_empty() && a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.same(b))
+}
+
+/// Whether two [street_words] are the same, word by word, cut either
+/// way.
+pub(crate) fn same_words(a: &StreetWords, b: &StreetWords) -> bool {
+    a.cuts().any(|a| b.cuts().any(|b| same_cut(a, b)))
 }
 
 /// Whether `a` and `b` name the same street. A leading `ul.` or
 /// `ulica` is ignored, because Polish street names in OSM leave it
 /// out: `ul. Tucholska` is `Tucholska`.
 pub(crate) fn same_street(a: &str, b: &str) -> bool {
-    let words = |s: &str| {
-        let mut w = street_words(s);
-        if w.len() > 1 && matches!(w[0].as_str(), "ul" | "ulica") {
-            w.remove(0);
-        }
-        w
-    };
+    let words = |s: &str| street_words(s).without_first(&["ul", "ulica"]);
     same_words(&words(a), &words(b))
 }
 
 /// Whether the [street_words] of `street` occur, in order and next to
 /// each other, in `text`, such as `Hauptstrasse` in `Hauptstr. 4, 8000
 /// Zürich`.
-pub(crate) fn contains_street(text: &[String], street: &[String]) -> bool {
-    !street.is_empty() && text.windows(street.len()).any(|w| same_words(w, street))
+pub(crate) fn contains_street(text: &StreetWords, street: &StreetWords) -> bool {
+    text.cuts().any(|text| {
+        street.cuts().any(|street| {
+            !street.is_empty() && text.windows(street.len()).any(|w| same_cut(w, street))
+        })
+    })
 }
 
 #[cfg(test)]
@@ -173,6 +460,29 @@ mod tests {
             ("Gustav-Ree-Anlage", "Gustav-Rée-Anlage"),
             ("ul. Tucholska", "Tucholska"),
             ("ulica Kościuszki", "Kościuszki"),
+            // Phrases, and the same names word by word.
+            ("N.W. 5th Street", "Northwest 5th Street"),
+            ("NW 5th St", "N.W. 5th Street"),
+            (
+                "Av. Nossa Sra. de Lourdes",
+                "Avenida Nossa Senhora de Lourdes",
+            ),
+            ("Av. Carrera 7", "Avenida Carrera 7"),
+            ("SS 7", "Strada Statale 7"),
+            ("V.le Rimembranze", "Viale Rimembranze"),
+            ("RN 7", "Route Nationale 7"),
+            // Number words.
+            ("Rua Treze de Maio", "Rua 13 de Maio"),
+            ("Rua Vinte e Três de Maio", "Rua 23 de Maio"),
+            ("Via Ventitré Marzo", "Via 23 Marzo"),
+            ("Av. 1° de Mayo", "Av. Primero De Mayo"),
+            // German umlauts, and Latin letters written in ASCII.
+            ("Kurfuerstendamm", "Kurfürstendamm"),
+            ("Kurfurstendamm", "Kurfürstendamm"),
+            ("Brückenstr.", "Brueckenstrasse"),
+            ("Łódzka", "Lodzka"),
+            ("Sørkedalsveien", "Sorkedalsveien"),
+            ("Đure Đakovića", "Dure Dakovica"),
         ] {
             assert!(same_street(a, b), "{a} | {b}");
             assert!(same_street(b, a), "{b} | {a}");
@@ -185,6 +495,11 @@ mod tests {
             ("Saint Street", "Street Street"),
             ("Main Street", "Main"),
             ("", ""),
+            // `o` and `w` are both short for `oeste`, but these differ.
+            ("O St", "W St"),
+            ("N Main St", "S Main St"),
+            ("Rua 13 de Maio", "Rua 14 de Maio"),
+            ("Kurfürstendamm", "Kurfürstenstraße"),
         ] {
             assert!(!same_street(a, b), "{a} | {b}");
         }
@@ -193,11 +508,13 @@ mod tests {
     #[test]
     fn test_street_words() {
         assert_eq!(
-            street_words("Nussdorferplatz 7"),
+            street_words("Nussdorferplatz 7").texts(),
             ["nussdorfer", "platz", "7"]
         );
-        assert_eq!(street_words("Straße"), ["strasse"]);
-        assert_eq!(street_words("Weg"), ["weg"]);
+        assert_eq!(street_words("Straße").texts(), ["strasse"]);
+        assert_eq!(street_words("Weg").texts(), ["weg"]);
+        assert_eq!(street_words("N.W. 5th St").texts(), ["n w", "5th", "st"]);
+        assert_eq!(street_words("Łódzka").texts(), ["lodzka"]);
     }
 
     #[test]
@@ -210,6 +527,6 @@ mod tests {
             &text,
             &street_words("West Lloyd Expressway")
         ));
-        assert!(!contains_street(&text, &[]));
+        assert!(!contains_street(&text, &street_words("")));
     }
 }
