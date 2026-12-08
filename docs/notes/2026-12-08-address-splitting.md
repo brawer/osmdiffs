@@ -305,10 +305,13 @@ anyway. The split address is also useful to anyone else who uses
 shape, as a new top-level column:
 
 ```text
-address    MAP<UTF8, UTF8>, nullable — addr:* tags as OSM would write them; null unless OSM confirmed the street
+address          STRUCT, nullable — null unless OSM confirmed the street
+  tags           MAP<UTF8, UTF8>, non-null — addr:* tags as OSM would write them
 ```
 
-A map rather than fixed fields, because the keys differ by country
+A struct, so that more fields can be added later without breaking
+the schema, such as a geocoded position of the address. The tags are
+a map rather than fixed fields, because the keys differ by country
 (Japan uses `addr:neighbourhood` and `addr:block_number`, not
 `addr:street`), and because `atp.tags` and `osm.tags` are maps too.
 It sits outside `atp`, because `atp.tags` holds what AllThePlaces
