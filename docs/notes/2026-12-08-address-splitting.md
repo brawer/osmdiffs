@@ -284,7 +284,24 @@ highway names: Switzerland has 300,000, Massachusetts 226,000, and
 Brazil's Sudeste 1.1 million. Scaled up from these extracts, the
 planet would have roughly 50–100 million pairs, or about 1–2 GB on
 disk. The pipeline would read it from disk as needed rather than
-load it into memory. This is an estimate; stage 3 measures it.
+load it into memory.
+
+The first planet run with the index (release 0.9.7, OSM planet of
+2026-11-30) measured:
+
+| | planet |
+|---|---:|
+| rows, i.e. (cell, name) pairs | 49.6 million |
+| distinct names | 11.5 million |
+| street-name index on disk | 1.1 GB |
+| street nodes kept after thinning | 120 million |
+| intermediate files in `prune` (node IDs, coordinates) | 0.96 GB + 1.93 GB |
+| time of the extra way pass (`import_osm.streets`) | 9 minutes |
+| extra time in `import_osm.prune` | under 1 minute |
+| anonymous memory of `import_osm.streets` | 23 MB |
+
+So the index is at the low end of the estimate, and the coverage
+filter described below isn't needed.
 
 Reading it from disk is cheap if the lookups come in the same order
 as the table. The table is sorted by S2 cell, which follows a Hilbert
@@ -403,8 +420,9 @@ more, likely a few billion. Two things keep this manageable:
   either changes.
 
 Stage 3 builds the index with thinning and measures its disk, memory
-and time cost on the planet. The coverage filter is added only if
-that's still too much, once the history merge exists.
+and time cost on the planet (see [How big it would be](#how-big-it-would-be)
+for the result). The coverage filter is added only if that's still too
+much, once the history merge exists.
 
 The index is rebuilt with every run, like `OsmFeatureIndex`, and
 isn't published.

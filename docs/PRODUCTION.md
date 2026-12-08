@@ -58,6 +58,15 @@ headroom over that peak without being wildly oversized; the 400GB
 default `scripts/test-on-hetzner/cloud_test.py` uses for testing is
 itself generous margin, not a sizing recommendation.
 
+Release 0.9.7 added the street-name index, which keeps about 4GB more
+in the workdir until the run ends: the 1.1GB index and its two
+intermediate files of 1GB and 1.9GB (see
+[the street-name index](notes/2026-12-08-address-splitting.md#how-big-it-would-be)).
+Its external sort spills a few more GB while it runs, so the peak
+should be about 5–7GB above the one measured above. This is an
+estimate: the pipeline doesn't log disk usage, and the peak above was
+measured before later releases added more outputs.
+
 ## Container invocation
 
 The published image (`ghcr.io/brawer/osmdiffs:vX.Y.Z` — pin an
