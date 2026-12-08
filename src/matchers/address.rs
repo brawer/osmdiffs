@@ -5,6 +5,14 @@
 
 use super::street;
 
+// Splitting one-line addresses into street and house number, for
+// [brawer/osmdiffs#1158](https://github.com/brawer/osmdiffs/issues/1158).
+// Nothing calls it yet outside tests; stage 4 of that plan will.
+#[cfg_attr(not(test), allow(dead_code))]
+mod split;
+#[allow(unused_imports)]
+pub(crate) use split::{SplitAddress, split_street_address};
+
 fn find<'a>(tags: &[(&'a str, &'a str)], key: &str) -> Option<&'a str> {
     tags.iter().find(|(k, _)| *k == key).map(|(_, v)| *v)
 }
