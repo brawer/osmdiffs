@@ -40,6 +40,7 @@ mod edits;
 mod edits_by_key;
 mod edits_context;
 mod edits_tiles;
+mod gc;
 mod held_back;
 mod id_presets;
 mod importance;
@@ -600,9 +601,45 @@ fn run_pipeline_steps(
     published.push(run_step("upload_conflated_bom", || {
         upload::upload_conflated_bom(workdir, pipeline_run_id, &conflated_entry, &date, progress)
     })?);
+    // What the release being replaced compares its spiders with, so that
+    // garbage collection keeps it as long as that release (#1164). Read
+    // from the copy that `fetch_inputs` downloaded; if that failed, the
+    // file is only kept for a shorter while.
+    let replaced_predecessor = inputs
+        .previous
+        .as_ref()
+        .and_then(|p| p.spider_stats.as_deref())
+        .map(|name| workdir.join(name))
+        .filter(|path| path.exists())
+        .and_then(|path| {
+            spider_stats::read_previous(&path)
+                .inspect_err(|err| {
+                    log::warn!(
+                        file = path.display().to_string(),
+                        error = format!("{err:#}");
+                        "could not read which file the previous spider-stats.parquet names"
+                    )
+                })
+                .ok()
+                .flatten()
+        });
     run_step("upload_datapackage", || {
-        upload::upload_datapackage(workdir, anchor, &published, progress)
+        upload::upload_datapackage(
+            workdir,
+            anchor,
+            &published,
+            replaced_predecessor.as_deref(),
+            progress,
+        )
     })?;
+
+    // Delete the files of older releases that nobody can still be
+    // reading (#1164). The release is out by now, so a failure here is
+    // logged (by `run_step`) but doesn't fail the run: the next run
+    // tries again.
+    let _ = run_step("collect_garbage", || {
+        upload::collect_garbage(&published, previous_spider_stats)
+    });
 
     Ok(())
 }

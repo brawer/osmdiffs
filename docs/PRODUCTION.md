@@ -460,9 +460,53 @@ Pruning old runs to save storage is fine — a deleted dated object just
 starts returning 404, and the CDN caches that 404 correctly. Replacing
 a published object is not.
 
+### Garbage collection
+
+After the manifest is up, the pipeline deletes old files from `data/`
+(`collect_garbage`, see
+[`gc.rs`](../src/pipeline/gc.rs) and
+[#1164](https://github.com/brawer/osmdiffs/issues/1164)). It can't just
+delete whatever the new manifest doesn't list: the web app reads the
+manifest when a tab opens and keeps reading that release's files for as
+long as the tab stays open. It rechecks only about once a day, and shows
+a banner rather than reloading while someone is busy, so a tab can stay
+on an older release for days. Its spider page also reads the
+`spider-stats.parquet` that the current one names as its predecessor.
+
+So just before replacing the manifest, the pipeline adds the release it
+replaces to `gc/superseded.json` (outside `data/`), and if it can't read
+or write that, the run fails rather than forget a release that people
+may have open. Garbage collection then keeps:
+
+- whatever the live manifest lists, and the `spider-stats.parquet` that
+  its own file names;
+- the release replaced last, however long ago, so a tab opened just
+  before a release keeps working at least until the next one;
+- any other release replaced within the last 7 days, so a test run or a
+  re-run doesn't push the release people have open out of the history;
+- for each kept release, the `spider-stats.parquet` it compares with;
+- anything uploaded within the last 2 days, which may belong to a run
+  that is still uploading.
+
+It deletes the files of releases that drop out of the history, and, if
+the bucket can be listed, anything else directly under `data/`, such as
+the leftovers of failed or test runs. With weekly releases that keeps
+two releases (about 10.5 GB as of December 2026), and three for a week
+after a re-run. A failed run never deletes anything, and a failure in
+garbage collection itself is logged without failing the run; the next
+run tries again. Each deleted file and the totals are logged with a
+`gc:` prefix.
+
+Listing is best effort. Our S3 client asks for `encoding-type=url` and
+insists that the answer uses it, which Bunny doesn't document for
+ListObjectsV2. If listing fails, the log says so (`gc: could not list
+the bucket`), and only files named in the history are deleted; the
+leftovers from before garbage collection existed then need a one-time
+manual `aws s3 rm`.
+
 ### What the pipeline publishes
 
-The `PUBLIC_S3_*` bucket, under `data/`:
+The `PUBLIC_S3_*` bucket, mostly under `data/`:
 
 | Key | Notes |
 |---|---|
@@ -472,6 +516,7 @@ The `PUBLIC_S3_*` bucket, under `data/`:
 | `data/spider-stats-<YYYYMMDD>-<hash8>.parquet` | per-spider statistics; debugging aid |
 | `data/edits-<YYYYMMDD>-<hash8>.parquet` | suggested edits; experimental format, may change without notice |
 | `data/datapackage.json` | the manifest, overwritten each run, uploaded last |
+| `gc/superseded.json` | the releases the manifest replaced, for [garbage collection](#garbage-collection); overwritten each run |
 
 `<YYYYMMDD>` is `max(AllThePlaces run end, OSM planet replication)` —
 the date the AllThePlaces run *finished*, not when it started, since its
@@ -502,8 +547,6 @@ wiring up a cron. The first run against the real public bucket + CDN
 - CORS headers on `/data/*`, needed if a browser reads the outputs
   directly —
   [brawer/production#10](https://github.com/brawer/production/issues/10).
-- A `--prune` helper for old `data/` runs — today pruning is a manual
-  `aws s3 rm`.
 
 ## What to watch
 

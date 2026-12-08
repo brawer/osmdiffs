@@ -1220,6 +1220,19 @@ pub(super) fn schema() -> Schema {
 /// resolves next to this one in `data/`. Missing in the first file.
 pub(in crate::pipeline) const PREVIOUS_KEY: &str = "osmdiffs:previous";
 
+/// The previous week's file that the spider-stats file at `path` names
+/// in its metadata ([PREVIOUS_KEY]), if any.
+pub(in crate::pipeline) fn read_previous(path: &Path) -> Result<Option<String>> {
+    let file = File::open(path).with_context(|| format!("could not open {path:?}"))?;
+    let builder = ParquetRecordBatchReaderBuilder::try_new(file)?;
+    Ok(builder
+        .metadata()
+        .file_metadata()
+        .key_value_metadata()
+        .and_then(|kv| kv.iter().find(|e| e.key == PREVIOUS_KEY))
+        .and_then(|e| e.value.clone()))
+}
+
 fn write(rows: &[Row], lookups: &Lookups, previous: Option<&str>, out: &Path) -> Result<()> {
     let schema = Arc::new(schema());
     let bins = DISTANCE_BINS_M
@@ -2192,6 +2205,10 @@ mod tests {
             kv.iter().any(|e| e.key == PREVIOUS_KEY
                 && e.value.as_deref() == Some("spider-stats-20261109-a1b2c3d4.parquet")),
             "{kv:?}"
+        );
+        assert_eq!(
+            read_previous(&out)?.as_deref(),
+            Some("spider-stats-20261109-a1b2c3d4.parquet")
         );
         let reader = builder.build()?;
         let batch = reader.into_iter().next().context("no batch")??;
