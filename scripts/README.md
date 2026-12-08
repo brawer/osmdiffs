@@ -17,9 +17,10 @@ hardware.
 
 - [`generate_street_abbreviations.py`](generate_street_abbreviations.py):
   generates `src/matchers/street_abbreviations.txt` from the address
-  dictionaries of [libpostal](https://github.com/openvenues/libpostal)
-  (MIT), for comparing street names with abbreviations such as `Str.`
-  and `Straße`. Run via `uv run scripts/generate_street_abbreviations.py
+  dictionaries and number words of
+  [libpostal](https://github.com/openvenues/libpostal) (MIT), for
+  comparing street names with abbreviations such as `Str.` and
+  `Straße`, or number words such as `Treze` and `13`. Run via `uv run scripts/generate_street_abbreviations.py
   path/to/libpostal-checkout`.
 - [`infer_contact_category_pairs.py`](infer_contact_category_pairs.py):
   suggests the pairs of categories in

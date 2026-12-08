@@ -5,7 +5,8 @@
 # Copyright (c) 2015 openvenues, released under the MIT license.
 #
 # Each line: kind (word or suffix), language, then the canonical
-# form and its variants, separated by |.
+# form and its variants, separated by |; or kind number, language,
+# a number word and its value.
 word	af	baan
 word	af	boulevard|blvd
 word	af	dijk|dk
@@ -66,6 +67,8 @@ word	af	noordekant
 word	af	oostekant
 word	af	westekant
 word	af	suidekant
+word	af	kasteel
+word	af	markt|mkt
 suffix	af	hof|h.
 suffix	af	laan|ln.
 suffix	af	lange|l.
@@ -80,6 +83,7 @@ suffix	af	steenweg|stwg.
 suffix	af	verlengde|verl.
 suffix	af	vliet|vlt.
 suffix	af	weg|wg.
+suffix	af	park|pk.
 word	ar	شارع
 word	ar	الطريق
 word	ar	طريق
@@ -95,6 +99,7 @@ word	ar	الملك
 word	ar	الشيخ
 word	ar	الدكتور
 word	ar	الأمير
+word	ar	المطار
 word	ast	cai
 word	ast	camín|camin
 word	ast	paséu|paseu
@@ -128,6 +133,8 @@ word	az	şimal-qərb|şimal qərb|şimalqərb|simal qerb|simal-qerb|simalqerb
 word	az	akademik
 word	az	general|gen
 word	az	müqəddəs|muqeddes
+word	az	aeroport
+word	az	mənzil|menzil
 word	be	алея|ал
 word	be	alieja|al
 word	be	бульвар|бульв|бул
@@ -207,6 +214,8 @@ word	be	во́бласць|вобласць
 word	be	voblast
 word	be	востраў|во
 word	be	vostraŭ|vostrau|vo
+word	be	корпус|к
+word	be	korpus|k
 word	bg	булевард|бул
 word	bg	bulevard|bul
 word	bg	площад|пл
@@ -245,6 +254,12 @@ word	bg	квартал|кварт|кв|кв-л
 word	bg	kvartal|kvart|kv|kv-l
 word	bg	жилищен комплекс|ж.к.|жк|ж к
 word	bg	zhilishten kompleks|z.k.|zk|z k
+word	bg	мост
+word	bg	most
+word	bg	фабрика
+word	bg	fabrika
+word	bg	училище
+word	bg	uchilishte
 word	br	alez
 word	br	alezioù|aleziou
 word	br	bali
@@ -289,6 +304,9 @@ word	br	aotrou
 word	br	jeneral
 word	br	sant
 word	br	amezeg
+word	br	burev
+word	br	kastell
+word	br	takad kenwerzh
 word	bs	aleja|al
 word	bs	avenija|av
 word	bs	bulevar|bul
@@ -315,6 +333,16 @@ word	bs	svetog|sv
 word	bs	vojvode
 word	bs	grad
 word	bs	naselje
+word	bs	crkva
+word	bs	dom
+word	bs	džamija|dzamija
+word	bs	gradina
+word	bs	kula
+word	bs	luka
+word	bs	most
+word	bs	školska|skolska
+word	bs	tvornička|tvornicka
+word	bs	zgrada
 word	ca	autopista|auto|autop
 word	ca	autovia|autov
 word	ca	avinguda|av|avd|avda|avgda
@@ -370,6 +398,153 @@ word	ca	polígon|pol|poligon
 word	ca	polígon industrial|pi|poligon industrial|pol ind
 word	ca	punt quilomètric|punt quilometric|pk|p.k.|p k
 word	ca	urbanització|urb|urbanitzacio
+word	ca	baixada|bda
+word	ca	baixos|bxs
+word	ca	barranc|bnc
+word	ca	dreta|dta
+word	ca	finca|fca
+word	ca	municipal|mpal
+word	ca	nacional|nac
+word	ca	nombre|nre
+word	ca	parada|par
+word	ca	població|pobl|poblacio
+word	ca	principal|pral
+word	ca	pujada|pda
+word	ca	sagrada|sgda
+word	ca	sagrat|sgt
+word	ca	aeroport
+word	ca	afers exteriors
+word	ca	ajuntament
+word	ca	alberg
+word	ca	ambaixada
+word	ca	aparcament|aparc
+word	ca	apartaments
+word	ca	arbreda
+word	ca	atlètic|atletic
+word	ca	auditori
+word	ca	autoescola
+word	ca	balneari
+word	ca	banc
+word	ca	banys
+word	ca	bar
+word	ca	biblioteca|bibl
+word	ca	borda
+word	ca	botiga
+word	ca	cafeteria
+word	ca	cafè|cafe
+word	ca	camp
+word	ca	cantina
+word	ca	capella
+word	ca	casa
+word	ca	casas
+word	ca	caseriu
+word	ca	cases
+word	ca	casino
+word	ca	castell
+word	ca	cementiri|cem
+word	ca	centre commercial
+word	ca	centre de salut
+word	ca	centre juvenil
+word	ca	cinema
+word	ca	club
+word	ca	club nocturn
+word	ca	club social
+word	ca	clínica
+word	ca	col·legi públic|cp|collegi públic|collegi public|col·legi public
+word	ca	col·legi|col·l|collegi|coll
+word	ca	comissari de policia
+word	ca	comissaria|com
+word	ca	convent|convt
+word	ca	cooperativa
+word	ca	corretatge
+word	ca	correus|corr
+word	ca	crematori
+word	ca	dentista
+word	ca	devesa
+word	ca	disseminat
+word	ca	escola universitària|eu|e u|escola universitaria
+word	ca	escola|esc
+word	ca	escola propera|esc propera
+word	ca	escoles
+word	ca	església|esglesia
+word	ca	església|esgl|esglesia
+word	ca	esglésies|esglesies
+word	ca	estacionament|estac
+word	ca	estació|est|estacio
+word	ca	estadi
+word	ca	farmàcia|farmacia
+word	ca	ferrocarril
+word	ca	ferrocarrils
+word	ca	fleca
+word	ca	font
+word	ca	forn
+word	ca	fàbrica
+word	ca	gelateria
+word	ca	gelat
+word	ca	granja
+word	ca	hipòdrom
+word	ca	hisenda
+word	ca	hospital|hosp
+word	ca	hostal
+word	ca	hotel|h
+word	ca	institut
+word	ca	llibreria
+word	ca	jardí d'infància|jardí dinfància|jardi d'infancia|jardi dinfancia
+word	ca	jutjat
+word	ca	magatzem
+word	ca	memorial
+word	ca	mercat
+word	ca	metge
+word	ca	metges
+word	ca	mirador
+word	ca	mobles
+word	ca	moll
+word	ca	monestir|mtir
+word	ca	monument|mon
+word	ca	museu|mus
+word	ca	oficina de canvi
+word	ca	palau
+word	ca	palaus
+word	ca	parc
+word	ca	parc de bombers
+word	ca	pastisseria
+word	ca	pavelló|pav|pavello
+word	ca	pedrera
+word	ca	peixateria
+word	ca	pilar
+word	ca	planta|pl
+word	ca	platja
+word	ca	pobla
+word	ca	poble
+word	ca	policia
+word	ca	pont
+word	ca	port
+word	ca	porta
+word	ca	pre escola|preescola|pre-escola
+word	ca	presó|preso
+word	ca	pub
+word	ca	punt de reciclatge
+word	ca	ranxo
+word	ca	raval
+word	ca	refugi
+word	ca	restaurant
+word	ca	rierol
+word	ca	ruïnes|ruines
+word	ca	sanatori
+word	ca	santuari
+word	ca	sauna
+word	ca	societat
+word	ca	supermercat|super mercat
+word	ca	taller
+word	ca	tallers
+word	ca	taverna
+word	ca	teatre
+word	ca	temple
+word	ca	torre
+word	ca	trànsit
+word	ca	universitat|uni|univ
+word	ca	vila
+word	ca	xarcuteria
 word	cs	nábřeží|nabrezi|nábř|nabr
 word	cs	náměstí|nám|namesti|nam
 word	cs	příčná|pricna
@@ -382,6 +557,53 @@ word	cs	východ|vychod|v
 word	cs	západ|zapad|z
 word	cs	doktor|dr
 word	cs	svatý|sv|svaty
+word	cs	banka
+word	cs	čajovná|cajovna
+word	cs	chrám|chram
+word	cs	cukrárna|cukrarna
+word	cs	divadlo
+word	cs	dům|dum
+word	cs	galérie|galerie
+word	cs	gymnázium|gymnazium
+word	cs	hlavní nádražní|hlavni nadrazni|hl nád|hl nad
+word	cs	hospoda
+word	cs	hostinec
+word	cs	hřbitovní|hrbitovni
+word	cs	hrad
+word	cs	kaple
+word	cs	katedralá|katedrala
+word	cs	kavárna|kavarna
+word	cs	kino
+word	cs	knihkupectví|knihkupectvi
+word	cs	knihovna
+word	cs	komerční banka|komercni banka
+word	cs	kostel
+word	cs	koupaliště|koupaliste
+word	cs	kulturní dům|kulturni dum
+word	cs	lékárna|lekarna
+word	cs	mateřská škola|materska skola
+word	cs	městský úřad|mestsky urad
+word	cs	most
+word	cs	muzeum
+word	cs	nádražní|nadrazni|nád|nad
+word	cs	obecní úřad|obecni urad
+word	cs	pekárna|pekarna
+word	cs	penzion
+word	cs	pivnice
+word	cs	pivovar
+word	cs	poliklinika
+word	cs	potraviny
+word	cs	restaurace
+word	cs	škola|skola
+word	cs	školní|skolni
+word	cs	stadionu
+word	cs	trh
+word	cs	úřad|urad
+word	cs	vêž|vez
+word	cs	vinárna|vinarna
+word	cs	zahrada
+word	cs	základní škola|zakladni skola
+word	cs	zámek|zamek
 word	cy	cae
 word	cy	cae'r
 word	cy	cilgant
@@ -412,6 +634,33 @@ word	cy	brenin
 word	cy	sant
 word	cy	pentre
 word	cy	ynys
+word	cy	banc
+word	cy	castell
+word	cy	capel
+word	cy	coleg
+word	cy	efail
+word	cy	eglwys
+word	cy	felin
+word	cy	fferm
+word	cy	fflat
+word	cy	fflatiau
+word	cy	ffynnon
+word	cy	gwesty
+word	cy	maes awyr
+word	cy	pont|bont
+word	cy	rhodfa'r|rhodfar
+word	cy	sarn
+word	cy	sinema
+word	cy	stad
+word	cy	sŵ
+word	cy	swyddfa
+word	cy	treath
+word	cy	ysgol
+word	cy	bythynnod
+word	cy	fferm
+word	cy	fflat
+word	cy	tŷ|ty
+word	cy	tyddyn
 word	da	allé|alle
 word	da	anlæg|anlaeg
 word	da	bakken
@@ -464,6 +713,19 @@ word	da	sydvest|sv
 word	da	vest|v
 word	da	vestre
 word	da	sankt|st|skt
+word	da	advokat|adv
+word	da	store|st
+word	da	gammel|gl
+word	da	akademi|akad
+word	da	bro
+word	da	broen
+word	da	centralpark
+word	da	departement|dep
+word	da	gaard|gård
+word	da	park
+word	da	bygning
+word	da	hus
+word	da	huse
 suffix	da	banen
 suffix	da	dammen
 suffix	da	gade
@@ -473,6 +735,27 @@ suffix	da	stræde|straede
 suffix	da	torv
 suffix	da	vej|v.
 suffix	da	vænge|vaenge
+suffix	da	bakken
+suffix	da	buen
+suffix	da	gård|gaard
+suffix	da	get
+suffix	da	haven
+suffix	da	høj|hoj
+suffix	da	højen|hojen
+suffix	da	holmen
+suffix	da	kær|kaer
+suffix	da	krænten|kraenten
+suffix	da	længen|laengen
+suffix	da	marken
+suffix	da	parken
+suffix	da	park
+suffix	da	passagen
+suffix	da	siden
+suffix	da	stien
+suffix	da	svinget
+suffix	da	toften
+suffix	da	vangen
+suffix	da	varden
 word	de	allee|a|al
 word	de	autobahn
 word	de	bach
@@ -568,9 +851,181 @@ word	de	oberburgermeister|ob|obgm
 word	de	pater
 word	de	professor|prof
 word	de	sankt|st|skt
+word	de	diplom ingenieur|dipl ing
+word	de	diplom kaufmann|dipl kfm
+word	de	doktor der medizin|dr med
+word	de	doktor der philosophie|dr phil
+word	de	magister|mag
 word	de	bezirk|bez
 word	de	gemeinde|gde
 word	de	hauptstadt|hptst
+word	de	deutsch|dt
+word	de	ehemalige|ehem
+word	de	gebruder|gebr
+word	de	haltestelle|hst
+word	de	hinter|hint|ht
+word	de	internationale|int
+word	de	kleine|kl
+word	de	kleiner|kl
+word	de	kleines|kl
+word	de	kogel|kg
+word	de	niedere|nd
+word	de	rhein|rh
+word	de	see|s
+word	de	spitze|sp
+word	de	vordere|vd|vord
+word	de	wiese|ws
+word	de	bayerisch|bayer
+word	de	bayerische|bayer
+word	de	bayerischer|bayer
+word	de	bayerisches|bayer
+word	de	burgenländ|burgenlaend|burgenland|bgld
+word	de	burgenländische|burgenlaendische|burgenlandische
+word	de	deutsche|dt
+word	de	deutscher|dt
+word	de	deutsches|dt
+word	de	niederösterreich|nö|niederoesterreich|niederosterreich
+word	de	niederösterreichisch|niederosterreichisch|niederoesterreichisch
+word	de	niederösterreichische|niederosterreichische|niederoesterreichische
+word	de	niederösterreichischer|niederosterreichischer|niederoesterreichischer
+word	de	niederösterreichisches|niederosterreichisches|niederoesterreichisches
+word	de	oberösterreich|oö|oberoesterreich|oberosterreich
+word	de	oberösterreichisch|oberosterreichisch|oberoesterreichisch
+word	de	oberösterreichische|oberosterreichische|oberoesterreichische
+word	de	oberösterreichischer|oberosterreichischer|oberoesterreichischer
+word	de	oberösterreichisches|oberosterreichisches|oberoesterreichisches
+word	de	österreich|österr|oesterr|osterr|öst.
+word	de	österreichisch|osterreichisch|oesterreichisch
+word	de	österreichische|osterreichische|oesterreichische
+word	de	österreichischer|osterreichischer|oesterreichischer
+word	de	österreichisches|osterreichisches|oesterreichisches
+word	de	österreichischer alpenverein|öav|oav|osterreichischer alpenverein|oesterreichischer alpenverein
+word	de	österreichischer gebirgsverein|ögb|ogb|osterreichischer gebirgsverein|oesterreichischer gebirgsverein
+word	de	österreichischer touristenklub|ötk|otk|osterreichischer touristenklub|oesterreichischer touristenklub
+word	de	wiener|wr
+word	de	abteilung|abt
+word	de	altersheim
+word	de	altstoffsammelzentrum|asz|a s z
+word	de	apotheke
+word	de	arzt
+word	de	allgemeiner deutscher automobil club|adac|a d a c
+word	de	auswartiges amt|aa|a a
+word	de	bahnhof
+word	de	bank
+word	de	bar
+word	de	bauernhof
+word	de	botschaft
+word	de	bücherei|bucherei|buecherei
+word	de	bundesgymnasium|bg|b g
+word	de	bundesrealgymnasium|brg|b r g
+word	de	bunker
+word	de	büro|buro|buero
+word	de	bustenhalter|bh
+word	de	busbahnhof
+word	de	café|cafe
+word	de	casino
+word	de	denkmal|dkm
+word	de	deutsche bahn|db|d b
+word	de	deutscher alpenverein|dav|d a v
+word	de	einkaufszentrum
+word	de	eisdiele
+word	de	fabrik|fb
+word	de	fachhochschule|fh
+word	de	fähranlegestelle|fahranlegestelle|faehranlegestelle
+word	de	fahrschule
+word	de	flughafen
+word	de	freiwillige feuerwehr|ff
+word	de	feuerwehr
+word	de	gasthaus|gh
+word	de	gaststätte|gaststatte|gaststaette
+word	de	gasthof|ghf
+word	de	gefängnis|gefangnis|gefaengnis
+word	de	gemeinschaftszentrum
+word	de	gemeindezentrum
+word	de	geschäft|geschaft|geschaeft
+word	de	geselligkeitsverein
+word	de	gesundheitszentrum
+word	de	gericht
+word	de	grundschule
+word	de	hafen
+word	de	halle
+word	de	haus
+word	de	handelsakademie|hak
+word	de	handelsschule|hasch
+word	de	hauptbahnhof|hbf
+word	de	hochschule
+word	de	höhle|hohle
+word	de	höhere technische lehranstalt|htl|hohere technische lehranstalt|hoehere technische lehranstalt|h t l
+word	de	hörsäle|horsale|hoersaele
+word	de	hotel
+word	de	hütte|hutte|huette|htt
+word	de	imbiss
+word	de	jagdhaus
+word	de	jagdhutte|jhtt
+word	de	jugendzentrum
+word	de	jungenherberge|jh|j h
+word	de	kaffee
+word	de	kampfsport
+word	de	kantine
+word	de	kapelle|kap|kpl
+word	de	kindergarten
+word	de	kinderkrippe
+word	de	kino
+word	de	kirche
+word	de	kläranlage|ka|klaranlage|klaeranlage
+word	de	kneipe
+word	de	konzentrationslager|kz|kl
+word	de	krankenhaus
+word	de	kulturzentrum
+word	de	magistratsabteilung|ma
+word	de	markt|mkt
+word	de	marktplatz|markt platz|markt pl|mkt pl|marktpl
+word	de	nachtklub
+word	de	nationalpark|np|national park
+word	de	naturschutzgebiet|nsg
+word	de	neue mittelschule|nms
+word	de	öffentlicher markt|öffentlicher mkt|offentlicher markt|offentlicher mkt|oeffentlicher markt|oeffentlicher mkt
+word	de	padagogische hochschule|ph
+word	de	park
+word	de	parkplatz
+word	de	pflegeheim
+word	de	polizei
+word	de	postamt
+word	de	rathaus
+word	de	recyclingeinrichtung
+word	de	resevoir|res
+word	de	restaurant
+word	de	ruine
+word	de	ruinen
+word	de	sauna
+word	de	schloss|schl
+word	de	schnellimbiss
+word	de	schule
+word	de	schutzhütte|schutzhutte|schutzhuette
+word	de	spital
+word	de	sportplatz|sport platz|sport pl|sportpl
+word	de	springbrunnen
+word	de	stadion
+word	de	steinbruch|stb
+word	de	studentenwohnheim
+word	de	studio
+word	de	supermarkt|super markt|supermkt|super mkt
+word	de	technische universität|tu|t u|technische universitat|technische universitaet
+word	de	theater
+word	de	tierarzt
+word	de	truppenubüngsplatz|tüpl|tupl|truppenubungsplatz|truppenubuengsplatz
+word	de	turnhalle
+word	de	universität|uni|universitat|universitaet
+word	de	universitätsbibliothek|ub|u b|universitatsbibliothek|universitaetsbibliothek
+word	de	verein
+word	de	volksschule|vs
+word	de	vorschule
+word	de	wald
+word	de	warenhäuser|warenhauser|warenhaeuser
+word	de	wasserfall|wsf|wssf
+word	de	wechselstube
+word	de	wirtshaus|wh
+word	de	zahnarzt
 suffix	de	allee
 suffix	de	brücke|br.|brucke|bruecke
 suffix	de	burgermeister|bgm.
@@ -587,6 +1042,11 @@ suffix	de	stiege|stg.
 suffix	de	straße|str.|strasse
 suffix	de	weg|w.
 suffix	de	wiese|ws.
+suffix	de	berg|bg.
+suffix	de	burg|bg.
+suffix	de	dorf|df.
+suffix	de	kogel|kg.
+suffix	de	universität|uni.|universitat|universitaet
 word	el	οδός
 word	el	odós|odos|odhos
 word	el	λεωφόρος|λεωφορος|λ|λεωφ
@@ -611,6 +1071,70 @@ word	el	νησί|νησι|ν
 word	el	nisí|nisi|n
 word	el	νομός|νομος|ν
 word	el	nomós|nomos|n
+word	el	αδελφοί|αφοί|αδελφοί|αδελφοι|αφοι
+word	el	adelfoí|adelfoi
+word	el	αδελφών|αφών|αδελφων|αφων
+word	el	adelfón|adelfon
+word	el	εθνική|εθνικη|εθν
+word	el	ethnikí|ethniki|ethn
+word	el	εθνικής|εθνικης|εθν
+word	el	ethnikís|ethnikis|ethn
+word	el	εθνάρχου|εθναρχου|εθν
+word	el	ethnárchou|ethnarchou|ethn
+word	el	ελευθερίου|ελευθεριου|ελ
+word	el	eleftheríou|eleftheriou|el
+word	el	ελευθέριος|ελευθεριος|ελ
+word	el	elefthérios|eleftherior|el
+word	el	λίμνη|λιμνη|λ
+word	el	límni|limni|l
+word	el	νέα|νεα|ν
+word	el	néa|nea|n
+word	el	νέες|νεες|ν
+word	el	nées|nees|n
+word	el	νέα|νεα|ν
+word	el	néa|nea|n
+word	el	νέο|νεο|ν
+word	el	néo|neo|n
+word	el	νέοι|νεοι|ν
+word	el	néoi|neoi|n
+word	el	νησί|νησι|ν
+word	el	όρος|ορος|όρ|ορ
+word	el	óros|oros|ór|or
+word	el	παλαιά|παλαια
+word	el	palaiá|palaia|p
+word	el	παλαιές|παλαιες
+word	el	palaiés|palaies|p
+word	el	παλαιό|παλαιο
+word	el	palaió|palaio|p
+word	el	παλαιοί|παλαιοι
+word	el	palaioí|palaioi|p
+word	el	παλαιός|παλαιος
+word	el	palaiós|palaios|p
+word	el	ποταμός|ποταμος|π|ποτ
+word	el	potamós|potamos|p|pot
+word	el	θεσσαλονίκης|θεσσαλονικης|θεσ / νίκης|θεσ / νικης
+word	el	thessaloníkis|thessalonikis|thes / níkis|thes / nikis
+word	el	thessaloniki|thes / niki
+word	el	ανώτατο τεχνολογικό εκπαιδευτικό ίδρυμα|ανωτατο τεχνολογικο εκπαιδευτικο ιδρυμα|ατει
+word	el	anótato technologikó ekpaideftikó ídryma|anotato technologiko ekpaideftiko idryma|atei
+word	el	αστυνομικό τμήμα|αστυνομικο τμημα|ατ
+word	el	astynomikó tmíma|astynomiko tmima|at
+word	el	δημοτικό σχολείο|δημοτικο σχολειο|δσ
+word	el	dimotikó scholeío|dimotiko scholeio|ds
+word	el	ελληνικά ταχυδρομεία|ελληνικα ταχυδρομεια|ελτα
+word	el	elliniká tachydromeía|ellinika tachydromeia|elta
+word	el	ιερά μονή|ιερα μονη|ι.μ.|ι.μ|ι μ
+word	el	ierá moní|iera moni|i.m.|i.m|i m
+word	el	ιερός ναός|ιερος ναος|ι.ν.|ι.ν|ι ν
+word	el	ierós naós|ieros naos|i.n.|i.n|i n
+word	el	πανεπιστήμιο|πανεπιστημιο|αει|παν
+word	el	panepistímio|panepistimio|aei|pan
+word	el	πολυτεχνείου|πολυτεχνειου
+word	el	polytechneíou|polytechneiou
+word	el	τεχνολογικό εκπαιδευτικό ίδρυμα|τεχνολογικο εκπαιδευτικο ιδρυμα|τει
+word	el	technologikó ekpaideftikó ídryma|technologiko ekpaideftiko idryma|tei
+word	el	κτίριο|κτιριο|κτ
+word	el	ktírio|ktirio|kt
 word	en	abbey|abby
 word	en	access|accs|acc
 word	en	acres|acrs
@@ -1022,6 +1546,364 @@ word	en	wells|wls
 word	en	wharf|whrf|whf
 word	en	wynd|wyn
 word	en	yard|yd|yrd
+word	en	acres|acrs
+word	en	access|accs
+word	en	alley|aly|ally|alee
+word	en	alleyway|alwy|allyway|allwy
+word	en	amble|ambl
+word	en	anchorage|ancg
+word	en	approach|app|apch|appr
+word	en	arterial|artl
+word	en	artery|art|arty
+word	en	back|bk
+word	en	bank|bnk
+word	en	basin|basn|bsn
+word	en	bayou|byu|bayoo
+word	en	beach|baech|bch|beech
+word	en	belt|blt
+word	en	bend|bnd
+word	en	block|blk|blck
+word	en	bluff|blf|bluf|bluffs
+word	en	bottom|bot|bottm|btm|bttm
+word	en	bottoms|bttms|btms|bottms
+word	en	boundary|bdy
+word	en	bowl|bl
+word	en	brace|br|brce
+word	en	branch|br|brnch|brch
+word	en	brae|br
+word	en	break|brk
+word	en	bridge|bdge|br|brdg|bri|brg
+word	en	broadway|bdwy|bway|bwy|brdway
+word	en	brook|brk
+word	en	brooks|brks
+word	en	brow|brw
+word	en	burg|bg
+word	en	burgs|brgs
+word	en	butte|btte|bte
+word	en	bypass|bypa|byps|bps|byp
+word	en	byway|bywy
+word	en	canyon|cyn|cnyn
+word	en	caravan|cvan|cvn|c van
+word	en	causeway|csway|cswy|causewy|caus|cause|cway
+word	en	center|centre|cetr|cntr|ctr|c|cen
+word	en	centers|ctrs
+word	en	centreway|cnwy
+word	en	chase|ch|chas
+word	en	circle|cir|circel
+word	en	circles|cirs
+word	en	circlet|clt
+word	en	circuit|crct|circ|cct|cirt|ci|circt
+word	en	circus|crcs|crc
+word	en	claim|clm
+word	en	cliff|clf
+word	en	cliffs|clfs
+word	en	close|cl|cls|clse
+word	en	cluster|clr|clstr
+word	en	colonnade|clde|clnde
+word	en	common|cmmn|comm|cmn
+word	en	commons|cmmns|cmns|comms
+word	en	concord|cncd|cncrd
+word	en	concession|conc
+word	en	concourse|con|concs|concse|cnc
+word	en	connection|cntn|cxn
+word	en	connector|conr|cnctr|cntr
+word	en	copse|cps
+word	en	corner|cnr|crn|cor
+word	en	corners|cnrs|crns|cors
+word	en	corseo|cseo
+word	en	corso|cso
+word	en	course|crse
+word	en	court|ct|crt
+word	en	courts|crts|cts
+word	en	courtyard|cyd|ctyd
+word	en	cove|cov|ce|cv
+word	en	creek|cr|crk
+word	en	crescent|cr|cres|crs|crecent
+word	en	crest|crst|cst
+word	en	crief|crf
+word	en	croft|cft
+word	en	cross|cs|crss
+word	en	crossing|crsg|xing|csg|x ing|x-ing
+word	en	crossroad|crd|cross road|xroad|x-road|x road|xrd|x-rd|x rd
+word	en	crossroads|cross roads|xrds
+word	en	crossway|cowy|crwy|xway|xwy|x-way|x way|x-wy|xwy
+word	en	cruiseway|cuwy|crwy
+word	en	cul
+word	en	cul de sac|cul-de-sac|culdesac|cds|cusac|csac
+word	en	curve|cve|crv|crve|curv
+word	en	cutting|cttg|ctg|cutt
+word	en	dale|dle
+word	en	dell
+word	en	dene
+word	en	deviation|devn
+word	en	dip
+word	en	distributor|dstr
+word	en	divide|div
+word	en	diversion|divers
+word	en	down|dn
+word	en	drive|dr|drv|dv|dve|d
+word	en	driveway|drwy|dvwy|dwy|dway|drvwy
+word	en	drove|drov
+word	en	easement|esmt
+word	en	edge|edg
+word	en	elbow|elb
+word	en	elm
+word	en	end
+word	en	entrance|ent|entr
+word	en	esplanade|esp|espl
+word	en	estate|est
+word	en	estates|ests
+word	en	exit
+word	en	expressway|exp|expwy|expway|expy
+word	en	extension|ex|ext|extn|exten
+word	en	extensions|exts
+word	en	fairway|fawy|fy
+word	en	fall|fl
+word	en	falls|fls
+word	en	fare
+word	en	farm|frm
+word	en	farms|frms
+word	en	fern
+word	en	ferry|fry|fy
+word	en	field|fld|fd
+word	en	fields|flds|fds
+word	en	fireline|fline|fire line|flne
+word	en	firetrack|ftrk|fire track
+word	en	firetrail|fit|fitr|fire trail
+word	en	flat|fl|flt
+word	en	follow|folw
+word	en	footway|ftwy|foot way
+word	en	ford|frd
+word	en	foreshore|fshr|fore shore
+word	en	formation|form|fmtn
+word	en	freeway|frwy|fw|fwy|fway
+word	en	front|frnt
+word	en	frontage|frtg|fr
+word	en	gap|gp
+word	en	garden|gdn|grd|grdn
+word	en	gardens|gdns|grds|grdns
+word	en	gate|ga|gte
+word	en	gates|gtes
+word	en	gateway|gwy|gway|gtwy|gtway
+word	en	glade|gl|gld|glde
+word	en	glen|gln
+word	en	grange|gra
+word	en	green|grn|gn
+word	en	ground|grnd
+word	en	grounds|grnds
+word	en	grove|gr|grv|grve|gro
+word	en	gulch|glch
+word	en	gully|gly
+word	en	hanger|hngr
+word	en	harbor|harbour|hbr|hrbr
+word	en	harbors|hbrs
+word	en	haven|hvn
+word	en	head|hd
+word	en	heads|hds
+word	en	heath|hth
+word	en	hill|hl
+word	en	hills|hls
+word	en	hollow|hllw
+word	en	impasse|imp
+word	en	inlet|inlt
+word	en	interchange|intg|intchg|inter change
+word	en	intersection|intn|inter section|intsctn
+word	en	island|is|id|i|isl|isld
+word	en	islands|iss|ids|islds
+word	en	isle
+word	en	junction|jct|jnc|jnct|jctn|jtn|junct|j
+word	en	junctions|jcts
+word	en	key|ky
+word	en	keys|kys
+word	en	knob
+word	en	knoll|knol|knl
+word	en	knolls|knls
+word	en	ladder|ladr
+word	en	lagoon|lagn|lgn|lagon
+word	en	land
+word	en	landing|ldg|lndg|landng
+word	en	laneway|lnwy
+word	en	lees
+word	en	light|lgt|lt
+word	en	limits|lmts
+word	en	line|ln
+word	en	link|lnk|lk
+word	en	little|ltl|lttl|littl|litl|lit|lt
+word	en	loaf|lf
+word	en	lookout|lkt|look out
+word	en	loop|lp
+word	en	loops|lps
+word	en	lot|lt
+word	en	lynne|lynn
+word	en	mall|ml
+word	en	manor|mnr
+word	en	maze
+word	en	meadow|mdw
+word	en	meadows|mdws
+word	en	mead|md
+word	en	meander|mndr|mdr|mr
+word	en	mew|mw
+word	en	mews|mws
+word	en	mile|mi
+word	en	mill|ml
+word	en	mills|mls
+word	en	moor
+word	en	motorway|mway|mwy|mtwy
+word	en	neaves|nvs
+word	en	nook|nk
+word	en	oaks
+word	en	outlet|otlt
+word	en	outlook|out|otlk
+word	en	oval
+word	en	overbridge|ovrb|over bridge
+word	en	overlook|over look|ovlk
+word	en	overpass|over pass|opas
+word	en	paddock|padk
+word	en	palms|plms
+word	en	parade|pde|prd|prde
+word	en	parklands|pkld|pklds|parkland|park lands|park land
+word	en	parkway|pkwy|parkwy|pky|pkway|prkwy|prkway|pkw|pwy
+word	en	parkways|pkwys
+word	en	part|prt
+word	en	pass|ps
+word	en	passage|psge|pass
+word	en	path|pth
+word	en	pathway|phwy|pway|pthway|pthwy|ptway|ptwy
+word	en	peninsula|psla
+word	en	piazza|piaz|pzza
+word	en	pier
+word	en	pike|pk
+word	en	pine|pne|pn
+word	en	pines|pns|pnes
+word	en	pond
+word	en	port|pt|prt
+word	en	plain|pln|pl
+word	en	plains|plns|pls
+word	en	plateau|plat|plt
+word	en	plaza|plz|plza|pz
+word	en	prarie|pr
+word	en	pocket|pkt|pokt|pckt
+word	en	point|piont|pnt|pt
+word	en	pointe|pte|pnte
+word	en	port|prt
+word	en	ports|prts
+word	en	prairie|pr
+word	en	priors|prrs
+word	en	private|pvt
+word	en	promenade|prom|prm
+word	en	pursuit|pur
+word	en	quad|qd
+word	en	quadrangle|qdgl
+word	en	quadrant|qdrt|qd
+word	en	quay|quy|qy
+word	en	quays|quys|qys
+word	en	radial|radl
+word	en	ramble|ra|rmbl
+word	en	ramp|rmp
+word	en	ranae|ran
+word	en	ranch|rnch
+word	en	rapid|rpd
+word	en	rapids|rpds
+word	en	range|rng|rnge|rang
+word	en	reach|rch
+word	en	reef
+word	en	reserve|res|resrv|resv|rsrv|rserv|rserve|rsrve
+word	en	rest|rst
+word	en	retreat|rt|rtt
+word	en	return|rtn
+word	en	ride
+word	en	ridge|rdge|rdg
+word	en	ridges|rdgs
+word	en	ridgeway|rgwy|rdgwy|ridge way
+word	en	right of way|rowy|rightofway|rofw|row|r o w|r of w
+word	en	ring
+word	en	rise|ri
+word	en	riverway|rvwy
+word	en	riviera|rvra
+word	en	roadside|rdsd|road side
+word	en	roadway|rdwy|rdw|rdy
+word	en	rocks|rks
+word	en	ronde|rnde
+word	en	rosebowl|rsbl|rose bowl
+word	en	rotary|rty
+word	en	round|rnd
+word	en	roundabout
+word	en	route|rt|rte
+word	en	row|rw
+word	en	run|rn
+word	en	saint|st
+word	en	sainte|ste
+word	en	san|s
+word	en	santa|sta
+word	en	shoal|shl
+word	en	shoals|shls
+word	en	shore|shor|shr
+word	en	shores|shors|shrs
+word	en	shunt|shun|shnt
+word	en	siding|sdng|sdg
+word	en	skyway|skwy
+word	en	slip
+word	en	sound|snd
+word	en	space|spc
+word	en	spring|spg|sprng
+word	en	spur|spr
+word	en	square|sq|sqr
+word	en	squares|sqs
+word	en	stairs|strs
+word	en	stairway|stwy|strwy|stair way|st.wy|st wy|str.way|str way
+word	en	steps|stps
+word	en	strand|stra|strnd|strd
+word	en	strands|strnds|strds
+word	en	strip|strp
+word	en	subdivision|subdiv
+word	en	subway|sbwy
+word	en	summit|smt|sumt
+word	en	tarn|tn
+word	en	terrace|tce|ter|tr|terr|terace|terrac|terrasse|tsse
+word	en	thicket|thick
+word	en	thoroughfare|thor|throughfare|thorough fare|thfr
+word	en	thoroughway|thwy
+word	en	throughway|thru|thro|thruway|trwy
+word	en	tollway|tlwy|twy
+word	en	top
+word	en	tor
+word	en	tower|twr
+word	en	towers|twrs
+word	en	townline|tline
+word	en	trace|trce
+word	en	track|tr|trk|trak
+word	en	trafficway|trfy
+word	en	trail|tr|trl
+word	en	trailer|trlr
+word	en	tram
+word	en	tramway|tmwy
+word	en	trees|trs
+word	en	trunkway|tkwy
+word	en	tunnel|tun|tunl
+word	en	turnabout|trnabt
+word	en	turn|tn|trn
+word	en	turnpike|tpk|tpke
+word	en	underpass|upas|upass|ups|under pass
+word	en	union|un
+word	en	unions|uns
+word	en	vale|va|vl
+word	en	valley|vlly|vly|vy
+word	en	valleys|vlys|vllys
+word	en	vennel
+word	en	viaduct|via|viad|vdct|viadct
+word	en	view|vw
+word	en	views|vws
+word	en	vista|vst|vsta|vis
+word	en	vue
+word	en	walk|wlk|wk
+word	en	walkway|wkwy|wky|wlkwy
+word	en	waters|wtrs
+word	en	well|wl
+word	en	wells|wls
+word	en	wharf|whrf|whf
+word	en	woods|wds
+word	en	wynd|wyn
+word	en	yard|yd|yrd
 word	en	center|c|ctr
 word	en	central|c|cn|ctrl|cntrl
 word	en	centre|c|ctr
@@ -1122,11 +2004,505 @@ word	en	vice chairperson|vice chair|vice chair person
 word	en	vice chairwoman|vice chair woman
 word	en	vice president|vice pres
 word	en	vice prime minister|vice pm
+word	en	attorney|atty|attorney at law|atty at law
+word	en	bachelor of arts|ba|b a|bachelor of art
+word	en	bachelor of sciences|bs|b s|bachelor of science
+word	en	esquire|esq
+word	en	juris doctor|jd|j d
+word	en	doctor of philosophy|phd|ph d|d phil
+word	en	master of business administration|mba|m b a
+word	en	master of science|ms|m s
+word	en	bachelor of laws|llb|ll b
+word	en	master of arts|ma|m a
+word	en	doctor of divinity|dd|d d
+word	en	master of fine arts|mfa|m f a|master in arts
+word	en	medical doctor|md|m d|doctor of medicine
+word	en	doctor of science|scd|sc d|d sc|dsc
+word	en	master of laws|llm|ll m
+word	en	doctor of letters|dlitt|d litt|d lit|litt d|lit d
+word	en	master of public administration|mpa|m p a|m p adm
+word	en	master of public policy|mpp|m p p
+word	en	bachelor of education|b ed
+word	en	master of education|m ed|mse|ms ed|m s ed|m s e
+word	en	doctor of laws|lld|ll d|legum doctor
+word	en	master of philosophy|m phil|mphil|ph m|phm
+word	en	doctor of theology|th d|d th
+word	en	master of engineering|m eng
+word	en	registered nurse|rn
+word	en	doctor of osteopathic medicine|d.o
+word	en	doctor of pharmacy|pharm d|pharmd
 word	en	block|blk|bl|blck
 word	en	quadrant|qd|quad
 word	en	section|sec|sect|sxn
 word	en	township|twp|tshp
 word	en	village|vil|vge|vill|villag|villg|vlg|vlge|vllg|vl
+word	en	brothers|bros
+word	en	cape|cpe|cp
+word	en	city|cty
+word	en	creek|cr|crk
+word	en	county|co|cty
+word	en	downs|downes|dwns
+word	en	flats|flts
+word	en	forest|frst|fst
+word	en	fort|ft
+word	en	fords|frds
+word	en	fork|frk
+word	en	forks|frks
+word	en	forge|frg
+word	en	forges|frgs
+word	en	glens|glns
+word	en	great|grt|gt
+word	en	greater|grtr|gtr
+word	en	greens|grns
+word	en	groves|grvs
+word	en	heights|hghts|hgts|hieghts|ht|hts|hgths
+word	en	international|intl|int'l
+word	en	lake|lk
+word	en	lakes|lks
+word	en	little|ltl|lttl|littl|litl
+word	en	lock|lck
+word	en	locks|lcks
+word	en	lower|low|lwr|lr
+word	en	medical|med
+word	en	memorial|mem
+word	en	middle|mid|midl
+word	en	military|mil
+word	en	mount|mt|mnt
+word	en	mountain|mtn
+word	en	mountains|mtns
+word	en	municipal|mun|mpal
+word	en	national|natl|nat'l
+word	en	neck|nck
+word	en	orchard|orch
+word	en	paradise|pde|pdse
+word	en	port|pt|prt
+word	en	park|pk|prk
+word	en	rear of|r / o|r o
+word	en	river|riv|rvr|rivr
+word	en	slope|slpe|slp
+word	en	springs|spgs|sprngs
+word	en	stream|strm|stm
+word	en	triangle|tri
+word	en	upper|up|upr|uppr
+word	en	village|vlg|vlge|vilg|vilge
+word	en	ville|vl
+word	en	villages|vlgs
+word	en	wood|wd
+word	en	woods|wds
+word	en	alabama|al
+word	en	alberta|ab
+word	en	alaska|ak
+word	en	arizona|az
+word	en	arkansas|ar
+word	en	australian antarctic territory|aat
+word	en	australian capital territory|act
+word	en	british columbia|bc
+word	en	california|ca
+word	en	colorado|co
+word	en	connecticut|ct
+word	en	delaware|de
+word	en	district of columbia|dc
+word	en	florida|fl
+word	en	georgia|ga
+word	en	hawaii|hi
+word	en	hong kong|hk|h k|h.k
+word	en	hong kong island|hk island|h k island|h.k island
+word	en	hong kong special administrative region|hksar|hk sar|h k s a r|h.k.s.a.r|h.k s.a.r|hk s.a.r|hk s a r
+word	en	idaho|id
+word	en	illinois|il
+word	en	indiana|in
+word	en	iowa|ia
+word	en	jervis bay territory|jbt
+word	en	kansas|ks
+word	en	kentucky|ky
+word	en	kowloon|kln
+word	en	louisiana|la
+word	en	maine|me
+word	en	manitoba|mb
+word	en	maryland|md
+word	en	massachusetts|ma
+word	en	melbourne|melb
+word	en	michigan|mi
+word	en	minnesota|mn
+word	en	mississippi|ms
+word	en	missouri|mo
+word	en	montana|mt
+word	en	nebraska|ne
+word	en	nevada|nv
+word	en	new brunswick|nb
+word	en	new hampshire|nh
+word	en	new jersey|nj
+word	en	new mexico|nm
+word	en	new south wales|nsw
+word	en	new territories|nt
+word	en	new york|ny
+word	en	newfoundland|nl
+word	en	north carolina|nc
+word	en	north dakota|nd
+word	en	northern territory|nt
+word	en	nova scotia|ns
+word	en	northwest territories|nt|nwt
+word	en	nunavut|nu
+word	en	ohio|oh
+word	en	oklahoma|ok
+word	en	ontario|on
+word	en	oregon|or
+word	en	pennsylvania|pa
+word	en	prince edward island|pe|pei
+word	en	quebec|qc
+word	en	queensland|qld
+word	en	rhode island|ri
+word	en	saskatchewan|sk
+word	en	south carolina|sc
+word	en	south dakota|sd
+word	en	south australia|sa
+word	en	tasmania|tas
+word	en	tennessee|tn
+word	en	texas|tx
+word	en	utah|ut
+word	en	vermont|vt
+word	en	victoria|vic
+word	en	virginia|va
+word	en	washington|wa
+word	en	west virginia|wv
+word	en	western australia|wa
+word	en	wisconsin|wi
+word	en	wyoming|wy
+word	en	yukon|yt|the yukon|yukon territory
+word	en	abbey|abby
+word	en	academy
+word	en	aerodome
+word	en	aged care center|aged care centre|aged care|centre for aged care|center for aged care|center for the aged|centre for the aged|aged care facilities
+word	en	amphitheatre|amphitheater
+word	en	animal hospital|animal hosp
+word	en	animal shelter
+word	en	annex|anex|annx|anx
+word	en	annexe
+word	en	air force base|afb
+word	en	air national guard base|angb
+word	en	airport|aprt
+word	en	apartments|apts|appartments
+word	en	aquarium
+word	en	arcade
+word	en	arms
+word	en	art gallery|arts gallery
+word	en	arts center
+word	en	arts centre
+word	en	auditorium
+word	en	bakery
+word	en	ballroom
+word	en	bank
+word	en	bar
+word	en	barn
+word	en	barbecue|barbeque|bar be que|bar be cue|bbq
+word	en	barracks|barrack|baracks
+word	en	bay
+word	en	bazaar
+word	en	beach|bch
+word	en	beauty salon
+word	en	boarding house|bhouse|bh|board house
+word	en	boardwalk|bwk|bwlk|board walk
+word	en	bistro
+word	en	boathouse
+word	en	book store|bookstore
+word	en	bowling alley
+word	en	brewery
+word	en	business park|bus pk|biz pk|bus prk|biz prk
+word	en	cafe|café
+word	en	campus
+word	en	caravan park|carvn|cvp|caravn park|c van park|cvan park|caravan resort|van park|caratel|caravan par|carav park|carvn park|cara park
+word	en	car park|carpark
+word	en	car wash|carwash
+word	en	casino
+word	en	castle|cst
+word	en	cemetery
+word	en	center for the arts|centre for the arts
+word	en	chalet
+word	en	chambers
+word	en	chapel
+word	en	chase
+word	en	child care|childcare
+word	en	chiropractic
+word	en	church|chr
+word	en	cinema
+word	en	cinemas
+word	en	cineplex
+word	en	circus|crcs|crc
+word	en	city hall
+word	en	clinic
+word	en	club|clb
+word	en	clubhouse|club house
+word	en	clubrooms
+word	en	coffee
+word	en	college
+word	en	committee
+word	en	community center|communitycentre|communitycenter|community centre
+word	en	community|cmnty|cmty
+word	en	complex
+word	en	concert hall
+word	en	conservatory
+word	en	convalescent center|convalescent|convalescent centre|convalescent home|convalescent hospital
+word	en	correctional facility
+word	en	cottage|cott|cottg
+word	en	cottages|cotts|cottgs
+word	en	country club|country clb|cty clb
+word	en	courthouse|court house
+word	en	creamery
+word	en	crematorium
+word	en	credit union
+word	en	culture center|culture centre
+word	en	cultural center|cultural centre
+word	en	dam|dm
+word	en	dance studio
+word	en	day care
+word	en	deli|delicatessen
+word	en	dental
+word	en	dentist
+word	en	dentistry
+word	en	department|dept
+word	en	detention|det|detn
+word	en	development
+word	en	diner
+word	en	distillery
+word	en	distributor|dstr|distrib|dstrb
+word	en	district|dist
+word	en	doctors
+word	en	dojo
+word	en	dormitory|dorm
+word	en	dormitories|dorms
+word	en	elementary school|primary school|public school|ps|p s
+word	en	embassy
+word	en	estate
+word	en	ex services complex
+word	en	factory|fcty|fty|fy
+word	en	family practice
+word	en	farmer's market|farmers market
+word	en	farm|frm
+word	en	farmhouse
+word	en	fire department|fd|f d
+word	en	fire station
+word	en	fitness center|fitness centre
+word	en	flats|flts
+word	en	foreshore
+word	en	forge
+word	en	fort|ft
+word	en	fountain
+word	en	gaol
+word	en	garage
+word	en	garden
+word	en	gallery
+word	en	gas station
+word	en	gate
+word	en	geriatric unit
+word	en	golf course
+word	en	golf club
+word	en	graveyard|grave yard
+word	en	green|grn|gn
+word	en	grill
+word	en	ground
+word	en	gym|gymnasium
+word	en	hall
+word	en	harbor
+word	en	harbour
+word	en	headquarters
+word	en	health center|health centre
+word	en	home|hm|hme|hom
+word	en	homes
+word	en	home for the aged
+word	en	hospital|hos|hosp|hospice|hosptl|hsp|hsptl
+word	en	hospital for women
+word	en	hostel|host|hostl|hstel|hstl
+word	en	hotel|hot|hotl|htel
+word	en	hostel
+word	en	house
+word	en	houses|hses
+word	en	hub
+word	en	ice cream|icecream
+word	en	industrial estate|ind est|ind.est
+word	en	industrial park|ind park
+word	en	inn
+word	en	institute|inst
+word	en	jail
+word	en	jcc|jewish community center|jewish community centre
+word	en	jetty|jtty|jty
+word	en	kennel
+word	en	kindergarten
+word	en	kitchen
+word	en	league
+word	en	library
+word	en	lodge|ldge|lodg|ldg
+word	en	lot
+word	en	lounge
+word	en	mall|mll
+word	en	maison
+word	en	manor|mnr
+word	en	manors|mnrs
+word	en	marina
+word	en	marketplace|mktpl|mktplc
+word	en	mansion
+word	en	mansions
+word	en	masonic home
+word	en	masonic homes
+word	en	medical|med
+word	en	memorial|mem
+word	en	mission|msn
+word	en	monastery|monastry
+word	en	monument
+word	en	motel|mot|motl|mtel
+word	en	municipal building|municipal bldg|mun building|mun bldg|mpal building|mpal bldg
+word	en	museum|mus
+word	en	music hall
+word	en	night club|nightclub
+word	en	nursing
+word	en	nursing center|nursing centre
+word	en	nursing home|nh|nhome|nrs|nrsg|nsg|nurs|nrsng hm|n h|nrs home|n home|nursing hom|nursing ho|nursing h
+word	en	high school|hs|h s
+word	en	junior high school|jr high school|jhs|j h s|jr hs|jr h s
+word	en	kiosk
+word	en	laboratory
+word	en	lab
+word	en	labs
+word	en	market|mkt|mrkt
+word	en	middle school|ms|m s
+word	en	movie theater
+word	en	movie theatre
+word	en	national park|np|natl park|natl pk|natl prk|nat'l park|nat'l pk|nat'l prk
+word	en	national recreation area|nra|natl rec area|nat'l rec area
+word	en	national wildlife refuge area|nwra|natl wildlife refuge area|nat'l wildlife refuge area
+word	en	nursery
+word	en	nurses home|nurses home|nurse home
+word	en	nursing home
+word	en	office|ofc
+word	en	offices|ofcs
+word	en	office tower|ofc twr|office twr|ofc tower
+word	en	office towers|ofc twrs|office twrs|ofc towers
+word	en	opera house
+word	en	oval
+word	en	parish
+word	en	park|pk|prk
+word	en	parking
+word	en	parking lot
+word	en	pavilion
+word	en	pediatric
+word	en	penitentiary
+word	en	performing arts centre
+word	en	performing arts center
+word	en	pharmacy|pharm
+word	en	pier
+word	en	playhouse
+word	en	plaza
+word	en	police department|pd|p d
+word	en	police station
+word	en	polytechnic
+word	en	port|pt|prt
+word	en	post office|po|postoffice
+word	en	precinct|pct
+word	en	pre school|preschool|pre-school
+word	en	pre-kindergarten|prekindergarten|pre-k|prek|pre k
+word	en	primary school
+word	en	primary care
+word	en	prison
+word	en	pub
+word	en	public market
+word	en	public pool
+word	en	public school|ps
+word	en	raceway
+word	en	racing track
+word	en	racecourse
+word	en	recycling
+word	en	retreat|rtt
+word	en	rotary|rty
+word	en	reservation|res|resrv|resv|rsrv|rserv|rs
+word	en	reserve|res|resrv|resv|rsrv|rserv|rserve|rsrve
+word	en	reservoir|res
+word	en	resort
+word	en	restaurant
+word	en	retirement home|retirement village|ret village|masonic retirement village|retirement|ret vill|retirement home|retirement v|rh|r h
+word	en	roadhouse
+word	en	roller rink
+word	en	room
+word	en	ruins
+word	en	saloon
+word	en	salon
+word	en	sanctuary|sanct
+word	en	sauna
+word	en	secondary school
+word	en	service|svc
+word	en	services|svcs|svc
+word	en	shelter
+word	en	sheriff's department|sherrifs department|sheriff's dept|sherrifs dept
+word	en	sherrif's office|sherffis office|sheriff's ofc|sheriffs ofc
+word	en	shopping center|shoppingcenter|shoppingcentre|shopping|shoppingtown|shopping town|shopping centre|shctr|sh ctr|s / centre|shp / centre
+word	en	shop|shp
+word	en	showground
+word	en	sisters
+word	en	social club
+word	en	spa
+word	en	sportsground
+word	en	stables
+word	en	stadium
+word	en	station|sta|stn
+word	en	steakhouse
+word	en	store|stor
+word	en	stores
+word	en	studio
+word	en	studios
+word	en	subdivision
+word	en	supermarket|super market
+word	en	swimming pool
+word	en	tavern
+word	en	tea
+word	en	terminal|term
+word	en	terrace
+word	en	theater
+word	en	theatre
+word	en	theatres
+word	en	theaters
+word	en	tower|twr
+word	en	towers|twrs
+word	en	town hall
+word	en	townhouse|town house
+word	en	townhouses|town houses
+word	en	trailer park|tlpk
+word	en	university|uni|univ|univers|unvrsty
+word	en	units
+word	en	urgent care
+word	en	vault
+word	en	velodrome
+word	en	vet
+word	en	veterinary
+word	en	veterinarian
+word	en	veterinarians
+word	en	vets
+word	en	villa|vll|vla
+word	en	villas|vlls|vlas
+word	en	village|vil|vge|vill|villag|villg|vlg|vlge|vllg
+word	en	villages|vlgs
+word	en	vineyard
+word	en	wine bar|winebar
+word	en	winery
+word	en	yoga
+word	en	youth center|youth centre
+word	en	zoo
+word	en	annex|anex|annx|anx
+word	en	annexe
+word	en	building|bdg|bld|bldg|blg
+word	en	bungalow|bongalow|bunglow|bungalo|bngw|bnglw
+word	en	cabin|cabn
+word	en	cottage|ctg|ctge
+word	en	duplex|dup|dupl
+word	en	factory|fcty|fty|fy
+word	en	farm|frm
+word	en	garage|grge
+word	en	house|hse|hous|hs|ho
+word	en	maisonette|msnt
+word	en	reserve|rsve|rsrv|rsv
+word	en	shed|shd
+word	en	tower|twr
+word	en	townhouse|tnhs
+word	en	trailer|trlr
+word	en	villa|vlla|vl
+word	en	warehouse|we|whs
 word	es	acceso|acces
 word	es	alameda|alam
 word	es	alquería|alqueria|alque
@@ -1380,6 +2756,8 @@ word	es	teniente primero|tte pro|tn pro
 word	es	vicealmirante|vice almirante|v alm|v alte|v almte
 word	es	vizconde|vde
 word	es	vizcondesa|vdesa
+word	es	licenciada|lcda|lda
+word	es	licenciado|lic|lcdo|ldo
 word	es	aldea
 word	es	ampliación|amplicacion|ampl|amp
 word	es	auzoa
@@ -1414,6 +2792,352 @@ word	es	sector|sect
 word	es	urbanización|urbanizacion|urb|ur
 word	es	vecindario|vecin
 word	es	zona|zna|zn
+word	es	abril|abr|abl
+word	es	agosto|ag|agto|ag.to|agt
+word	es	altura|alt
+word	es	alturas|alts
+word	es	arboleda|arb
+word	es	arrabal|arral
+word	es	bosque|bsq
+word	es	brigada|brig
+word	es	cabo|cbo
+word	es	campo|cpo|cmpo
+word	es	campos|cpos|cmpos
+word	es	canal|cnl
+word	es	centro|cntro|ctro
+word	es	cerro|crro
+word	es	corral|crral
+word	es	corralillo|crrlo
+word	es	diseminado|disem
+word	es	enero|en|eno|ene|en o
+word	es	diciembre|dic|dicbre|dic.bre|dice|dic.e|dbre|d.bre|10bre|10.bre|10 bre|xbre|x.bre|x bre
+word	es	febrero|febo|feb.o|febro|feb.ro|febr|feb
+word	es	gobierno|gob|gobno|gob.no
+word	es	grande|gr
+word	es	guerra|ga
+word	es	independencia|indep
+word	es	infantería|infanteria|infa|ynfa|ynfanta
+word	es	jardín|jdin|jard|jardin
+word	es	jardínes|jdins|jards|jardines
+word	es	junio|jun|jn
+word	es	julio|jul|jl
+word	es	lago|lg
+word	es	lagos|lgs
+word	es	laguna|lgna
+word	es	llanura|llnra
+word	es	llanuras|llnras
+word	es	marzo|mzo|mar
+word	es	mayo|my|may
+word	es	militar|milr
+word	es	monte|mt|mte|mnte
+word	es	montes|mts|mtes|mntes|mnts
+word	es	nacional|nal|nacl
+word	es	noviembre|nbre|n.bre|nvre|n.vre|nove|nov.e|novre|nov.re|novbre|nov.bre|9bre|9.bre|9 bre
+word	es	octubre|oct|octbre|oct.bre|octe|oct.e|8bre|8.bre|8 bre
+word	es	portillo|ptilo|ptllo
+word	es	prado|prdo
+word	es	primeros|pros
+word	es	privada|priv
+word	es	punta|pnta
+word	es	quebrada|qbda
+word	es	real|rl
+word	es	republica|rep
+word	es	revolucion|rev
+word	es	ribera|ribr
+word	es	río|rio
+word	es	septiembre|setbre|set.bre|sepe|sep.e|sepbre|sep.bre|7bre|7 re|7re|7.re|7 bre|7.bre|sep|set
+word	es	sierra|srra
+word	es	valle|vlle
+word	es	volcan|vlcn
+word	es	voluntarios|voluntos
+word	es	barcelona|barna|bar.na
+word	es	buenos aires|bs as|bs.as
+word	es	capital federal|cap fed
+word	es	ciudad de méxico|c méx|c mex|c de méx|c de mex|ciudad de mexico
+word	es	distrito federal|df|d.f|d f
+word	es	distrito capital|dc|d.c|d c
+word	es	distrito nacional|dn|d.n|d n
+word	es	madrid|madd
+word	es	aguascalientes|ag
+word	es	baja california|bn
+word	es	baja california sur|bs
+word	es	campeche|cm
+word	es	chiapas|cp
+word	es	chihuahua|ch
+word	es	coahuila|ca
+word	es	colima|cl
+word	es	durango|du
+word	es	guanajuato|gt
+word	es	guerrero|gr
+word	es	hidalgo|hi
+word	es	jalisco|ja
+word	es	méxico|mexico|mx
+word	es	michoacán|michoacan|mc
+word	es	morelos|mr
+word	es	nayarit|na
+word	es	nuevo león|nuevo leon|nl
+word	es	oaxaca|oa
+word	es	puebla|pu
+word	es	querétaro|queretaro|qe
+word	es	quintana roo|qr
+word	es	san luis potosí|san luis potosi|sl
+word	es	sinaloa|si
+word	es	sonora|so
+word	es	tabasco|tb
+word	es	tamaulipas|tm
+word	es	tlaxcala|tl
+word	es	veracruz|ve
+word	es	yucatán|yucatan|yu
+word	es	zacatecas|za
+word	es	aeropuerto
+word	es	agencia de viajes
+word	es	albergue
+word	es	almacén|almacen
+word	es	almacén general|almacen general
+word	es	alquileres de bicicletas
+word	es	alquileres de vehículos|alquileres de vehiculos
+word	es	aparcamiento
+word	es	aparcamiento de bicicletas
+word	es	apartamentos|aptos
+word	es	apostadero de caza
+word	es	área de juegos|area de juegos
+word	es	área de picnic|area de picnic
+word	es	área recreacional|area recreacional
+word	es	área recreativa|area recreativa
+word	es	arboleda|arb
+word	es	arrabal|arral
+word	es	arroyo|arry
+word	es	aseos
+word	es	asuntos exteriores|aa ee
+word	es	atlético|atlo|atletico
+word	es	auditorio
+word	es	autoescuela
+word	es	autolavado
+word	es	ayuntamiento
+word	es	balneario|balnr
+word	es	baños|banos
+word	es	banco
+word	es	bar
+word	es	bazar
+word	es	biblioteca|bibl
+word	es	bodega
+word	es	borda
+word	es	burdel
+word	es	cabaña|cabana
+word	es	café|cafe
+word	es	cafetería|cafeteria
+word	es	campo|cpo
+word	es	campo de golf|cpo de folf
+word	es	cama y desayuno
+word	es	campamento
+word	es	cantera|cantr
+word	es	cantina|canti
+word	es	capilla
+word	es	carnicería|carniceria
+word	es	caserío|caserio|csrío|csrio
+word	es	casa
+word	es	casa de cambio
+word	es	casa señorial|casa senorial
+word	es	casas
+word	es	casino
+word	es	castillo|cast
+word	es	cementerio
+word	es	centro comercial|centro cial|centro.cial|centro com|centro.com|ctro comercial|ctro.cial|ctro cial|ctro com|ctro.com|ctr comercial|ctr.cial|ctr cial|ctr.com|ctr comm|cto comercial|cto.cial|cto cial|cto.com|cto com|cc|c.c.|c.c|c c
+word	es	centro comunitario|cto comun|cto comunitario|ctro comun|ctro comunitaro
+word	es	centro de arte|cto de arte|ctro de arte
+word	es	centro de salud|cto de salud|ctro de salud
+word	es	centro deportivo|cto deportivo|ctro deportivo
+word	es	centro juvenil|cto juvenil|ctro juvenil
+word	es	centro médico|centro medico|cto médico|cto medico|ctro médico|ctro medico
+word	es	charcutería|charcuteria
+word	es	cine
+word	es	clínica|clinica
+word	es	clínica veterinaria|clinica veterinaria
+word	es	club|clb
+word	es	club social|clb social
+word	es	colegio
+word	es	colegio mayor
+word	es	comida rápida|comida rapida
+word	es	comisario de policía|comisario de policia
+word	es	complejo en la playa
+word	es	compras
+word	es	concesionario
+word	es	concesionario de automóviles|concesionario de automoviles
+word	es	consultorio médico|consultorio medico
+word	es	conjunto|cjto|conj|cto
+word	es	cooperativa|coop
+word	es	copistería|copisteria
+word	es	corral|crral
+word	es	corralillo|crrlo
+word	es	correos
+word	es	corretaje
+word	es	convento|cnvto
+word	es	cooperativa|coop
+word	es	cortijo|crtjo
+word	es	crematorio
+word	es	dehesa|dhsa
+word	es	de capital variable|de cv|de c v
+word	es	dentista
+word	es	dirección|dir
+word	es	diseminado|disem
+word	es	discoteca|disco
+word	es	dormitorios
+word	es	droguería|drogueria
+word	es	dulcería|dulceria
+word	es	embajada
+word	es	enfermería|enfermeria
+word	es	escaleras|escas
+word	es	escuela
+word	es	escuelas
+word	es	estación|estacion|estcn
+word	es	estación de autobuses|estacion de autobuses|estcn de autobuses
+word	es	estación de tren|estacion de tren|estcn de tren
+word	es	estacionamiento|estto
+word	es	estadio
+word	es	estancias|estancs|ests
+word	es	estudio
+word	es	extensión|ext|extension
+word	es	fábrica|fabrica|fca|fbrca
+word	es	farmacia
+word	es	ferretería|ferreteria
+word	es	ferrocarril|fc|f.c.|f.c|f c
+word	es	ferrocarriles|ff cc|ffcc
+word	es	finca
+word	es	floristería|floristeria
+word	es	frutería|fruteria
+word	es	fuente
+word	es	funeraria
+word	es	galería|galeria
+word	es	gasolinera
+word	es	gimnasio
+word	es	golfito
+word	es	grandes almacenes
+word	es	granja|granj
+word	es	habitación|hab|habitacion
+word	es	hacienda|hda
+word	es	heladería|heladeria
+word	es	hipódromo|hipodromo|hipod
+word	es	horno
+word	es	hospital|hosp
+word	es	hostal
+word	es	hotel
+word	es	iglesia|igl|igla
+word	es	iglesias|iglas
+word	es	inmobiliaria
+word	es	instituto|inst
+word	es	jardín|jdin|jard|jardin
+word	es	jardín de infancia|jardin de infancia
+word	es	jardínes|jdins|jards|jardines
+word	es	joyería|joyeria
+word	es	juguetería|jugueteria
+word	es	juzgado
+word	es	kiosko
+word	es	kiosko de prensa
+word	es	lavandería|lavanderia
+word	es	librería|libreria
+word	es	licorería|licoreria
+word	es	mansión|mans|mansion
+word	es	mansiónes|manses|mansiones
+word	es	mercado|merc
+word	es	mercado público|mercado publico|merc público|merc publico
+word	es	minigolf
+word	es	mirador|mrdor
+word	es	monasterio|mtrio
+word	es	monumento
+word	es	motel
+word	es	muebles
+word	es	muelle|meull
+word	es	museo
+word	es	óptica|optica
+word	es	pabellón|pabellon
+word	es	palacio|palac
+word	es	palacios|palacs
+word	es	panadería|panaderia
+word	es	papelería|papeleria
+word	es	parafarmacia
+word	es	parque|pque|parq|pq|pqe
+word	es	parque acuático|parque acuatico
+word	es	parque de bomberos
+word	es	parque infantil
+word	es	parque municipal
+word	es	parque temático|parque tematico
+word	es	parvulario
+word	es	pastelería|pasteleria
+word	es	pescadería|pescaderia
+word	es	peluquería|peluqueria
+word	es	pequeño supermercado|pequeno supermercado
+word	es	pilar
+word	es	piscina
+word	es	playa
+word	es	policía|policia
+word	es	polideportivo
+word	es	preescolar
+word	es	preescolar comunitario
+word	es	prisión|prision
+word	es	pub
+word	es	puebla|pbla
+word	es	pueblo|pblo
+word	es	puente|pnte
+word	es	puerta|pta
+word	es	puerto|pto
+word	es	puerto deportivo|pto deportivo
+word	es	punto de reciclaje
+word	es	rancho|rch|rcho
+word	es	refugio
+word	es	repuestos automotrices
+word	es	rescate de montaña|rescate de montana
+word	es	residencia de estudiantes
+word	es	residencia de jubilados
+word	es	residencia de la tercera edad
+word	es	residencial|resid|res
+word	es	restaurante
+word	es	ruinas
+word	es	salón de acto|salon de acto
+word	es	salón de belleza|salon de belleza
+word	es	salón municipal|salon municipal
+word	es	sanatorio|sanat
+word	es	santuario|santu
+word	es	sauna
+word	es	sociedad|soc
+word	es	supermercado
+word	es	taberna
+word	es	taller
+word	es	taller mecánico|taller mecanico
+word	es	talleres
+word	es	teatro
+word	es	templo
+word	es	terminal de ferry
+word	es	tienda
+word	es	tintorería|tintoreria
+word	es	torre
+word	es	transito|trans
+word	es	universidad|univ|uni|univers
+word	es	villa|vla
+word	es	villas|vlas
+word	es	videotienda
+word	es	vivero
+word	es	viñedo|vinedo
+word	es	viviendas|vvdas
+word	es	zapatería|zapateria
+word	es	zona comercial
+word	es	zona industrial
+word	es	zona militar
+word	es	zoológico|zoologico
+word	es	caserío|caserio|csrio
+word	es	casa
+word	es	casita
+word	es	chalet|chlet
+word	es	complejo|compj|compl|complj
+word	es	condominio|cond
+word	es	conjunto|cjto|conj|cto
+word	es	cooperativa|coop
+word	es	cortijo|crtjo
+word	es	edificio|edifc|edfc|edif
+word	es	estancia|estanc|est
+word	es	local|loc|lc
+word	es	residencial|resid|res
+word	es	torre|to
+word	es	vivienda|vvda
 word	et	allee
 word	et	esplanaadi
 word	et	maantee|mnt
@@ -1452,6 +3176,49 @@ word	et	maakond|mk
 word	et	oblast|obl
 word	et	rajoon|raj
 word	et	vald
+word	et	tallinn|tln
+word	et	akadeemia
+word	et	apteek
+word	et	baar
+word	et	farmaatsia|farm
+word	et	gümnaasium|gumnaasium
+word	et	haigla
+word	et	instituut|inst
+word	et	jaoskond|jsk
+word	et	keskkool|kk
+word	et	kalmistu
+word	et	keskkool
+word	et	kirik
+word	et	kiriku
+word	et	kool
+word	et	kooli
+word	et	kohvik
+word	et	kontserdipaik
+word	et	lasteaed
+word	et	lasteaia
+word	et	lossi
+word	et	majaka
+word	et	ministeerium|min
+word	et	observatoorium|obs
+word	et	organisatsioon|org
+word	et	osakond|osk
+word	et	pargi
+word	et	põhikool|pohikool
+word	et	postkontor
+word	et	raamatukogu|rmtk
+word	et	raamatukauplus|rmtkpl
+word	et	sild
+word	et	staadioni
+word	et	teater
+word	et	teatriala|teatr
+word	et	tehase
+word	et	torni
+word	et	turu
+word	et	ülikool|ulikool
+word	et	vabriku
+word	et	ehitusala|ehit
+word	et	maja
+word	et	talu|tl
 word	eu	autobidea
 word	eu	autopista
 word	eu	bide
@@ -1472,6 +3239,69 @@ word	eu	zeharbidea|zehb
 word	eu	zumardia|zum
 word	eu	auzoa
 word	eu	blokea|bl
+word	eu	aireportu
+word	eu	antzokia
+word	eu	aparkaleku
+word	eu	arte zentroa
+word	eu	autobus-geltoki|autobus geltoki
+word	eu	auto garbiketa
+word	eu	banku
+word	eu	birziklatze gune
+word	eu	bulego
+word	eu	denda
+word	eu	dentista
+word	eu	diru-truke bulegoa|diru truke bulegoa|dirutruke bulegoa
+word	eu	diskoteka|disko
+word	eu	dorre
+word	eu	eliza
+word	eu	enbaxada
+word	eu	entzunareto
+word	eu	epaitegia
+word	eu	erosketak
+word	eu	errauste labe
+word	eu	eskolaurre
+word	eu	espetxe
+word	eu	estadio
+word	eu	estudio
+word	eu	etxea
+word	eu	farmazia
+word	eu	gau-klub|gau klub|gauklub
+word	eu	gaztelekua
+word	eu	gimnasioa
+word	eu	haurtzaindegi
+word	eu	herri azoka
+word	eu	hilerri
+word	eu	hotel
+word	eu	ibilgailu-alokairu|ibilgailu alokairu
+word	eu	ikastetxe
+word	eu	iturri
+word	eu	izozkiak
+word	eu	janari azkarra
+word	eu	jatetxe
+word	eu	kafetegi
+word	eu	kapera
+word	eu	kasino
+word	eu	klinika
+word	eu	komunitate zentroa
+word	eu	liburutegia
+word	eu	medikuak
+word	eu	merkatu
+word	eu	merkatua
+word	eu	osasun zentroa
+word	eu	ospitalea
+word	eu	parke
+word	eu	polizia
+word	eu	postetxe
+word	eu	putetxe
+word	eu	sauna
+word	eu	suhiltzaileak
+word	eu	supermerkatu|super merkatu
+word	eu	taberna
+word	eu	tren geltokia
+word	eu	txirrindu alokairua
+word	eu	udaletxe
+word	eu	unibertsitate
+word	eu	zinema
 word	fa	خیابان
 word	fa	بلوار
 word	fa	کوچه
@@ -1485,6 +3315,9 @@ word	fa	دکتر
 word	fa	استاد
 word	fa	شهریار
 word	fa	شیخ
+word	fa	مسجد
+word	fa	دانشگاه
+word	fa	آموز
 word	fi	alue|al
 word	fi	aukio|auk
 word	fi	bulevard
@@ -1511,6 +3344,10 @@ word	fi	länsi|lansi
 word	fi	pohja
 word	fi	kerrostalo
 word	fi	palveluta
+word	fi	kylä|kl
+word	fi	huvila
+word	fi	koti
+word	fi	talo
 suffix	fi	alue|al.
 suffix	fi	aukio|auk.
 suffix	fi	bulevard
@@ -1787,6 +3624,184 @@ word	fr	lotissement|lot
 word	fr	lotissements|lots
 word	fr	quartier|qua|qrt|qu
 word	fr	zone|z
+word	fr	baston|bast
+word	fr	bourg|brg
+word	fr	charmille|chi
+word	fr	colline|coli
+word	fr	collines|colis
+word	fr	enceinte|en
+word	fr	fleuve|fl
+word	fr	grand|gd|gr|g
+word	fr	mont|mt|mnt
+word	fr	petite|p|pt
+word	fr	porche|pch
+word	fr	rivière|riviere|riv
+word	fr	village|vge
+word	fr	villages|vges
+word	fr	alberta|ab
+word	fr	colombie-britannique|bc|colombie britannique
+word	fr	manitoba|mb
+word	fr	nouveau-brunswick|nb|nouveau brunswick
+word	fr	terre-neuve-et-labrador|nl|terre neuve et labrador
+word	fr	nouvelle-écosse|ns|nouvelle écosse|nouvelle-ecosse|nouvelle ecosse
+word	fr	territoires du nord-ouest|nt|territoires du nord ouest
+word	fr	nunavut|nu
+word	fr	ontario|on|ont
+word	fr	île-du-prince-édouard|îpé|î p é|île du prince édouard|ile-du-prince-edouard|ile du prince edouard
+word	fr	québec|qc|quebec
+word	fr	saskatchewan|sk
+word	fr	yukon|yt
+word	fr	abbaye|abe
+word	fr	aéroport|aeroport
+word	fr	ambassade
+word	fr	appartements
+word	fr	auditorium
+word	fr	auto-école|auto-ecole|autoécole|autoecole|auto école|auto ecole
+word	fr	banque
+word	fr	bar
+word	fr	bastide|bstd
+word	fr	bâtiment de ferme|batiment de ferme
+word	fr	béguinage|beguinage|begi
+word	fr	béguinages|beguinages|begis
+word	fr	bibliothèque|bibliotheque
+word	fr	boîte de nuit|boite de nuit
+word	fr	bordel
+word	fr	bulle
+word	fr	bulle à verre|bulle a verre
+word	fr	bunker
+word	fr	bureau
+word	fr	bureau de change
+word	fr	bureau de poste
+word	fr	bureau parc|bureau prc
+word	fr	bureaux
+word	fr	café|cafe
+word	fr	camping|cpg
+word	fr	casino
+word	fr	castel|cst
+word	fr	caserne de pompiers
+word	fr	centre artistique
+word	fr	centre commercial|cc|c.c.|c.c|c c|centre cial|centre comm|c cial|c comm|ctr cial|ctr comm
+word	fr	centre pour la jeunesse
+word	fr	centre de santé|centre de sante
+word	fr	chapelle|chp
+word	fr	château|chateau
+word	fr	chez
+word	fr	cimetière|cimetiere
+word	fr	cinéma|cinema
+word	fr	clinique
+word	fr	club
+word	fr	club social
+word	fr	commerce
+word	fr	cottage|cott
+word	fr	cottages|cott|cotts
+word	fr	covoiturage
+word	fr	crème glacée|creme glacee
+word	fr	crématorium|crematorium
+word	fr	darse|dars
+word	fr	dentiste
+word	fr	département|dept|departement
+word	fr	docteurs
+word	fr	dortoir
+word	fr	dortoirs
+word	fr	école|ecole
+word	fr	école de conduite|ecole de conduite
+word	fr	école élémentaire|ecole elementaire
+word	fr	école maternelle|ecole maternelle
+word	fr	église|eglise|egl|égl
+word	fr	établissement d'enseignement supérieur|etablissement d'enseignement superieur|établissement denseignement supérieur|etablissement denseignement superieur
+word	fr	escaliers|escs
+word	fr	étang|etang
+word	fr	ferme|frm
+word	fr	fermes|frms
+word	fr	fitness
+word	fr	fontaine|fon
+word	fr	fort|ft
+word	fr	forum|form
+word	fr	gare
+word	fr	gare ferroviaire
+word	fr	habitation à loyer modéré|hlm|h.l.m|h l m
+word	fr	halle|hle
+word	fr	halles|hles|hls
+word	fr	hippodrome|hip
+word	fr	hôpital|hopital
+word	fr	hôtel|hotel
+word	fr	hôtel de ville|hotel de ville
+word	fr	jardin|jard|jrd
+word	fr	jardin d'enfants|jardin denfants
+word	fr	jardins|jards|jrds
+word	fr	lavage de voitures
+word	fr	location de voitures
+word	fr	magasin
+word	fr	maison de santé|maison de sante
+word	fr	maison de retraite
+word	fr	maison forestière|maison forestiere|mf|m.f.|m.f|m f
+word	fr	manoir|man
+word	fr	mairie
+word	fr	maison
+word	fr	marché|marche|mar
+word	fr	marché public|marche public|mar public
+word	fr	marchés|marches|mars
+word	fr	mas
+word	fr	médecin|medecin
+word	fr	mémorial|memorial
+word	fr	mont|mt|mnt|montagne
+word	fr	moulin|mln
+word	fr	moulins|mlns
+word	fr	monument
+word	fr	musée|musee|mus
+word	fr	nurserie
+word	fr	palais|pal
+word	fr	palais de justice|pal de justice
+word	fr	parc|prc
+word	fr	parcs
+word	fr	parc industriel
+word	fr	parking|pkg
+word	fr	pavillon|pav
+word	fr	pavillons|pavs
+word	fr	péristyle|peristyle|psty
+word	fr	pharmacie
+word	fr	place de marché|place de marche
+word	fr	point de recyclage
+word	fr	police
+word	fr	pont
+word	fr	ponts
+word	fr	port
+word	fr	poterne|pot|potrn
+word	fr	préscolaire|prescolaire
+word	fr	prison
+word	fr	refuge
+word	fr	résidence|rés|residence|res
+word	fr	résidences|residences
+word	fr	restaurant
+word	fr	restauration rapide
+word	fr	ruines
+word	fr	salle
+word	fr	salle communale
+word	fr	salle de gymnastique
+word	fr	salle polyvalente
+word	fr	sauna
+word	fr	stade|stde
+word	fr	station|sta
+word	fr	studio
+word	fr	supermarché|supermarche|super marché|super marche
+word	fr	terminal de ferry
+word	fr	théâtre|theatre
+word	fr	tour
+word	fr	université|universite|univ|uni
+word	fr	vétérinaire|veterinaire
+word	fr	villa|vla
+word	fr	villas|vlas
+word	fr	zone artisanale|za|z.a.|z.a|z a
+word	fr	zone d'activites|zone dactivites|za|z.a.|z.a|z a
+word	fr	zone artisanale et commerciale|zac|z.a.c.|z.a.c|z a c|zone artisanale commerciale
+word	fr	zone d'aménagement concerté|zone d'amenagement concerte|zone daménagement concerté|zone damenagement concerte|zac|z.a.c.|z.a.c|z a c
+word	fr	zone d'aménagement différé|zone d'amenagement differe|zone daménagement différé|zone damenagement differe|zad|z.a.d.|z.a.d|z a d
+word	fr	zone industrielle|zi|z.i.|z.i|z i
+word	fr	zone a urbaniser en priorité|zone a urbaniser en priorite|zup|z.u.p.|z.u.p|z u p
+word	fr	bâtiment|batiment|bat|bât|bt
+word	fr	immeuble|imm
+word	fr	maison
+word	fr	villa|vla
 word	ga	áirse|airse
 word	ga	ard
 word	ga	arda
@@ -1883,6 +3898,32 @@ word	ga	trá|tra
 word	ga	ubhchruth
 word	ga	úllord|ullord
 word	ga	naomh
+word	ga	ambasáid|ambasaid
+word	ga	banc
+word	ga	bialann
+word	ga	eaglais
+word	ga	gaelscoil
+word	ga	leabharlann
+word	ga	páirc|pairc
+word	ga	scoil
+word	ga	scoile
+word	ga	teach
+word	ga	leithlanna
+word	ga	foirgnimh
+word	ga	iostáin|iostain
+word	ga	teaghais
+word	ga	feirm
+word	ga	mionárasáin|mionarasain
+word	ga	árasáin|arasain
+word	ga	halla
+word	ga	teach
+word	ga	tithe
+word	ga	lóiste|loiste
+word	ga	teaghaiseáin|teaghaiseain
+word	ga	mainéar|mainear
+word	ga	arais
+word	ga	túr|tur
+word	ga	bailtíní|bailtini
 word	gd	àilean
 word	gd	aircèad|aircead
 word	gd	aitreabhan
@@ -1942,6 +3983,21 @@ word	gd	meadhain
 word	gd	meadhanach
 word	gd	tuath
 word	gd	àrainn
+word	gd	caisteal
+word	gd	drochaid
+word	gd	leabharlann
+word	gd	pàirc|pairc
+word	gd	sgoil
+word	gd	taighean
+word	gd	tùr|tur
+word	gd	cotaichean
+word	gd	flataichean
+word	gd	pàirc gnìomhachais|pairc gniomhachais
+word	gd	pàirc gnothachais|pairc gnothachais
+word	gd	pàirc malairt|pairc malairt
+word	gd	pàirc reic|pairc reic
+word	gd	raon gnìomhachais|raon gniomhachais
+word	gd	togalaichean
 word	gl	autovía|autovia
 word	gl	autopista|auto|autop
 word	gl	avenida|av|avd|avda
@@ -2039,6 +4095,11 @@ word	hi	ustad
 word	hi	nagar|नगर
 word	hi	colony
 word	hi	cantonment|cantt
+word	hi	mandir|मन्दिर|मंदिर
+word	hi	station
+word	hi	police station
+word	hi	post office
+word	hi	office
 word	hr	aleja|al
 word	hr	avenija|av
 word	hr	bulevar|bul
@@ -2062,6 +4123,25 @@ word	hr	kraljice
 word	hr	kneza
 word	hr	svetog|sv
 word	hr	naselje
+word	hr	ambulanta
+word	hr	banka
+word	hr	crkva
+word	hr	dom
+word	hr	dječji vrtić|djecji vrtic
+word	hr	fakultet
+word	hr	gimnazija
+word	hr	kapelica
+word	hr	kavana
+word	hr	kolodvor
+word	hr	konoba
+word	hr	ljekarna
+word	hr	luka
+word	hr	most
+word	hr	osnovna škola|osnovna skola
+word	hr	restoran
+word	hr	škola|skola
+word	hr	tržnica|trznica
+word	hr	zgrada
 word	hu	árok|arok
 word	hu	dűlő|dulo|d.|d
 word	hu	fasor
@@ -2156,6 +4236,84 @@ word	id	raja|rja
 word	id	ratu
 word	id	sersan|sers|sersn
 word	id	sultan|sltn
+word	id	magister administrasi bisnis|mab|m ab
+word	id	magister administrasi publi|map|m ap
+word	id	magister administrasi rumah sakit|mars|m a r s
+word	id	magister agama|mag|m ag
+word	id	magister akuntansi|mak|m ak
+word	id	magister epidemiolog|mepid|m epid
+word	id	magister farmasi|mfarm|m farmasi
+word	id	magister hukum|m h|mh
+word	id	magister humaniora|mhum|m hum
+word	id	magister ilmu biomedik|mbiomedik|m biomedik
+word	id	magister ilmu komputer|mkom|m kom
+word	id	magister kehutanan|mhut|m hut
+word	id	magister kenotariatan|mkn|m kn
+word	id	magister keperawatan|mkep|m kep
+word	id	magister kesehatan|mkes|m kes
+word	id	magister manajemen|mm|m m
+word	id	magister manajemen pendidikan|mmpd|m mpd
+word	id	magister manajemen sistem informasi|mmsi|m msi
+word	id	magister marine|mmar|m mar
+word	id	magister pendidikan|mpd|m pd
+word	id	magister psikologi|mpsi|m psi
+word	id	magister sains bidang ilmu pertahanan|msihan|m si han
+word	id	magister seni|msn|m sn
+word	id	magister statistik|mstat|m stat
+word	id	magister teknik|mt|m t
+word	id	magister teknologi informasi|mti|m ti
+word	id	magister veteriner|mvet|m vet
+word	id	sarjana administrasi bisnis|sab|s ab
+word	id	sarjana administrasi publik|sap|s ap
+word	id	sarjana agama|s ag|sag|sa g|s a g
+word	id	sarjana agroteknologi|sagr|s agr
+word	id	sarjana antropologi|sant|s ant
+word	id	sarjana arsitektur|sars|s ars
+word	id	sarjana desain|sds|s ds
+word	id	sarjana ekonomi islam|sei|s e i
+word	id	sarjana ekonomi|se|s e
+word	id	sarjana farmasi|sfarm|s farm
+word	id	sarjana hubungan internasional|shint|s h int|sh int
+word	id	sarjana hukum islam|shi|s h i|sh i|s hi
+word	id	sarjana hukum|sh|s h
+word	id	sarjana humaniora|shum|s hum
+word	id	sarjana ilmu gizi|sgz|s gz
+word	id	sarjana ilmu kelautan|skel|s kel
+word	id	sarjana ilmu kepolisian|s ik|sik|si k
+word	id	sarjana ilmu perpustakaan|sip|s ip
+word	id	sarjana ilmu politik|sarjana ilmu pemerintahan|sip|s i p
+word	id	sarjana ilmu psikologi|sikom|s i kom|si kom
+word	id	sarjana intelijen|sin|s in
+word	id	sarjana kedokteran gigi|skg|s kg
+word	id	sarjana kedokteran hewan|skh|s kh
+word	id	sarjana kedokteran|s ked|sked
+word	id	sarjana kehutanan|shut|s hut
+word	id	sarjana komputer|skom|s kom
+word	id	sarjana komunikasi dan pengembangan masyarakat|skpm|s kpm
+word	id	sarjana manajemen bisnis|smb|s mb
+word	id	sarjana pariwisata|spar|s par
+word	id	sarjana pendidikan islam|spdi|s pd i|s pdi
+word	id	sarjana pendidikan sekolah dasar|spdsd|s pd sd
+word	id	sarjana pendidikan|spd|s pd|sp d|s p d
+word	id	sarjana pertahanan|shan|s han
+word	id	sarjana pertanian|sp|s p
+word	id	sarjana peternakan|spt|s pt
+word	id	sarjana psikologi|s psi|spsi
+word	id	sarjana sains|s si|ssi
+word	id	sarjana sains|ssi|s si
+word	id	sarjana sains terapan pemerintahan|sstp|s stp
+word	id	sarjana sastra|ss|s s
+word	id	sarjana seni|s sn|ssn
+word	id	sarjana sistem informasi|ssi|s si
+word	id	sarjana sosial|ssos|s sos
+word	id	sarjana syari ah|s sy|ssy
+word	id	sarjana teknik|st|s t
+word	id	sarjana teknologi informasi|sti|s ti|s t i
+word	id	sarjana teknologi pertanian|stp|s tp|st p|s t p
+word	id	sarjana teologi islam|s thi|s th i|sthi
+word	id	sarjana teologi kristen|sthk|s th k|s thk
+word	id	sarjana teologi|s teol|steol
+word	id	sarjana terapan kepolisian|strk|s trk
 word	id	banjar|bjr
 word	id	blok|blk
 word	id	desa|ds|dsa
@@ -2169,6 +4327,214 @@ word	id	kelurahan|kel|klrhn|klh
 word	id	kompleks|komp|kmplk
 word	id	kota|kta
 word	id	pulau|plau|pl
+word	id	banjar|bnjr|bjr
+word	id	daerah|drh
+word	id	danau|dano
+word	id	desa|dsa|ds
+word	id	dusun|dsun|dsn
+word	id	flat|flt
+word	id	gampong|gpg
+word	id	gunung|gn
+word	id	internasional|int|int'l
+word	id	kabupaten|kbptn
+word	id	kali|kli
+word	id	kampung|kpg|kmpg
+word	id	kecamatan|kcmtn
+word	id	kelurahan|klrhn
+word	id	mas|ms
+word	id	mbak|mba|mb
+word	id	medikal|med
+word	id	militer|mil
+word	id	nasional|nasl|nas'l
+word	id	sungai|sngai
+word	id	tanjung|tjg
+word	id	utama|utm
+word	id	bali
+word	id	bangka belitung|babel|ba bel
+word	id	banten
+word	id	bengkulu
+word	id	daerah istimewa yogyakarta|di yogyakarta|d.i. yogyakarta|diy|d i y
+word	id	dki jakarta|jakarta
+word	id	gorontalo
+word	id	jambi
+word	id	jawa barat|jabar|ja bar
+word	id	jawa tengah|jateng|ja teng
+word	id	jawa timur|jatim|ja tim
+word	id	kalimantan barat|kalbar|kal bar
+word	id	kalimantan selatan|kalsel|kal sel
+word	id	kalimantan tengah|kalteng|kal teng
+word	id	kalimantan timur|kaltim|kal tim
+word	id	kalimantan utara|kalut|kal ut
+word	id	kepulauan riau|kepri|kep ri
+word	id	lampung
+word	id	maluku
+word	id	maluku utara|malut|mal ut
+word	id	nanggroe aceh darussalam|nanggro aceh darussalam|nanggroe aceh darusalam|nad|n a d
+word	id	nusa tenggara barat|ntb|n t b
+word	id	nusa tenggara timur|ntt|n t t
+word	id	papua
+word	id	papua barat
+word	id	riau
+word	id	sulawesi barat|sulbar|sul bar
+word	id	sulawesi selatan|sulsel|sul sel
+word	id	sulawesi tengah|sulteng|sul teng
+word	id	sulawesi tenggara|sultra|sul tra
+word	id	sulawesi utara|sulut|sul ut
+word	id	sumatera barat|sumatra barat|sumbar|sum bar
+word	id	sumatera selatan|sumatra selatan|sumsel|sum sel
+word	id	sumatera utara|sumatra utara|sumut|sum ut
+word	id	air mancur
+word	id	akademi|akdm
+word	id	akuarium|akrium
+word	id	amfiteater
+word	id	apartmen|apt
+word	id	arkade
+word	id	auditorium
+word	id	balai kota
+word	id	bandar udara|bandara
+word	id	banjar|bjr
+word	id	bank perkreditan rakyat|bpr
+word	id	bar
+word	id	barak
+word	id	bendungan
+word	id	benteng
+word	id	benteng
+word	id	biara
+word	id	bioskop
+word	id	cagar alam
+word	id	cuci mobil
+word	id	daerah
+word	id	danau
+word	id	departmen|dep
+word	id	dermaga
+word	id	desa|ds
+word	id	distributor|dstr|distrib|dstrb
+word	id	dokter hewan
+word	id	dusun|dsn
+word	id	farmasi
+word	id	galeri
+word	id	galeri seni
+word	id	gampong|gp|gpg|gmpg
+word	id	garasi
+word	id	gedung rekreasi
+word	id	gerbang
+word	id	gereja
+word	id	institut|inst
+word	id	istana
+word	id	jembatan
+word	id	kabupaten|kab
+word	id	kali
+word	id	kampus
+word	id	kandang
+word	id	kantor bupati
+word	id	kantor|kntr
+word	id	kantor pos
+word	id	kantor pusat
+word	id	kapel
+word	id	karang taruna
+word	id	kawasan industri
+word	id	kebun binatang|bonbin
+word	id	kecamatan|kec
+word	id	kedai
+word	id	kedutaan
+word	id	kelompok bermain|kb
+word	id	kelurahan|kel
+word	id	kepolisian daerah|polda
+word	id	kepolisian resor|polres
+word	id	kepolisian sektor|polsek
+word	id	kios
+word	id	klinik
+word	id	kolam renang
+word	id	komite
+word	id	kompleks
+word	id	komunitas
+word	id	konservatori
+word	id	kopi
+word	id	kos|kosan
+word	id	kota
+word	id	krematorium
+word	id	kuburan
+word	id	laboratorium|lab
+word	id	lapangan
+word	id	lapangan golf
+word	id	lembaga pemasyarakatan
+word	id	marina
+word	id	markas besar|mabes
+word	id	medik|med
+word	id	mesjid|masjid|msjd
+word	id	monumen
+word	id	pabrik|pbrk
+word	id	pandai besi
+word	id	pangkalan udara|lanud|lanud
+word	id	pantai|pante
+word	id	panti jompo|pnt jmp|pnti jmpo
+word	id	parkiran
+word	id	paroki
+word	id	pasar
+word	id	paviliun|pav
+word	id	pelabuhan
+word	id	pemadam kebakaran
+word	id	pemakaman
+word	id	penampungan
+word	id	penampungan hewan
+word	id	pengadilan
+word	id	penginapan
+word	id	penitipan anak
+word	id	penjara
+word	id	perkebunan|kebun|kbn|kebon
+word	id	perpustakaan
+word	id	perserikatan
+word	id	politeknik
+word	id	pom bensin
+word	id	pondok|pndok
+word	id	pos polisi
+word	id	provinsi|prov
+word	id	puri
+word	id	pusat kebudayaan
+word	id	pusat kesehatan
+word	id	pusat pemulihan
+word	id	pusat perawatan
+word	id	pusat seni
+word	id	restoran
+word	id	ruangan
+word	id	rumah makan|rm
+word	id	rumah|rmh|rmah|rumh
+word	id	rumah sakit hewan|rs hewan
+word	id	rumah sakit|rs|r s
+word	id	rumah sakit wanita|rs wanita|r s wanita
+word	id	sekolah dasar neger|sdn|sd n
+word	id	sekolah menengah atas negeri|sma n|sma
+word	id	sekolah menengah pertama negeri|smp n|smpn
+word	id	sirkuit
+word	id	sirkus
+word	id	situ
+word	id	stasiun
+word	id	suaka margasatwa nasional
+word	id	sungai
+word	id	tahanan
+word	id	taman
+word	id	taman kanak|tk
+word	id	taman nasional
+word	id	teater
+word	id	tempat pembuangan umum|tpu
+word	id	tempat pertunjukan
+word	id	tepi pantai
+word	id	terminal|term
+word	id	toko
+word	id	toko buku
+word	id	unit gawat darurat|ugd
+word	id	unit geriatrik
+word	id	universitas|univ|uni
+word	id	vila|vl|vla
+word	id	warung
+word	id	yoga
+word	id	apartemen|apart|aprtmn
+word	id	garasi|grs
+word	id	gedung|gd|gdg
+word	id	gudang|gdang
+word	id	kebun|kebon|kbn
+word	id	rumah|rmah|rmh
+word	id	vila|vla|vl
 word	is	barð|baro
 word	is	borg
 word	is	borgir
@@ -2204,6 +4570,35 @@ word	is	suður|suour|s
 word	is	vestur|v
 word	is	borg
 word	is	borgir
+suffix	is	barð|baro
+suffix	is	borg
+suffix	is	borgir
+suffix	is	braut
+suffix	is	byggð|byggo
+suffix	is	fell
+suffix	is	gata
+suffix	is	gerði|geroi
+suffix	is	grund
+suffix	is	hagi
+suffix	is	háls|hals
+suffix	is	hjalli
+suffix	is	hlíð|hlio
+suffix	is	holt
+suffix	is	land
+suffix	is	lundur
+suffix	is	melur
+suffix	is	múli|muli
+suffix	is	nes
+suffix	is	sel
+suffix	is	sendi
+suffix	is	stræti|straeti
+suffix	is	teigur
+suffix	is	torg
+suffix	is	tún|tun
+suffix	is	vangur
+suffix	is	vegi
+suffix	is	vegur
+suffix	is	vellir
 word	it	accesso|acc.so|accso
 word	it	alto|alt
 word	it	alzaia|alz
@@ -2438,6 +4833,7 @@ word	it	tenente|ten
 word	it	tenente colonnello|ten col
 word	it	visconte
 word	it	viscontessa
+word	it	ragioniere|rag
 word	it	borgata|borg.a|borga
 word	it	borgate|borg.e|borge
 word	it	borghi|b.ghi|bghi
@@ -2454,6 +4850,439 @@ word	it	isolette
 word	it	isoletto
 word	it	isoletti
 word	it	palazzi|pal.zi|palzi
+word	it	agosto|ag|ago
+word	it	altezza|alt.za|altza
+word	it	altezze|alt.ze|altze
+word	it	antica|ant.a|anta
+word	it	antiche|ant.e|ante
+word	it	antichi|ant.i|anti
+word	it	antico|ant.o|anto
+word	it	aprile|apr
+word	it	arcipelaghi|arcip.ghi|arcipghi
+word	it	arcipelagho|arcip.gho|arcipgho
+word	it	badde|b.de|bde
+word	it	bassa|b.sa|bsa
+word	it	bassi|b.si|bsi
+word	it	basso|b.so|bso
+word	it	basse|b.se|bse
+word	it	bealera|b.ra|bra
+word	it	bealere|b.re|bre
+word	it	calvario|calv.o|calvo
+word	it	canale|can.le|canle
+word	it	canali|can.li|canli
+word	it	caverna|cav.na|cavna
+word	it	caverne|cav.ne|cavne
+word	it	centrale|centr.e|ctrle
+word	it	colla|c.la|cla
+word	it	colle|c.le|cle
+word	it	colletta|c.tta|ctta
+word	it	collina|cll.a|clla
+word	it	colline|cll.e|clle
+word	it	collo|c.llo|cllo
+word	it	cozzi|c.zi|czi
+word	it	cozzo|c.zo|czo
+word	it	commerciale|comm.le|commle
+word	it	comunale|com.le|comle
+word	it	comunità|comunita|com.ta|comta
+word	it	decembre|dec
+word	it	dicembre|dic|10.bre|10bre|10 bre|x.bre|xbre|x bre
+word	it	distretto|distr.o|distro
+word	it	diversivo|div.vo|divvo
+word	it	fanteria|fant.a|fanta
+word	it	febbraio|febbr|feb|fev
+word	it	fontanile|font.ile|fontile
+word	it	fonte|f.te|fte
+word	it	fosso|f.so|fso
+word	it	fossa|f.sa|fsa
+word	it	fratelli|f.lli|flli
+word	it	gennaio|gen
+word	it	ghiacciai|gh.i|ghi
+word	it	ghiacciaio|gh.io|ghio
+word	it	giardino|g.no|gno
+word	it	giardini|g.ni|gni
+word	it	giugno|giug
+word	it	giulio|giul
+word	it	gran|gr
+word	it	grande|gr.de|grde
+word	it	grandi|gr.di|grdi
+word	it	grossa|gr.sa|grsa
+word	it	grosse|gr.se|grse
+word	it	grossi|gr.si|grsi
+word	it	grosso|gr.so|grso
+word	it	grotta|gr.ta|grta
+word	it	gortte|gr.te|grte
+word	it	gruppi|gr.pi|grpi
+word	it	gruppo|gr.po|grpo
+word	it	incoronata|incor.ta
+word	it	industria|ind.ia
+word	it	industriale|ind.ale|indale
+word	it	industriali|ind.ali|indali
+word	it	inferiore|inf.e|infe
+word	it	inferiori|inf.i|infi
+word	it	internazionale|intern.le
+word	it	internazionali|intern.li
+word	it	interne|int.ne|intne
+word	it	interni|int.ni|intni
+word	it	interno|int.no|intno
+word	it	laghetto|lag.to|lagto
+word	it	lago|l
+word	it	laguna|lag.a
+word	it	lunghi|l.ghi|lghi
+word	it	lungo|l.go|lgo
+word	it	maggio|magg|mag
+word	it	maddalena|madd.na|maddna
+word	it	madonna|mad.na|madna
+word	it	madonne|mad.ne|madne
+word	it	maggiore|magg.re|maggre
+word	it	maggiori|magg.ri|maggri
+word	it	mandamento|mand.to|mandto
+word	it	mannu|m.nu|mnu
+word	it	marinella|marin.la|marinla
+word	it	marino|m.ino|mrno
+word	it	marittimo|maritt.o
+word	it	marzo|mar
+word	it	media|med.a
+word	it	mediterraneo|medit.eo
+word	it	metropolitana|metr.na|metrna|metro
+word	it	militare|mil.re|milre
+word	it	muri|m.ri|mri
+word	it	muro|m.ro|mro
+word	it	navigli|nav.i
+word	it	naviglio|nav.o
+word	it	nazionale|naz.le|nazle
+word	it	nazionali|naz.li|nazli
+word	it	nostra|n.ra|nra
+word	it	nostro|n.ro|nro
+word	it	novembre|nov|9.bre|9bre|9 bre|9.mbre|9mbre|9 mbre
+word	it	nuova|n.va|nva
+word	it	nuove|n.ve|nve
+word	it	nuovi|n.vi|nvi
+word	it	nuovo|n.vo|nvo
+word	it	ottobre|ott|8.bre|8bre|8 bre
+word	it	penisola|penis.a
+word	it	piccola|p.cola|pcola
+word	it	piccole|p.cole|pcole
+word	it	piccoli|p.coli|pcoli
+word	it	piccolo|p.colo|pcolo
+word	it	settembre|sett|set|7.bre|7bre|7 bre
+word	it	agrigento|ag
+word	it	alessandria|al
+word	it	ancona|an
+word	it	aosta|ao
+word	it	ascoli piceno|ap
+word	it	l'aquila|aq
+word	it	arezzo|ar
+word	it	asti|at
+word	it	avellino|av
+word	it	bari|ba
+word	it	bergamo|bg
+word	it	biella|bi
+word	it	belluno|bl
+word	it	benevento|bn
+word	it	bologna|bo
+word	it	brindisi|br
+word	it	brescia|bs
+word	it	barletta-andria-trani|bt
+word	it	bolzano|bz
+word	it	cagliari|ca
+word	it	campobasso|cb
+word	it	caserta|ce
+word	it	chieti|ch
+word	it	carbonia-iglesias|ci
+word	it	caltanissetta|cl
+word	it	cuneo|cn
+word	it	como|co
+word	it	cremona|cr
+word	it	cosenza|cs
+word	it	catania|ct
+word	it	catanzaro|cz
+word	it	enna|en
+word	it	forlì-cesena|fc
+word	it	ferrara|fe
+word	it	foggia|fg
+word	it	firenze|fi
+word	it	fermo|fm
+word	it	frosinone|fr
+word	it	genova|ge
+word	it	gorizia|go
+word	it	grosseto|gr
+word	it	imperia|im
+word	it	isernia|is
+word	it	crotone|kr
+word	it	lecco|lc
+word	it	lecce|le
+word	it	livorno|li
+word	it	lodi|lo
+word	it	latina|lt
+word	it	lucca|lu
+word	it	monza e brianza|mb
+word	it	macerata|mc
+word	it	messina|me
+word	it	milano|mi
+word	it	mantova|mn
+word	it	modena|mo
+word	it	massa e carrara|ms
+word	it	matera|mt
+word	it	napoli|na
+word	it	novara|no
+word	it	nuoro|nu
+word	it	ogliastra|og
+word	it	oristano|or
+word	it	olbia-tempio|ot
+word	it	palermo|pa
+word	it	piacenza|pc
+word	it	padova|pd
+word	it	pescara|pe
+word	it	perugia|pg
+word	it	pisa|pi
+word	it	pordenone|pn
+word	it	prato|po
+word	it	parma|pr
+word	it	pistoia|pt
+word	it	pesaro e urbino|pu
+word	it	pavia|pv
+word	it	potenza|pz
+word	it	ravenna|ra
+word	it	reggio calabria|rc
+word	it	reggio emilia|re
+word	it	ragusa|rg
+word	it	rieti|ri
+word	it	roma|rm
+word	it	rimini|rn
+word	it	rovigo|ro
+word	it	salerno|sa
+word	it	siena|si
+word	it	sondrio|so
+word	it	la spezia|sp
+word	it	siracusa|sr
+word	it	sassari|ss
+word	it	savona|sv
+word	it	taranto|ta
+word	it	teramo|te
+word	it	trento|tn
+word	it	torino|to
+word	it	trapani|tp
+word	it	terni|tr
+word	it	trieste|ts
+word	it	treviso|tv
+word	it	udine|ud
+word	it	varese|va
+word	it	verbano-cusio-ossola|vb
+word	it	vercelli|vc
+word	it	venezia|ve
+word	it	vicenza|vi
+word	it	verona|vr
+word	it	medio campidano|vs
+word	it	viterbo|vt
+word	it	vibo valentia|vv
+word	it	abbazia|abbadia|badia|abb.a|abba|b.ia|bia
+word	it	abbazie|abbadie|abb.e|abbe
+word	it	accademia|accad.a|accada
+word	it	accademie|accad.e|accade
+word	it	acquario|acq.rio|acqrio|acqrio
+word	it	acquari|acq.ri|acqri|acqri
+word	it	acquedotti|acq.ti|acqti
+word	it	acquedotto|acq.to|acqto
+word	it	aeroporto|aerop.to|aeropto
+word	it	agenzia
+word	it	agenzia immobiliare
+word	it	alberghi|alb.i|albi
+word	it	albergo|alb.o|albo
+word	it	alimentari
+word	it	ambasciata
+word	it	anfiteatri|anfit.i|anfiti
+word	it	anfiteatro|anfit.o|anfito
+word	it	area cani
+word	it	area comune
+word	it	area di svago
+word	it	asilo infantile
+word	it	asilo nido
+word	it	autonoleggio
+word	it	autolavaggio
+word	it	bagno|bgno|b.gno
+word	it	bagni|bgni|b.gni
+word	it	banca
+word	it	bar
+word	it	baraccamento|bmento|b.mento
+word	it	baraccamenti|bmenti|b.menti
+word	it	baracche|bar.che|barche
+word	it	barbiere
+word	it	basilica|basca|bas.ca
+word	it	basiliche|basche|bas.che
+word	it	bettola|bet.a|beta
+word	it	bettole|bet.e|bete
+word	it	biblioteca
+word	it	birreria|birr.a|birra
+word	it	birrerie|birr.e|birre
+word	it	bordello
+word	it	bottega
+word	it	boutique
+word	it	caffè|caffe
+word	it	caffeteria
+word	it	calzaturificio|calzat.cio|calzatcio
+word	it	calzolaio
+word	it	cambiavalute
+word	it	cambia valute
+word	it	campeggio|camp.gio|campgio
+word	it	campeggi|camp.gi|campgi
+word	it	campo da golf
+word	it	campo sportivo
+word	it	cappella|cap.la|capla
+word	it	cappelleria
+word	it	cappelletta|cap.ta|capta
+word	it	carabinieri|carab.ri|carabri
+word	it	carcere|carc.e|carce
+word	it	carenaggio|car.ggio|carggio
+word	it	cartiera
+word	it	cartoleria
+word	it	casa
+word	it	casale|c.ale|cale
+word	it	casaletto|c.letto|cletto
+word	it	caserma|cas.ma|casma
+word	it	casetta|c.ta|cta
+word	it	casette|c.te|cte
+word	it	casinò|casino
+word	it	casolare|c.lare|clare
+word	it	casone|c.one|cone
+word	it	casotto|cas.to|casto
+word	it	cassina|cass.a|cassa
+word	it	castello|cast.o|casto
+word	it	catacomba|cat.ba|cat ba
+word	it	catacombe|cat.be|cat be
+word	it	cattedrale|catt.le|cattle
+word	it	centro commerciale|centro comm.le|centro comm|centro comm le|cc|c.c.|c.c|c c
+word	it	centro sportivo
+word	it	chalet|ch.t|cht
+word	it	chiesa|ch.sa|chsa
+word	it	chiesetta|ch.etta|chetta
+word	it	cimitero
+word	it	cinema
+word	it	cittadella|c.della|cdella
+word	it	club
+word	it	collegio|coll.io|collio
+word	it	conservatorio|cons.rio|consrio
+word	it	convento|conv.to|convto
+word	it	crematorio
+word	it	dentista
+word	it	diga
+word	it	dipartimento|dipart.o|dpmto
+word	it	dissalazione|dissal.ne|dissalne
+word	it	distilleria|distill.a|distilla
+word	it	dormitorio
+word	it	dormitori
+word	it	drogheria
+word	it	enoteca
+word	it	ergastolo|erg.lo|erglo
+word	it	fabbrica|fabbr.a|fabbra
+word	it	faro|f.ro|fro
+word	it	farmacia
+word	it	fattoria|fatt.a|fatta
+word	it	ferramenta
+word	it	ferriera|ferr.ra|ferrra
+word	it	ferrovia|ferr.a|fv|f.v.|f.v|f v
+word	it	ferroviaria|ferr.ria|ferrria
+word	it	ferroviario|ferr.rio|ferrrio
+word	it	fiera
+word	it	fioraio
+word	it	fonderia|fond.a
+word	it	fontana|font.na|fontna
+word	it	forni|f.ni|fni
+word	it	forno|f.no|fno
+word	it	foro
+word	it	forte
+word	it	fortezza|fort.za|fortza
+word	it	forti
+word	it	fortificazione|fort.one|fortone
+word	it	fortilizio|fort.zio|fortzio
+word	it	fratelli
+word	it	galleria|gal
+word	it	gelateria
+word	it	gendarmeria|gend.ria|gendria
+word	it	giolleria
+word	it	giornalaio
+word	it	hotel
+word	it	impianto|imp.to|impto
+word	it	ippodromo|ip.dromo|ipdromo
+word	it	istituto|ist
+word	it	kebab
+word	it	laboratorio|lab.o|labo
+word	it	latteria
+word	it	lavanderia|lavand.a|lavanda
+word	it	lavanderia a gettone
+word	it	libreria
+word	it	locanda|loc.a
+word	it	lunetta|l.etta
+word	it	macelleria
+word	it	madonnella|mad.la|madla
+word	it	madonnetta|mad.ta|madta
+word	it	magazzini|magaz.i|magazi
+word	it	magazzino|magaz.o|magazo
+word	it	masseria|mass.a|mas
+word	it	mercato|mec
+word	it	ministero|min.ro|minro
+word	it	molino
+word	it	monastero|monast.o|monasto
+word	it	municipio
+word	it	monumento|monum.o|monumo
+word	it	mulino
+word	it	museo
+word	it	negozio
+word	it	obelisco|ob.sco|obsco
+word	it	orologiaio
+word	it	ospedale|osp.le|osple
+word	it	ostello
+word	it	osteria|ost.a|osta
+word	it	ottica
+word	it	padiglinoe|pad.ne|padne
+word	it	panetteria
+word	it	panificio
+word	it	parcheggio|pach.o
+word	it	parco|p.rco|prco|pco
+word	it	parco giochi|p.rco giochi|prco giochi
+word	it	parco acquatico|p.rco acquatico|prco acquatico
+word	it	parrucchiere
+word	it	pasticceria
+word	it	pelletteria
+word	it	pensilina
+word	it	pescheria
+word	it	piscina|psi
+word	it	pista di ghiaccio
+word	it	pizzeria
+word	it	polizia
+word	it	pompieri
+word	it	porto|pto
+word	it	porto turistico
+word	it	prigione
+word	it	profumeria
+word	it	pub
+word	it	rifugio per animali
+word	it	ristorante
+word	it	salone di bellezza
+word	it	sarto
+word	it	sauna
+word	it	scuola
+word	it	scuola guida
+word	it	scuola superiore
+word	it	stadio
+word	it	supermercato|super mercato
+word	it	tabaccheria
+word	it	tabacchi
+word	it	teatro
+word	it	terminal traghetto
+word	it	tintoria
+word	it	torre
+word	it	trattoria
+word	it	tribunale
+word	it	ufficio
+word	it	ufficio postale
+word	it	università|universita|univ|uni|univers
+word	it	veterinario
+word	it	vigili del fuoco
+word	it	casa|c|ca|ca'
+word	it	casetto|c.etto
+word	it	edificio|edif.o|edifo
+word	it	palazzina
+word	it	palazzo|pal.zo|palzo
 word	ja	バイパス道路
 word	ja	baipasu dōro|baipasu doro|baipasudōro|baipasudoro
 word	ja	バイパス
@@ -2575,6 +5404,28 @@ word	ja	番地
 word	ja	banchi
 word	ja	番地の
 word	ja	banchi-no|banchi no
+word	ja	中学校|中
+word	ja	大学|大
+word	ja	独立行政法人|（独）|(独)
+word	ja	学校法人|（学）|(学)
+word	ja	銀行|銀
+word	ja	合同会社|（合）|(合)
+word	ja	合名会社|（名）|(名)
+word	ja	合資会社|（資）|(資)
+word	ja	医療法人|（医）|(医)
+word	ja	株式会社|（株）|(株)
+word	ja	国立大学法人|（大）|(大)
+word	ja	公立大学法人|（大）|(大)
+word	ja	高等学校|高
+word	ja	小学校|小
+word	ja	有限会社|（有）|(有)
+word	ja	財団法人|（財）|(財)
+word	ja	番
+word	ja	ban
+word	ja	番地
+word	ja	banchi
+word	ja	番地の
+word	ja	banchi no|banchino
 word	ka	ქუჩა|ქ
 word	ka	ქუჩის
 word	ka	ქუჩაზე
@@ -2591,6 +5442,13 @@ word	ka	მეფის
 word	ka	წმინდა
 word	ka	მიხეილ
 word	ka	დედა
+word	ka	სადგურის
+word	ka	თეატრი
+word	ka	რესტორანი
+word	ka	ბარი
+word	ka	ხიდი
+word	ka	უნივერსიტეტის
+word	ka	universiteti
 word	ko	로
 word	ko	ro
 word	ko	lo
@@ -2658,6 +5516,7 @@ word	lt	kaimas|k
 word	lt	miestas|m
 word	lt	miestelis|mstl
 word	lt	rajonas|r
+word	lt	vienkiemis|vienk
 word	lv	bulvāris|bulvaris
 word	lv	ceļš|cels
 word	lv	gatve|g
@@ -2667,6 +5526,8 @@ word	lv	ziemeļu|ziemelu|z
 word	lv	dienvidu|d
 word	lv	austrumu|a
 word	lv	rietumu|r
+word	lv	pils
+word	lv	skolas
 word	ms	awang|awg
 word	ms	bulatan
 word	ms	cerunan|crn
@@ -2809,6 +5670,191 @@ word	ms	nusa
 word	ms	penampang
 word	ms	pulau
 word	ms	seksyen
+word	ms	air|ayer
+word	ms	bandar|bdr
+word	ms	batu|bt
+word	ms	bukit|bkt
+word	ms	buluh|buloh
+word	ms	chempaka|cempaka
+word	ms	dwitasik|dwitasek
+word	ms	fasa|phasa
+word	ms	glugor|gelugor
+word	ms	itam|hitam
+word	ms	jelutung|jelutong
+word	ms	kampung|kampong|kg
+word	ms	kawasan|kaw
+word	ms	kecil|kechil
+word	ms	manjalara|menjalara
+word	ms	putera|putra
+word	ms	puteri|putri
+word	ms	selasih|selaseh
+word	ms	sri|seri
+word	ms	suleiman|sulaiman
+word	ms	sungai|sungei|sg
+word	ms	tanduk|tandok
+word	ms	tanjung|tanjong
+word	ms	tasik|tasek
+word	ms	teluk|telok
+word	ms	timur|timor
+word	ms	yusuf|yusof
+word	ms	kuala lumpur|federal territory kuala lumpur|federal territory of kuala lumpur|wilayah persekutuan kuala lumpur|kl
+word	ms	labuan|federal territory labuan|federal territory of labuan|wilayah persekutuan labuan
+word	ms	putrajaya|federal territory putrajaya|federal territory of putrajaya|wilayah persekutuan putrajaya
+word	ms	aiskrim
+word	ms	akademi
+word	ms	akuarium
+word	ms	arked
+word	ms	asrama
+word	ms	auditorum
+word	ms	balai bomba
+word	ms	balai polis
+word	ms	bangunan perbandaran
+word	ms	bank
+word	ms	berek
+word	ms	biara
+word	ms	bilik|blk
+word	ms	bilik kebal
+word	ms	dapur
+word	ms	dermaga
+word	ms	dewan
+word	ms	dewan bandar
+word	ms	dewan bandar
+word	ms	dewan konsert
+word	ms	dewan muzik
+word	ms	doktor-doktor
+word	ms	doktor haiwan|dr haiwan
+word	ms	empangan
+word	ms	farmasi
+word	ms	galeri
+word	ms	galeri seni
+word	ms	garaj
+word	ms	gereja
+word	ms	gim|gimnasium
+word	ms	hospital
+word	ms	hospital haiwan
+word	ms	hostel
+word	ms	ibu pejabat|ibu pej
+word	ms	institut
+word	ms	istana
+word	ms	jabatan bomba
+word	ms	jabatan polis
+word	ms	jawatankuasa|jawatan kuasa
+word	ms	jelapang
+word	ms	jeti
+word	ms	kafe
+word	ms	kampung|kampong|kg
+word	ms	kampus
+word	ms	kasino
+word	ms	kawasan perindustrian|kaw perindustri|kawasan industri
+word	ms	kedai
+word	ms	kedai buku
+word	ms	kedutaan
+word	ms	kejururawatan
+word	ms	kelab
+word	ms	kelab golf
+word	ms	kelab malam
+word	ms	kelab sosial
+word	ms	kilang
+word	ms	kiropraktik
+word	ms	kitar semula
+word	ms	klinik
+word	ms	kolam renang
+word	ms	kolam renang awam
+word	ms	kolej
+word	ms	kompleks
+word	ms	kompleks
+word	ms	komuniti
+word	ms	kuarters|kuarter
+word	ms	ladang pertanian|ladang
+word	ms	lapangan terbang|lpg terbang
+word	ms	liga
+word	ms	mahkamah
+word	ms	makmal
+word	ms	masjid
+word	ms	mata air
+word	ms	menara
+word	ms	menara pejabat
+word	ms	misi
+word	ms	monumen
+word	ms	muzium
+word	ms	nurseri
+word	ms	padang golf
+word	ms	pagar
+word	ms	panggung
+word	ms	panggung wayang gambar|pawagam
+word	ms	pangkalan tentera udara
+word	ms	pantai
+word	ms	parkir
+word	ms	pasar
+word	ms	pasaran
+word	ms	pasar raya|pasaraya
+word	ms	pasar tani|pasar petani
+word	ms	pawagam
+word	ms	pediatrik
+word	ms	pejabat
+word	ms	pejabat pos
+word	ms	pelabuhan
+word	ms	pelabuhan
+word	ms	pembangunan
+word	ms	pengedar
+word	ms	penjara
+word	ms	penjara
+word	ms	perpustakaan
+word	ms	perubatan
+word	ms	pintu gerbang
+word	ms	pintu pagar
+word	ms	politeknik
+word	ms	pra sekolah
+word	ms	presint
+word	ms	pusat
+word	ms	pusat bandar|pusat bandaraya
+word	ms	pusat belia
+word	ms	pusat kebudayaan
+word	ms	pusat kecergasan
+word	ms	pusat kejururawatan
+word	ms	pusat kesihatan
+word	ms	pusat komuniti
+word	ms	pusat membeli-belah|pusat beli-belah
+word	ms	pusat penjagaan
+word	ms	pusat seni
+word	ms	pusat seni persembahan
+word	ms	residen
+word	ms	restoran
+word	ms	rumah kediaman
+word	ms	rumah kelab
+word	ms	rumah orang tua
+word	ms	rumah pangsa|pangsapuri|p/puri
+word	ms	rumah|rmh
+word	ms	rumah sakit
+word	ms	salon kecantikan
+word	ms	sekolah menegah|sekolah men|sek menengah|sek men
+word	ms	sekolah rendah|sekolah ren|sek rendah|sek ren
+word	ms	sekolah|sek
+word	ms	stesen minyak
+word	ms	stor
+word	ms	studio tarian
+word	ms	surau
+word	ms	taman
+word	ms	taman didikan kanak-kanak|tadika
+word	ms	taman negara
+word	ms	taman perindustrian|taman industri|tmn ind|tmn perindustrian
+word	ms	tanah perkuburan
+word	ms	tapak letak kereta
+word	ms	teh
+word	ms	tempat letak kereta
+word	ms	teres
+word	ms	universiti
+word	ms	veterinar
+word	ms	apartment|aparment|apartmen|apt
+word	ms	bangunan|bgn
+word	ms	dewan
+word	ms	kondominium|kondo
+word	ms	pangsapuri|p/puri
+word	ms	residensi|residen
+word	ms	rumah|rmh
+word	ms	rumah kediaman
+word	ms	rumah pangsa
+word	ms	menara
 word	mt	dawret
 word	mt	pjazza
 word	mt	sqaq
@@ -2821,6 +5867,7 @@ word	mt	patri
 word	mt	san
 word	mt	santa
 word	mt	sur
+word	mt	knisja
 word	nb	allè|alle
 word	nb	allèen|alleen
 word	nb	bakken
@@ -2855,12 +5902,28 @@ word	nb	sydvest|sv
 word	nb	vest|v
 word	nb	vestre
 word	nb	sankt|st|skt
+word	nb	gård|gaard
+word	nb	gården|gaarden
+word	nb	kontoret
 suffix	nb	allè|alle
 suffix	nb	allèen|alleen
 suffix	nb	veg|v.
 suffix	nb	vegen|v.|vn.
 suffix	nb	vei|v.
 suffix	nb	veien|v.|vn.
+suffix	nb	bakken
+suffix	nb	bukt
+suffix	nb	byen
+suffix	nb	dalen
+suffix	nb	flate
+suffix	nb	gata|g.|gt.
+suffix	nb	gate|g.|gt.
+suffix	nb	gaten
+suffix	nb	lia
+suffix	nb	park
+suffix	nb	plassen|pl.
+suffix	nb	stredet
+suffix	nb	svingen
 word	nl	baan
 word	nl	dijk|dk
 word	nl	dwarsstraat|dwstr
@@ -2939,6 +6002,90 @@ word	nl	noordzijde|nz|n.z.|n.z|n z
 word	nl	oostzijde|oz|o.z.|o.z|o z
 word	nl	westzijde|wz|w.z.|w.z|w z
 word	nl	zuidzijde|zz|z.z.|z.z|z z
+word	nl	groot|grt
+word	nl	kleine|kl
+word	nl	ambassade
+word	nl	apotheek
+word	nl	auditorium
+word	nl	autodelen
+word	nl	autowasstraat
+word	nl	autoverhuur
+word	nl	bank
+word	nl	bar
+word	nl	begraafplaats
+word	nl	bejaardentehuis
+word	nl	beschutting
+word	nl	bibliotheek
+word	nl	bioscoop
+word	nl	boerderij
+word	nl	bordeel
+word	nl	brandweer
+word	nl	bunker
+word	nl	busstation
+word	nl	café|cafe
+word	nl	casino
+word	nl	cinema
+word	nl	club
+word	nl	crematorium
+word	nl	dierenarts
+word	nl	discotheek|disco
+word	nl	dokters
+word	nl	fietsenstalling
+word	nl	fietsverhuur
+word	nl	fitnesscentrum
+word	nl	fontein
+word	nl	gemeenschapscentrum
+word	nl	gemeentehuis
+word	nl	gevangenis
+word	nl	gezondheidscentrum
+word	nl	hal
+word	nl	hogeschool
+word	nl	hotel
+word	nl	huis
+word	nl	huizen
+word	nl	ijs
+word	nl	jeugdcentrum
+word	nl	kapel
+word	nl	kantoor
+word	nl	kasteel
+word	nl	kerk
+word	nl	kleuterschool
+word	nl	kliniek
+word	nl	kunstcollectief
+word	nl	luchthaven
+word	nl	markt|mkt
+word	nl	marktplein|marktpln|markt plein|mkt plein|mkt pln
+word	nl	nachtclub
+word	nl	openbare markt|openbare mkt
+word	nl	park
+word	nl	peuterspeelzaal
+word	nl	politie
+word	nl	postkantoor
+word	nl	rechtbank
+word	nl	recyclingpunt
+word	nl	recyclage
+word	nl	restaurant
+word	nl	rijschool
+word	nl	rusthuis
+word	nl	rvt
+word	nl	sauna
+word	nl	school
+word	nl	spoorwegstation
+word	nl	stadion
+word	nl	studentenhuis
+word	nl	studio
+word	nl	supermarkt|supermkt|super markt|super mkt
+word	nl	tandarts
+word	nl	theater
+word	nl	toren
+word	nl	universiteit|univ|uni
+word	nl	veerterminal
+word	nl	verpleeghuis
+word	nl	winkel
+word	nl	winkelen
+word	nl	wisselkantoor
+word	nl	ziekenhuis
+word	nl	gebouw
 suffix	nl	gracht|gr.
 suffix	nl	hof|h.
 suffix	nl	laan|ln.
@@ -2952,6 +6099,9 @@ suffix	nl	steenweg|stwg.
 suffix	nl	verlengde|verl.
 suffix	nl	vliet|vlt.
 suffix	nl	weg|wg.
+suffix	nl	berg|bg.
+suffix	nl	gebouw
+suffix	nl	park|pk.
 word	oc	avenguda
 word	oc	camin
 word	oc	carrièra|carriera
@@ -3041,6 +6191,8 @@ word	pl	święty|swiety|św|sw
 word	pl	wielebny|w
 word	pl	wiceadmirał|wiceadmiral|wiceadm
 word	pl	wiceminister|wicemin
+word	pl	adwokat|adw
+word	pl	wielmozny
 word	pl	blok|bl
 word	pl	dzielnica|dziel
 word	pl	gmina|gm
@@ -3050,6 +6202,58 @@ word	pl	osiedle|os
 word	pl	wieś
 word	pl	wyspa
 word	pl	województwo|wojewodztwo|woj
+word	pl	administracja|admin|adm
+word	pl	adres|adr
+word	pl	batalion|baon|bn
+word	pl	botanika|bot
+word	pl	bracia|b-cia|bcia
+word	pl	brygada|bryg
+word	pl	centralny|centr
+word	pl	cieśnina|cieśn
+word	pl	dolny|dln
+word	pl	federacja|fed
+word	pl	górny|g
+word	pl	jezioro|jez
+word	pl	narodowy|nar
+word	pl	państwowy|państw
+word	pl	republika|rep
+word	pl	rzeka|rz
+word	pl	siostry|ss
+word	pl	stary|st
+word	pl	szeregowy|szer|szereg
+word	pl	warszawa|w-wa|wwa
+word	pl	akademia|akad
+word	pl	bank
+word	pl	bazylika
+word	pl	biblioteka|bibl|b-ka|bka
+word	pl	biblioteka narodowa|bn
+word	pl	biblioteczka|bczka|b-czka
+word	pl	departament|dep
+word	pl	farmacja|farm
+word	pl	fabryka|f-ka
+word	pl	gimnazjum|gim
+word	pl	gospodarka|gosp
+word	pl	hotel
+word	pl	instytut|inst
+word	pl	katedra
+word	pl	kolejowy|kol
+word	pl	kościół|kosciol
+word	pl	liceum|lic
+word	pl	muzeum
+word	pl	muzeum narodowe|mn
+word	pl	oddział|oddz
+word	pl	opat|op
+word	pl	organizacja|organ
+word	pl	ośrodek|ośr
+word	pl	parkowa
+word	pl	politechnika
+word	pl	stacja|st
+word	pl	stacja kolejowa|st kol
+word	pl	szkoła
+word	pl	technikum|techn
+word	pl	uniwersytet|u|un|uniw
+word	pl	zakład|zaklad|zakł|zakl
+word	pl	budowa|bud
 word	pt	acesso
 word	pt	alameda|al
 word	pt	autoestrada|auto estrada|auto estr|autoestr
@@ -3220,6 +6424,114 @@ word	pt	secao|sec
 word	pt	superquadra|super quadra|sq|s.q.|s.q|s q
 word	pt	urbanização|urbanizacao|urb
 word	pt	zona|zn
+word	pt	abril|abr
+word	pt	batalhao|btl
+word	pt	agosto|ago
+word	pt	dezembro|dezbro|dezbr.o|dezb.ro|dez.bro|dez|10bro|10.bro|10b.ro|10br.o
+word	pt	educacao|educ
+word	pt	fevereiro|fev|fevro|fev.ro
+word	pt	informacao|inf|inform
+word	pt	janeiro|janero|janro|janr.o|jan.ro|jan
+word	pt	jardim|jrd|jard|jd
+word	pt	junho|jun
+word	pt	julho|jul
+word	pt	março|mar
+word	pt	maio|mai
+word	pt	monte|mnt|mte|mnte
+word	pt	liberdade|liberde|liberd.e
+word	pt	novembro|9bro|9.bro|9b.ro|9br.o|nov
+word	pt	outubro|8bro|8.bro|8b.ro|8br.o|out
+word	pt	pátio|patio|pto
+word	pt	ribeira|ra|r.a|riba|ribra|ribr.a
+word	pt	ribeiro|ro|r.o|ribo|ribro|ribr.o
+word	pt	setembro|7bro|7.bro|7b.ro|7br.o|set
+word	pt	lisboa|lxa|lx.a|lex.a|lexa
+word	pt	acre|ac
+word	pt	alagoas|al
+word	pt	amapá|amapa|ap
+word	pt	amazonas|am
+word	pt	bahia|ba
+word	pt	ceará|ceara|ce
+word	pt	distrito federal|df
+word	pt	espírito santo|espirito santo|es
+word	pt	goiás|goias|go
+word	pt	maranhão|maranhao|ma
+word	pt	mato grosso|mt
+word	pt	mato grosso do sul|ms
+word	pt	minas gerais|mg
+word	pt	pará|para|pa
+word	pt	paraíba|paraiba|pb
+word	pt	paraná|parana|pr
+word	pt	pernambuco|pe
+word	pt	piauí|piaui|pi
+word	pt	rio de janeiro|rj
+word	pt	rio grande do norte|rn
+word	pt	rio grande do sul|rs
+word	pt	rondônia|rondonia|ro
+word	pt	roraima|rr
+word	pt	santa catarina|sc
+word	pt	são paulo|sao paulo|sp
+word	pt	sergipe|se
+word	pt	tocantins|to
+word	pt	academia|acad
+word	pt	aeroporto
+word	pt	agência bancária|agencia bancaria
+word	pt	associacao|ass
+word	pt	arquitecto|arq|arqo|arq.o
+word	pt	bairro|b|bo|br|b.o
+word	pt	banco
+word	pt	bar
+word	pt	bombeiros voluntários|bombeiros voluntarios|bv|b v
+word	pt	câmara municipal|camara municipal|cm|c.m.|c.m|c m
+word	pt	câmbio|cambio
+word	pt	cambista
+word	pt	casal|csl
+word	pt	castelo|cast
+word	pt	centro comercial|cc|c.c.|c.c|c c
+word	pt	ciclo do ensino básico|ciclo do ensino basico|ceb|c.e.b.|c.e.b|c e b
+word	pt	departamento|dep|depto
+word	pt	departamentos|deps|deptos
+word	pt	escadaria
+word	pt	escadas|esc
+word	pt	escadinhas|escnh
+word	pt	escola
+word	pt	escola básica|escola basica|eb|e.b.|e.b|e b
+word	pt	estação|estacao
+word	pt	estação de tratamento de águas residuais|estacao de tratamento de aguas residuais|etar|e.t.a.r.|e.t.a.r|e t a r
+word	pt	estação de autocarros|estacao de autocarros
+word	pt	estação de camionagem|estacao de camionagem
+word	pt	estação de comboios|estacao de comboios
+word	pt	estação ferroviária|estacao ferroviaria
+word	pt	estação de ônibus|estacao de onibus
+word	pt	estação de trem|estacao de trem
+word	pt	estação rodoviária|estacao rodoviaria
+word	pt	fonte|f.te|fte
+word	pt	galeria|gal
+word	pt	guarda nacional republicana|gnr|g.n.r.|g.n.r|g n r
+word	pt	instituto|inst
+word	pt	loja|lj
+word	pt	lojas|ljs
+word	pt	loteamento|loteam
+word	pt	museu|mus
+word	pt	parque|pq|prq|parq
+word	pt	pavilhão|pailhao|pav
+word	pt	polícia de segurança pública|policia de seguranca publica|psp|p.s.p.|p.s.p|p s p
+word	pt	polícia judiciária|policia judiciaria|pj|p.j.|p.j|p j
+word	pt	ponte|pont|pte|p.te|pnte
+word	pt	porto|pto|p.to
+word	pt	praia
+word	pt	rodoviaria|rdv
+word	pt	ruínas|ruinas
+word	pt	terminal rodoviário|terminal rodoviario
+word	pt	seminario|sem|semin
+word	pt	universidade|uni|univ|univers
+word	pt	bloco|bl
+word	pt	condominio
+word	pt	edifício|edificio|edf|edif
+word	pt	habitação|habitacao|hab
+word	pt	residencia|res
+word	pt	torre|tr
+word	pt	vivenda|vv|vvda
 word	ro	aleea|ale|alea|al
 word	ro	bulevardul|bd|bul|bdul|blv|blvd|b-dul|b.dul|bulev|bulevardu|bulevard
 word	ro	calea|cale|cal
@@ -3259,6 +6571,16 @@ word	ro	kilometrul|kilometru|km
 word	ro	sat|satul
 word	ro	sector|sectorul|sect
 word	ro	zona
+word	ro	decembrie|dec
+word	ro	cinema
+word	ro	cafenea
+word	ro	fabrica
+word	ro	anexa
+word	ro	bloc|blc|bl
+word	ro	casa
+word	ro	cladirea|cladire
+word	ro	complex
+word	ro	garaj
 word	ru	аллея|ал
 word	ru	alleya|al
 word	ru	бульвар|бул
@@ -3340,12 +6662,182 @@ word	ru	посёлок|поселок|пос
 word	ru	posolok|pos
 word	ru	посёлок городско́го ти́па|пгт|посёлок городского типа|поселок городского типа
 word	ru	posolok gorodskógo típa|pgt|posolok gorodskogo tipa
+word	ru	аэропорт
+word	ru	дом искусств
+word	ru	банкомат
+word	ru	банк
+word	ru	бар
+word	ru	велопарковка
+word	ru	прокат велосипедов
+word	ru	бордель
+word	ru	обмен валют
+word	ru	автобусная станция
+word	ru	кафе
+word	ru	аренда автомобилей|аренда автомобилеи
+word	ru	прокат автомобилей|прокат автомобилеи
+word	ru	автомойка|автомоика
+word	ru	казино
+word	ru	кинотеатр
+word	ru	поликлиника
+word	ru	колледж
+word	ru	общественный центр|общественныи центр
+word	ru	помещение суда
+word	ru	крематорий|крематории
+word	ru	стоматология
+word	ru	врач
+word	ru	автошкола
+word	ru	посольство
+word	ru	палатка с едой|палатка с едои
+word	ru	паромная станция
+word	ru	пожарная охрана
+word	ru	фонтан
+word	ru	место захоронения
+word	ru	тренажерный зал|тренажерныи зал
+word	ru	госпиталь
+word	ru	мороженное
+word	ru	детский сад|детскии сад
+word	ru	библиотека
+word	ru	ночной клуб|ночнои клуб
+word	ru	дом престарелых
+word	ru	аптека
+word	ru	место поклонения
+word	ru	полиция
+word	ru	почтовое отделение
+word	ru	тюрьма
+word	ru	паб
+word	ru	общественное здание
+word	ru	место утилизации
+word	ru	ресторан
+word	ru	сауна
+word	ru	школа
+word	ru	укрытие
+word	ru	студия
+word	ru	такси
+word	ru	театр
+word	ru	городская администрация
+word	ru	университет
+word	ru	ветеринарная клиника
+word	ru	бункер
+word	ru	церковь
+word	ru	мэрия
+word	ru	общежитие
+word	ru	ферма
+word	ru	холл
+word	ru	здание больницы
+word	ru	гостиница
+word	ru	офисное здание
+word	ru	магазин
+word	ru	стадион
+word	ru	башня
+word	ru	трамвайная остановка|трамваиная остановка
+word	ru	крепость
+word	ru	поместье
+word	ru	памятник
+word	ru	монумент
+word	ru	развалины
+word	ru	деревенское поле
+word	ru	виноградник
+word	ru	пляж с насаждениями
+word	ru	сад
+word	ru	поле для гольфа
+word	ru	каток
+word	ru	пристань для яхт
+word	ru	минигольф
+word	ru	заповедник
+word	ru	парк
+word	ru	спортивный газон|спортивныи газон
+word	ru	детская игровая площадка
+word	ru	зона отдыха
+word	ru	спортивный центр|спортивныи центр
+word	ru	бассейн|бассеин
+word	ru	спортивная дорожка
+word	ru	аквапарк
+word	ru	винный магазин|винныи магазин
+word	ru	художественный салон|художественныи салон
+word	ru	булочная
+word	ru	салон красоты
+word	ru	магазин напитков
+word	ru	веломагазин
+word	ru	книжный магазин|книжныи магазин
+word	ru	мясная лавка
+word	ru	автомагазин
+word	ru	автозапчасти
+word	ru	автомастерская
+word	ru	ковры
+word	ru	секонд-хэнд|секонд хэнд
+word	ru	магазин бытовой химии|магазин бытовои химии
+word	ru	магазин одежды
+word	ru	компьютерный магазин|компьютерныи магазин
+word	ru	кондитерская
+word	ru	ларёк|ларек
+word	ru	услуги копирования
+word	ru	универсам
+word	ru	сделай-сам|сделай сам|сделаи-сам|сделаи сам
+word	ru	химчистка
+word	ru	магазин электротоваров
+word	ru	риелтор
+word	ru	фермерский магазин|фермерскии магазин
+word	ru	магазин модной одежды|магазин моднои одежды
+word	ru	рыбный магазин|рыбныи магазин
+word	ru	цветочный магазин|цветочныи магазин
+word	ru	продуктовый магазин|продуктовыи магазин
+word	ru	похоронное бюро
+word	ru	мебельный магазин|мебельныи магазин
+word	ru	садоводческий магазин|садоводческии магазин
+word	ru	магазин подарков
+word	ru	овощной магазин|овощнои магазин
+word	ru	парикмахерская
+word	ru	хозяйственный магазин|хозяиственныи магазин
+word	ru	магазин аудио/видео аппаратуры
+word	ru	страховая компания
+word	ru	ювелирный магазин|ювелирныи магазин
+word	ru	киоск
+word	ru	прачечная
+word	ru	молл
+word	ru	магазин мобильных телефонов
+word	ru	магазин по продаже мотоциклов
+word	ru	музыкальный магазин|музыкальныи магазин
+word	ru	газетный киоск|газетныи киоск
+word	ru	магазин оптики
+word	ru	магазин экологических продуктов
+word	ru	место уличной торговли|место уличнои торговли
+word	ru	зоомагазин
+word	ru	фотомагазин
+word	ru	салон
+word	ru	обувной магазин|обувнои магазин
+word	ru	торговый центр|торговыи центр
+word	ru	спортивный магазин|спортивныи магазин
+word	ru	магазин канцелярских товаров
+word	ru	супермаркет
+word	ru	магазин игрушек
+word	ru	туристической агентство|туристическои агентство
+word	ru	магазин видеозаписей|магазин видеозаписеи
+word	ru	горный приют|горныи приют
+word	ru	караван-сарай|караван сарай|караван-сараи|караван сараи
+word	ru	шале
+word	ru	домик для гостей|домик для гостеи
+word	ru	хостел
+word	ru	мотель
+word	ru	музей|музеи
+word	ru	аттракционы
+word	ru	зоопарк
+word	ru	мост
+word	ru	корпус|к
+word	ru	korpus|k
 word	si	mawatha|mw
 word	si	para
 word	si	duwa
 word	si	gama
 word	si	nuwara
 word	si	pura
+word	si	apana sala
+word	si	bank eka
+word	si	bet sappuwa
+word	si	hotela
+word	si	kopi
+word	si	tara
+word	si	tota
+word	si	vihara
 word	sk	alej
 word	sk	brána|brana
 word	sk	cesta
@@ -3406,6 +6898,35 @@ word	sk	svätej|sv|svatej
 word	sk	osada
 word	sk	sídlisko|sídl|sidlisko
 word	sk	stredisko|stred
+word	sk	československej|čsl|ceskoslovenskej|csl
+word	sk	banka
+word	sk	divadlo
+word	sk	dom
+word	sk	dom kultúry|dom kultury
+word	sk	domov
+word	sk	gymnázium|gymnazium
+word	sk	hradná|hradna
+word	sk	kaplnka
+word	sk	kaviareň|kaviaren
+word	sk	kino
+word	sk	knižnica|kniznica
+word	sk	kostol
+word	sk	krčma|krcma
+word	sk	kultúrny dom|kulturny dom
+word	sk	lekáreň|lekaren
+word	sk	materská škola|materska skola
+word	sk	nemocnica
+word	sk	obecný úrad|obecny urad
+word	sk	reštaurácia|restauracia
+word	sk	školská|skolska
+word	sk	štadión|stadion
+word	sk	stanica
+word	sk	stredná odborná škola|stredna odborna skola
+word	sk	továrenská|tovarenska
+word	sk	trh
+word	sk	umelecká škola|umelecka skola
+word	sk	úrad|urad
+word	sk	základná škola|sakladna skola
 word	sl	cesta|c
 word	sl	pot
 word	sl	trg
@@ -3417,6 +6938,20 @@ word	sl	zahod|z
 word	sl	bratov|br
 word	sl	sveta|sv
 word	sl	sveti|sv
+word	sl	spodnja|sp
+word	sl	spodnje|sp
+word	sl	spodnji|sp
+word	sl	srednja|sr
+word	sl	srednje|sr
+word	sl	srednji|sr
+word	sl	velika|v
+word	sl	velike|v
+word	sl	veliki|v
+word	sl	veliko|v
+word	sl	zgornja|zg
+word	sl	zgornje|zg
+word	sl	zgornji|zg
+word	sl	grajska
 word	sr	булевар|бул
 word	sr	bulevar|bul
 word	sr	bulevardi
@@ -3456,6 +6991,18 @@ word	sr	владике
 word	sr	vladike
 word	sr	војводе
 word	sr	vojvode
+word	sr	банка
+word	sr	banka
+word	sr	црква
+word	sr	crkva
+word	sr	дом
+word	sr	dom
+word	sr	ресторан
+word	sr	restoran
+word	sr	школа
+word	sr	škola|skola
+word	sr	виноград
+word	sr	vinograd
 word	sv	allé|alle
 word	sv	gata|g
 word	sv	gatan
@@ -3480,6 +7027,10 @@ word	sv	västra|vastra|vaestra|v:a
 word	sv	doktor|dr
 word	sv	sankt|s:t|st|skt
 word	sv	sankta|s:ta|sta|skta
+word	sv	gamla|g:la
+word	sv	lång|laang
+word	sv	lilla|l
+word	sv	stora|st
 suffix	sv	gata|g.
 suffix	sv	gatan
 suffix	sv	plats|pl.
@@ -3488,6 +7039,11 @@ suffix	sv	stig|st.
 suffix	sv	stigen
 suffix	sv	väg|vag|vaeg|v.
 suffix	sv	vägen|vaegen
+suffix	sv	gränd|graend
+suffix	sv	gränden|graenden
+suffix	sv	liden
+suffix	sv	plan
+suffix	sv	torg
 word	th	ซอย
 word	th	soi|sxy
 word	th	ซอยเทศบาล
@@ -3521,6 +7077,8 @@ word	tr	ilçe|ilce
 word	tr	köyü|koyu
 word	tr	mahalle|mah
 word	tr	mahallesi|mah
+word	tr	cami
+word	tr	köprüsü|koprusu
 word	uk	аллея|ал
 word	uk	alleya|al
 word	uk	бульвар|бул
@@ -3574,6 +7132,167 @@ word	uk	район|р-н
 word	uk	raion|r-n
 word	uk	місто|міс|м
 word	uk	misto|mis|m
+word	uk	аеропорт
+word	uk	мистецький центр|мистецькии центр
+word	uk	банкомат
+word	uk	банк
+word	uk	бар
+word	uk	місце стоянки для велосипедів
+word	uk	прокат велосипедів
+word	uk	бордель
+word	uk	обмін валют
+word	uk	автовокзал
+word	uk	кафе
+word	uk	прокат автомобілів
+word	uk	прокат авто
+word	uk	автомийка|автомиика
+word	uk	казино
+word	uk	кинотеатр
+word	uk	клініка
+word	uk	коледж
+word	uk	громадський центр|громадськии центр
+word	uk	суд
+word	uk	крематорій|крематоріи
+word	uk	стоматологія
+word	uk	лікарі
+word	uk	автошкола
+word	uk	амбасада
+word	uk	швидке харчування
+word	uk	поромна станція
+word	uk	пожежна станція
+word	uk	фонтан
+word	uk	цвинтар
+word	uk	тренажерний зал|тренажернии зал
+word	uk	лікарня
+word	uk	мисливська вежа
+word	uk	морозиво
+word	uk	дитячий садок|дитячии садок
+word	uk	бібліотека
+word	uk	нічний клуб|нічнии клуб
+word	uk	будинок престарілих
+word	uk	аптека
+word	uk	культова споруда
+word	uk	міліція (поліція)
+word	uk	пошта
+word	uk	в'язниця
+word	uk	паб
+word	uk	громадський заклад|громадськии заклад
+word	uk	ресторан
+word	uk	будинки для людей похилого віку|будинки для людеи похилого віку
+word	uk	сауна
+word	uk	школа
+word	uk	укриття
+word	uk	студія
+word	uk	таксі
+word	uk	театр
+word	uk	міськвиконком
+word	uk	університет
+word	uk	ветлікарня
+word	uk	каплиця
+word	uk	храм
+word	uk	мерія
+word	uk	гуртожиток
+word	uk	ферма
+word	uk	готель
+word	uk	офісний будинок|офіснии будинок
+word	uk	магазин
+word	uk	стадіон
+word	uk	склад
+word	uk	башта
+word	uk	залізнична станція
+word	uk	за́мок|замок
+word	uk	маєток
+word	uk	пам’ятник|пам'ятник
+word	uk	руїни|руіни
+word	uk	пляжний курорт|пляжнии курорт
+word	uk	сад
+word	uk	поле для гольфу
+word	uk	ковзанка
+word	uk	гавань для екскурсійних суден|гавань для екскурсіиних суден
+word	uk	міні-гольф|міні гольф
+word	uk	парк
+word	uk	дитячий майданчик|дитячии маиданчик
+word	uk	база відпочинку
+word	uk	спортивний центр|спортивнии центр
+word	uk	басейн|басеин
+word	uk	бігова доріжка
+word	uk	аквапарку
+word	uk	станція метро
+word	uk	спритні напої|спритні напоі
+word	uk	художній салон|художніи салон
+word	uk	пекарня
+word	uk	салон краси
+word	uk	напої|напоі
+word	uk	веломагазин
+word	uk	книгарня
+word	uk	м’ясо|м'ясо
+word	uk	автомагазин
+word	uk	автозапчастини
+word	uk	авто майстерня|авто маистерня
+word	uk	килими
+word	uk	соціальний магазин|соціальнии магазин
+word	uk	хімтовари
+word	uk	одяг
+word	uk	комп’ютерна крамниця|комп'ютерна крамниця
+word	uk	кондитерська
+word	uk	міні-маркет|міні маркет
+word	uk	послуги копіювання
+word	uk	універмаг
+word	uk	зроби сам
+word	uk	хімчистка
+word	uk	магазин електроніки
+word	uk	агентство нерухомості
+word	uk	сільпо
+word	uk	модний одяг|моднии одяг
+word	uk	риба
+word	uk	квіти
+word	uk	продовольчі товари
+word	uk	ритуальні послуги
+word	uk	меблі
+word	uk	сад та город
+word	uk	універсам
+word	uk	подарунки
+word	uk	овочі, фрукти
+word	uk	перукарня
+word	uk	хозтовари
+word	uk	аудіо-техніка|аудіо техніка
+word	uk	страхування
+word	uk	ювелірний магазин|ювелірнии магазин
+word	uk	кіоск
+word	uk	пральня
+word	uk	торгівельно-розважальний центр|торгівельно розважальний центр|торгівельно-розважальнии центр|торгівельно розважальнии центр
+word	uk	мобільні телефони
+word	uk	мотоцикли
+word	uk	музика
+word	uk	газетний кіоск|газетнии кіоск
+word	uk	оптика
+word	uk	продовольчий магазин|продовольчии магазин
+word	uk	виносна торгівля
+word	uk	зоомагазин
+word	uk	фотомагазин
+word	uk	салон
+word	uk	взуття
+word	uk	торговий центр|торговии центр
+word	uk	спортивні товари
+word	uk	канцтовари
+word	uk	супермаркет
+word	uk	іграшки
+word	uk	туристична агенція
+word	uk	відео
+word	uk	вино
+word	uk	гірський притулок|гірськии притулок
+word	uk	образотворче мистецтво
+word	uk	турбаза
+word	uk	майданчик для трейлерів|маиданчик для треилерів
+word	uk	шале
+word	uk	гостьовий будинок|гостьовии будинок
+word	uk	хостел
+word	uk	мотель
+word	uk	музей|музеи
+word	uk	місце для пікніків
+word	uk	тематичний парк|тематичнии парк
+word	uk	зоопарк
+word	uk	мост
 word	ur	گلی
 word	ur	روڈ
 word	ur	لین
@@ -3597,6 +7316,35 @@ word	vi	quận|quan|q
 word	vi	thành phố|thanh pho|tp|t p
 word	vi	thị xã|thi xa|tx|t x
 word	vi	thị trấn|thi tran|tt|t t
+word	vi	cao đẳng|cao dang|cd|c d
+word	vi	câu lạc bộ |cau lac bo|clb|c l b
+word	vi	công ty cổ phần|cong ty co phan|ctcp|c t c p|cty cp|cty c p
+word	vi	công ty|cong ty|cty
+word	vi	công viên văn hóa|cong vien van hoa|cvvh|c v v h
+word	vi	công viên|cong vien|cv|c v
+word	vi	căn cứ không quân|can cu khong quan|cckq|c c k q
+word	vi	đại học|dai hoc|dh|d h
+word	vi	đường sắt|duong sat|ds|d s
+word	vi	khu công nghiệp|khu cong nghiep|kcn|k c n
+word	vi	khu du lịch|khu du lich|kdl|k d l
+word	vi	khu nghỉ mát|khu nghi mat|knm|k n m
+word	vi	khách sạn|khach san|ks|k / s
+word	vi	nhà hát|nha hat|nh|n h
+word	vi	nhà thi đấu|nha thi dau|ntd|n t d
+word	vi	nhà thờ|nha tho|nt|n t
+word	vi	phi trường|phi trong|pt|p t
+word	vi	rạp hát|rap hat|rh|r h
+word	vi	sân bay quốc tế|san bay quoc te|sbqt|s b q t
+word	vi	sân bay|san bay|sb|s b
+word	vi	sân vận động|san van dong|svd|s v d
+word	vi	tiểu học|tieu hoc|th|t h
+word	vi	trung học cơ sở|trung hoc co so|thcs|t h c s
+word	vi	trung học phổ thông|trung hoc pho thong|thpt|t h p t
+word	vi	trung tâm thương mại|trung tam thuong mai|tttm|t t t m
+word	vi	trung tâm|trung tam|tt|t t
+word	vi	tổng công ty|tong cong ty|tcty|tct
+word	vi	viện bảo tàng|vien bao tang|vbt|v b t
+word	vi	vươn quốc gia|vuon quoc gia|vqg|v q g
 word	zh	村道
 word	zh	cūn dào|cun dao|cūndào|cundao
 word	zh	大道
@@ -3666,3 +7414,3735 @@ word	zh	村
 word	zh	cūn|cun
 word	zh	鄰
 word	zh	lín|lin
+word	zh	桥
+word	zh	qiáo|qiao
+word	zh	栋
+word	zh	dòng|dong
+number	be	нуль	0
+number	be	адзiн	1
+number	be	адно	1
+number	be	адна	1
+number	be	два	2
+number	be	дзве	2
+number	be	тры	3
+number	be	чатыры	4
+number	be	пяць	5
+number	be	шэсць	6
+number	be	сем	7
+number	be	восем	8
+number	be	дзевяць	9
+number	be	дзесяць	10
+number	be	адзінаццаць	11
+number	be	дванаццаць	12
+number	be	трынаццаць	13
+number	be	чатырнаццаць	14
+number	be	пятнаццаць	15
+number	be	шаснаццаць	16
+number	be	сямнаццаць	17
+number	be	васямнаццаць	18
+number	be	дзевятнаццаць	19
+number	be	дваццаць	20
+number	be	трыццаць	30
+number	be	сорак	40
+number	be	пяцьдзесят	50
+number	be	пяцьдзясят	50
+number	be	шэсцьдзесят	60
+number	be	семдзесят	70
+number	be	восемдзесят	80
+number	be	дзевяноста	90
+number	be	сто	100
+number	be	дзвесце	200
+number	be	трыста	300
+number	be	чатырыста	400
+number	be	пяцьсот	500
+number	be	шэсцьсот	600
+number	be	семсот	700
+number	be	сямсот	700
+number	be	восемсот	800
+number	be	васямсот	800
+number	be	дзевяцьсот	900
+number	be	тысяча	1000
+number	be	тысячы	1000
+number	be	тысяч	1000
+number	be	мільён	1000000
+number	be	мільен	1000000
+number	be	мільёны	1000000
+number	be	мільены	1000000
+number	be	мільёнаў	1000000
+number	be	мільенау	1000000
+number	be	мільярд	1000000000
+number	be	мільярды	1000000000
+number	be	мільярдау	1000000000
+number	be	трыльён	1000000000000
+number	be	трыльен	1000000000000
+number	be	трыльены	1000000000000
+number	be	трыльёны	1000000000000
+number	be	трылёнаў	1000000000000
+number	be	трыленау	1000000000000
+number	be	квадрыльён	1000000000000
+number	be	квадрыльен	1000000000000
+number	be	квадрыльёны	1000000000000
+number	be	квадрыльены	1000000000000
+number	be	квадрыльёнаў	1000000000000
+number	be	квадрыльенау	1000000000000
+number	be	нулявы	0
+number	be	першы	1
+number	be	другі	2
+number	be	дзвух	2
+number	be	трэйці	3
+number	be	чацьверты	4
+number	be	пяты	5
+number	be	шосты	6
+number	be	сёмы	7
+number	be	восьмы	8
+number	be	дзявяты	9
+number	be	дзясяты	10
+number	be	дзесяці	10
+number	be	адзінаццаты	11
+number	be	дванаццаты	12
+number	be	трынаццаты	13
+number	be	чатырнаццаты	14
+number	be	пятнаццаты	15
+number	be	шаснаццаты	16
+number	be	сямнаццаты	17
+number	be	васямнаццаты	18
+number	be	дзевятнаццаты	19
+number	be	дваццаты	20
+number	be	дваццаці	20
+number	be	трыццаты	30
+number	be	саракавы	40
+number	be	пяцідзясяты	50
+number	be	пяцідзясят	50
+number	be	шэсцьдзесяты	60
+number	be	семдзесяты	70
+number	be	васьмідзясяты	80
+number	be	дзевяносты	90
+number	be	соты	100
+number	be	дзвухсоты	200
+number	be	дзвухсот	200
+number	be	трохсоты	300
+number	be	трохсот	300
+number	be	чатырохсоты	400
+number	be	чатырохсот	400
+number	be	пяцісоты	500
+number	be	шасьцісоты	600
+number	be	сямісоты	700
+number	be	васьмісоты	800
+number	be	дзевяцісоты	900
+number	be	тысячны	1000
+number	be	нулявая	0
+number	be	першая	1
+number	be	другая	2
+number	be	трэццяя	3
+number	be	чацьвертая	4
+number	be	пятая	5
+number	be	шостая	6
+number	be	сёмая	7
+number	be	восьмая	8
+number	be	дзявятая	9
+number	be	дзясятая	10
+number	be	адзінаццатая	11
+number	be	дванаццатая	12
+number	be	трынаццатая	13
+number	be	чатырнаццатая	14
+number	be	пятнаццатая	15
+number	be	шаснаццатая	16
+number	be	сямнаццатая	17
+number	be	васямнаццатая	18
+number	be	дзевятнаццатая	19
+number	be	дваццатая	20
+number	be	трыццатая	30
+number	be	саракавая	40
+number	be	пяцідзесятая	50
+number	be	шэсцідзесятая	60
+number	be	семдзесятая	70
+number	be	васьмідзясятая	80
+number	be	дзевяностая	90
+number	be	сотая	100
+number	be	дзвухсотая	200
+number	be	трохсотая	300
+number	be	чатырохсотая	400
+number	be	пяцісотая	500
+number	be	шасьцісотая	600
+number	be	сямісотая	700
+number	be	васьмісотая	800
+number	be	дзевяцісотая	900
+number	be	тысячная	1000
+number	be	нулявое	0
+number	be	першае	1
+number	be	другое	2
+number	be	трэццяе	3
+number	be	чацьвертае	4
+number	be	пятае	5
+number	be	шостае	6
+number	be	сёмае	7
+number	be	восьмае	8
+number	be	дзявятае	9
+number	be	дзясятае	10
+number	be	адзінаццатае	11
+number	be	дванаццатае	12
+number	be	трынаццатае	13
+number	be	чатырнаццатае	14
+number	be	пятнаццатае	15
+number	be	шаснаццатае	16
+number	be	сямнаццатае	17
+number	be	васямнаццатае	18
+number	be	дзевятнаццатае	19
+number	be	дваццатае	20
+number	be	трыццатае	30
+number	be	саракавое	40
+number	be	пяцьдзесятае	50
+number	be	шэсцідзясятае	60
+number	be	сямдзясятае	70
+number	be	васьмідзясятае	80
+number	be	дзевяностае	90
+number	be	сотае	100
+number	be	дзвухсотае	200
+number	be	трохсотае	300
+number	be	чатырохсотае	400
+number	be	пяцісотае	500
+number	be	шасьцісотае	600
+number	be	сямісотае	700
+number	be	васьмісотае	800
+number	be	дзевяцісотае	900
+number	be	тысячнае	1000
+number	bg	нула	0
+number	bg	един	1
+number	bg	едно	1
+number	bg	два	2
+number	bg	две	2
+number	bg	три	3
+number	bg	четири	4
+number	bg	пет	5
+number	bg	шест	6
+number	bg	седем	7
+number	bg	осем	8
+number	bg	девет	9
+number	bg	десет	10
+number	bg	единадесет	11
+number	bg	дванадесет	12
+number	bg	тринадесет	13
+number	bg	четиринадесет	14
+number	bg	петнадесет	15
+number	bg	шестнадесет	16
+number	bg	седемнадесет	17
+number	bg	осемнадесет	18
+number	bg	деветнадесет	19
+number	bg	двадесет	20
+number	bg	тридесет	30
+number	bg	четиридесет	40
+number	bg	петдесет	50
+number	bg	шестдесет	60
+number	bg	седемдесет	70
+number	bg	осемдесет	80
+number	bg	деветдесет	90
+number	bg	сто	100
+number	bg	двеста	200
+number	bg	триста	300
+number	bg	четиристотин	400
+number	bg	петстотин	500
+number	bg	шестстотин	600
+number	bg	седемстотин	700
+number	bg	осемстотин	800
+number	bg	деветстотин	900
+number	bg	хиляда	1000
+number	bg	хиляди	1000
+number	bg	милион	1000000
+number	bg	милиона	1000000
+number	bg	милиард	1000000000
+number	bg	милиарда	1000000000
+number	bg	трилион	1000000000000
+number	bg	трилиона	1000000000000
+number	bg	квадрилион	1000000000000000
+number	bg	квадрилиона	1000000000000000
+number	bs	nula	0
+number	bs	jedan	1
+number	bs	jedinica	1
+number	bs	jedno	1
+number	bs	dva	2
+number	bs	dve	2
+number	bs	tri	3
+number	bs	četiri	4
+number	bs	cetiri	4
+number	bs	pet	5
+number	bs	šest	6
+number	bs	sest	6
+number	bs	sedam	7
+number	bs	osam	8
+number	bs	devet	9
+number	bs	deset	10
+number	bs	jedanaest	11
+number	bs	dvanaest	12
+number	bs	trinaest	13
+number	bs	četrnaest	14
+number	bs	cetrnaest	14
+number	bs	petnaest	15
+number	bs	šesnaest	16
+number	bs	sesnaest	16
+number	bs	sedamnaest	17
+number	bs	osamnaest	18
+number	bs	devetnaest	19
+number	bs	dvadeset	20
+number	bs	trideset	30
+number	bs	četrdeset	40
+number	bs	cetrdeset	40
+number	bs	pedeset	50
+number	bs	šezdeset	60
+number	bs	sezdeset	60
+number	bs	sedamdeset	70
+number	bs	osamdeset	80
+number	bs	devedeset	90
+number	bs	sto	100
+number	bs	dvesta	200
+number	bs	trista	300
+number	bs	četiristo	400
+number	bs	cetiristo	400
+number	bs	petsto	500
+number	bs	šeststo	600
+number	bs	seststo	600
+number	bs	sedamsto	700
+number	bs	osamsto	800
+number	bs	devetsto	900
+number	bs	hiljada	1000
+number	bs	milion	1000000
+number	bs	miliard	1000000000
+number	bs	bilion	1000000000000
+number	bs	biliard	1000000000000000
+number	ca	zero	0
+number	ca	un	1
+number	ca	una	1
+number	ca	dos	2
+number	ca	dues	2
+number	ca	tres	3
+number	ca	quatre	4
+number	ca	cinc	5
+number	ca	sis	6
+number	ca	set	7
+number	ca	vuit	8
+number	ca	nou	9
+number	ca	deu	10
+number	ca	onze	11
+number	ca	dotze	12
+number	ca	tretze	13
+number	ca	catorze	14
+number	ca	quinze	15
+number	ca	setze	16
+number	ca	disset	17
+number	ca	divuit	18
+number	ca	dinou	19
+number	ca	vint	20
+number	ca	trenta	30
+number	ca	quaranta	40
+number	ca	cinquanta	50
+number	ca	seixanta	60
+number	ca	setanta	70
+number	ca	vuitanta	80
+number	ca	noranta	90
+number	ca	cent	100
+number	ca	cents	100
+number	ca	mil	1000
+number	ca	milió	1000000
+number	ca	milio	1000000
+number	ca	milions	1000000
+number	ca	miliard	1000000000
+number	ca	miliards	1000000000
+number	ca	bilió	1000000000000
+number	ca	bilions	1000000000000
+number	ca	biliard	1000000000000000
+number	ca	biliards	1000000000000000
+number	ca	zeroè	0
+number	ca	zeroe	0
+number	ca	primer	1
+number	ca	segon	2
+number	ca	tercer	3
+number	ca	quart	4
+number	ca	cinquè	5
+number	ca	cinque	5
+number	ca	sisè	6
+number	ca	sise	6
+number	ca	setè	7
+number	ca	sete	7
+number	ca	vuitè	8
+number	ca	vuite	8
+number	ca	novè	9
+number	ca	nove	9
+number	ca	desè	10
+number	ca	dese	10
+number	ca	onzè	11
+number	ca	dotzè	12
+number	ca	tretzè	13
+number	ca	catorzè	14
+number	ca	quinzè	15
+number	ca	setzè	16
+number	ca	dissetè	17
+number	ca	dissete	17
+number	ca	divuitè	18
+number	ca	divuite	18
+number	ca	dinovè	19
+number	ca	dinove	19
+number	ca	vintè	20
+number	ca	vinte	20
+number	ca	trentè	30
+number	ca	trente	30
+number	ca	quarantè	40
+number	ca	quarante	40
+number	ca	cinquantè	50
+number	ca	cinquante	50
+number	ca	seixantè	60
+number	ca	seixante	60
+number	ca	setantè	70
+number	ca	setante	70
+number	ca	vuitantè	80
+number	ca	vuitante	80
+number	ca	norantè	90
+number	ca	norante	90
+number	ca	centè	100
+number	ca	cente	100
+number	ca	milè	1000
+number	ca	mile	1000
+number	ca	milionè	1000000
+number	ca	milione	1000000
+number	ca	miliardè	1000000000
+number	ca	miliarde	1000000000
+number	ca	bilionè	1000000000000
+number	ca	bilione	1000000000000
+number	ca	biliardè	1000000000000000
+number	ca	biliarde	1000000000000000
+number	ca	zerona	0
+number	ca	primera	1
+number	ca	segona	2
+number	ca	tercera	3
+number	ca	quarta	4
+number	ca	cinquena	5
+number	ca	sisena	6
+number	ca	setena	7
+number	ca	vuitena	8
+number	ca	novena	9
+number	ca	desena	10
+number	ca	onzena	11
+number	ca	dotzena	12
+number	ca	tretzena	13
+number	ca	catorzena	14
+number	ca	quinzena	15
+number	ca	setzena	16
+number	ca	dissetena	17
+number	ca	divuitena	18
+number	ca	dinovena	19
+number	ca	vintena	20
+number	ca	trentena	30
+number	ca	quarantena	40
+number	ca	cinquantena	50
+number	ca	seixantena	60
+number	ca	setantena	70
+number	ca	vuitantena	80
+number	ca	norantena	90
+number	ca	centena	100
+number	ca	milena	1000
+number	ca	milionena	1000000
+number	ca	miliardena	1000000000
+number	ca	bilionena	1000000000000
+number	ca	biliardena	1000000000000000
+number	cs	nula	0
+number	cs	jeden	1
+number	cs	jedno	1
+number	cs	jedna	1
+number	cs	dva	2
+number	cs	dvě	2
+number	cs	dve	2
+number	cs	tři	3
+number	cs	tri	3
+number	cs	čtyři	4
+number	cs	ctyri	4
+number	cs	pět	5
+number	cs	pet	5
+number	cs	šest	6
+number	cs	sest	6
+number	cs	sedm	7
+number	cs	osm	8
+number	cs	devět	9
+number	cs	devet	9
+number	cs	deset	10
+number	cs	jedenáct	11
+number	cs	jedenact	11
+number	cs	dvanáct	12
+number	cs	dvanact	12
+number	cs	třináct	13
+number	cs	trinact	13
+number	cs	čtrnáct	14
+number	cs	ctrnact	14
+number	cs	patnáct	15
+number	cs	patnact	15
+number	cs	šestnáct	16
+number	cs	sestnact	16
+number	cs	sedmnáct	17
+number	cs	sedmnact	17
+number	cs	osmnáct	18
+number	cs	osmnact	18
+number	cs	devatenáct	19
+number	cs	devatenact	19
+number	cs	dvacet	20
+number	cs	třicet	30
+number	cs	tricet	30
+number	cs	čtyřicet	40
+number	cs	ctyricet	40
+number	cs	padesát	50
+number	cs	padesat	50
+number	cs	šedesát	60
+number	cs	sedesat	60
+number	cs	sedmdesát	70
+number	cs	sedmdesat	70
+number	cs	osmdesát	80
+number	cs	osmdesat	80
+number	cs	devadesát	90
+number	cs	devadesat	90
+number	cs	sto	100
+number	cs	stě	100
+number	cs	ste	100
+number	cs	sta	100
+number	cs	tisíc	1000
+number	cs	tisic	1000
+number	cs	tisíce	1000
+number	cs	tisice	1000
+number	cs	milión	1000000
+number	cs	milion	1000000
+number	cs	milióny	1000000
+number	cs	miliony	1000000
+number	cs	miliónů	1000000
+number	cs	milionu	1000000
+number	cs	miliarda	1000000
+number	cs	miliardy	1000000000
+number	cs	miliardů	1000000000
+number	cs	miliardu	1000000000
+number	cs	bilión	1000000000000
+number	cs	bilion	1000000000000
+number	cs	bilióny	1000000000000
+number	cs	biliony	1000000000000
+number	cs	biliónů	1000000000000
+number	cs	bilionu	1000000000000
+number	cs	biliarda	1000000000000
+number	cs	biliardy	1000000000000000
+number	cs	biliardů	100000000000000
+number	cs	biliardu	100000000000000
+number	cy	dim	0
+number	cy	un	1
+number	cy	dau	2
+number	cy	dwy	2
+number	cy	tri	3
+number	cy	tair	3
+number	cy	pedwar	4
+number	cy	pedair	4
+number	cy	pump	5
+number	cy	pum	5
+number	cy	chwech	6
+number	cy	chwe	6
+number	cy	saith	7
+number	cy	wyth	8
+number	cy	naw	9
+number	cy	deg	10
+number	cy	ddeg	10
+number	cy	cant	100
+number	cy	mil	1000
+number	cy	miliwn	1000000
+number	cy	biliwn	1000000000
+number	cy	triliwn	1000000000000
+number	cy	kwadriliwn	1000000000000000
+number	da	nul	0
+number	da	en	1
+number	da	et	1
+number	da	to	2
+number	da	tre	3
+number	da	fire	4
+number	da	fem	5
+number	da	seks	6
+number	da	syv	7
+number	da	otte	8
+number	da	ni	9
+number	da	ti	10
+number	da	elve	11
+number	da	tolv	12
+number	da	tretten	13
+number	da	fjorten	14
+number	da	femten	15
+number	da	seksten	16
+number	da	sytten	17
+number	da	atten	18
+number	da	nitten	19
+number	da	tyve	20
+number	da	tredive	30
+number	da	fyrre	40
+number	da	halvtreds	50
+number	da	tres	60
+number	da	halvfjerds	70
+number	da	firs	80
+number	da	halvfems	90
+number	da	hundrede	100
+number	da	tusinde	1000
+number	da	tusind	1000
+number	da	million	1000000
+number	da	millioner	1000000
+number	da	milliard	1000000000
+number	da	milliarder	1000000000
+number	da	billion	1000000000000
+number	da	billioner	1000000000000
+number	da	billiard	1000000000000000
+number	da	billiarder	1000000000000000
+number	da	nulte	0
+number	da	første	1
+number	da	foerste	1
+number	da	anden	2
+number	da	tredje	3
+number	da	fjerde	4
+number	da	femte	5
+number	da	sjette	6
+number	da	syvende	7
+number	da	ottende	8
+number	da	niende	9
+number	da	tiende	10
+number	da	ellevte	11
+number	da	tolvte	12
+number	da	trettende	13
+number	da	fjortende	14
+number	da	femtende	15
+number	da	sekstende	16
+number	da	syttende	17
+number	da	attende	18
+number	da	nittende	19
+number	da	tyvende	20
+number	da	tredivte	30
+number	da	fyrrende	40
+number	da	halvtredsindstyvende	50
+number	da	tresindstyvende	60
+number	da	halvfjerdsindstyvende	70
+number	da	firsindstyvende	80
+number	da	halvfemsindstyvende	90
+number	da	hundredede	100
+number	da	millionte	1000000
+number	da	milliardte	1000000000
+number	da	billionte	1000000000000
+number	da	billiardte	1000000000000000
+number	de	null	0
+number	de	eins	1
+number	de	ein	1
+number	de	eine	1
+number	de	einen	1
+number	de	einer	1
+number	de	eines	1
+number	de	zwei	2
+number	de	drei	3
+number	de	vier	4
+number	de	fünf	5
+number	de	funf	5
+number	de	fuenf	5
+number	de	sechs	6
+number	de	sieben	7
+number	de	acht	8
+number	de	neun	9
+number	de	zehn	10
+number	de	elf	11
+number	de	zwölf	12
+number	de	zwolf	12
+number	de	zwoelf	12
+number	de	dreizehn	13
+number	de	vierzehn	14
+number	de	fünfzehn	15
+number	de	funfzehn	15
+number	de	fuenfzehn	15
+number	de	sechzehn	16
+number	de	siebzehn	17
+number	de	achtzehn	18
+number	de	neunzehn	19
+number	de	zwanzig	20
+number	de	dreißig	30
+number	de	dreissig	30
+number	de	vierzig	40
+number	de	fünfzig	50
+number	de	funfzig	50
+number	de	fuenfzig	50
+number	de	sechzig	60
+number	de	siebzig	70
+number	de	achtzig	80
+number	de	neunzig	90
+number	de	hundert	100
+number	de	tausend	1000
+number	de	million	1000000
+number	de	millionen	1000000
+number	de	milliarde	1000000000
+number	de	milliarden	1000000000
+number	de	billion	1000000000000
+number	de	billionen	1000000000000
+number	de	billiarde	1000000000000000
+number	de	billiarden	1000000000000000
+number	de	nullte	0
+number	de	nullter	0
+number	de	nulltes	0
+number	de	erste	1
+number	de	erster	1
+number	de	erstes	1
+number	de	zweite	2
+number	de	zweiter	2
+number	de	zweites	2
+number	de	dritte	3
+number	de	dritter	3
+number	de	drittes	3
+number	de	vierte	4
+number	de	vierter	4
+number	de	viertes	4
+number	de	fünfte	5
+number	de	fünfter	5
+number	de	fünftes	5
+number	de	funfte	5
+number	de	funfter	5
+number	de	funftes	5
+number	de	fuenfte	5
+number	de	fuenfter	5
+number	de	fuenftes	5
+number	de	sechste	6
+number	de	sechster	6
+number	de	sechstes	6
+number	de	siebte	7
+number	de	siebter	7
+number	de	siebtes	7
+number	de	achte	8
+number	de	achter	8
+number	de	achtes	8
+number	de	neunte	9
+number	de	neunter	9
+number	de	neuntes	9
+number	de	zehnte	10
+number	de	zehnter	10
+number	de	zehntes	10
+number	de	elfte	11
+number	de	elfter	11
+number	de	elftes	11
+number	de	zwölfte	12
+number	de	zwölfter	12
+number	de	zwölftes	12
+number	de	zwolfte	12
+number	de	zwolfter	12
+number	de	zwolftes	12
+number	de	zwoelfte	12
+number	de	zwoelfter	12
+number	de	zwoelftes	12
+number	de	dreizehnte	13
+number	de	dreizehnter	13
+number	de	dreizehntes	13
+number	de	vierzehnte	14
+number	de	vierzehnter	14
+number	de	vierzehntes	14
+number	de	fünfzehnte	15
+number	de	fünfzehnter	15
+number	de	fünfzehntes	15
+number	de	funfzehnte	15
+number	de	funfzehnter	15
+number	de	funfzehntes	15
+number	de	fuenfzehnte	15
+number	de	fuenfzehnter	15
+number	de	fuenfzehntes	15
+number	de	sechzehnte	16
+number	de	sechzehnter	16
+number	de	sechzehntes	16
+number	de	siebzehnte	17
+number	de	siebzehnter	17
+number	de	siebzehntes	17
+number	de	achtzehnte	18
+number	de	achtzehnter	18
+number	de	achtzehntes	18
+number	de	neunzehnte	19
+number	de	neunzehnter	19
+number	de	neunzehntes	19
+number	de	zwanzigste	20
+number	de	zwanzigster	20
+number	de	zwanzigstes	20
+number	de	dreißigste	30
+number	de	dreißigster	30
+number	de	dreißigstes	30
+number	de	dreissigste	30
+number	de	dreissigster	30
+number	de	dreissigstes	30
+number	de	vierzigste	40
+number	de	vierzigster	40
+number	de	vierzigstes	40
+number	de	fünfzigste	50
+number	de	fünfzigster	50
+number	de	fünfzigstes	50
+number	de	funfzigste	50
+number	de	funfzigster	50
+number	de	funfzigstes	50
+number	de	fuenfzigste	50
+number	de	fuenfzigster	50
+number	de	fuenfzigstes	50
+number	de	sechzigste	60
+number	de	sechzigster	60
+number	de	sechzigstes	60
+number	de	siebzigste	70
+number	de	siebzigster	70
+number	de	siebzigstes	70
+number	de	achtzigste	80
+number	de	achtzigster	80
+number	de	achtzigstes	80
+number	de	neunzigste	90
+number	de	neunzigster	90
+number	de	neunzigstes	90
+number	de	hundertste	100
+number	de	hundertster	100
+number	de	hundertstes	100
+number	de	tausendste	1000
+number	de	tausendster	1000
+number	de	tausendstes	1000
+number	de	millionste	1000000
+number	de	millionster	1000000
+number	de	millionstes	1000000
+number	de	millionenste	1000000
+number	de	millionenster	1000000
+number	de	millionenstes	1000000
+number	de	milliardeste	1000000000
+number	de	milliardester	1000000000
+number	de	milliardestes	1000000000
+number	de	milliardenste	1000000000
+number	de	milliardenster	1000000000
+number	de	milliardenstes	1000000000
+number	de	billionste	1000000000000
+number	de	billionster	1000000000000
+number	de	billionstes	1000000000000
+number	de	billionenste	1000000000000
+number	de	billionenster	1000000000000
+number	de	billionenstes	1000000000000
+number	de	billiardeste	1000000000000000
+number	de	billiardester	1000000000000000
+number	de	billiardestes	1000000000000000
+number	de	billiardenste	1000000000000000
+number	de	billiardenster	1000000000000000
+number	de	billiardenstes	1000000000000000
+number	el	μηδέν	0
+number	el	μηδεν	0
+number	el	ένας	1
+number	el	ενας	1
+number	el	ένα	1
+number	el	ενα	1
+number	el	δύο	2
+number	el	δυο	2
+number	el	τρεις	3
+number	el	τρία	3
+number	el	τρια	3
+number	el	τέσσερις	4
+number	el	τεσσερις	4
+number	el	τέσσερα	4
+number	el	τεσσερα	4
+number	el	πέντε	5
+number	el	πεντε	5
+number	el	έξι	6
+number	el	εξι	6
+number	el	επτά	7
+number	el	επτα	7
+number	el	οκτώ	8
+number	el	οκτω	8
+number	el	εννέα	9
+number	el	εννεα	9
+number	el	δέκα	10
+number	el	δεκα	10
+number	el	έντεκα	11
+number	el	εντεκα	11
+number	el	δώδεκα	12
+number	el	δωδεκα	12
+number	el	δεκα­τρεις	13
+number	el	δεκα­τρία	13
+number	el	δεκα­τρια	13
+number	el	δεκα­τέσσερις	14
+number	el	δεκα­τεσσερις	14
+number	el	δεκατέσσερα	14
+number	el	δεκατεσσερα	14
+number	el	δεκα­πέντε	15
+number	el	δεκα­πεντε	15
+number	el	δεκα­έξι	16
+number	el	δεκα­εξι	16
+number	el	δεκα­επτά	17
+number	el	δεκα­επτα	17
+number	el	δεκα­οκτώ	18
+number	el	δεκα­οκτω	18
+number	el	δεκα­εννέα	19
+number	el	δεκα­εννεα	19
+number	el	είκοσι	20
+number	el	εικοσι	20
+number	el	τριάντα	30
+number	el	τριαντα	30
+number	el	σαράντα	40
+number	el	σαραντα	40
+number	el	πενήντα	50
+number	el	πενηντα	50
+number	el	εξήντα	60
+number	el	εξηντα	60
+number	el	εβδομήντα	70
+number	el	εβδομηντα	70
+number	el	ογδόντα	80
+number	el	ογδοντα	80
+number	el	εννενήντα	90
+number	el	εννενηντα	90
+number	el	εκατό	100
+number	el	εκατο	100
+number	el	διακόσιοι	200
+number	el	διακοσιοι	200
+number	el	διακόσιες	200
+number	el	διακοσιες	200
+number	el	διακόσια	200
+number	el	διακοσια	200
+number	el	τριακόσιοι	300
+number	el	τριακοσιοι	300
+number	el	τριακόσιες	300
+number	el	τριακοσιες	300
+number	el	τριακόσια	300
+number	el	τριακοσια	300
+number	el	τετρακόσιοι	400
+number	el	τετρακοσιοι	400
+number	el	τετρακόσιες	400
+number	el	τετρακοσιες	400
+number	el	τετρακόσια	400
+number	el	τετρακοσια	400
+number	el	πεντακόσιοι	500
+number	el	πεντακοσιοι	500
+number	el	πεντακόσιες	500
+number	el	πεντακοσιες	500
+number	el	πεντακόσια	500
+number	el	πεντακοσια	500
+number	el	εξακόσιοι	600
+number	el	εξακοσιοι	600
+number	el	εξακόσιες	600
+number	el	εξακοσιες	600
+number	el	εξακόσια	600
+number	el	εξακοσια	600
+number	el	επτακόσιοι	700
+number	el	επτακοσιοι	700
+number	el	επτακόσιες	700
+number	el	επτακοσιες	700
+number	el	επτακόσια	700
+number	el	επτακοσια	700
+number	el	οκτακόσιοι	800
+number	el	οκτακοσιοι	800
+number	el	οκτακόσιες	800
+number	el	οκτακοσιες	800
+number	el	οκτακόσια	800
+number	el	οκτακοσια	800
+number	el	εννιακόσιοι	900
+number	el	εννιακοσιοι	900
+number	el	εννιακόσιες	900
+number	el	εννιακοσιες	900
+number	el	εννιακόσια	900
+number	el	εννιακοσια	900
+number	el	χίλιοι	1000
+number	el	χιλιοι	1000
+number	el	χίλιες	1000
+number	el	χιλιες	1000
+number	el	χίλια	1000
+number	el	χιλια	1000
+number	el	χίλιάδες	1000
+number	el	χιλιαδες	1000
+number	el	εκατομμύριο	1000000
+number	el	εκατομμυριο	1000000
+number	el	εκατομμύρια	1000000
+number	el	εκατομμυρια	1000000
+number	el	δισεκατομμύριο	1000000000
+number	el	δισεκατομμυριο	1000000000
+number	el	δισεκατομμύρια	1000000000
+number	el	δισεκατομμυρια	1000000000
+number	el	τρισεκατομμύριο	1000000000000
+number	el	τρισεκατομμυριο	1000000000000
+number	el	τρισεκατομμύρια	1000000000000
+number	el	τρισεκατομμυρια	1000000000000
+number	el	μηδενικός	0
+number	el	μηδενικος	0
+number	el	πρώτος	1
+number	el	πρωτος	1
+number	el	δεύτερος	2
+number	el	δευτερος	2
+number	el	τρίτος	3
+number	el	τριτος	3
+number	el	τέταρτος	4
+number	el	τεταρτος	4
+number	el	πέμπτος	5
+number	el	πεμπτος	5
+number	el	έκτος	6
+number	el	εκτος	6
+number	el	έβδομος	7
+number	el	εβδομος	7
+number	el	όγδοος	8
+number	el	ογδοος	8
+number	el	ένατος	9
+number	el	ενατος	9
+number	el	δέκατος	10
+number	el	δεκατος	10
+number	el	ενδέκατος	11
+number	el	ενδεκατος	11
+number	el	δωδέκατος	12
+number	el	δωδεκατος	12
+number	el	δέκατος	13
+number	el	εικοστός	20
+number	el	εικοστος	20
+number	el	τριακοστός	30
+number	el	τριακοστος	30
+number	el	τεσσαρακοστός	40
+number	el	τεσσαρακοστος	40
+number	el	πεντηκοστός	50
+number	el	πεντηκοστος	50
+number	el	εξηκοστός	60
+number	el	εξηκοστος	60
+number	el	εβδομηκοστός	70
+number	el	εβδομηκοστος	70
+number	el	ογδοηκοστός	80
+number	el	ογδοηκοστος	80
+number	el	εννενηκοστός	90
+number	el	εννενηκοστος	90
+number	el	εκατοστός	100
+number	el	εκατοστος	100
+number	el	διακοσιοστός	200
+number	el	διακοσιοστος	200
+number	el	τριακοσιοστός	300
+number	el	τριακοσιοστος	300
+number	el	τετρακοσιοστός	400
+number	el	τετρακοσιοστος	400
+number	el	πεντακοσιοστός	500
+number	el	πεντακοσιοστος	500
+number	el	εξακοσιοστός	600
+number	el	εξακοσιοστος	600
+number	el	επτακοσιοστός	700
+number	el	επτακοσιοστος	700
+number	el	οκτακοσιοστός	800
+number	el	οκτακοσιοστος	800
+number	el	εννεακοσιοστός	900
+number	el	εννεακοσιοστος	900
+number	el	χιλιοστός	1000
+number	el	χιλιοστος	1000
+number	el	δισχιλιοστός	2000
+number	el	δισχιλιοστος	2000
+number	el	τρισχιλιοστός	3000
+number	el	τρισχιλιοστος	3000
+number	el	εκατομμυριοστός	1000000
+number	el	εκατομμυριοστος	1000000
+number	el	δισεκατομμυριοστός	1000000000
+number	el	δισεκατομμυριοστος	1000000000
+number	el	τρισεκατομμυριοστός	1000000000000
+number	el	τρισεκατομμυριοστος	1000000000000
+number	el	μηδενική	0
+number	el	μηδενικη	0
+number	el	πρώτη	1
+number	el	πρωτη	1
+number	el	δεύτερη	2
+number	el	δευτερη	2
+number	el	τρίτη	3
+number	el	τριτη	3
+number	el	τέταρτη	4
+number	el	τεταρτη	4
+number	el	πέμπτη	5
+number	el	πεμπτη	5
+number	el	έκτη	6
+number	el	εκτη	6
+number	el	έβδομη	7
+number	el	εβδομη	7
+number	el	όγδοη	8
+number	el	ογδοη	8
+number	el	ένατη	9
+number	el	ενατη	9
+number	el	δέκατη	10
+number	el	δεκατη	10
+number	el	ενδέκατη	11
+number	el	ενδεκατη	11
+number	el	δωδέκατη	12
+number	el	δωδεκατη	12
+number	el	εικοστή	20
+number	el	εικοστη	20
+number	el	τριακοστή	30
+number	el	τριακοστη	30
+number	el	τεσσαρακοστή	40
+number	el	τεσσαρακοστη	40
+number	el	πεντηκοστή	50
+number	el	πεντηκοστη	50
+number	el	εξηκοστή	60
+number	el	εξηκοστη	60
+number	el	εβδομηκοστή	70
+number	el	εβδομηκοστη	70
+number	el	ογδοηκοστή	80
+number	el	ογδοηκοστη	80
+number	el	εννενηκοστή	90
+number	el	εννενηκοστη	90
+number	el	εκατοστή	100
+number	el	εκατοστη	100
+number	el	διακοσιοστή	200
+number	el	διακοσιοστη	200
+number	el	τριακοσιοστή	300
+number	el	τριακοσιοστη	300
+number	el	τρετρακοσιοστή	400
+number	el	τρετρακοσιοστη	400
+number	el	πεντακοσιοστή	500
+number	el	πεντακοσιοστη	500
+number	el	εξακοσιοστή	600
+number	el	εξακοσιοστη	600
+number	el	επτακοσιοστή	700
+number	el	επτακοσιοστη	700
+number	el	οκτακοσιοστή	800
+number	el	οκτακοσιοστη	800
+number	el	εννεακοσιοστή	900
+number	el	εννεακοσιοστη	900
+number	el	χιλιοστή	1000
+number	el	χιλιοστη	1000
+number	el	δισχιλιοστή	2000
+number	el	δισχιλιοστη	2000
+number	el	τρισχιλιοστή	3000
+number	el	τρισχιλιοστη	3000
+number	el	εκατομμυριοστή	1000000
+number	el	εκατομμυριοστη	1000000
+number	el	δισεκατομμυριοστή	1000000000
+number	el	δισεκατομμυριοστη	1000000000
+number	el	τρισεκατομμυριοστή	1000000000000
+number	el	τρισεκατομμυριοστη	1000000000000
+number	el	μηδενικό	0
+number	el	μηδενικο	0
+number	el	πρώτο	1
+number	el	πρωτο	1
+number	el	δεύτερο	2
+number	el	δευτερο	2
+number	el	τρίτο	3
+number	el	τριτο	3
+number	el	τέταρτο	4
+number	el	τεταρτο	4
+number	el	πέμπτο	5
+number	el	πεμπτο	5
+number	el	έκτο	6
+number	el	εκτο	6
+number	el	έβδομο	7
+number	el	εβδομο	7
+number	el	όγδο	8
+number	el	ογδο	8
+number	el	ένατο	9
+number	el	ενατο	9
+number	el	δέκατο	10
+number	el	δεκατο	10
+number	el	ενδέκατο	11
+number	el	ενδεκατο	11
+number	el	δωδέκατο	12
+number	el	δωδεκατο	12
+number	el	εικοστό	20
+number	el	εικοστο	20
+number	el	τριακοστό	30
+number	el	τριακοστο	30
+number	el	τεσσαρακοστό	40
+number	el	τεσσαρακοστο	40
+number	el	πεντηκοστό	50
+number	el	πεντηκοστο	50
+number	el	εξηκοστό	60
+number	el	εξηκοστο	60
+number	el	εβδομηκοστό	70
+number	el	εβδομηκοστο	70
+number	el	ογδοηκοστό	80
+number	el	ογδοηκοστο	80
+number	el	εννενηκοστό	90
+number	el	εννενηκοστο	90
+number	el	εκατοστό	100
+number	el	εκατοστο	100
+number	el	διακοσιοστό	200
+number	el	διακοσιοστο	200
+number	el	τριακοσιοστό	300
+number	el	τριακοσιοστο	300
+number	el	τετρακοσιοστό	400
+number	el	τετρακοσιοστο	400
+number	el	πεντακοσιοστό	500
+number	el	πεντακοσιοστο	500
+number	el	επτακοσιοστό	700
+number	el	επτακοσιοστο	700
+number	el	οκτακοσιοστό	800
+number	el	οκτακοσιοστο	800
+number	el	εννεακοσιοστό	900
+number	el	εννεακοσιοστο	900
+number	el	χιλιοστό	1000
+number	el	χιλιοστο	1000
+number	el	δισχιλιοστό	2000
+number	el	δισχιλιοστο	2000
+number	el	τρισχιλιοστό	3000
+number	el	τρισχιλιοστο	3000
+number	el	εκατομμυριοστό	1000000
+number	el	εκατομμυριοστο	1000000
+number	el	δισεκατομμυριοστό	1000000000
+number	el	δισεκατομμυριοστο	1000000000
+number	el	τρισεκατομμυριοστό	1000000000000
+number	el	τρισεκατομμυριοστο	1000000000000
+number	en	zero	0
+number	en	oh	0
+number	en	one	1
+number	en	two	2
+number	en	three	3
+number	en	four	4
+number	en	five	5
+number	en	six	6
+number	en	seven	7
+number	en	eight	8
+number	en	nine	9
+number	en	ten	10
+number	en	eleven	11
+number	en	twelve	12
+number	en	thirteen	13
+number	en	fourteen	14
+number	en	fifteen	15
+number	en	sixteen	16
+number	en	seventeen	17
+number	en	eighteen	18
+number	en	nineteen	19
+number	en	twenty	20
+number	en	thirty	30
+number	en	forty	40
+number	en	fourty	40
+number	en	fifty	50
+number	en	sixty	60
+number	en	seventy	70
+number	en	eighty	80
+number	en	ninety	90
+number	en	hundred	100
+number	en	thousand	1000
+number	en	million	1000000
+number	en	billion	1000000000
+number	en	first	1
+number	en	second	2
+number	en	third	3
+number	en	fourth	4
+number	en	fifth	5
+number	en	sixth	6
+number	en	seventh	7
+number	en	eighth	8
+number	en	ninth	9
+number	en	tenth	10
+number	en	eleventh	11
+number	en	twelvth	12
+number	en	twelveth	12
+number	en	twelfth	12
+number	en	thirteenth	13
+number	en	fourteenth	14
+number	en	forteenth	14
+number	en	fifteenth	15
+number	en	sixteenth	16
+number	en	seventeenth	17
+number	en	eighteenth	18
+number	en	nineteenth	19
+number	en	twentieth	20
+number	en	thirtieth	30
+number	en	fortieth	40
+number	en	fourtieth	40
+number	en	fiftieth	50
+number	en	sixtieth	60
+number	en	seventieth	70
+number	en	eightieth	80
+number	en	ninetieth	90
+number	en	hundredth	100
+number	en	thousandth	1000
+number	en	millionth	1000000
+number	en	billionth	1000000000
+number	es	cero	0
+number	es	un	1
+number	es	uno	1
+number	es	dos	2
+number	es	tres	3
+number	es	cuatro	4
+number	es	cinco	5
+number	es	seis	6
+number	es	siete	7
+number	es	ocho	8
+number	es	nueve	9
+number	es	diez	10
+number	es	once	11
+number	es	doce	12
+number	es	trece	13
+number	es	catorce	14
+number	es	quince	15
+number	es	dieciseis	16
+number	es	diecisiete	17
+number	es	dieciocho	18
+number	es	diecinueve	19
+number	es	veinte	20
+number	es	veintiun	21
+number	es	veintidós	22
+number	es	veintidos	22
+number	es	veintitrés	23
+number	es	veintitres	23
+number	es	veinticuatro	24
+number	es	veinticinco	25
+number	es	veintiséis	26
+number	es	veintiseis	26
+number	es	veintisiete	27
+number	es	veintiocho	28
+number	es	veintinueve	29
+number	es	treinta	30
+number	es	cuarenta	40
+number	es	cincuenta	50
+number	es	sesenta	60
+number	es	setenta	70
+number	es	ochenta	80
+number	es	noventa	90
+number	es	cien	100
+number	es	ciento	100
+number	es	doscientos	200
+number	es	doscientas	200
+number	es	trescientos	300
+number	es	trescientas	300
+number	es	cuatrocientos	400
+number	es	cuatrocientas	400
+number	es	quinientos	500
+number	es	quinientas	500
+number	es	seiscientos	600
+number	es	seiscientas	600
+number	es	setecientos	700
+number	es	setecientas	700
+number	es	ochocientos	800
+number	es	ocho­cientas	800
+number	es	novecientos	900
+number	es	novecientas	900
+number	es	mil	1000
+number	es	milion	1000000
+number	es	miliones	1000000
+number	es	bilion	1000000000
+number	es	biliones	1000000000
+number	es	primer	1
+number	es	primero	1
+number	es	primera	1
+number	es	segundo	2
+number	es	segunda	2
+number	es	tercer	3
+number	es	tercero	3
+number	es	tercera	3
+number	es	cuarto	4
+number	es	cuarta	4
+number	es	quinto	5
+number	es	sexto	6
+number	es	sexta	6
+number	es	septimo	7
+number	es	septima	7
+number	es	octavo	8
+number	es	octava	8
+number	es	noveno	9
+number	es	novena	9
+number	es	decimo	10
+number	es	decima	10
+number	es	undecimo	11
+number	es	decimoprimera	11
+number	es	duodecimo	12
+number	es	decimosegunda	12
+number	es	decimotercero	13
+number	es	decimotercera	13
+number	es	decimocuarto	14
+number	es	decimocuarta	14
+number	es	decimoquinto	15
+number	es	decimoquinta	15
+number	es	decimosexto	16
+number	es	decimosexta	16
+number	es	decimoseptimo	17
+number	es	decimoseptima	17
+number	es	decimooctavo	18
+number	es	decimooctava	18
+number	es	decimonoveno	19
+number	es	decimonovena	19
+number	es	vigesimo	20
+number	es	vigesima	20
+number	es	trigesimo	30
+number	es	trigesima	30
+number	es	cuadragesimo	40
+number	es	cuadragesima	40
+number	es	quincuagesimo	50
+number	es	quincuagesima	50
+number	es	sexagesimo	60
+number	es	sexagesima	60
+number	es	septuagesimo	70
+number	es	septuagesima	70
+number	es	octogesimo	80
+number	es	octogesima	80
+number	es	nonagesimo	90
+number	es	nonagesima	90
+number	es	centesimo	100
+number	es	centesima	100
+number	es	ducentesimo	200
+number	es	ducentesima	200
+number	es	tricentesimo	300
+number	es	tricentesima	300
+number	es	cuadringentesimo	400
+number	es	cuadringentesima	400
+number	es	quingentesimo	500
+number	es	quingentesima	500
+number	es	sexcentesimo	600
+number	es	sexcentesima	600
+number	es	septingentesimo	700
+number	es	septingentesima	700
+number	es	octingesimo	800
+number	es	octingesima	800
+number	es	noningentesimo	900
+number	es	noningentesima	900
+number	es	milesimo	1000
+number	es	milesima	1000
+number	es	millonesimo	1000000
+number	es	millonesima	1000000
+number	es	billonesimo	1000000000
+number	es	billonesima	1000000000
+number	et	null	0
+number	et	üks	1
+number	et	uks	1
+number	et	kaks	2
+number	et	kolm	3
+number	et	neli	4
+number	et	viis	5
+number	et	kuus	6
+number	et	seitse	7
+number	et	kaheksa	8
+number	et	üheksa	9
+number	et	uheksa	9
+number	et	kümme	10
+number	et	kumme	10
+number	et	üksteist	11
+number	et	kaksteist	12
+number	et	kolmteist	13
+number	et	neliteist	14
+number	et	viisteist	15
+number	et	kuusteist	16
+number	et	seitseteist	17
+number	et	kaheksateist	18
+number	et	üheksateist	19
+number	et	kakskümmend	20
+number	et	kakskummend	20
+number	et	kolmkümmend	30
+number	et	kolmkummend	30
+number	et	nelikümmend	40
+number	et	nelikummend	40
+number	et	viiskümmend	50
+number	et	viiskummend	50
+number	et	kuuskümmend	60
+number	et	kuuskummend	60
+number	et	seitsekümmend	70
+number	et	seitsekummend	70
+number	et	kaheksakümmend	80
+number	et	kaheksakummend	80
+number	et	üheksakümmend	90
+number	et	üheksakummend	90
+number	et	sada	100
+number	et	tuhat	1000
+number	et	miljon	1000000
+number	et	miljonit	1000000
+number	et	miljard	1000000000
+number	et	miljardit	1000000000
+number	et	biljon	1000000000000
+number	et	biljonit	1000000000000
+number	et	biljard	1000000000000000
+number	et	biljardit	1000000000000000
+number	fi	nolla	0
+number	fi	yksi	1
+number	fi	kaksi	2
+number	fi	kolme	3
+number	fi	neljä	4
+number	fi	viisi	5
+number	fi	kuusi	6
+number	fi	seitsemän	7
+number	fi	kahdeksan	8
+number	fi	yhdeksän	9
+number	fi	kymmenen	10
+number	fi	yksitoista	11
+number	fi	kaksitoista	12
+number	fi	kolmetoista	13
+number	fi	neljätoista	14
+number	fi	viisitoista	15
+number	fi	kuusitoista	16
+number	fi	seitsemäntoista	17
+number	fi	kahdeksantoista	18
+number	fi	yhdeksäntoista	19
+number	fi	kaksikymmentä	20
+number	fi	kaksikymmenta	20
+number	fi	kaksikymmentae	20
+number	fi	kolmekymmentä	30
+number	fi	kolmekymmenta	30
+number	fi	kolmekymmentae	30
+number	fi	neljäkymmentä	40
+number	fi	neljäkymmenta	40
+number	fi	neljäkymmentae	40
+number	fi	viisikymmentä	50
+number	fi	viisikymmenta	50
+number	fi	viisikymmentae	50
+number	fi	kuusikymmentä	60
+number	fi	kuusikymmenta	60
+number	fi	kuusikymmentae	60
+number	fi	seitsemänkymmentä	70
+number	fi	seitsemankymmenta	70
+number	fi	seitsemaenkymmentae	70
+number	fi	kahdeksankymmentä	80
+number	fi	kahdeksankymmenta	80
+number	fi	kahdeksankymmentae	80
+number	fi	yhdeksänkymmentä	90
+number	fi	yhdeksänkymmenta	90
+number	fi	yhdeksänkymmentae	90
+number	fi	sata	100
+number	fi	sataa	100
+number	fi	tuhat	1000
+number	fi	tuhatta	1000
+number	fi	miljoona	1000000
+number	fi	miljoonaa	1000000
+number	fi	miljardi	1000000000
+number	fi	miljardia	1000000000
+number	fi	biljoona	1000000000000
+number	fi	biljoonaa	1000000000000
+number	fi	ensimmäinen	1
+number	fi	ensimmainen	1
+number	fi	ensimmaeinen	1
+number	fi	toinen	2
+number	fi	kolmas	3
+number	fi	neljäs	4
+number	fi	neljas	4
+number	fi	neljaes	4
+number	fi	viides	5
+number	fi	kuudes	6
+number	fi	seitsemäs	7
+number	fi	seitsemas	7
+number	fi	seitsemaes	7
+number	fi	kahdeksas	8
+number	fi	yhdeksäs	9
+number	fi	yhdeksas	9
+number	fi	yhdeksaes	9
+number	fi	kymmenes	10
+number	fi	yhdestoista	11
+number	fi	kahdestoista	12
+number	fi	kolmastoista	13
+number	fi	neljästoista	14
+number	fi	neljastoista	14
+number	fi	neljaestoista	14
+number	fi	viidestoista	15
+number	fi	kuudestoista	16
+number	fi	seitsemästoista	17
+number	fi	seitsemastoista	17
+number	fi	seitsemaestoista	17
+number	fi	kahdeksastoista	18
+number	fi	yhdeksästoista	19
+number	fi	yhdeksastoista	19
+number	fi	yhdeksaestoista	19
+number	fi	kahdeskymmenes	20
+number	fi	kolmaskymmenes	30
+number	fi	neljäskymmenes	40
+number	fi	neljaskymmenes	40
+number	fi	neljaeskymmenes	40
+number	fi	viideskymmenes	50
+number	fi	kuudeskymmenes	60
+number	fi	seitsemäskymmenes	70
+number	fi	seitsemaskymmenes	70
+number	fi	seitsemaeskymmenes	70
+number	fi	kahdeksaskymmenes	80
+number	fi	yhdeksäskymmenes	90
+number	fi	yhdeksaskymmenes	90
+number	fi	yhdeksaeskymmenes	90
+number	fi	sadas	100
+number	fi	tuhannes	1000
+number	fi	miljoonas	1000000
+number	fi	miljardis	1000000000
+number	fi	biljoonas	1000000000000
+number	fr	zéro	0
+number	fr	zero	0
+number	fr	un	1
+number	fr	une	1
+number	fr	deux	2
+number	fr	trois	3
+number	fr	quatre	4
+number	fr	cinq	5
+number	fr	six	6
+number	fr	sept	7
+number	fr	huit	8
+number	fr	neuf	9
+number	fr	dix	10
+number	fr	onze	11
+number	fr	douze	12
+number	fr	treize	13
+number	fr	quatorze	14
+number	fr	quinze	15
+number	fr	seize	16
+number	fr	dix-sept	17
+number	fr	dix-huit	18
+number	fr	dixhuit	18
+number	fr	dix-neuf	19
+number	fr	dixneuf	19
+number	fr	vingt	20
+number	fr	vingt-et-un	21
+number	fr	trente	30
+number	fr	trente-et-un	31
+number	fr	quarante	40
+number	fr	quarante-et-un	41
+number	fr	cinquante	50
+number	fr	cinquante-et-un	51
+number	fr	soixante	60
+number	fr	septante	70
+number	fr	huitante	80
+number	fr	quatre-vingt	80
+number	fr	quatrevingt	80
+number	fr	quatre-vingts	80
+number	fr	quatrevingts	80
+number	fr	octante	80
+number	fr	nonante	90
+number	fr	cent	100
+number	fr	cents	100
+number	fr	mille	1000
+number	fr	million	1000000
+number	fr	millions	1000000
+number	fr	milliard	1000000000
+number	fr	milliards	1000000000
+number	fr	billion	1000000000000
+number	fr	billions	1000000000000
+number	fr	billiard	1000000000000000
+number	fr	billiards	1000000000000000
+number	fr	zeroième	0
+number	fr	zeroieme	0
+number	fr	unième	1
+number	fr	unieme	1
+number	fr	premier	1
+number	fr	premiers	1
+number	fr	première	1
+number	fr	premiere	1
+number	fr	premieres	1
+number	fr	deuxième	2
+number	fr	deuxieme	2
+number	fr	deuxièmes	2
+number	fr	deuxiemes	2
+number	fr	second	2
+number	fr	seconde	2
+number	fr	secondes	2
+number	fr	troisième	3
+number	fr	troisieme	3
+number	fr	troisièmes	3
+number	fr	troisiemes	3
+number	fr	quatrième	4
+number	fr	quatrieme	4
+number	fr	quatrièmes	4
+number	fr	cinquieme	5
+number	fr	cinquième	5
+number	fr	cinquiemes	5
+number	fr	cinquièmes	5
+number	fr	sixieme	6
+number	fr	sixième	6
+number	fr	sixiemes	6
+number	fr	sixièmes	6
+number	fr	septieme	7
+number	fr	septième	7
+number	fr	septiemes	7
+number	fr	septièmes	7
+number	fr	huitieme	8
+number	fr	huitième	8
+number	fr	huitiemes	8
+number	fr	huitièmes	8
+number	fr	neuvieme	9
+number	fr	neuvième	9
+number	fr	neuviemes	9
+number	fr	neuvièmes	9
+number	fr	dixieme	10
+number	fr	dixième	10
+number	fr	dixiemes	10
+number	fr	dixièmes	10
+number	fr	onzieme	11
+number	fr	onzième	11
+number	fr	onziemes	11
+number	fr	onzièmes	11
+number	fr	douzieme	12
+number	fr	douzième	12
+number	fr	douziemes	12
+number	fr	douzièmes	12
+number	fr	treizieme	13
+number	fr	treizième	13
+number	fr	treiziemes	13
+number	fr	treizièmes	13
+number	fr	quatorzieme	14
+number	fr	quatorzième	14
+number	fr	quatorziemes	14
+number	fr	quatorzièmes	14
+number	fr	quinzieme	15
+number	fr	quinzième	15
+number	fr	quinziemes	15
+number	fr	quinzièmes	15
+number	fr	seizieme	16
+number	fr	seizième	16
+number	fr	seiziemes	16
+number	fr	seizièmes	16
+number	fr	dixseptieme	17
+number	fr	dixseptième	17
+number	fr	dixseptiemes	17
+number	fr	dixseptièmes	17
+number	fr	dixhuitieme	18
+number	fr	dixhuitième	18
+number	fr	dixhuitiemes	18
+number	fr	dixhuitièmes	18
+number	fr	dixneuvieme	19
+number	fr	dixneuvième	19
+number	fr	dixneuviemes	19
+number	fr	dixneuvièmes	19
+number	fr	vingtieme	20
+number	fr	vingtième	20
+number	fr	vingtiemes	20
+number	fr	vingtièmes	20
+number	fr	trentieme	30
+number	fr	trentième	30
+number	fr	trentiemes	30
+number	fr	trentièmes	30
+number	fr	quarantieme	40
+number	fr	quarantième	40
+number	fr	quarantiemes	40
+number	fr	quarantièmes	40
+number	fr	cinquantieme	50
+number	fr	cinquantième	50
+number	fr	cinquantiemes	50
+number	fr	cinquantièmes	50
+number	fr	soixantieme	60
+number	fr	soixantième	60
+number	fr	soixantiemes	60
+number	fr	soixantièmes	60
+number	fr	septantieme	70
+number	fr	septantième	70
+number	fr	septantiemes	70
+number	fr	septantièmes	70
+number	fr	quatrevingtieme	80
+number	fr	quatrevingtième	80
+number	fr	quatrevingtiemes	80
+number	fr	quatrevingtièmes	80
+number	fr	huitantieme	80
+number	fr	huitantième	80
+number	fr	huitantiemes	80
+number	fr	huitantièmes	80
+number	fr	nonantieme	90
+number	fr	nonantième	90
+number	fr	nonantiemes	90
+number	fr	nonantièmes	90
+number	fr	centieme	100
+number	fr	centième	100
+number	fr	centiemes	100
+number	fr	centièmes	100
+number	fr	millieme	1000
+number	fr	millième	1000
+number	fr	milliemes	1000
+number	fr	millièmes	1000
+number	ga	náid	0
+number	ga	naid	0
+number	ga	haon	1
+number	ga	aon	1
+number	ga	dó	2
+number	ga	do	2
+number	ga	dhá	2
+number	ga	dha	2
+number	ga	trí	3
+number	ga	tri	3
+number	ga	ceathair	4
+number	ga	ceithre	4
+number	ga	cúig	5
+number	ga	cuig	5
+number	ga	sé	6
+number	ga	se	6
+number	ga	seacht	7
+number	ga	hocht	8
+number	ga	ocht	8
+number	ga	naoi	9
+number	ga	deich	10
+number	ga	déag	10
+number	ga	deag	10
+number	ga	dhéag	10
+number	ga	dheag	10
+number	ga	fiche	20
+number	ga	tríocha	30
+number	ga	triocha	30
+number	ga	daichead	40
+number	ga	caoga	50
+number	ga	seasca	60
+number	ga	seachtó	70
+number	ga	seachto	70
+number	ga	ochtó	80
+number	ga	ochto	80
+number	ga	nócha	90
+number	ga	nocha	90
+number	ga	céad	100
+number	ga	míle	1000
+number	ga	mile	1000
+number	ga	mhíle	1000
+number	ga	mhile	1000
+number	ga	milliún	1000000
+number	ga	milliun	1000000
+number	ga	billiún	1000000000
+number	ga	billiun	1000000000
+number	ga	dtrilliún	1000000000000
+number	ga	dtrilliun	1000000000000
+number	ga	thrilliún	1000000000000
+number	ga	thrilliun	1000000000000
+number	ga	quadrilliún	1000000000000000
+number	ga	quadrilliun	1000000000000000
+number	hr	nula	0
+number	hr	jedan	1
+number	hr	jedna	1
+number	hr	jedno	1
+number	hr	dva	2
+number	hr	dvije	2
+number	hr	tri	3
+number	hr	četiri	4
+number	hr	cetiri	4
+number	hr	pet	5
+number	hr	šest	6
+number	hr	sest	6
+number	hr	sedam	7
+number	hr	osam	8
+number	hr	devet	9
+number	hr	deset	10
+number	hr	jedanaest	11
+number	hr	dvanaest	12
+number	hr	trinaest	13
+number	hr	četrnaest	14
+number	hr	cetrnaest	14
+number	hr	petnaest	15
+number	hr	šesnaest	16
+number	hr	sesnaest	16
+number	hr	sedamnaest	17
+number	hr	osamnaest	18
+number	hr	devetnaest	19
+number	hr	dvadeset	20
+number	hr	trideset	30
+number	hr	četrdeset	40
+number	hr	cetrdeset	40
+number	hr	pedeset	50
+number	hr	šezdeset	60
+number	hr	sezdeset	60
+number	hr	sedamdeset	70
+number	hr	osamdeset	80
+number	hr	devedeset	90
+number	hr	sto	100
+number	hr	dvjesto	200
+number	hr	tristo	300
+number	hr	četiristo	400
+number	hr	cetiristo	400
+number	hr	petsto	500
+number	hr	šeststo	600
+number	hr	seststo	600
+number	hr	sedamsto	700
+number	hr	osamsto	800
+number	hr	devetsto	900
+number	hr	tisuću	1000
+number	hr	tisucu	1000
+number	hr	tisuće	1000
+number	hr	tisuce	1000
+number	hr	tisuća	1000
+number	hr	tisuca	1000
+number	hr	milijun	1000000
+number	hr	milijuna	1000000
+number	hr	milijarda	1000000000
+number	hr	milijarde	1000000000
+number	hr	milijardi	1000000000
+number	hr	bilijun	1000000000000
+number	hr	bilijuna	1000000000000
+number	hr	bilijarda	1000000000000000
+number	hr	bilijarde	1000000000000000
+number	hr	bilijardi	1000000000000000
+number	hr	nulai	0
+number	hr	prvi	1
+number	hr	drugi	2
+number	hr	treći	3
+number	hr	treci	3
+number	hr	četvrti	4
+number	hr	cetvrti	4
+number	hr	peti	5
+number	hr	šesti	6
+number	hr	sesti	6
+number	hr	sedmi	7
+number	hr	osmi	8
+number	hr	deveti	9
+number	hr	deseti	10
+number	hr	jedanaesti	11
+number	hr	dvanaesti	12
+number	hr	trinaesti	13
+number	hr	četrnaesti	14
+number	hr	cetrnaesti	14
+number	hr	petnaesti	15
+number	hr	šesnaesti	16
+number	hr	sesnaesti	16
+number	hr	sedamnaesti	17
+number	hr	osamnaesti	18
+number	hr	devetnaesti	19
+number	hr	dvadeseti	20
+number	hr	trideseti	30
+number	hr	četrdeseti	40
+number	hr	cetrdeseti	40
+number	hr	pedeseti	50
+number	hr	šezdeseti	60
+number	hr	sezdeseti	60
+number	hr	sedamdeseti	70
+number	hr	osamdeseti	80
+number	hr	devedeseti	90
+number	hr	stoti	100
+number	hr	st	100
+number	hr	dvest	200
+number	hr	trist	300
+number	hr	četrist	400
+number	hr	cetrist	400
+number	hr	petst	500
+number	hr	šest	600
+number	hr	sest	600
+number	hr	sedamst	700
+number	hr	osamst	800
+number	hr	devetst	900
+number	hr	milijuny	1000000
+number	hr	milijardy	1000000000
+number	hr	bilijuny	1000000000000
+number	hr	bilijardy	1000000000000000
+number	hr	nulaa	0
+number	hr	prva	1
+number	hr	druga	2
+number	hr	treća	3
+number	hr	treca	3
+number	hr	četvrta	4
+number	hr	cetvrta	4
+number	hr	peta	5
+number	hr	šesta	6
+number	hr	sesta	6
+number	hr	sedma	7
+number	hr	osma	8
+number	hr	deveta	9
+number	hr	deseta	10
+number	hr	jedanaesta	11
+number	hr	dvanaesta	12
+number	hr	trinaesta	13
+number	hr	četrnaesta	14
+number	hr	cetrnaesta	14
+number	hr	petnaesta	15
+number	hr	šesnaesta	16
+number	hr	sesnaesta	16
+number	hr	sedamnaesta	17
+number	hr	osamnaesta	18
+number	hr	devetnaesta	19
+number	hr	dvadeseta	20
+number	hr	trideseta	30
+number	hr	četrdeseta	40
+number	hr	cetrdeseta	40
+number	hr	pedeseta	50
+number	hr	šezdeseta	60
+number	hr	sezdeseta	60
+number	hr	sedamdeseta	70
+number	hr	osamdeseta	80
+number	hr	devedeseta	90
+number	hr	stota	100
+number	hr	nulao	0
+number	hr	prvo	1
+number	hr	drugo	2
+number	hr	treće	3
+number	hr	trece	3
+number	hr	četvrto	4
+number	hr	cetvrto	4
+number	hr	peto	5
+number	hr	šesto	6
+number	hr	sesto	6
+number	hr	sedmo	7
+number	hr	osmo	8
+number	hr	deveto	9
+number	hr	deseto	10
+number	hr	jedanaesto	11
+number	hr	dvanaesto	12
+number	hr	trinaesto	13
+number	hr	četrnaesto	14
+number	hr	cetrnaesto	14
+number	hr	petnaesto	15
+number	hr	šesnaesto	16
+number	hr	sesnaesto	16
+number	hr	sedamnaesto	17
+number	hr	osamnaesto	18
+number	hr	devetnaesto	19
+number	hr	dvadeseto	20
+number	hr	trideseto	30
+number	hr	četrdeseto	40
+number	hr	cetrdeseto	40
+number	hr	pedeseto	50
+number	hr	šezdeseto	60
+number	hr	sezdeseto	60
+number	hr	sedamdeseto	70
+number	hr	osamdeseto	80
+number	hr	devedeseto	90
+number	hr	stoto	100
+number	hu	nulla	0
+number	hu	egy	1
+number	hu	kettő	2
+number	hu	ketto	2
+number	hu	két	2
+number	hu	ket	2
+number	hu	három	3
+number	hu	harom	3
+number	hu	négy	4
+number	hu	negy	4
+number	hu	öt	5
+number	hu	ot	5
+number	hu	hat	6
+number	hu	hét	7
+number	hu	het	7
+number	hu	nyolc	8
+number	hu	kilenc	9
+number	hu	tíz	10
+number	hu	tiz	10
+number	hu	tizen­	10
+number	hu	húsz	20
+number	hu	husz	20
+number	hu	huszon­	20
+number	hu	harminc	30
+number	hu	negyven	40
+number	hu	ötven	50
+number	hu	otven	50
+number	hu	hatvan	60
+number	hu	hetven	70
+number	hu	nyolcvan	80
+number	hu	kilencven	90
+number	hu	száz	100
+number	hu	szaz	100
+number	hu	ezer	1000
+number	hu	millió	1000000
+number	hu	millio	1000000
+number	hu	milliárd	1000000000
+number	hu	milliard	1000000000
+number	hu	billió	1000000000000
+number	hu	billio	1000000000000
+number	hu	billiárd	1000000000000000
+number	hu	billiard	1000000000000000
+number	hu	edik	0
+number	hu	első	1
+number	hu	elso	1
+number	hu	egyedik	1
+number	hu	második	2
+number	hu	masodik	2
+number	hu	kettedik	2
+number	hu	harmadik	3
+number	hu	negyedik	4
+number	hu	ötödik	5
+number	hu	hatodik	6
+number	hu	hetedik	7
+number	hu	nyolcadik	8
+number	hu	kilencedik	9
+number	hu	tizedik	10
+number	hu	huszadik	20
+number	hu	harmincadik	30
+number	hu	hatvanadik	60
+number	hu	nyolcvanadik	80
+number	hu	századik	100
+number	hu	szazadik	100
+number	hu	milliomodik	1000000
+number	it	zero	0
+number	it	un	1
+number	it	uno	1
+number	it	una	1
+number	it	due	2
+number	it	tre	3
+number	it	tré	3
+number	it	quattro	4
+number	it	cinque	5
+number	it	sei	6
+number	it	sette	7
+number	it	otto	8
+number	it	nove	9
+number	it	dieci	10
+number	it	undici	11
+number	it	dodici	12
+number	it	tredici	13
+number	it	quattordici	14
+number	it	quindici	15
+number	it	sedici	16
+number	it	diciassette	17
+number	it	diciotto	18
+number	it	diciannove	19
+number	it	venti	20
+number	it	ventuno	21
+number	it	ventotto	28
+number	it	trenta	30
+number	it	trentuno	31
+number	it	trentotto	38
+number	it	quaranta	40
+number	it	quarantuno	41
+number	it	quarantotto	48
+number	it	cinquanta	50
+number	it	cinquantuno	51
+number	it	cinquantotto	58
+number	it	sessanta	60
+number	it	sessantuno	61
+number	it	sessantotto	68
+number	it	settanta	70
+number	it	settantuno	71
+number	it	settantotto	78
+number	it	ottanta	80
+number	it	ottantuno	81
+number	it	ottantotto	88
+number	it	novanta	90
+number	it	novantuno	91
+number	it	novantotto	91
+number	it	cento	100
+number	it	cent	100
+number	it	mille	1000
+number	it	mila	1000
+number	it	milione	1000000
+number	it	milioni	1000000
+number	it	miliardo	1000000000
+number	it	miliardi	1000000000
+number	it	bilione	1000000000000
+number	it	bilioni	1000000000000
+number	it	biliarde	1000000000000000
+number	it	biliardi	1000000000000000
+number	it	primo	1
+number	it	secondo	2
+number	it	terzo	3
+number	it	quarto	4
+number	it	quinto	5
+number	it	sesto	6
+number	it	settimo	7
+number	it	ottavo	8
+number	it	nono	9
+number	it	duesimo	2
+number	it	treesimo	3
+number	it	quattresimo	4
+number	it	cinquesimo	5
+number	it	seiesimo	6
+number	it	settesimo	7
+number	it	ottesimo	8
+number	it	novesimo	9
+number	it	decimo	10
+number	it	undicesimo	11
+number	it	dodicesimo	12
+number	it	tredicesimo	13
+number	it	quattordicesimo	14
+number	it	quindicesimo	15
+number	it	sedicesimo	16
+number	it	diciassettesimo	17
+number	it	diciottesimo	18
+number	it	diciannovesimo	19
+number	it	ventesimo	20
+number	it	ventunesimo	21
+number	it	ventottesimo	28
+number	it	trentesimo	30
+number	it	trentunesimo	31
+number	it	trentottesimo	38
+number	it	quarantesimo	40
+number	it	quarantunesimo	41
+number	it	quarantottesimo	48
+number	it	cinquantesimo	50
+number	it	cinquantunesimo	51
+number	it	cinquantottesimo	58
+number	it	sessantesimo	60
+number	it	sessantunesimo	61
+number	it	sessantottesimo	68
+number	it	settantesimo	70
+number	it	settantunesimo	71
+number	it	settantottesimo	78
+number	it	ottantesimo	80
+number	it	ottantunesimo	81
+number	it	ottantottesimo	88
+number	it	novantesimo	90
+number	it	novantunesimo	91
+number	it	novantottesimo	98
+number	it	prima	1
+number	it	seconda	2
+number	it	terza	3
+number	it	quarta	4
+number	it	quinta	5
+number	it	sesta	6
+number	it	settima	7
+number	it	ottava	8
+number	it	nona	9
+number	it	duesima	2
+number	it	treesima	3
+number	it	quattresima	4
+number	it	cinquesima	5
+number	it	seiesima	6
+number	it	settesima	7
+number	it	ottesima	8
+number	it	novesima	9
+number	it	decima	10
+number	it	undicesima	11
+number	it	dodicesima	12
+number	it	tredicesima	13
+number	it	quattordicesima	14
+number	it	quindicesima	15
+number	it	sedicesima	16
+number	it	diciassettesima	17
+number	it	diciottesima	18
+number	it	diciannovesima	19
+number	it	ventesima	20
+number	it	ventunesima	21
+number	it	ventottesima	28
+number	it	trentesima	30
+number	it	trentunesima	31
+number	it	trentottesima	38
+number	it	quarantesima	40
+number	it	quarantunesima	41
+number	it	quarantottesima	48
+number	it	cinquantesima	50
+number	it	cinquantunesima	51
+number	it	cinquantottesima	58
+number	it	sessantesima	60
+number	it	sessantunesima	61
+number	it	sessantottesima	68
+number	it	settantesima	70
+number	it	settantunesima	71
+number	it	settantottesima	78
+number	it	ottantesima	80
+number	it	ottantunesima	81
+number	it	ottantottesima	88
+number	it	novantesima	90
+number	it	novantunesima	91
+number	it	novantottesima	98
+number	ja	〇	0
+number	ja	一	1
+number	ja	二	2
+number	ja	三	3
+number	ja	四	4
+number	ja	五	5
+number	ja	六	6
+number	ja	七	7
+number	ja	八	8
+number	ja	九	9
+number	ja	十	10
+number	ja	百	100
+number	ja	千	1000
+number	ja	万	10000
+number	ja	億	100000000
+number	ja	兆	1000000000000
+number	ja	京	10000000000000000
+number	ko	영	0
+number	ko	일	1
+number	ko	이	2
+number	ko	삼	3
+number	ko	사	4
+number	ko	오	5
+number	ko	육	6
+number	ko	칠	7
+number	ko	팔	8
+number	ko	구	9
+number	ko	십	10
+number	ko	백	100
+number	ko	천	1000
+number	ko	만	10000
+number	ko	억	100000000
+number	ko	조	1000000000000
+number	ko	경	10000000000000000
+number	la	i	1
+number	la	ii	2
+number	la	iii	3
+number	la	iv	4
+number	la	v	5
+number	la	vi	6
+number	la	vii	7
+number	la	viii	8
+number	la	ix	9
+number	la	x	10
+number	la	xx	20
+number	la	xxx	30
+number	la	xl	40
+number	la	l	50
+number	la	lx	60
+number	la	lxx	70
+number	la	lxxx	80
+number	la	xc	90
+number	la	c	100
+number	la	cc	200
+number	la	ccc	300
+number	la	cd	400
+number	la	d	500
+number	la	dc	600
+number	la	dcc	700
+number	la	dccc	800
+number	la	cm	900
+number	la	m	1000
+number	la	mm	2000
+number	la	mmm	3000
+number	la	mmmm	4000
+number	lt	nulis	0
+number	lt	vienas	1
+number	lt	viena	1
+number	lt	du	2
+number	lt	dvi	2
+number	lt	trys	3
+number	lt	keturi	4
+number	lt	keturios	4
+number	lt	penki	5
+number	lt	penkios	5
+number	lt	šeši	6
+number	lt	sesi	6
+number	lt	šešios	6
+number	lt	sesios	6
+number	lt	septyni	7
+number	lt	septynios	7
+number	lt	aštuoni	8
+number	lt	astuoni	8
+number	lt	aštuonios	8
+number	lt	astuonios	8
+number	lt	devyni	9
+number	lt	devynios	9
+number	lt	dešimt	10
+number	lt	desimt	10
+number	lt	vienuolika	11
+number	lt	dvylika	12
+number	lt	trylika	13
+number	lt	keturiolika	14
+number	lt	penkiolika	15
+number	lt	šešiolika	16
+number	lt	sesiolika	16
+number	lt	septyniolika	17
+number	lt	aštuoniolika	18
+number	lt	astuoniolika	18
+number	lt	devyniolika	19
+number	lt	dvidešimt	20
+number	lt	dvidesimt	20
+number	lt	trisdešimt	30
+number	lt	trisdesimt	30
+number	lt	keturiasdešimt	40
+number	lt	keturiasdesimt	40
+number	lt	penkiasdešimt	50
+number	lt	penkiasdesimt	50
+number	lt	šešiasdešimt	60
+number	lt	sesiasdesimt	60
+number	lt	septyniasdešimt	70
+number	lt	septyniasdesimt	70
+number	lt	aštuoniasdešimt	80
+number	lt	astuoniasdesimt	80
+number	lt	devyniasdešimt	90
+number	lt	devyniasdesimt	90
+number	lt	šimtas	100
+number	lt	simtas	100
+number	lt	šimtai	100
+number	lt	simtai	100
+number	lt	tūkstantis	1000
+number	lt	tukstantis	1000
+number	lt	tūkstančiai	1000
+number	lt	tukstanciai	1000
+number	lt	tūkstančių	1000
+number	lt	tukstanciu	1000
+number	lt	milijonas	1000000
+number	lt	milijonu	1000000
+number	lt	milijardas	1000000000
+number	lt	milijardu	1000000000
+number	lt	trilijonas	1000000000000
+number	lt	trilijonu	1000000000000
+number	lt	kvadrilijonas	1000000000000000
+number	lt	kvadrilijonu	1000000000000000
+number	lv	nulle	0
+number	lv	viens	1
+number	lv	viena	1
+number	lv	divi	2
+number	lv	divas	2
+number	lv	trīs	3
+number	lv	tris	3
+number	lv	četri	4
+number	lv	cetri	4
+number	lv	četras	4
+number	lv	cetras	4
+number	lv	pieci	5
+number	lv	piecas	5
+number	lv	seši	6
+number	lv	sesi	6
+number	lv	sešas	6
+number	lv	sesas	6
+number	lv	septiņi	7
+number	lv	septini	7
+number	lv	septiņas	7
+number	lv	septinas	7
+number	lv	astoņi	8
+number	lv	astoni	8
+number	lv	astoņas	8
+number	lv	astonas	8
+number	lv	deviņi	9
+number	lv	devini	9
+number	lv	deviņas	9
+number	lv	devinas	9
+number	lv	desmit	10
+number	lv	vienpadsmit	11
+number	lv	divpadsmit	12
+number	lv	trīspadsmit	13
+number	lv	trispadsmit	13
+number	lv	četrpadsmit	14
+number	lv	cetrpadsmit	14
+number	lv	piecpadsmit	15
+number	lv	sešpadsmit	16
+number	lv	sespadsmit	16
+number	lv	septiņpadsmit	17
+number	lv	septinpadsmit	17
+number	lv	astoņpadsmit	18
+number	lv	astonpadsmit	18
+number	lv	deviņpadsmit	19
+number	lv	devinpadsmit	19
+number	lv	divdesmit	20
+number	lv	trīsdesmit	30
+number	lv	trisdesmit	30
+number	lv	četrdesmit	40
+number	lv	cetrdesmit	40
+number	lv	piecdesmit	50
+number	lv	sešdesmit	60
+number	lv	sesdesmit	60
+number	lv	septiņdesmit	70
+number	lv	septindesmit	70
+number	lv	astoņdesmit	80
+number	lv	astondesmit	80
+number	lv	deviņdesmit	90
+number	lv	devindesmit	90
+number	lv	simt	100
+number	lv	divsimt	200
+number	lv	trīssimt	300
+number	lv	trissimt	300
+number	lv	četrsimt	400
+number	lv	cetrsimt	400
+number	lv	piecsimt	500
+number	lv	sešsimt	600
+number	lv	sessimt	600
+number	lv	septiņsimt	700
+number	lv	septinsimt	700
+number	lv	astoņsimt	800
+number	lv	astonsimt	800
+number	lv	deviņsimt	900
+number	lv	devinsimt	900
+number	lv	tūkstoš	1000
+number	lv	tukstos	1000
+number	lv	tūkstoši	1000
+number	lv	tukstosi	1000
+number	lv	divtūkstoš	2000
+number	lv	divtukstos	2000
+number	lv	trīstūkstoš	3000
+number	lv	tristukstos	3000
+number	lv	četrtūkstoš	4000
+number	lv	cetrtukstos	4000
+number	lv	piectūkstoš	5000
+number	lv	piectukstos	5000
+number	lv	seštūkstoš	6000
+number	lv	sestukstos	6000
+number	lv	septiņtūkstoš	7000
+number	lv	septintukstos	7000
+number	lv	astoņtūkstoš	8000
+number	lv	astontukstos	8000
+number	lv	deviņtūkstoš	9000
+number	lv	devintukstos	9000
+number	lv	miljons	1000000
+number	lv	miljoni	1000000
+number	lv	miljards	1000000000
+number	lv	miljardi	1000000000
+number	lv	biljons	1000000000000
+number	lv	biljoni	1000000000000
+number	lv	biljards	1000000000000000
+number	lv	biljardi	1000000000000000
+number	mt	żero	0
+number	mt	zero	0
+number	mt	wieħed	1
+number	mt	wiehed	1
+number	mt	tnejn	2
+number	mt	żewġ	2
+number	mt	zewg	2
+number	mt	tlieta	3
+number	mt	tliet	3
+number	mt	erbgħa	4
+number	mt	erbgha	4
+number	mt	erbaʼ	4
+number	mt	erba'	4
+number	mt	erba	4
+number	mt	ħamsa	5
+number	mt	hamsa	5
+number	mt	ħames	5
+number	mt	hames	5
+number	mt	sitta	6
+number	mt	sitt	6
+number	mt	sebgħa	7
+number	mt	sebgha	7
+number	mt	sebaʼ	7
+number	mt	seba'	7
+number	mt	seba	7
+number	mt	tmienja	8
+number	mt	tmien	8
+number	mt	disgħa	9
+number	mt	disgha	9
+number	mt	disaʼ	9
+number	mt	disa'	9
+number	mt	disa	9
+number	mt	għaxra	10
+number	mt	ghaxra	10
+number	mt	għaxar	10
+number	mt	ghaxar	10
+number	mt	ħdax	11
+number	mt	hdax	11
+number	mt	ħdax-il	11
+number	mt	hdax-il	11
+number	mt	tnax	12
+number	mt	tnax-il	12
+number	mt	tlettax	13
+number	mt	tlettax-il	13
+number	mt	erbatax	14
+number	mt	erbatax-il	14
+number	mt	ħmistax	15
+number	mt	hmistax	15
+number	mt	ħmistax-il	15
+number	mt	hmistax-il	15
+number	mt	sittax	16
+number	mt	sittax-il	16
+number	mt	sbatax	17
+number	mt	sbatax-il	17
+number	mt	tmintax	18
+number	mt	tmintax-il	18
+number	mt	dsatax	19
+number	mt	dsatax-il	19
+number	mt	għoxrin	20
+number	mt	ghoxrin	20
+number	mt	tletin	30
+number	mt	erbgħin	40
+number	mt	erbghin	40
+number	mt	ħamsin	50
+number	mt	sittin	60
+number	mt	sebgħin	70
+number	mt	sebghin	70
+number	mt	tmenin	80
+number	mt	disgħin	90
+number	mt	disghin	90
+number	mt	mija	100
+number	mt	mitt	100
+number	mt	mitejn	200
+number	mt	elf	1000
+number	mt	elfejn	2000
+number	mt	miljun	1000000
+number	mt	miljuni	1000000
+number	mt	biljun	1000000000
+number	mt	biljuni	1000000000
+number	mt	triljun	1000000000000
+number	mt	triljuni	1000000000000
+number	mt	kvadriljun	1000000000000000
+number	mt	kvadriljuni	1000000000000000
+number	nb	null	0
+number	nb	én	1
+number	nb	en	1
+number	nb	et	1
+number	nb	to	2
+number	nb	tre	3
+number	nb	fire	4
+number	nb	fem	5
+number	nb	seks	6
+number	nb	syv	7
+number	nb	åtte	8
+number	nb	aatte	8
+number	nb	ni	9
+number	nb	ti	10
+number	nb	elve	11
+number	nb	tolv	12
+number	nb	tretten	13
+number	nb	fjorten	14
+number	nb	femten	15
+number	nb	seksten	16
+number	nb	sytten	17
+number	nb	atten	18
+number	nb	nitten	19
+number	nb	tjue	20
+number	nb	tretti	30
+number	nb	førti	40
+number	nb	forti	40
+number	nb	femti	50
+number	nb	seksti	60
+number	nb	søtti	70
+number	nb	sotti	70
+number	nb	åtti	80
+number	nb	aatti	80
+number	nb	nitti	90
+number	nb	etthundre	100
+number	nb	hundre	100
+number	nb	etttusen	1000
+number	nb	tusen	1000
+number	nb	million	1000000
+number	nb	millioner	1000000
+number	nb	milliard	1000000000
+number	nb	milliarder	1000000000
+number	nb	billion	1000000000000
+number	nb	billioner	1000000000000
+number	nb	biliard	1000000000000000
+number	nb	biliarder	1000000000000000
+number	nb	nullte	0
+number	nb	første	1
+number	nb	forste	1
+number	nb	andre	2
+number	nb	tredje	3
+number	nb	fjerde	4
+number	nb	femte	5
+number	nb	sjette	6
+number	nb	sjuende	7
+number	nb	åttende	8
+number	nb	aattende	8
+number	nb	niende	9
+number	nb	tiende	10
+number	nb	ellevte	11
+number	nb	tolvte	12
+number	nb	trettende	13
+number	nb	fjortende	14
+number	nb	femtende	15
+number	nb	sekstende	16
+number	nb	syttende	17
+number	nb	attende	18
+number	nb	nittende	19
+number	nb	tjueende	20
+number	nb	trettiende	30
+number	nb	førtiende	40
+number	nb	femtiende	50
+number	nb	sekstiende	60
+number	nb	syttiende	70
+number	nb	åttiende	80
+number	nb	nittiende	90
+number	nb	hundrede	100
+number	nb	tusende	1000
+number	nb	millionte	1000000
+number	nb	milliardte	1000000000
+number	nb	billionte	1000000000000
+number	nb	billiardte	1000000000000000
+number	nl	nul	0
+number	nl	een	1
+number	nl	twee	2
+number	nl	drie	3
+number	nl	vier	4
+number	nl	vijf	5
+number	nl	zes	6
+number	nl	zeven	7
+number	nl	acht	8
+number	nl	negen	9
+number	nl	tien	10
+number	nl	elf	11
+number	nl	twaalf	12
+number	nl	dertien	13
+number	nl	veertien	14
+number	nl	vijftien	15
+number	nl	zestien	16
+number	nl	zeventien	17
+number	nl	achttien	18
+number	nl	negentien	19
+number	nl	twintig	20
+number	nl	twee­ën­twintig	22
+number	nl	drie­ën­twintig	23
+number	nl	dertig	30
+number	nl	twee­ën­dertig	32
+number	nl	drie­ën­dertig	33
+number	nl	veertig	40
+number	nl	twee­ën­veertig	42
+number	nl	drie­ën­veertig	43
+number	nl	vijftig	50
+number	nl	twee­ën­vijftig	52
+number	nl	drie­ën­vijftig	53
+number	nl	zestig	60
+number	nl	twee­ën­zestig	62
+number	nl	drie­ën­zestig	60
+number	nl	zeventig	70
+number	nl	twee­ën­zeventig	72
+number	nl	drie­ën­zeventig	73
+number	nl	tachtig	80
+number	nl	twee­ën­tachtig	82
+number	nl	drie­ën­tachtig	83
+number	nl	negentig	90
+number	nl	twee­ën­negentig	92
+number	nl	drie­ën­negentig	93
+number	nl	honderd	100
+number	nl	duizend	1000
+number	nl	miljoen	1000000
+number	nl	miljard	1000000000
+number	nl	biljoen	1000000000000
+number	nl	biljard	1000000000000000
+number	nl	nulste	0
+number	nl	eerste	1
+number	nl	tweede	2
+number	nl	derde	3
+number	nl	vierde	4
+number	nl	vijfde	5
+number	nl	zesde	6
+number	nl	achtste	8
+number	nl	negende	9
+number	nl	tiende	10
+number	nl	elfde	11
+number	nl	twaalfde	12
+number	nl	dertiende	13
+number	nl	veertiende	14
+number	nl	vijftiende	15
+number	nl	zestiende	16
+number	nl	zeventiende	17
+number	nl	achttiende	18
+number	nl	negentiende	19
+number	nl	twintigste	20
+number	nl	dertigste	30
+number	nl	veerigste	40
+number	nl	vijftigste	50
+number	nl	zestigste	60
+number	nl	zeventigste	70
+number	nl	tachtigste	80
+number	nl	negentigste	90
+number	nl	honderdste	100
+number	nl	duizenddste	1000
+number	nl	miljoenste	1000000
+number	nl	miljardste	1000000000
+number	nl	biljoenste	1000000000000
+number	nl	biljardste	1000000000000000
+number	pl	zero	0
+number	pl	jeden	1
+number	pl	dwa	2
+number	pl	trzy	3
+number	pl	cztery	4
+number	pl	pięć	5
+number	pl	piec	5
+number	pl	sześć	6
+number	pl	szesc	6
+number	pl	siedem	7
+number	pl	osiem	9
+number	pl	dziewięć	10
+number	pl	dziewiec	10
+number	pl	jedenaście	11
+number	pl	jedenascie	11
+number	pl	dwanaście	12
+number	pl	dwanascie	12
+number	pl	trzynaście	13
+number	pl	trzynascie	13
+number	pl	czternaście	14
+number	pl	czternascie	14
+number	pl	piętnaście	15
+number	pl	pietnascie	15
+number	pl	szesnaście	16
+number	pl	szesnascie	16
+number	pl	siedemnaście	17
+number	pl	siedemnascie	17
+number	pl	osiemnaście	18
+number	pl	osiemnascie	18
+number	pl	dziewiętnaście	19
+number	pl	dziewietnascie	19
+number	pl	dwadzieścia	20
+number	pl	dwadziescia	20
+number	pl	trzydzieści	30
+number	pl	trzydziesci	30
+number	pl	czterdzieści	40
+number	pl	czterdziesci	40
+number	pl	pięćdziesiąt	50
+number	pl	piecdziesiat	50
+number	pl	sześćdziesiąt	60
+number	pl	szescdziesiat	60
+number	pl	siedemdziesiąt	70
+number	pl	siedemdziesiat	70
+number	pl	osiemdziesiąt	80
+number	pl	osiemdziesiat	80
+number	pl	dziewięćdziesiąt	90
+number	pl	dziewiecdziesiat	90
+number	pl	sto	100
+number	pl	dwieście	200
+number	pl	dwiescie	200
+number	pl	trzysta	300
+number	pl	czterysta	400
+number	pl	pięćset	500
+number	pl	piecset	500
+number	pl	sześćset	600
+number	pl	szescset	600
+number	pl	siedemset	700
+number	pl	osiemset	800
+number	pl	dziewięćset	900
+number	pl	dziewiecset	900
+number	pl	tysiąc	1000
+number	pl	tysiac	1000
+number	pl	tysiące	1000
+number	pl	tysiace	1000
+number	pl	tysięcy	1000
+number	pl	tysiecy	1000
+number	pl	milion	1000000
+number	pl	miliony	1000000
+number	pl	milionów	1000000
+number	pl	milionow	1000000
+number	pl	miliard	1000000000
+number	pl	miliardy	1000000000
+number	pl	miliardów	1000000000
+number	pl	miliardow	1000000000
+number	pl	bilion	1000000000000
+number	pl	biliony	1000000000000
+number	pl	bilionów	1000000000000
+number	pl	bilionow	1000000000000
+number	pl	biliard	1000000000000000000
+number	pl	biliardy	1000000000000000000
+number	pl	biliardów	1000000000000000000
+number	pl	biliardow	1000000000000000000
+number	pt	um	1
+number	pt	uma	1
+number	pt	dois	2
+number	pt	duas	2
+number	pt	três	3
+number	pt	tres	3
+number	pt	quatro	4
+number	pt	cinco	5
+number	pt	seis	6
+number	pt	sete	7
+number	pt	oito	8
+number	pt	nove	9
+number	pt	dez	10
+number	pt	onze	11
+number	pt	doze	12
+number	pt	treze	13
+number	pt	catorze	14
+number	pt	quinze	15
+number	pt	dezesseis	16
+number	pt	dezessete	17
+number	pt	dezoito	18
+number	pt	dezenove	19
+number	pt	vinte	20
+number	pt	trinta	30
+number	pt	quarenta	40
+number	pt	cinquenta	50
+number	pt	sessenta	60
+number	pt	setenta	70
+number	pt	oitenta	80
+number	pt	noventa	90
+number	pt	cem	100
+number	pt	cento	100
+number	pt	duzentos	200
+number	pt	trezentos	300
+number	pt	quatrocentos	400
+number	pt	quinhentos	500
+number	pt	seiscentos	600
+number	pt	setecentos	700
+number	pt	oitocentos	800
+number	pt	novecentos	900
+number	pt	mil	1000
+number	pt	milhão	1000000
+number	pt	milhao	1000000
+number	pt	milhões	1000000
+number	pt	milhoes	1000000
+number	pt	bilhão	1000000000
+number	pt	bilhao	1000000000
+number	pt	bilhões	1000000000
+number	pt	bilhoes	1000000000
+number	pt	trilhão	1000000000000
+number	pt	trilhao	1000000000000
+number	pt	trilhões	1000000000000
+number	pt	trilhoes	1000000000000
+number	pt	quatrilhão	1000000000000000
+number	pt	quatrilhao	1000000000000000
+number	pt	quatrilhões	1000000000000000
+number	pt	quatrilhoes	1000000000000000
+number	pt	primeiro	1
+number	pt	segundo	2
+number	pt	terceiro	3
+number	pt	quarto	4
+number	pt	quinto	5
+number	pt	sexto	6
+number	pt	sétimo	7
+number	pt	setimo	7
+number	pt	oitavo	8
+number	pt	nono	9
+number	pt	décimo	10
+number	pt	decimo	10
+number	pt	vigésimo	20
+number	pt	vigesimo	20
+number	pt	trigésimo	30
+number	pt	trigesimo	30
+number	pt	quadragésimo	40
+number	pt	quadragesimo	40
+number	pt	quinquagésimo	50
+number	pt	quinquagesimo	50
+number	pt	sexagésimo	60
+number	pt	sexagesimo	60
+number	pt	septuagésimo	70
+number	pt	septuagesimo	70
+number	pt	octogésimo	80
+number	pt	octogesimo	80
+number	pt	nonagésimo	90
+number	pt	nonagesimo	90
+number	pt	centésimo	100
+number	pt	centesimo	100
+number	pt	ducentésimo	200
+number	pt	ducentesimo	200
+number	pt	tricentésimo	300
+number	pt	tricentesimo	300
+number	pt	quadrigentésimo	400
+number	pt	quadrigentesimo	400
+number	pt	quingentésimo	500
+number	pt	quingentesimo	500
+number	pt	sexcentésimo	600
+number	pt	sexcentesimo	600
+number	pt	septingentésimo	700
+number	pt	septingentesimo	700
+number	pt	octingentésimo	800
+number	pt	octingentesimo	800
+number	pt	noningentésimo	900
+number	pt	noningentesimo	900
+number	pt	milésimo	1000
+number	pt	milesimo	1000
+number	pt	milionésimo	1000000
+number	pt	milionesimo	1000000
+number	pt	bilionésimo	1000000000
+number	pt	bilionesimo	1000000000
+number	pt	trilionésimo	1000000000000
+number	pt	trilionesimo	1000000000000
+number	pt	quadrilionésimo	1000000000000000
+number	pt	quadrilionesimo	1000000000000000
+number	pt	primeira	1
+number	pt	segunda	2
+number	pt	terceira	3
+number	pt	quarta	4
+number	pt	quinta	5
+number	pt	sexta	6
+number	pt	sétima	7
+number	pt	setima	7
+number	pt	oitava	8
+number	pt	nona	9
+number	pt	décima	10
+number	pt	decima	10
+number	pt	vigésima	20
+number	pt	vigesima	20
+number	pt	trigésima	30
+number	pt	trigesima	30
+number	pt	quadragésima	40
+number	pt	quadragesima	40
+number	pt	quinquagésima	50
+number	pt	quinquagesima	50
+number	pt	sexagésima	60
+number	pt	sexagesima	60
+number	pt	septuagésima	70
+number	pt	septuagesima	70
+number	pt	octogésima	80
+number	pt	octogesima	80
+number	pt	nonagésima	90
+number	pt	nonagesima	90
+number	pt	centésima	100
+number	pt	centesima	100
+number	pt	ducentésima	200
+number	pt	ducentesima	200
+number	pt	tricentésima	300
+number	pt	tricentesima	300
+number	pt	quadrigentésima	400
+number	pt	quadrigentesima	400
+number	pt	quingentésima	500
+number	pt	quingentesima	500
+number	pt	sexcentésima	600
+number	pt	sexcentesima	600
+number	pt	septingentésima	700
+number	pt	septingentesima	700
+number	pt	octingentésima	800
+number	pt	octingentesima	800
+number	pt	noningentésima	900
+number	pt	noningentesima	900
+number	pt	milésima	1000
+number	pt	milesima	1000
+number	pt	milionésima	1000000
+number	pt	milionesima	1000000
+number	pt	bilionésima	1000000000
+number	pt	bilionesima	1000000000
+number	pt	trilionésima	1000000000000
+number	pt	trilionesima	1000000000000
+number	pt	quadrilionésima	1000000000000000
+number	pt	quadrilionesima	1000000000000000
+number	ro	zero	0
+number	ro	unu	1
+number	ro	una	1
+number	ro	doi	2
+number	ro	trei	3
+number	ro	patru	4
+number	ro	cinci	5
+number	ro	şase	6
+number	ro	sase	6
+number	ro	şapte	7
+number	ro	sapte	7
+number	ro	opt	8
+number	ro	nouă	9
+number	ro	noua	9
+number	ro	zece	10
+number	ro	unsprezece	11
+number	ro	doisprezece	12
+number	ro	treisprezece	13
+number	ro	patrusprezece	14
+number	ro	cincisprezece	15
+number	ro	şasesprezece	16
+number	ro	sasesprezece	16
+number	ro	şaptesprezece	17
+number	ro	saptesprezece	17
+number	ro	optsprezece	18
+number	ro	nouăsprezece	19
+number	ro	nouasprezece	19
+number	ro	douăzeci	20
+number	ro	treizeci	30
+number	ro	patruzeci	40
+number	ro	cincizeci	50
+number	ro	şasezeci	60
+number	ro	sasezeci	60
+number	ro	şaptezeci	70
+number	ro	saptezeci	70
+number	ro	optzeci	80
+number	ro	nouăzeci	90
+number	ro	nouazeci	90
+number	ro	sută	100
+number	ro	suta	100
+number	ro	sute	100
+number	ro	mie	1000
+number	ro	mii	1000
+number	ro	milion	1000000
+number	ro	milioane	1000000
+number	ro	miliard	1000000000
+number	ro	miliarde	1000000000
+number	ro	bilion	1000000000000
+number	ro	mbilioane	1000000000000
+number	ro	biliard	1000000000000000
+number	ro	biliarde	1000000000000000
+number	ru	ноль	0
+number	ru	один	1
+number	ru	одна	1
+number	ru	одной	1
+number	ru	одно	1
+number	ru	два	2
+number	ru	две	2
+number	ru	двух	2
+number	ru	три	3
+number	ru	трех	3
+number	ru	четыре	4
+number	ru	четырех	4
+number	ru	пять	5
+number	ru	пяти	5
+number	ru	шесть	6
+number	ru	шести	6
+number	ru	семь	7
+number	ru	семи	7
+number	ru	восемь	8
+number	ru	восьми	8
+number	ru	девять	9
+number	ru	девяти	9
+number	ru	десять	10
+number	ru	одиннадцать	11
+number	ru	одиннадцати	11
+number	ru	двенадцать	12
+number	ru	двенадцати	12
+number	ru	тринадцать	13
+number	ru	тринадцати	13
+number	ru	четырнадцать	14
+number	ru	четырнадцати	14
+number	ru	пятнадцать	15
+number	ru	пятнадцати	15
+number	ru	шестнадцать	16
+number	ru	шестнадцати	16
+number	ru	семнадцать	17
+number	ru	семнадцати	17
+number	ru	восемнадцать	18
+number	ru	восемнадцати	18
+number	ru	девятнадцать	19
+number	ru	девятнадцати	19
+number	ru	двадцать	20
+number	ru	двадцати	20
+number	ru	двадцатиодно	21
+number	ru	тридцать	30
+number	ru	тридцати	30
+number	ru	тридцатиодно	31
+number	ru	сорок	40
+number	ru	сорока	40
+number	ru	сорокаодно	41
+number	ru	пятидесят	50
+number	ru	пятидесяти	50
+number	ru	пятидесятиодно	51
+number	ru	шестьдесят	60
+number	ru	шестидесяти	60
+number	ru	шестидесятиодно	61
+number	ru	семьдесят	70
+number	ru	семидесяти	70
+number	ru	семидесятиодно	71
+number	ru	восемьдесят	80
+number	ru	восьмидесяти	80
+number	ru	восьмидесятиодно	81
+number	ru	девяносто	90
+number	ru	девяноста	90
+number	ru	девяностоодно	91
+number	ru	сто	100
+number	ru	ста	100
+number	ru	двести	200
+number	ru	двухсот	200
+number	ru	триста	300
+number	ru	трехсот	300
+number	ru	четыреста	400
+number	ru	четырехсот	400
+number	ru	пятьсот	500
+number	ru	пятисот	500
+number	ru	шестьсот	600
+number	ru	шестисот	600
+number	ru	семьсот	700
+number	ru	семисот	700
+number	ru	восемьсот	800
+number	ru	восьмисот	800
+number	ru	девятьсот	900
+number	ru	девятисот	900
+number	ru	тысяча	1000
+number	ru	тысячи	1000
+number	ru	тысяч	1000
+number	ru	миллион	1000000
+number	ru	миллиона	1000000
+number	ru	миллионов	1000000
+number	ru	миллиард	1000000000
+number	ru	миллиарда	1000000000
+number	ru	миллиардов	1000000000
+number	ru	триллион	1000000000000
+number	ru	триллиона	1000000000000
+number	ru	триллионов	1000000000000
+number	ru	квадриллион	1000000000000000
+number	ru	квадриллиона	1000000000000000
+number	ru	квадриллионов	1000000000000000
+number	ru	нулевой	0
+number	ru	первый	1
+number	ru	второй	2
+number	ru	третий	3
+number	ru	четвертый	4
+number	ru	пятый	5
+number	ru	шестой	6
+number	ru	седьмой	7
+number	ru	восьмой	8
+number	ru	девятый	9
+number	ru	десятый	10
+number	ru	одиннадцатый	11
+number	ru	двенадцатый	12
+number	ru	тринадцатый	13
+number	ru	четырнадцатый	14
+number	ru	пятнадцатый	15
+number	ru	шестнадцатый	16
+number	ru	семнадцатый	17
+number	ru	восемнадцатый	18
+number	ru	девятнадцатый	19
+number	ru	двадцатый	20
+number	ru	тридцатый	30
+number	ru	сороковой	40
+number	ru	пятидесятый	50
+number	ru	шестидесятый	60
+number	ru	семидесятый	70
+number	ru	восьмидесятый	80
+number	ru	девяностый	90
+number	ru	сотый	100
+number	ru	тысячный	1000
+number	ru	нулевое	0
+number	ru	первое	1
+number	ru	второе	2
+number	ru	третье	3
+number	ru	четвертое	4
+number	ru	пятое	5
+number	ru	шестое	6
+number	ru	седьмое	7
+number	ru	восьмое	8
+number	ru	девятое	9
+number	ru	десятое	10
+number	ru	одиннадцатое	11
+number	ru	двенадцатое	12
+number	ru	тринадцатое	13
+number	ru	четырнадцатое	14
+number	ru	пятнадцатое	15
+number	ru	шестнадцатое	16
+number	ru	семнадцатое	17
+number	ru	восемнадцатое	18
+number	ru	девятнадцатое	19
+number	ru	двадцатое	20
+number	ru	тридцатое	30
+number	ru	сороковое	40
+number	ru	пятидесятое	50
+number	ru	шестидесятое	60
+number	ru	семидесятое	70
+number	ru	восемьдесятое	80
+number	ru	девяностое	90
+number	ru	сотое	100
+number	ru	тысячное	1000
+number	ru	первая	1
+number	ru	вторая	2
+number	ru	третья	3
+number	ru	четвертая	4
+number	ru	пятая	5
+number	ru	шестая	6
+number	ru	седьмая	7
+number	ru	восьмая	8
+number	ru	девятая	9
+number	ru	десятая	10
+number	ru	одиннадцатая	11
+number	ru	двенадцатая	12
+number	ru	тринадцатая	13
+number	ru	четырнадцатая	14
+number	ru	пятнадцатая	15
+number	ru	шестнадцатая	16
+number	ru	семнадцатая	17
+number	ru	восемнадцатая	18
+number	ru	девятнадцатая	19
+number	ru	двадцатая	20
+number	ru	тридцатая	30
+number	ru	сороковая	40
+number	ru	пятидесятая	50
+number	ru	шестидесятая	60
+number	ru	семидесятая	70
+number	ru	восьмидесятая	80
+number	ru	девяностая	90
+number	ru	сотая	100
+number	ru	тысячная	1000
+number	sk	nula	0
+number	sk	jeden	1
+number	sk	jedna	1
+number	sk	jedno	1
+number	sk	dva	2
+number	sk	dve	2
+number	sk	tri	3
+number	sk	štyri	4
+number	sk	styri	4
+number	sk	päť	5
+number	sk	pat	5
+number	sk	šesť	6
+number	sk	sest	6
+number	sk	sedem	7
+number	sk	osem	8
+number	sk	deväť	9
+number	sk	devat	9
+number	sk	desať	10
+number	sk	desat	10
+number	sk	jedenásť	11
+number	sk	jedenast	11
+number	sk	dvaásť	12
+number	sk	dvaast	12
+number	sk	trinásť	13
+number	sk	trinast	13
+number	sk	štrnásť	14
+number	sk	strnast	14
+number	sk	pätnásť	15
+number	sk	patnast	15
+number	sk	šestnásť	16
+number	sk	sestnast	16
+number	sk	sedemnásť	17
+number	sk	sedemnast	17
+number	sk	osemnásť	18
+number	sk	osemnast	18
+number	sk	devätnásť	19
+number	sk	devatnast	19
+number	sk	dvasať	20
+number	sk	dvasat	20
+number	sk	trisať	30
+number	sk	trisat	30
+number	sk	štyridsať	40
+number	sk	styridsat	40
+number	sk	päťdesiat	50
+number	sk	patdesiat	50
+number	sk	šesťdesiat	60
+number	sk	sestdesiat	60
+number	sk	sedemdesiat	70
+number	sk	osemdesiat	80
+number	sk	deväťdesiat	90
+number	sk	devatdesiat	90
+number	sk	sto	100
+number	sk	tisíc	1000
+number	sk	tisic	1000
+number	sk	milión	1000000
+number	sk	milion	1000000
+number	sk	milióny	1000000
+number	sk	miliony	1000000
+number	sk	miliónov	1000000
+number	sk	milionov	1000000
+number	sk	miliarda	1000000000
+number	sk	miliardy	1000000000
+number	sk	miliardov	1000000000
+number	sk	bilión	1000000000000
+number	sk	bilion	1000000000000
+number	sk	bilióny	1000000000000
+number	sk	biliony	1000000000000
+number	sk	biliónov	1000000000000
+number	sk	bilionov	1000000000000
+number	sk	biliarda	1000000000000000
+number	sk	biliardy	1000000000000000
+number	sk	biliardov	1000000000000000
+number	sl	nič	0
+number	sl	nic	0
+number	sl	ena	1
+number	sl	dva	2
+number	sl	dvije	2
+number	sl	tri	3
+number	sl	štiri	4
+number	sl	stiri	4
+number	sl	pet	5
+number	sl	šest	6
+number	sl	sest	6
+number	sl	sedem	7
+number	sl	osem	8
+number	sl	devet	9
+number	sl	deset	10
+number	sl	enajst	11
+number	sl	dvanajst	12
+number	sl	trinajst	13
+number	sl	štrinajst	14
+number	sl	strinajst	14
+number	sl	petnajst	15
+number	sl	šestnajst	16
+number	sl	sestnajst	16
+number	sl	sedemnajst	17
+number	sl	asemnajst	18
+number	sl	devetnajst	19
+number	sl	dvaset	20
+number	sl	trideset	30
+number	sl	štirideset	40
+number	sl	stirideset	40
+number	sl	petdeset	50
+number	sl	šestdeset	60
+number	sl	sestdeset	60
+number	sl	sedemdeset	70
+number	sl	osemdeset	80
+number	sl	devetdeset	90
+number	sl	sto	100
+number	sl	dvjesto	200
+number	sl	tristo	300
+number	sl	štiristo	400
+number	sl	stiristo	400
+number	sl	petsto	500
+number	sl	šesto	600
+number	sl	sesto	600
+number	sl	sedemsto	700
+number	sl	osemsto	800
+number	sl	devetsto	900
+number	sl	tisuću	1000
+number	sl	tisucu	1000
+number	sl	tisuće	1000
+number	sl	tisuce	1000
+number	sl	milijun	1000000
+number	sl	milijuny	1000000
+number	sl	miliarda	1000000000
+number	sl	miliardy	1000000000
+number	sl	bilijun	1000000000000
+number	sl	bilijuny	1000000000000
+number	sl	biliarda	1000000000000000
+number	sl	biliardy	1000000000000000
+number	sr	нула	0
+number	sr	nula	0
+number	sr	један	1
+number	sr	jedan	1
+number	sr	једна	1
+number	sr	jedna	1
+number	sr	једно	1
+number	sr	jedno	1
+number	sr	два	2
+number	sr	dva	2
+number	sr	две	2
+number	sr	dve	2
+number	sr	три	3
+number	sr	tri	3
+number	sr	четири	4
+number	sr	četiri	4
+number	sr	cetiri	4
+number	sr	пет	5
+number	sr	pet	5
+number	sr	шест	6
+number	sr	šest	6
+number	sr	sest	6
+number	sr	седам	7
+number	sr	sedam	7
+number	sr	осам	8
+number	sr	osam	8
+number	sr	девет	9
+number	sr	devet	9
+number	sr	десет	10
+number	sr	deset	10
+number	sr	једанаест	11
+number	sr	jedanaest	11
+number	sr	дванаест	12
+number	sr	dvanaest	12
+number	sr	тринаест	13
+number	sr	trinaest	13
+number	sr	четрнаест	14
+number	sr	četrnaest	14
+number	sr	cetrnaest	14
+number	sr	петнаест	15
+number	sr	petnaest	15
+number	sr	шеснаест	16
+number	sr	šesnaest	16
+number	sr	sesnaest	16
+number	sr	седамнаест	17
+number	sr	sedamnaest	17
+number	sr	осамнаест	18
+number	sr	osamnaest	18
+number	sr	деветнаест	19
+number	sr	devetnaest	19
+number	sr	двадесет	20
+number	sr	dvadeset	20
+number	sr	тридесет	30
+number	sr	trideset	30
+number	sr	четрдесет	40
+number	sr	četrdeset	40
+number	sr	cetrdeset	40
+number	sr	педесет	50
+number	sr	pedeset	50
+number	sr	шездесет	60
+number	sr	šezdeset	60
+number	sr	sezdeset	60
+number	sr	седамдесет	70
+number	sr	sedamdeset	70
+number	sr	осамдесет	80
+number	sr	osamdeset	80
+number	sr	деведесет	90
+number	sr	devedeset	90
+number	sr	сто	100
+number	sr	sto	100
+number	sr	двеста	200
+number	sr	dvesta	200
+number	sr	триста	300
+number	sr	trista	300
+number	sr	четиристо	400
+number	sr	četiristo	400
+number	sr	cetiristo	400
+number	sr	петсто	500
+number	sr	petsto	500
+number	sr	шестсто	600
+number	sr	šeststo	600
+number	sr	seststo	600
+number	sr	седамсто	700
+number	sr	sedamsto	700
+number	sr	осамсто	800
+number	sr	osamsto	800
+number	sr	деветсто	900
+number	sr	devetsto	900
+number	sr	хиљаду	1000
+number	sr	hiljadu	1000
+number	sr	хиљаде	1000
+number	sr	hiljade	1000
+number	sr	хиљада	1000
+number	sr	hiljada	1000
+number	sr	милион	1000000
+number	sr	milion	1000000
+number	sr	милиона	1000000
+number	sr	miliona	1000000
+number	sr	милијарду	1000000000
+number	sr	milijardu	1000000000
+number	sr	милијарде	1000000000
+number	sr	milijarde	1000000000
+number	sr	милијарди	1000000000
+number	sr	milijardi	1000000000
+number	sr	билион	1000000000000
+number	sr	bilion	1000000000000
+number	sr	билиона	1000000000000
+number	sr	biliona	1000000000000
+number	sr	билијарда	1000000000000000
+number	sr	bilijarda	1000000000000000
+number	sr	билијарде	1000000000000000
+number	sr	bilijarde	1000000000000000
+number	sr	билијарди	1000000000000000
+number	sr	bilijardi	1000000000000000
+number	sr	нулте	0
+number	sr	nulte	0
+number	sr	први	1
+number	sr	prvi	1
+number	sr	други	2
+number	sr	drugi	2
+number	sr	трећи	3
+number	sr	treći	3
+number	sr	treci	3
+number	sr	четврти	4
+number	sr	četvrti	4
+number	sr	cetvrti	4
+number	sr	пети	5
+number	sr	peti	5
+number	sr	шести	6
+number	sr	šesti	6
+number	sr	sesti	6
+number	sr	седми	7
+number	sr	sedmi	7
+number	sr	осми	8
+number	sr	osmi	8
+number	sr	девети	9
+number	sr	deveti	9
+number	sr	десети	10
+number	sr	deseti	10
+number	sr	једанаести	11
+number	sr	jedanaesti	11
+number	sr	дванаести	12
+number	sr	dvanaesti	12
+number	sr	тринаести	13
+number	sr	trinaesti	13
+number	sr	четрнаести	14
+number	sr	četrnaesti	14
+number	sr	cetrnaesti	14
+number	sr	петнаести	15
+number	sr	petnaesti	15
+number	sr	шеснаести	16
+number	sr	šesnaesti	16
+number	sr	sesnaesti	16
+number	sr	седамнаести	17
+number	sr	sedamnaesti	17
+number	sr	осамнаести	18
+number	sr	osamnaesti	18
+number	sr	деветнаести	19
+number	sr	devetnaesti	19
+number	sr	двадесети	20
+number	sr	dvadeseti	20
+number	sr	тридесети	30
+number	sr	trideseti	30
+number	sr	четрдесети	40
+number	sr	četrdeseti	40
+number	sr	cetrdeseti	40
+number	sr	педесети	50
+number	sr	pedeseti	50
+number	sr	шездесети	60
+number	sr	šezdeseti	60
+number	sr	sezdeseti	60
+number	sr	седамдесети	70
+number	sr	sedamdeseti	70
+number	sr	осамдесетица	80
+number	sr	osamdeseti	80
+number	sr	деведесетина	90
+number	sr	devedeseti	90
+number	sr	стоти	100
+number	sr	stoti	100
+number	sr	двестати	200
+number	sr	dvestati	200
+number	sr	тристати	300
+number	sr	tristati	300
+number	sr	четиристоти	400
+number	sr	četristoti	400
+number	sr	cetristoti	400
+number	sr	петстоти	500
+number	sr	petstoti	500
+number	sr	шестстоти	600
+number	sr	šeststoti	600
+number	sr	seststoti	600
+number	sr	седамстоти	700
+number	sr	sedamstoti	700
+number	sr	осамстоти	800
+number	sr	osamstoti	800
+number	sr	деветстоти	900
+number	sr	devetstoti	900
+number	sv	noll	0
+number	sv	en	1
+number	sv	ett	1
+number	sv	två	2
+number	sv	tvaa	2
+number	sv	tva	2
+number	sv	tre	3
+number	sv	fyra	4
+number	sv	fem	5
+number	sv	sex	6
+number	sv	sju	7
+number	sv	åtta	8
+number	sv	aatta	8
+number	sv	atta	8
+number	sv	nio	9
+number	sv	tio	10
+number	sv	elva	11
+number	sv	tolv	12
+number	sv	tretton	13
+number	sv	fjorton	14
+number	sv	femton	15
+number	sv	sexton	16
+number	sv	sjutton	17
+number	sv	arton	18
+number	sv	nitton	19
+number	sv	tjugo	20
+number	sv	trettio	30
+number	sv	fyrtio	40
+number	sv	femtio	50
+number	sv	sextio	60
+number	sv	sjuttio	70
+number	sv	åttio	80
+number	sv	aattio	80
+number	sv	attio	80
+number	sv	nittio	90
+number	sv	etthundra	100
+number	sv	hundra	100
+number	sv	ettusen	1000
+number	sv	tusen	1000
+number	sv	miljon	1000000
+number	sv	miljoner	1000000
+number	sv	miljard	1000000000
+number	sv	miljarder	1000000000
+number	sv	biljon	1000000000000
+number	sv	biljoner	1000000000000
+number	sv	biljard	1000000000000000
+number	sv	biljarder	1000000000000000
+number	sv	nollte	0
+number	sv	första	1
+number	sv	forsta	1
+number	sv	foersta	1
+number	sv	förste	1
+number	sv	forste	1
+number	sv	foerste	1
+number	sv	andra	2
+number	sv	andre	2
+number	sv	tredje	3
+number	sv	fjärde	4
+number	sv	fjarde	4
+number	sv	fjaerde	4
+number	sv	femte	5
+number	sv	sjätte	6
+number	sv	sjatte	6
+number	sv	sjaette	6
+number	sv	sjunde	7
+number	sv	åttonde	8
+number	sv	aattonde	8
+number	sv	attonde	8
+number	sv	nionde	9
+number	sv	tionde	10
+number	sv	elfte	11
+number	sv	tolfte	12
+number	sv	trettonde	13
+number	sv	fjortonde	14
+number	sv	femtonde	15
+number	sv	sextonde	16
+number	sv	sjuttonde	17
+number	sv	artonde	18
+number	sv	nittonde	19
+number	sv	tjugonde	20
+number	sv	trettionde	30
+number	sv	fyrtionde	40
+number	sv	femtionde	50
+number	sv	sextionde	60
+number	sv	sjuttionde	70
+number	sv	åttionde	80
+number	sv	aattionde	80
+number	sv	attionde	80
+number	sv	nittionde	90
+number	sv	hundrade	100
+number	sv	tusende	1000
+number	sv	miljonte	1000000
+number	sv	miljardte	1000000000
+number	sv	biljonte	1000000000000
+number	sv	biljardte	1000000000000000
+number	tr	sıfır	0
+number	tr	sifir	0
+number	tr	bir	1
+number	tr	iki	2
+number	tr	üç	3
+number	tr	uc	3
+number	tr	dört	4
+number	tr	dort	4
+number	tr	beş	5
+number	tr	bes	5
+number	tr	altı	6
+number	tr	alti	6
+number	tr	yedi	7
+number	tr	sekiz	8
+number	tr	dokuz	9
+number	tr	on	10
+number	tr	yirmi	20
+number	tr	otuz	30
+number	tr	kırk	40
+number	tr	kirk	40
+number	tr	elli	50
+number	tr	altmış	60
+number	tr	altmis	60
+number	tr	yetmiş	70
+number	tr	yetmis	70
+number	tr	seksen	80
+number	tr	doksan	90
+number	tr	yüz	100
+number	tr	yuz	100
+number	tr	bin	1000
+number	tr	milyon	1000000
+number	tr	milyar	1000000000
+number	tr	trilyon	1000000000000
+number	tr	katrilyon	1000000000000000
+number	tr	sıfırıncı	0
+number	tr	sifirinci	0
+number	tr	birinci	1
+number	tr	ikinci	2
+number	tr	üçüncü	3
+number	tr	ucuncu	3
+number	tr	dördüncü	4
+number	tr	dorduncu	4
+number	tr	beşinci	5
+number	tr	besinci	5
+number	tr	altıncı	6
+number	tr	altinci	6
+number	tr	yedinci	7
+number	tr	sekizinci	8
+number	tr	dokuzuncu	9
+number	tr	onuncu	10
+number	tr	yirminci	20
+number	tr	otuzuncu	30
+number	tr	kırkıncı	40
+number	tr	kirkinci	40
+number	tr	ellinci	50
+number	tr	altmışıncı	60
+number	tr	altmisinci	60
+number	tr	yetmişinci	70
+number	tr	yetmisinci	70
+number	tr	sekseninci	80
+number	tr	doksanıncı	90
+number	tr	doksaninci	90
+number	tr	yüzüncü	100
+number	tr	yuzuncu	100
+number	tr	bininci	1000
+number	tr	milyonuncu	1000000
+number	tr	milyarıncı	1000000000
+number	tr	milyarinci	1000000000
+number	tr	trilyonuncu	1000000000000
+number	tr	katrilyonuncu	1000000000000000
+number	uk	нуль	0
+number	uk	один	1
+number	uk	одна	1
+number	uk	одне	1
+number	uk	два	2
+number	uk	дві	2
+number	uk	три	3
+number	uk	чотири	4
+number	uk	пʼять	5
+number	uk	п'ять	5
+number	uk	пять	5
+number	uk	шість	6
+number	uk	сім	7
+number	uk	вісім	8
+number	uk	девʼять	9
+number	uk	дев'ять	9
+number	uk	девять	9
+number	uk	десять	10
+number	uk	одинадцять	11
+number	uk	дванадцять	12
+number	uk	тринадцять	13
+number	uk	чотирнадцять	14
+number	uk	пʼятнадцять	15
+number	uk	п'ятнадцять	15
+number	uk	пятнадцять	15
+number	uk	шістнадцять	16
+number	uk	сімнадцять	17
+number	uk	вісімнадцять	18
+number	uk	девʼятнадцять	19
+number	uk	дев'ятнадцять	19
+number	uk	девятнадцять	19
+number	uk	двадцять	20
+number	uk	тридцять	30
+number	uk	сорок	40
+number	uk	пʼятдесят	50
+number	uk	п'ятдесят	50
+number	uk	пятдесят	50
+number	uk	шістдесят	60
+number	uk	сімдесят	70
+number	uk	вісімдесят	80
+number	uk	девʼяносто	90
+number	uk	дев'яносто	90
+number	uk	девяносто	90
+number	uk	сто	100
+number	uk	двісті	200
+number	uk	триста	300
+number	uk	чотириста	400
+number	uk	пʼятсот	500
+number	uk	п'ятсот	500
+number	uk	пятсот	500
+number	uk	шістсот	600
+number	uk	сімсот	700
+number	uk	вісімсот	800
+number	uk	девʼятсот	900
+number	uk	дев'ятсот	900
+number	uk	девятсот	900
+number	uk	тисяча	1000
+number	uk	тисячі	1000
+number	uk	тисяч	1000
+number	uk	мільйон	1000000
+number	uk	мільион	1000000
+number	uk	мільйони	1000000
+number	uk	мільиони	1000000
+number	uk	мільйонів	1000000
+number	uk	мільионів	1000000
+number	uk	мільярд	1000000000
+number	uk	мільярди	1000000000
+number	uk	мільярдів	1000000000
+number	uk	більйон	1000000000000
+number	uk	більион	1000000000000
+number	uk	більйони	1000000000000
+number	uk	більиони	1000000000000
+number	uk	більйонів	1000000000000
+number	uk	більионів	1000000000000
+number	uk	більярд	1000000000000000
+number	uk	більярди	1000000000000000
+number	uk	більярдів	1000000000000000
+number	zh	〇	0
+number	zh	零	0
+number	zh	一	1
+number	zh	二	2
+number	zh	两	2
+number	zh	三	3
+number	zh	四	4
+number	zh	五	5
+number	zh	六	6
+number	zh	七	7
+number	zh	八	8
+number	zh	九	9
+number	zh	十	10
+number	zh	百	100
+number	zh	百〇	100
+number	zh	百零	100
+number	zh	千	1000
+number	zh	千〇	1000
+number	zh	千零	1000
+number	zh	万	10000
+number	zh	万〇	10000
+number	zh	万零	10000
+number	zh	亿	100000000
+number	zh	亿〇	100000000
+number	zh	亿零	100000000
+number	zh	兆	1000000000000
+number	zh	兆〇	1000000000000
+number	zh	兆零	1000000000000
+number	zh	京	10000000000000000
+number	zh	京〇	10000000000000000
+number	zh	京零	10000000000000000

@@ -2,34 +2,47 @@
 # SPDX-License-Identifier: MIT
 #
 # Generates src/matchers/street_abbreviations.txt from the address
-# dictionaries of libpostal (https://github.com/openvenues/libpostal),
-# which are released under the MIT license.
+# dictionaries and number words of libpostal
+# (https://github.com/openvenues/libpostal), which are released under
+# the MIT license.
 #
 # Usage, from the project root:
 #
 #   git clone --depth 1 https://github.com/openvenues/libpostal /tmp/libpostal
 #   uv run scripts/generate_street_abbreviations.py /tmp/libpostal
 #
-# Only libpostal's text dictionaries are used, not its C library or
-# its trained models.
+# Only libpostal's text dictionaries and number words are used, not
+# its C library or its trained models.
 
 import os
 import subprocess
 import sys
 
-# Dictionaries whose entries are words of a street name. Each line is
-# a canonical form, then its abbreviations and variants, separated by
-# "|": "straße|str.|strasse".
+import yaml
+
+# Dictionaries whose entries are words or phrases of a street name.
+# Each line is a canonical form, then its abbreviations and variants,
+# separated by "|": "straße|str.|strasse". These are the files that
+# the measurements in docs/notes/2026-12-08-address-splitting.md used.
 WORD_FILES = [
     "street_types.txt",
+    "street_names.txt",
     "directionals.txt",
     "personal_titles.txt",
+    "academic_degrees.txt",
     "qualifiers.txt",
+    "synonyms.txt",
+    "toponyms.txt",
+    "place_names.txt",
+    "building_types.txt",
 ]
 
-# Suffixes that can be written as a separate word or joined to the
-# word before: "Nussdorferplatz" and "Nussdorfer Platz".
-SUFFIX_FILES = ["concatenated_suffixes_separable.txt"]
+# Suffixes that can be joined to the word before: "Nussdorferplatz"
+# and "Nussdorfer Platz", "Heidelberg".
+SUFFIX_FILES = [
+    "concatenated_suffixes_separable.txt",
+    "concatenated_suffixes_inseparable.txt",
+]
 
 OUTPUT = "src/matchers/street_abbreviations.txt"
 
@@ -51,7 +64,8 @@ def main():
         "# Copyright (c) 2015 openvenues, released under the MIT license.",
         "#",
         "# Each line: kind (word or suffix), language, then the canonical",
-        "# form and its variants, separated by |.",
+        "# form and its variants, separated by |; or kind number, language,",
+        "# a number word and its value.",
     ]
     for lang in sorted(os.listdir(dictionaries)):
         lang_dir = os.path.join(dictionaries, lang)
@@ -67,8 +81,38 @@ def main():
                         line = line.split("#")[0].strip().lower()
                         if line and "\t" not in line:
                             out.append(f"{kind}\t{lang}\t{line}")
+    out.extend(number_words(os.path.join(libpostal, "resources", "numex")))
     with open(OUTPUT, "w", encoding="utf-8") as f:
         f.write("\n".join(out) + "\n")
+
+
+def number_words(numex):
+    """Lines for the cardinal and ordinal number words of each language,
+    such as "number\tpt\ttreze\t13", from libpostal's numex files. Only
+    single words with a whole value; the rules for combining them
+    ("vinte e três") are left out."""
+    out = []
+    for name in sorted(os.listdir(numex)):
+        if not name.endswith(".yaml"):
+            continue
+        lang = name.removesuffix(".yaml")
+        with open(os.path.join(numex, name), encoding="utf-8") as f:
+            rules = (yaml.safe_load(f) or {}).get("rules") or []
+        seen = set()
+        for rule in rules:
+            word = str(rule.get("name", "")).strip().lower()
+            value = rule.get("value")
+            if (
+                rule.get("type") in ("cardinal", "ordinal")
+                and isinstance(value, int)
+                and word
+                and " " not in word
+                and "\t" not in word
+                and (word, value) not in seen
+            ):
+                seen.add((word, value))
+                out.append(f"number\t{lang}\t{word}\t{value}")
+    return out
 
 
 if __name__ == "__main__":
