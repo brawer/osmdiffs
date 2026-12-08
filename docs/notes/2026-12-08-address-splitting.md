@@ -687,6 +687,36 @@ perhaps 90%, and the eval regions
 ([2026-11-06-eval-regions.md](2026-11-06-eval-regions.md)) show
 whether a code change made things better or worse.
 
+### First measurements
+
+With the `address` column (stage 4), on the ATP run
+`2026-11-28-13-32-35` and the eval extracts. "Found" is the share of
+ATP features matched to an OSM feature, whose address text gave
+exactly one nearby street. "Agrees" compares the `address` column
+with the matched OSM feature's own `addr:street` and
+`addr:housenumber`, where it has both:
+
+| region | found | compared | agrees | other street | other number |
+|---|---:|---:|---:|---:|---:|
+| Switzerland | 88% | 7,040 | 90% | 4% | 7% |
+| Berlin | 92% | 3,613 | 84% | 2% | 13% |
+| Massachusetts | 91% | 7,276 | 89% | 4% | 8% |
+| Brazil Sudeste | 57% | 1,554 | 75% | 13% | 12% |
+
+Most disagreements we read are real differences rather than errors:
+a shop in a corner building that OSM gives the address of the other
+street, a range (`28-36`) where OSM lists the numbers
+(`28;30;32;34;36`) or only one of them, or OSM's own spelling of the
+street differing between the street and its addresses
+(`Avenida Antônio Frederico Ozanam` and `Ozanan`). In Brazil, many
+addresses aren't found because there's no number (`S/N`, or a bike
+station `em frente ao número 50`), the street type is missing
+(`OLEGARIO MACIEL 32`), or a number is written in digits where OSM
+writes words (`Rua 15 de Novembro` against `Rua Quinze de
+Novembro`). Switching the house-number evidence of `conflate` to the
+splitter of stage 1 changed no match in Switzerland, and made two more
+pairs agree on `addr:street` and `addr:housenumber`.
+
 ## Plan
 
 The stages, tracked in

@@ -84,12 +84,8 @@ pub struct StreetName<'a> {
 pub struct StreetTable<'a> {
     _mmap: Mmap,
     cells: &'a [u64],
-    // Read by the lookups, which nothing calls outside tests until stage
-    // 4 of brawer/osmdiffs#1158.
-    #[cfg_attr(not(test), allow(dead_code))]
     names: &'a [u32],
     starts: &'a [u64],
-    #[cfg_attr(not(test), allow(dead_code))]
     chars: &'a [u8],
 }
 
@@ -291,9 +287,6 @@ impl<'a> StreetTable<'a> {
     }
 }
 
-// Nothing calls the lookups outside tests until stage 4 of
-// brawer/osmdiffs#1158.
-#[cfg_attr(not(test), allow(dead_code))]
 impl<'a> StreetTable<'a> {
     /// The streets whose rows are in `cell`, an S2 cell at
     /// [STREET_CELL_LEVEL].
@@ -309,9 +302,15 @@ impl<'a> StreetTable<'a> {
     /// The streets in the cell of `lat`/`lng` and the eight cells around
     /// it, which covers at least 1 km in every direction. A street may
     /// come up more than once, from several cells.
+    #[cfg(test)]
     pub fn near(&self, lat: f64, lng: f64) -> impl Iterator<Item = StreetName<'a>> + '_ {
-        let cell =
-            CellID::from(s2::latlng::LatLng::from_degrees(lat, lng)).parent(STREET_CELL_LEVEL);
+        self.near_cell(CellID::from(s2::latlng::LatLng::from_degrees(lat, lng)))
+    }
+
+    /// The streets in the cell at [STREET_CELL_LEVEL] that holds
+    /// `cell`, a cell at any level, and in the eight cells around it.
+    pub fn near_cell(&self, cell: CellID) -> impl Iterator<Item = StreetName<'a>> + '_ {
+        let cell = cell.parent(STREET_CELL_LEVEL);
         let mut cells: Vec<u64> = cell
             .all_neighbors(STREET_CELL_LEVEL)
             .into_iter()
