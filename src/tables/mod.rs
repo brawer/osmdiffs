@@ -20,6 +20,7 @@ mod geometry_table;
 mod graph;
 mod records;
 mod sorted_u64_index;
+mod street_table;
 mod string_counts;
 mod string_pool;
 mod u64_set;
@@ -38,6 +39,8 @@ pub use geometry_store::GeometryStore;
 pub use geometry_table::GeometryTable;
 pub use graph::{Edge, GraphTable};
 pub use records::{RecordReader, RecordWriter, read_records, write_records};
+#[allow(unused)]
+pub use street_table::{STREET_CELL_LEVEL, StreetName, StreetTable};
 pub use string_counts::StringCounts;
 pub use string_pool::StringPool;
 pub use u64_set::{FastU64Lookup, U64Set};

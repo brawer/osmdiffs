@@ -20,6 +20,7 @@ mod fetch;
 mod id_tagging_schema;
 mod index;
 mod prune;
+mod streets;
 
 use prune::Prunings;
 
@@ -76,7 +77,9 @@ pub fn import_osm<'a>(
 
     let osm_index_path = index_path(workdir);
     let strings_path = assemble::strings_path(workdir);
-    if OsmFeatures::exists(&osm_index_path, &strings_path) {
+    // Without the street-name index, which came after the feature index,
+    // run the steps again; each reuses what it built before.
+    if OsmFeatures::exists(&osm_index_path, &strings_path) && streets::path(workdir).exists() {
         let features = OsmFeatures::open(&osm_index_path, &strings_path)?;
         // Compare against the planet PBF's own mtime, if it's still
         // around. The PBF can legitimately be gone (e.g. deleted by hand
@@ -131,6 +134,11 @@ pub fn import_osm<'a>(
 
     let prunings = super::run_step("import_osm.prune", || {
         Prunings::create(&mut reader, progress, workdir)
+    })?;
+    // Not used downstream yet: stage 4 of brawer/osmdiffs#1158 will look
+    // streets up in `conflate`.
+    super::run_step("import_osm.streets", || {
+        streets::build(&mut reader, &prunings, progress, workdir)
     })?;
     let assembly = super::run_step("import_osm.assemble", || {
         assemble::assemble(&mut reader, &prunings, progress, workdir)

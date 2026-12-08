@@ -1,4 +1,4 @@
-use super::{BlobReader, decode_feature_id, encode_feature_id};
+use super::{BlobReader, decode_feature_id, encode_feature_id, streets};
 use crate::{
     make_progress_bar,
     matchers::MatchMask,
@@ -26,6 +26,9 @@ pub struct Prunings<'a> {
     pub keep_relations: U64Set,
     pub relation_members: U64Set,
     pub relation_graph: GraphTable<'a>,
+    /// The positions of the nodes that the street-name index keeps; see
+    /// [streets].
+    pub street_coords: CoordTable<'a>,
 }
 
 /// Output of [prune_relations], the first  step of pruning.
@@ -94,6 +97,12 @@ struct PruneWaysOutput<'a> {
     /// 3.3% of the 1.2 billion ways in OpenStreetMap.
     keep_ways: U64Set,
 
+    /// The IDs of the nodes that the street-name index keeps: the first,
+    /// the last, and every few nodes in between of each named
+    /// `highway=*` way ([streets::kept_nodes]). Collected here because
+    /// this pass decompresses every way anyway.
+    street_nodes: U64Set,
+
     /// The strings that appear the ways and relations we want to keep, and how
     /// often each string gets used. Later down the pipeline, we need these
     /// counters to construct a string pool where more the most frequent strings
@@ -129,6 +138,11 @@ struct PruneNodesOutput<'a> {
     /// which is 2.7% of the 10.7 billion node coordinates in OpenStreetMap.
     coords: CoordTable<'a>,
 
+    /// The positions of [PruneWaysOutput::street_nodes], for the
+    /// street-name index. Collected here because this pass decompresses
+    /// every node anyway.
+    street_coords: CoordTable<'a>,
+
     /// The strings we want to keep, and how often each string gets used.
     /// Later down the pipeline, we need these counters to construct a string pool
     /// where more the most frequent strings get assigned lower numbers.
@@ -159,6 +173,7 @@ impl<'a> Prunings<'a> {
             keep_relations: rels_output.keep_relations,
             relation_members: rels_output.relation_members,
             relation_graph: rels_output.relation_graph,
+            street_coords: nodes_output.street_coords,
         })
     }
 }
@@ -385,16 +400,23 @@ fn prune_ways<'a>(
     let keep_ways_path = PathBuf::from(workdir).join("osm-prune.keep-ways");
     let keep_coords_path = PathBuf::from(workdir).join("osm-prune.keep-coords");
     let strings_path = PathBuf::from(workdir).join("osm-prune-ways.strings");
-    if keep_ways_path.exists() && keep_coords_path.exists() && strings_path.exists() {
+    let street_nodes_path = PathBuf::from(workdir).join("osm-prune.street-nodes");
+    let output_paths: [&Path; 4] = [
+        &keep_ways_path,
+        &keep_coords_path,
+        &strings_path,
+        &street_nodes_path,
+    ];
+    if output_paths.iter().all(|p| p.exists()) {
         let input_modified = reader
             .modified()?
             .max(relation_members.modified()?)
             .max(rels_output.strings.modified()?);
-        let output_paths: [&Path; 3] = [&keep_ways_path, &keep_coords_path, &strings_path];
         if earliest_modified(&output_paths)? >= input_modified {
             return Ok(PruneWaysOutput {
                 keep_ways: U64Set::open(&keep_ways_path)?,
                 keep_coords: U64Set::open(&keep_coords_path)?,
+                street_nodes: U64Set::open(&street_nodes_path)?,
                 strings: StringCounts::open(&strings_path)?,
             });
         }
@@ -409,6 +431,7 @@ fn prune_ways<'a>(
 
     let mut keep_coords: Option<U64Set> = None;
     let mut keep_ways: Option<U64Set> = None;
+    let mut street_nodes: Option<U64Set> = None;
     thread::scope(|s| {
         let progress_bar = &progress_bar;
         let num_workers = usize::from(thread::available_parallelism()?);
@@ -416,6 +439,7 @@ fn prune_ways<'a>(
         let (coords_tx, coords_rx) = sync_channel::<u64>(64 * 1024);
         let (strings_tx, strings_rx) = sync_channel::<(String, u64)>(64 * 1024);
         let (ways_tx, ways_rx) = sync_channel::<u64>(64 * 1024);
+        let (street_nodes_tx, street_nodes_rx) = sync_channel::<u64>(64 * 1024);
         let blob_producer = s.spawn(|| reader.send_way_blobs(blob_tx));
 
         let coords_tx_1 = coords_tx.clone(); // ownership moved into blob_consumer
@@ -444,6 +468,12 @@ fn prune_ways<'a>(
                                 strings_tx_1.send((String::from(tag_value), 1))?;
                             }
                         }
+                        if streets::street_name(way.tags()).is_some() {
+                            let refs: Vec<i64> = way.refs().collect();
+                            for node_id in streets::kept_nodes(&refs) {
+                                street_nodes_tx.send(node_id)?;
+                            }
+                        }
                     }
                 }
                 progress_bar.inc(1);
@@ -460,11 +490,21 @@ fn prune_ways<'a>(
             }
             Ok(())
         });
-        // keep_ways_writer, keep_coords_writer, and strings_writer (below)
-        // each run their own external sort concurrently in this scope --
-        // split the chunk-size budget three ways so their combined peak
-        // memory stays within one EXTERNAL_SORT_CHUNK_BYTES, not triple it.
-        const CONCURRENT_SORTS: usize = 3;
+        // keep_ways_writer, keep_coords_writer, street_nodes_writer and
+        // strings_writer (below) each run their own external sort
+        // concurrently in this scope -- split the chunk-size budget four
+        // ways so their combined peak memory stays within one
+        // EXTERNAL_SORT_CHUNK_BYTES, not four times it.
+        const CONCURRENT_SORTS: usize = 4;
+        let street_nodes_writer = s.spawn(|| {
+            street_nodes = Some(U64Set::create(
+                street_nodes_rx.into_iter(),
+                workdir,
+                &street_nodes_path,
+                EXTERNAL_SORT_CHUNK_BYTES / CONCURRENT_SORTS,
+            )?);
+            Ok(())
+        });
         let keep_ways_writer = s.spawn(|| {
             keep_ways = Some(U64Set::create(
                 ways_rx.into_iter(),
@@ -508,6 +548,9 @@ fn prune_ways<'a>(
         keep_ways_writer
             .join()
             .expect("panic in keep_ways_writer")?;
+        street_nodes_writer
+            .join()
+            .expect("panic in street_nodes_writer")?;
         rel_strings_reader
             .join()
             .expect("panic in rel_strings_reader")?;
@@ -521,17 +564,20 @@ fn prune_ways<'a>(
 
     let keep_ways = keep_ways.expect("keep_ways");
     let keep_coords = keep_coords.expect("keep_coords");
+    let street_nodes = street_nodes.expect("street_nodes");
     let strings = StringCounts::open(&strings_path)?;
     progress_bar.finish_with_message(format!(
-        "blobs → {} ways, {} coords, {} strings",
+        "blobs → {} ways, {} coords, {} street nodes, {} strings",
         keep_ways.len(),
         keep_coords.len(),
+        street_nodes.len(),
         strings.len()
     ));
 
     Ok(PruneWaysOutput {
         keep_ways,
         keep_coords,
+        street_nodes,
         strings,
     })
 }
@@ -546,19 +592,29 @@ fn prune_nodes<'a>(
     let keep_nodes_path = PathBuf::from(workdir).join("osm-prune.keep-nodes");
     let coords_path = PathBuf::from(workdir).join("osm-prune.coords");
     let strings_path = PathBuf::from(workdir).join("osm-prune.strings");
-    if keep_nodes_path.exists() && coords_path.exists() && strings_path.exists() {
+    let street_nodes = &ways_output.street_nodes;
+    let street_coords_path = PathBuf::from(workdir).join("osm-prune.street-coords");
+    let output_paths: [&Path; 4] = [
+        &keep_nodes_path,
+        &coords_path,
+        &strings_path,
+        &street_coords_path,
+    ];
+    if output_paths.iter().all(|p| p.exists()) {
         let input_modified = reader
             .modified()?
             .max(keep_coords.modified()?)
+            .max(street_nodes.modified()?)
             .max(ways_output.strings.modified()?);
-        let output_paths: [&Path; 3] = [&keep_nodes_path, &coords_path, &strings_path];
         if earliest_modified(&output_paths)? >= input_modified {
             let keep_nodes = U64Set::open(&keep_nodes_path)?;
             let coords = CoordTable::open(&coords_path)?;
+            let street_coords = CoordTable::open(&street_coords_path)?;
             let strings = StringCounts::open(&strings_path)?;
             return Ok(PruneNodesOutput {
                 keep_nodes,
                 coords,
+                street_coords,
                 strings,
             });
         }
@@ -578,6 +634,7 @@ fn prune_nodes<'a>(
         let (blob_tx, blob_rx) = sync_channel::<Blob>(num_workers);
         let (keep_tx, keep_rx) = sync_channel::<u64>(64 * 1024);
         let (coords_tx, coords_rx) = sync_channel::<(u64, Coord)>(64 * 1024);
+        let (street_coords_tx, street_coords_rx) = sync_channel::<(u64, Coord)>(64 * 1024);
         let (strings_tx, strings_rx) = sync_channel::<(String, u64)>(64 * 1024);
         let producer = s.spawn(|| reader.send_node_blobs(blob_tx));
 
@@ -589,14 +646,15 @@ fn prune_nodes<'a>(
                 for primitive in block.primitives() {
                     if let Primitive::Node(node) = primitive {
                         let node_id = node.id;
+                        let coord = Coord {
+                            x: node.lon,
+                            y: node.lat,
+                        };
                         if keep_coords.contains(node_id) {
-                            coords_tx.send((
-                                node_id,
-                                Coord {
-                                    x: node.lon,
-                                    y: node.lat,
-                                },
-                            ))?;
+                            coords_tx.send((node_id, coord))?;
+                        }
+                        if street_nodes.contains(node_id) {
+                            street_coords_tx.send((node_id, coord))?;
                         }
 
                         let keep_node = {
@@ -629,11 +687,20 @@ fn prune_nodes<'a>(
             Ok(())
         });
 
-        // strings_writer, coords_writer, and keep_nodes_writer each run
-        // their own external sort concurrently in this scope -- split the
-        // chunk-size budget three ways so their combined peak memory
-        // stays within one EXTERNAL_SORT_CHUNK_BYTES, not triple it.
-        const CONCURRENT_SORTS: usize = 3;
+        // strings_writer, coords_writer, street_coords_writer and
+        // keep_nodes_writer each run their own external sort concurrently
+        // in this scope -- split the chunk-size budget four ways so their
+        // combined peak memory stays within one EXTERNAL_SORT_CHUNK_BYTES,
+        // not four times it.
+        const CONCURRENT_SORTS: usize = 4;
+        let street_coords_writer = s.spawn(|| {
+            CoordTable::create(
+                street_coords_rx.into_iter(),
+                workdir,
+                &street_coords_path,
+                EXTERNAL_SORT_CHUNK_BYTES / CONCURRENT_SORTS,
+            )
+        });
         let strings_writer = s.spawn(|| {
             StringCounts::create(
                 strings_rx.into_iter(),
@@ -662,6 +729,9 @@ fn prune_nodes<'a>(
 
         strings_writer.join().expect("panic in strings_writer")?;
         coords_writer.join().expect("panic in coords_writer")?;
+        street_coords_writer
+            .join()
+            .expect("panic in street_coords_writer")?;
         keep_nodes_writer
             .join()
             .expect("panic in keep_nodes_writer")?;
@@ -676,16 +746,19 @@ fn prune_nodes<'a>(
 
     let keep_nodes = keep_nodes.expect("keep_nodes");
     let coords = CoordTable::open(&coords_path)?;
+    let street_coords = CoordTable::open(&street_coords_path)?;
     let strings = StringCounts::open(&strings_path)?;
     progress_bar.finish_with_message(format!(
-        "blobs → {} nodes, {} coords, {} strings",
+        "blobs → {} nodes, {} coords, {} street coords, {} strings",
         keep_nodes.len(),
         coords.len(),
+        street_coords.len(),
         strings.len()
     ));
     Ok(PruneNodesOutput {
         keep_nodes,
         coords,
+        street_coords,
         strings,
     })
 }
