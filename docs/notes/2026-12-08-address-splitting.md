@@ -717,6 +717,38 @@ Novembro`). Switching the house-number evidence of `conflate` to the
 splitter of stage 1 changed no match in Switzerland, and made two more
 pairs agree on `addr:street` and `addr:housenumber`.
 
+### Checking suggestions against OSM's own addresses
+
+`make_edits` would suggest an address for a matched OSM feature with
+no address tags, unless it's street furniture. To see how often such
+a suggestion would be right, we compared each with the addresses
+that OSM already has around the feature: the building the feature
+stands in, and address points and buildings within 50 m. For houses
+with several numbers (`28;30` or `28-36`), any one of them counts.
+
+| region | would suggest | building has it | building has another | nearby has it | nearby has another (within 15 m) | no address nearby |
+|---|---:|---:|---:|---:|---:|---:|
+| Switzerland | 4,975 | 2,130 | 312 | 1,880 | 178 | 475 |
+| Berlin | 817 | 203 | 36 | 475 | 25 | 78 |
+| Massachusetts | 1,548 | 648 | 180 | 308 | 33 | 379 |
+| Brazil Sudeste | 1,234 | 70 | 20 | 60 | 34 | 1,050 |
+
+Where OSM can tell, the suggestion agrees with it 89% of the time in
+Switzerland, 92% in Berlin and 82% in Massachusetts. Most of the
+rest aren't wrong: a building that spans several numbers, where OSM
+has another of them (`Romanshornerstrasse 115` in a building tagged
+`113`), or a shop on a corner whose building OSM gives the other
+street. Few are clearly wrong, such as `Vi 335` against `Stradun 335`
+in the Engadin. In Brazil, OSM has too few addresses to tell.
+
+Half of the suggestions in Switzerland and Massachusetts are for a
+feature inside a building that already has an address. As planned,
+these should get nothing, since the address is already in OSM. But
+`import_osm` drops buildings that are nothing else, so `make_edits`
+can't see them yet. That check comes before any country is turned
+on. The labelled lists are in the project files
+(`address-splitting/labels/`).
+
 ## Plan
 
 The stages, tracked in
