@@ -1,0 +1,235 @@
+//! AllThePlaces' tags as we would write them to OSM, as if the spider
+//! had given them that way: for the `part: "atp"` features of
+//! `conflated.pmtiles`, so that the web app can compare them with
+//! OSM's by plain string equality and offer them as an edit
+//! ([brawer/osmdiffs#1175](https://github.com/brawer/osmdiffs/issues/1175)).
+//!
+//! Each value is cleaned with the function that writes the `new` of a
+//! change, so that whenever the edits suggest AllThePlaces' value for a
+//! key, that `new` equals the cleaned value byte for byte. Whether a
+//! value is suggested at all is not decided here: placeholders, values
+//! that places far apart share and a brand's home page are cleaned like
+//! any other.
+
+use super::{Tags, collection_times, contact, opening_hours};
+
+/// The address keys that the `address` column replaces: it gives the
+/// street and house number, which ATP may have written as one line in
+/// `addr:street_address` or `addr:full`.
+const REPLACED_ADDRESS_KEYS: [&str; 4] = [
+    "addr:street",
+    "addr:housenumber",
+    "addr:street_address",
+    "addr:full",
+];
+
+/// `atp`, the tags of an AllThePlaces feature, as we would write them
+/// to OSM, sorted by key. `address` is the row's `address` column, if
+/// any: its `addr:street` (spelled as in OSM) and `addr:housenumber`
+/// then replace ATP's street, house number and one-line address. Other
+/// address parts, such as `addr:postcode`, stay. Values are trimmed,
+/// and empty ones dropped.
+pub(crate) fn osm_ready_tags(atp: &Tags, address: Option<&Tags>) -> Tags {
+    let mut out: Tags = atp
+        .iter()
+        .filter(|(k, _)| address.is_none() || !REPLACED_ADDRESS_KEYS.contains(&k.as_str()))
+        .filter_map(|(k, v)| Some((k.clone(), osm_ready_value(k, v)?)))
+        .collect();
+    if let Some(address) = address {
+        out.extend(
+            address
+                .iter()
+                .filter(|(k, v)| {
+                    (k == "addr:street" || k == "addr:housenumber") && !v.trim().is_empty()
+                })
+                .map(|(k, v)| (k.clone(), v.trim().to_string())),
+        );
+    }
+    out.sort();
+    out
+}
+
+/// ATP's `value` for `key` as we would write it to OSM, or `None` if
+/// it is empty.
+fn osm_ready_value(key: &str, value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return None;
+    }
+    let cleaned = match key.strip_prefix("contact:").unwrap_or(key) {
+        "phone" | "fax" => Some(contact::format_phone(value)),
+        _ if key == "opening_hours" => opening_hours::osm_ready(value),
+        _ if key == "collection_times" => collection_times::osm_ready(value),
+        _ => None,
+    };
+    Some(cleaned.unwrap_or_else(|| value.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tags(t: &[(&str, &str)]) -> Tags {
+        t.iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn address_from_the_address_column() {
+        let atp = tags(&[
+            ("addr:street_address", "Müllerstr. 10"),
+            ("addr:postcode", "13353"),
+            ("addr:city", "Berlin"),
+            ("phone", "030 4508 1234"),
+            ("addr:country", "DE"),
+        ]);
+        let address = tags(&[("addr:housenumber", "10"), ("addr:street", "Müllerstraße")]);
+        assert_eq!(
+            osm_ready_tags(&atp, Some(&address)),
+            tags(&[
+                ("addr:city", "Berlin"),
+                ("addr:country", "DE"),
+                ("addr:housenumber", "10"),
+                ("addr:postcode", "13353"),
+                ("addr:street", "Müllerstraße"),
+                // Without a country code, the number doesn't parse.
+                ("phone", "030 4508 1234"),
+            ])
+        );
+    }
+
+    #[test]
+    fn address_replaces_street_and_full() {
+        let atp = tags(&[
+            ("addr:street", "Bahnhofstr."),
+            ("addr:housenumber", "12a"),
+            ("addr:full", "Bahnhofstr. 12a, 8001 Zürich"),
+        ]);
+        let address = tags(&[
+            ("addr:housenumber", "12a"),
+            ("addr:street", "Bahnhofstrasse"),
+        ]);
+        assert_eq!(
+            osm_ready_tags(&atp, Some(&address)),
+            tags(&[
+                ("addr:housenumber", "12a"),
+                ("addr:street", "Bahnhofstrasse")
+            ])
+        );
+    }
+
+    #[test]
+    fn without_address_column_the_address_stays() {
+        let atp = tags(&[
+            ("addr:street_address", "Corner of Main St and 1st Ave"),
+            ("addr:city", "Springfield"),
+        ]);
+        assert_eq!(osm_ready_tags(&atp, None), {
+            let mut t = atp.clone();
+            t.sort();
+            t
+        });
+    }
+
+    #[test]
+    fn phone_numbers_in_international_format() {
+        let atp = tags(&[
+            ("phone", "+49 30 4508 1234"),
+            ("contact:fax", "+41441234567"),
+            ("contact:mobile", "+41791234567"),
+        ]);
+        assert_eq!(
+            osm_ready_tags(&atp, None),
+            tags(&[
+                ("contact:fax", "+41 44 123 45 67"),
+                ("contact:mobile", "+41791234567"),
+                ("phone", "+49 30 45081234"),
+            ])
+        );
+    }
+
+    #[test]
+    fn invalid_phone_stays() {
+        let atp = tags(&[("phone", "+41 44 123 45 67;0800 FLOWERS")]);
+        assert_eq!(
+            osm_ready_tags(&atp, None),
+            tags(&[("phone", "+41 44 123 45 67;0800 FLOWERS")])
+        );
+    }
+
+    #[test]
+    fn website_and_email_are_trimmed() {
+        let atp = tags(&[
+            ("website", " https://example.ch/filiale/zuerich "),
+            ("email", "Info@Example.ch"),
+            ("name", ""),
+        ]);
+        assert_eq!(
+            osm_ready_tags(&atp, None),
+            tags(&[
+                ("email", "Info@Example.ch"),
+                ("website", "https://example.ch/filiale/zuerich"),
+            ])
+        );
+    }
+
+    #[test]
+    fn opening_hours_in_osm_notation() {
+        let atp = tags(&[(
+            "opening_hours",
+            "Mo 08:00-18:00; Tu 08:00-18:00; We-Fr 08:00-18:00",
+        )]);
+        assert_eq!(
+            osm_ready_tags(&atp, None),
+            tags(&[("opening_hours", "Mo-Fr 08:00-18:00")])
+        );
+        let unparsed = tags(&[("opening_hours", "Apr-Oct Mo-Fr 08:00-18:00")]);
+        assert_eq!(osm_ready_tags(&unparsed, None), unparsed);
+    }
+
+    #[test]
+    fn collection_times_in_osm_notation() {
+        let atp = tags(&[("collection_times", "Mo 17:00; Tu-Fr 17:00; Sa 11:00")]);
+        assert_eq!(
+            osm_ready_tags(&atp, None),
+            tags(&[("collection_times", "Mo-Fr 17:00; Sa 11:00")])
+        );
+    }
+
+    /// Whenever the edits suggest ATP's value for a key, `new` equals
+    /// the cleaned ATP value.
+    #[test]
+    fn matches_the_new_of_a_change() {
+        use crate::matchers::contact::Nondescript;
+        use std::collections::HashSet;
+        let atp = tags(&[
+            ("addr:country", "DE"),
+            ("phone", "+49 30 4508 1234"),
+            ("website", "https://example.de/filiale/wedding"),
+        ]);
+        let osm = tags(&[("shop", "bakery")]);
+        let mut warnings = Vec::new();
+        let changes = contact::contact_changes(
+            &osm,
+            &[contact::ContactSource { tags: &atp }],
+            &Nondescript::none(),
+            &HashSet::new(),
+            None,
+            &mut warnings,
+        );
+        assert_eq!(changes.len(), 2, "{changes:?}");
+        let ready = osm_ready_tags(&atp, None);
+        for change in changes {
+            let value = ready.iter().find(|(k, _)| *k == change.key).map(|(_, v)| v);
+            assert_eq!(value, change.new.as_ref(), "{}", change.key);
+        }
+
+        let gate = opening_hours::Gate::trusting(&["s"]);
+        let hours = tags(&[("opening_hours", "Mo 08:00-18:00; Tu-Fr 08:00-18:00; PH off")]);
+        let changes =
+            opening_hours::opening_hours_changes(&osm, &[("s", &hours)], &gate, &mut warnings);
+        let ready = osm_ready_tags(&hours, None);
+        assert_eq!(changes[0].new.as_ref(), Some(&ready[0].1));
+    }
+}

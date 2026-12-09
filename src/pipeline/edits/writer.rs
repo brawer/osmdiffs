@@ -7,8 +7,9 @@ use super::{Change, Source};
 use crate::geometry::GeometryTally;
 use anyhow::Result;
 use arrow::array::{
-    ArrayRef, BinaryBuilder, Float32Builder, ListArray, MapBuilder, RecordBatch, StringBuilder,
-    StructArray, TimestampMillisecondBuilder, UInt32Builder, UInt64Array, UInt64Builder,
+    ArrayRef, BinaryBuilder, BooleanArray, Float32Builder, ListArray, MapBuilder, RecordBatch,
+    StringBuilder, StructArray, TimestampMillisecondBuilder, UInt32Builder, UInt64Array,
+    UInt64Builder,
 };
 use arrow::buffer::{NullBuffer, OffsetBuffer};
 use arrow_schema::{DataType, Field, Fields, Schema, SchemaRef, TimeUnit};
@@ -209,6 +210,7 @@ fn change_fields() -> Fields {
         Field::new("new", DataType::Utf8, NULLABLE),
         Field::new("reason", DataType::Utf8, NOT_NULLABLE),
         Field::new("atp", DataType::Utf8, NULLABLE),
+        Field::new("approved", DataType::Boolean, NOT_NULLABLE),
     ]
     .into()
 }
@@ -448,6 +450,7 @@ fn changes_column(field: &Field, edits: &[Edit]) -> ArrayRef {
             strings(all().map(|c| c.new.as_deref())),
             strings(all().map(|c| Some(c.reason.as_str()))),
             strings(all().map(|c| c.atp.as_deref())),
+            Arc::new(BooleanArray::from_iter(all().map(|c| Some(c.approved())))),
         ],
         None,
     );
@@ -754,6 +757,20 @@ mod tests {
             Some(0.002_211_6)
         );
         assert_eq!(crate::utils::parquet::get_u64(sources, "fid", 0)?, 42);
+        let changes = batch
+            .column_by_name("changes")
+            .and_then(|c| c.as_any().downcast_ref::<ListArray>())
+            .expect("changes is a list")
+            .value(0);
+        let changes = changes
+            .as_any()
+            .downcast_ref::<StructArray>()
+            .expect("changes are structs");
+        let approved = changes
+            .column_by_name("approved")
+            .and_then(|c| c.as_any().downcast_ref::<BooleanArray>())
+            .expect("approved is a boolean");
+        assert!(approved.value(0));
         Ok(())
     }
 }

@@ -344,6 +344,14 @@ fn atp_times(value: &str) -> Option<(Times, Option<Vec<u16>>)> {
     Some((times, ph))
 }
 
+/// AllThePlaces' `collection_times` `value` as the edits write it when
+/// they take it as it is, or `None` if they never would; see
+/// [super::osm_ready].
+pub(super) fn osm_ready(value: &str) -> Option<String> {
+    let (times, ph) = atp_times(value.trim())?;
+    Some(format_value(&times.week, ph.as_deref()))
+}
+
 /// What the [Gate] counts for one spider.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Counts {

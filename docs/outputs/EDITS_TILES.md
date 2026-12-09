@@ -89,10 +89,21 @@ shows every edit (no random dot-dropping).
   editor compares `osm:version` with the live element to tell whether
   it changed since.
 - `changes` — the edit's `changes` as a JSON string: an array of
-  objects with `key`, `old`, `new` and `reason`, where `old` or `new`
-  may be `null` (no such tag in OpenStreetMap, or remove the tag), and
-  `atp`, AllThePlaces' value, for a `needs_review` change only. See
-  [Reasons](EDITS_PARQUET.md#reasons).
+  objects with `key`, `old`, `new`, `reason` and `approved`, where
+  `old` or `new` may be `null` (no such tag in OpenStreetMap, or
+  remove the tag), and `atp`, AllThePlaces' value, for a
+  `needs_review` change only. `approved` is `true` if an editor should
+  start the line as *edited*, `false` if it should show it as
+  *different* for a mapper to decide; today only `needs_review`
+  changes are `false`. A tile built from an `edits.parquet` without
+  the field says `true`. See [Reasons](EDITS_PARQUET.md#reasons) and
+  [Approved](EDITS_PARQUET.md#approved). For example:
+
+  ```json
+  [{"key": "phone", "old": null, "new": "+49 30 45081234", "reason": "missing_in_osm", "approved": true},
+   {"key": "opening_hours", "old": "Mo-Fr 08:00-18:00; Apr-Oct Sa 09:00-12:00", "new": "Mo-Fr 08:00-18:00; Apr-Oct Sa 09:00-12:00",
+    "reason": "needs_review", "atp": "Mo-Fr 08:00-18:30", "approved": false}]
+  ```
 - `warnings` — the edit's `warnings`, joined with `;`. Only on edits
   that have any; see [Warnings](EDITS_PARQUET.md#warnings).
 - `sources` — the edit's `sources` as a JSON string: an array of

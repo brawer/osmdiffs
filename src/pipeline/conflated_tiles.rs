@@ -71,6 +71,7 @@
 //! [#775](https://github.com/brawer/osmdiffs/issues/775) for
 //! the full design discussion.
 
+use super::edits::osm_ready::osm_ready_tags;
 use super::tiles::round_importance;
 use crate::matchers::is_kind_key;
 use crate::utils::parquet::{
@@ -240,6 +241,10 @@ struct ConflatedTileRow {
     /// See `pipeline::importance`.
     importance: f32,
     atp_tags: Vec<(String, String)>,
+    /// The `address` column: `addr:street` (spelled as in OSM) and
+    /// `addr:housenumber`, or `None` if the row has none or the file
+    /// predates the column.
+    address: Option<Vec<(String, String)>>,
     atp_geometry_wkb: Vec<u8>,
     osm: Option<OsmSide>,
     /// `match.evidence.position`: how the ATP position was corrected
@@ -452,8 +457,10 @@ impl ConflatedTileRow {
                 Value::from((f64::from(shift) * 1e7).round() / 1e7),
             );
         }
-        for (k, v) in &self.atp_tags {
-            properties.insert(format!("atp:{k}"), Value::String(v.clone()));
+        // As we would write them to OSM, so that the web app can
+        // compare them with OSM's tags as strings (#1175).
+        for (k, v) in osm_ready_tags(&self.atp_tags, self.address.as_ref()) {
+            properties.insert(format!("atp:{k}"), Value::String(v));
         }
         properties
     }
@@ -972,12 +979,29 @@ fn extract_conflated_tile_row(batch: &RecordBatch, row: usize) -> Result<TileRow
         relation,
         importance: get_f32(batch, "importance", row)?,
         atp_tags: get_tags(atp, "tags", row)?,
+        address: address_tags(batch, row)?,
         atp_geometry_wkb: get_binary(batch, "atp_geometry", row)?,
         osm,
         // Not in files from before the camera correction.
         position: get_string_if_present(evidence, "position", row)?,
         position_shift_deg: get_f32_if_present(evidence, "position_shift_deg", row)?,
     }))
+}
+
+/// The `address.tags` of `row`, or `None` if the row has no address,
+/// or the file no `address` column.
+fn address_tags(batch: &RecordBatch, row: usize) -> Result<Option<Vec<(String, String)>>> {
+    let Some(address) = batch.column_by_name("address") else {
+        return Ok(None);
+    };
+    let address = address
+        .as_any()
+        .downcast_ref::<StructArray>()
+        .context("address is not a struct")?;
+    if address.is_null(row) {
+        return Ok(None);
+    }
+    Ok(Some(get_tags(address, "tags", row)?))
 }
 
 /// Decodes the `osm` side of `row`, which must not be null.
@@ -1143,6 +1167,7 @@ mod tests {
             spider: "acme".to_string(),
             relation: "missing_in_osm".to_string(),
             importance: 0.5,
+            address: None,
             atp_tags: vec![("shop".to_string(), "bakery".to_string())],
             atp_geometry_wkb: encode_point(8.5, 47.2),
             osm: None,
@@ -1172,6 +1197,7 @@ mod tests {
             spider: "acme".to_string(),
             relation: "same".to_string(),
             importance: 0.5,
+            address: None,
             atp_tags: vec![("shop".to_string(), "bakery".to_string())],
             atp_geometry_wkb: encode_point(8.5, 47.2),
             osm: Some(OsmSide {
@@ -1211,6 +1237,7 @@ mod tests {
             spider: "acme".to_string(),
             relation: "missing_in_osm".to_string(),
             importance: 0.98765,
+            address: None,
             atp_tags: vec![],
             atp_geometry_wkb: encode_point(8.5, 47.2),
             osm: None,
@@ -1234,6 +1261,7 @@ mod tests {
             spider: "acme".to_string(),
             relation: "missing_in_osm".to_string(),
             importance: 0.5,
+            address: None,
             atp_tags: vec![],
             atp_geometry_wkb: encode_point(8.123_456_789, 47.987_654_321),
             osm: None,
@@ -1270,6 +1298,7 @@ mod tests {
             spider: "acme".to_string(),
             relation: "same".to_string(),
             importance: 0.5,
+            address: None,
             atp_tags: vec![("name".to_string(), "Acme ATP".to_string())],
             atp_geometry_wkb: encode_point(8.5, 47.2),
             osm: None, // unused; osm side passed explicitly below
@@ -1345,6 +1374,7 @@ mod tests {
             spider: "acme".to_string(),
             relation: "same".to_string(),
             importance: 0.5,
+            address: None,
             atp_tags: vec![],
             atp_geometry_wkb: encode_point(8.5, 47.2),
             osm: None,
@@ -1377,6 +1407,7 @@ mod tests {
             spider: "acme".to_string(),
             relation: "missing_in_osm".to_string(),
             importance: 0.5,
+            address: None,
             atp_tags: vec![
                 ("name".to_string(), "Acme Foods".to_string()),
                 ("addr:city".to_string(), "Zürich".to_string()),
@@ -1405,11 +1436,50 @@ mod tests {
         assert_eq!(props["atp:opening_hours"], "24/7");
     }
 
+    #[test]
+    fn atp_detail_tags_are_ready_for_osm() {
+        let tags = |t: &[(&str, &str)]| -> Vec<(String, String)> {
+            t.iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        let row = ConflatedTileRow {
+            spider: "acme".to_string(),
+            relation: "missing_in_osm".to_string(),
+            importance: 0.5,
+            address: Some(tags(&[
+                ("addr:housenumber", "10"),
+                ("addr:street", "Müllerstraße"),
+            ])),
+            atp_tags: tags(&[
+                ("addr:street_address", "Müllerstr. 10"),
+                ("addr:postcode", "13353"),
+                ("addr:city", "Berlin"),
+                ("phone", "+49 30 4508 1234"),
+                ("website", "https://example.de/filiale/wedding"),
+            ]),
+            atp_geometry_wkb: encode_point(13.35, 52.54),
+            osm: None,
+            position: None,
+            position_shift_deg: None,
+        };
+        let value = parse(&row.to_unmatched_detail_geojson_line(1).expect("line"));
+        let props = &value["properties"];
+        assert_eq!(props["atp:addr:street"], "Müllerstraße");
+        assert_eq!(props["atp:addr:housenumber"], "10");
+        assert_eq!(props["atp:addr:postcode"], "13353");
+        assert_eq!(props["atp:addr:city"], "Berlin");
+        assert!(props.get("atp:addr:street_address").is_none(), "{props}");
+        assert_eq!(props["atp:phone"], "+49 30 45081234");
+        assert_eq!(props["atp:website"], "https://example.de/filiale/wedding");
+    }
+
     fn located_in_row() -> ConflatedTileRow {
         ConflatedTileRow {
             spider: "publix".to_string(),
             relation: "located_in".to_string(),
             importance: 0.5,
+            address: None,
             atp_tags: vec![("amenity".to_string(), "pharmacy".to_string())],
             atp_geometry_wkb: encode_point(8.5, 47.2),
             osm: Some(osm_side_far_from(8.5, 47.2)),
@@ -1642,6 +1712,7 @@ mod tests {
             spider: "acme".to_string(),
             relation: "same".to_string(),
             importance: 0.5,
+            address: None,
             atp_tags: vec![("name".to_string(), "Acme".to_string())],
             atp_geometry_wkb: encode_point(8.5, 47.2),
             osm: None,
