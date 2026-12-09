@@ -48,7 +48,7 @@ jobs:
     - name: Check out repository
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
     - name: Install protobuf compiler and tippecanoe
-      uses: awalsh128/cache-apt-pkgs-action@009d70260b0f2e115cfa77447f8bd04c8e797064  # v2.0.0
+      uses: awalsh128/cache-apt-pkgs-action@e229f87d784465340debff6031d8a0debd72b2ee  # v2.0.3
       with:
         packages: protobuf-compiler tippecanoe
         # Bump this if the package list above changes, to bust the cache.
@@ -65,7 +65,7 @@ jobs:
         # it on PATH.
         which tile-join
     - name: Install Rust coverage tool
-      uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
       with:
         tool: cargo-llvm-cov
     - name: Cache Cargo registry and build artifacts
