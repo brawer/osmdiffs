@@ -135,15 +135,21 @@ pub(crate) struct Change {
     pub new: Option<String>,
     pub reason: Reason,
     pub atp: Option<String>,
+    /// Whether the pipeline leaves the change for a mapper to decide,
+    /// though it is no [Reason::NeedsReview]; see [Change::approved].
+    #[serde(default)]
+    pub unapproved: bool,
 }
 
 impl Change {
     /// Whether the web app should start the change as *edited*,
     /// rather than show it as *different* for a mapper to decide;
-    /// written as `changes.approved`. So far everything but
-    /// [Reason::NeedsReview], whose `new` is only OSM's value.
+    /// written as `changes.approved`. Everything but
+    /// [Reason::NeedsReview], whose `new` is only OSM's value, and
+    /// changes that a rule marks [Change::unapproved], such as an
+    /// `object:street` outside Germany ([address]).
     pub(crate) fn approved(&self) -> bool {
-        self.reason != Reason::NeedsReview
+        self.reason != Reason::NeedsReview && !self.unapproved
     }
 
     fn new(key: &str, old: Option<&str>, new: Option<String>, reason: Reason) -> Change {
@@ -153,6 +159,7 @@ impl Change {
             new,
             reason,
             atp: None,
+            unapproved: false,
         }
     }
 }
