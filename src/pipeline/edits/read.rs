@@ -65,6 +65,7 @@ pub(super) fn is_rule_key(key: &str) -> bool {
         || super::fountain::is_fountain_key(key)
         || super::recycling::is_recycling_key(key)
         || super::rebrand::is_rebrand_key(key)
+        || super::address::is_address_key(key)
 }
 
 fn rule_tags(tags: &[(String, String)]) -> Tags {
@@ -316,6 +317,7 @@ fn first_pass_row(
         atp_point: centroid(&get_binary(batch, "atp_geometry", row)?),
         tags: rule_tags(&atp_tags),
         service_tags,
+        address: address_tags(batch, row)?,
     };
     let country = match (source.relation.as_str(), source.atp_point) {
         ("same", Some(point)) => create::feature_country(&source.tags, point),
@@ -328,6 +330,22 @@ fn first_pass_row(
         source,
         country,
     }))))
+}
+
+/// The `address.tags` of `row`, or `None` if the row has no address,
+/// or the file no `address` column.
+fn address_tags(batch: &RecordBatch, row: usize) -> Result<Option<Tags>> {
+    let Some(address) = batch.column_by_name("address") else {
+        return Ok(None);
+    };
+    let address = address
+        .as_any()
+        .downcast_ref::<StructArray>()
+        .context("address is not a struct")?;
+    if address.is_null(row) {
+        return Ok(None);
+    }
+    Ok(Some(get_tags(address, "tags", row)?))
 }
 
 /// `atp.fetched.timestamp` of `row`, in Unix milliseconds.
@@ -398,6 +416,7 @@ fn create_row(
         atp_point: Some(point),
         tags: atp_tags,
         service_tags: None,
+        address: None,
     };
     let (similar_m, similar_name_m) = similar_m(evidence, row)?;
     Ok(Some(FirstPassRow::Create(Box::new(Candidate {
@@ -768,12 +787,14 @@ mod tests {
             "brand:ja",
             "name:en",
             "short_name",
+            "addr:street",
+            "addr:housenumber",
         ] {
             assert!(is_rule_key(key), "{key}");
         }
         for key in [
             "opening_hours:covid19",
-            "addr:street",
+            "addr:city",
             "building",
             "name:etymology",
         ] {
