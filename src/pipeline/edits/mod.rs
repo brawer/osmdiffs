@@ -464,8 +464,8 @@ pub(crate) fn decide(element: &mut Element, ctx: &RuleContext) -> Option<Decisio
         decision.topics.push(recycling::TOPIC);
         decision.changes.extend(changes);
     }
-    // A feature without an address: the street and house number from
-    // AllThePlaces, with the street spelled as in OSM.
+    // The street and house number from AllThePlaces, with the street
+    // spelled as in OSM.
     let changes = address::address_changes(
         osm,
         &business,

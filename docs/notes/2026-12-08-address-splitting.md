@@ -794,7 +794,10 @@ The stages, tracked in
    - `addr:street` is always the street's `name` in OSM. Add
      `addr:street:<lang>` only in places where mappers do so
      ([Bilingual places](#bilingual-places)).
-   - Never overwrite an address. Suggest nothing if the building
+   - Never pre-approve a change to an existing address. Since the
+     web app lets mappers decide each tag, a value that differs from
+     OSM's, or a tag on a feature that already has some address, is
+     suggested unapproved (decided 2026-12-09). Suggest nothing if the building
      around the feature already has the address, because mappers
      often put a shop's address on its building.
    - On street furniture, suggest `object:*` instead of `addr:*`,
