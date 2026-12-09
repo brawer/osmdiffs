@@ -153,6 +153,7 @@ changes       LIST<STRUCT>         non-null, sorted by key
   new         UTF8                 nullable: null means remove the tag
   reason      UTF8                 non-null, see below
   atp         UTF8                 nullable: AllThePlaces' value, set only for "needs_review"
+  approved    BOOLEAN              non-null, see below
 
 sources       LIST<STRUCT>         non-null, at least one
   spider      UTF8                 non-null, the AllThePlaces spider
@@ -236,6 +237,26 @@ shows it. No two edits of one file share an `id`.
 
 A challenge can start with the large `opening_hours` differences,
 `other_days` and `over_60_min`, and leave `small` ones for later.
+
+### Approved
+
+`approved` says whether the change is pre-approved: `true` if an
+editor should start the line as *edited*, with `new` filled in, and
+`false` if it should show the line as *different*, with the change's
+`reason`, for a mapper to decide
+([#1175](https://github.com/brawer/osmdiffs/issues/1175)). For now,
+every change is approved except `needs_review`:
+
+```json
+[{"key": "phone", "old": null, "new": "+49 30 45081234", "reason": "missing_in_osm", "approved": true},
+ {"key": "opening_hours", "old": "Mo-Fr 08:00-18:00; Apr-Oct Sa 09:00-12:00", "new": "Mo-Fr 08:00-18:00; Apr-Oct Sa 09:00-12:00",
+  "reason": "needs_review", "atp": "Mo-Fr 08:00-18:30", "approved": false}]
+```
+
+The pipeline may approve fewer changes later, without a change to
+the editor. It is a field of each change, rather than a list of keys
+next to them, so that the two can't disagree. Files from before the
+field have no `approved`; read a missing one as `true`.
 
 ## When we suggest nothing
 

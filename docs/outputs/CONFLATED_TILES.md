@@ -219,8 +219,9 @@ with `--no-tile-size-limit`.
   `osm`/`host` and `deletion_candidate` detail features only, enough
   to label and style them. Other OpenStreetMap tags are not in the
   archive.
-- `atp:<tag>` for every tag in `atp.tags` — z13–14 `atp` detail
-  features only.
+- `atp:<tag>` for every tag in `atp.tags`, as we would write it to
+  OpenStreetMap (see [below](#atp-tags-ready-for-openstreetmap)) —
+  z13–14 `atp` detail features only.
 - `part` (`"atp"` | `"osm"` | `"link"`) — z13–14 detail features only,
   identifying which of the (up to) three a given feature is.
 
@@ -229,3 +230,71 @@ and `part`; `fid` ties it to its two ends. The `atp`/`osm` detail
 features carry only their own side's tags (no `osm:*` on the `atp`
 feature or vice versa), so a tile inspector shows unambiguously which
 end of a pair you're looking at.
+
+## AllThePlaces tags, ready for OpenStreetMap
+
+The `atp:*` tags of a `part: "atp"` feature are the tags we would
+write to OpenStreetMap, as if the spider had given them that way
+([#1175](https://github.com/brawer/osmdiffs/issues/1175)). An editor
+can then compare them with OpenStreetMap's tags as plain strings: a
+value that differs only in notation shows as the same.
+[`conflated.parquet`](CONFLATED_PARQUET.md) keeps the raw tags; only
+the tiles change.
+
+- **Addresses.** Where the row has an
+  [`address`](CONFLATED_PARQUET.md#address), its `addr:street` (the
+  street's name in OpenStreetMap) and `addr:housenumber` replace
+  AllThePlaces' `addr:street`, `addr:housenumber`,
+  `addr:street_address` and `addr:full`. `addr:postcode`,
+  `addr:city`, `addr:country` and the other parts stay as they are.
+  Where there is no `address` (no unique street nearby, a street
+  corner, no house number), the address stays as AllThePlaces gives it.
+- **Phone and fax numbers** (`phone`, `fax`, `contact:phone`,
+  `contact:fax`) in international format, grouped as is usual in the
+  country, such as `+49 30 45081234`. A number that doesn't parse
+  stays as it is.
+- **`opening_hours` and `collection_times`** in the notation the edits
+  write, such as `Mo-Fr 08:00-18:00` for
+  `Mo 08:00-18:00; Tu-Fr 08:00-18:00`. A value that doesn't parse
+  stays as it is.
+- Every value is trimmed, and empty ones are left out.
+
+Each value is cleaned by the same function that writes the `new` of a
+change in [`edits.parquet`](EDITS_PARQUET.md), so whenever the edits
+suggest AllThePlaces' value for a key, `new` equals the `atp:` value
+byte for byte. Values that the edits never suggest, such as
+placeholder numbers, values that places far apart share, or a brand's
+home page, are cleaned like any other; whether a value is suggested
+is up to the edits. Websites and email addresses stay as AllThePlaces
+gives them, as in the edits. See
+[`src/pipeline/edits/osm_ready.rs`](../../src/pipeline/edits/osm_ready.rs).
+
+For example, AllThePlaces gives:
+
+```text
+addr:street_address=Müllerstr. 10
+addr:postcode=13353
+addr:city=Berlin
+addr:country=DE
+phone=+49 30 4508 1234
+```
+
+The nearest street named like that within 1 km is the OpenStreetMap
+way with `name=Müllerstraße`, so `address` is `{"addr:street":
+"Müllerstraße", "addr:housenumber": "10"}`. The `part: "atp"` feature
+then carries:
+
+```text
+atp:addr:street=Müllerstraße
+atp:addr:housenumber=10
+atp:addr:postcode=13353
+atp:addr:city=Berlin
+atp:addr:country=DE
+atp:phone=+49 30 45081234
+```
+
+If the matched OpenStreetMap element has `addr:street=Müllerstraße`
+and `addr:housenumber=10`, both lines are the same. If it has
+`addr:street=Muellerstrasse`, they differ, and an editor can offer
+`Müllerstraße`. Addresses are not suggested as `changes` in
+`edits.parquet` yet.

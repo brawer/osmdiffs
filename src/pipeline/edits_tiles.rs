@@ -39,8 +39,8 @@ use crate::utils::parquet::get_tags;
 use crate::{TileLayer, make_progress_bar};
 use anyhow::{Context, Result};
 use arrow::array::{
-    Array, BinaryArray, Float32Array, ListArray, RecordBatch, StringArray, StructArray,
-    TimestampMillisecondArray, UInt32Array, UInt64Array,
+    Array, BinaryArray, BooleanArray, Float32Array, ListArray, RecordBatch, StringArray,
+    StructArray, TimestampMillisecondArray, UInt32Array, UInt64Array,
 };
 use geo::{Centroid, Distance, Haversine, InteriorPoint};
 use geo_traits::to_geo::ToGeoGeometry;
@@ -552,8 +552,10 @@ fn is_qid(s: &str) -> bool {
     })
 }
 
-/// The `changes` of `row`, each as `{"key", "old", "new", "reason"}`,
-/// where `old` and `new` may be null, plus `atp` when it is set.
+/// The `changes` of `row`, each as `{"key", "old", "new", "reason",
+/// "approved"}`, where `old` and `new` may be null, plus `atp` when it
+/// is set. A file from before `approved` gives `true`, as the web app
+/// takes a missing field.
 fn read_changes(changes: &ListArray, row: usize) -> Result<Vec<Value>> {
     let values = changes.value(row);
     let changes = downcast::<StructArray>(values.as_ref(), "changes")?;
@@ -562,6 +564,10 @@ fn read_changes(changes: &ListArray, row: usize) -> Result<Vec<Value>> {
     let new = field::<StringArray>(changes, "new")?;
     let reason = field::<StringArray>(changes, "reason")?;
     let atp = field::<StringArray>(changes, "atp")?;
+    let approved = match changes.column_by_name("approved") {
+        Some(a) => Some(downcast::<BooleanArray>(a.as_ref(), "approved")?),
+        None => None,
+    };
     Ok((0..changes.len())
         .map(|i| {
             let mut change = Map::new();
@@ -572,6 +578,8 @@ fn read_changes(changes: &ListArray, row: usize) -> Result<Vec<Value>> {
             if let Some(atp) = optional_string(atp, i) {
                 change.insert("atp".to_string(), Value::from(atp));
             }
+            let approved = approved.is_none_or(|a| a.is_null(i) || a.value(i));
+            change.insert("approved".to_string(), Value::from(approved));
             Value::Object(change)
         })
         .collect())
@@ -764,6 +772,52 @@ mod tests {
             link["properties"],
             serde_json::json!({"id": "m-abc", "action": "modify", "part": "link"})
         );
+        Ok(())
+    }
+
+    /// A `changes` list of one row, with or without `approved`.
+    fn changes_list(approved: Option<Vec<bool>>) -> ListArray {
+        use arrow::buffer::OffsetBuffer;
+        use arrow_schema::{DataType, Field};
+        use std::sync::Arc;
+        let strings = |v: Vec<Option<&str>>| -> Arc<dyn Array> { Arc::new(StringArray::from(v)) };
+        let mut fields = vec![
+            Field::new("key", DataType::Utf8, false),
+            Field::new("old", DataType::Utf8, true),
+            Field::new("new", DataType::Utf8, true),
+            Field::new("reason", DataType::Utf8, false),
+            Field::new("atp", DataType::Utf8, true),
+        ];
+        let mut columns = vec![
+            strings(vec![Some("phone"), Some("opening_hours")]),
+            strings(vec![None, Some("Sa 09:00-12:00")]),
+            strings(vec![Some("+49 30 45081234"), Some("Sa 09:00-12:00")]),
+            strings(vec![Some("missing_in_osm"), Some("needs_review")]),
+            strings(vec![None, Some("Sa 09:00-12:30")]),
+        ];
+        if let Some(approved) = approved {
+            fields.push(Field::new("approved", DataType::Boolean, false));
+            columns.push(Arc::new(BooleanArray::from(approved)));
+        }
+        let values = StructArray::new(fields.clone().into(), columns, None);
+        ListArray::new(
+            Arc::new(Field::new("item", DataType::Struct(fields.into()), false)),
+            OffsetBuffer::from_lengths([2]),
+            Arc::new(values),
+            None,
+        )
+    }
+
+    #[test]
+    fn changes_carry_approved() -> Result<()> {
+        let changes = read_changes(&changes_list(Some(vec![true, false])), 0)?;
+        assert_eq!(changes[0]["approved"], true);
+        assert_eq!(changes[1]["approved"], false);
+        assert_eq!(changes[1]["reason"], "needs_review");
+        // A file from before the field: everything is approved.
+        let changes = read_changes(&changes_list(None), 0)?;
+        assert_eq!(changes[0]["approved"], true);
+        assert_eq!(changes[1]["approved"], true);
         Ok(())
     }
 

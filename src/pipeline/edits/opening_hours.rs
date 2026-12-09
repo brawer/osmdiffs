@@ -281,6 +281,23 @@ fn follow_week(exception: &Exception, osm: &Schedule, atp: &Schedule) -> String 
     format!("{holidays} {}", format_times(times))
 }
 
+/// AllThePlaces' hours as an edit writes them where OSM has none.
+fn atp_value_for_osm(atp: &AtpHours) -> String {
+    let exceptions: Vec<String> = atp
+        .public_holidays
+        .iter()
+        .map(|ph| format!("PH {}", format_times(ph)))
+        .collect();
+    join_rules(&format_week(&atp.schedule.week), exceptions)
+}
+
+/// AllThePlaces' `opening_hours` `value` as the edits write it when
+/// they take it as it is, or `None` if they never would, because it
+/// doesn't parse or says closed all week; see [super::osm_ready].
+pub(super) fn osm_ready(value: &str) -> Option<String> {
+    atp_hours(value.trim()).map(|atp| atp_value_for_osm(&atp))
+}
+
 /// The `opening_hours` change for an OSM feature with tags `osm`, from
 /// the tags of the AllThePlaces features that matched it as `same`,
 /// each with its spider. Sources whose spider the [Gate] doesn't allow
@@ -319,8 +336,7 @@ pub(super) fn opening_hours_changes(
     let ph_rule = |ranges: &[(u16, u16)]| format!("PH {}", format_times(ranges));
 
     let Some(old) = get(osm, KEY) else {
-        let exceptions: Vec<String> = atp.public_holidays.iter().map(|ph| ph_rule(ph)).collect();
-        let value = join_rules(&format_week(&atp.schedule.week), exceptions);
+        let value = atp_value_for_osm(&atp);
         return vec![Change::new(KEY, None, Some(value), Reason::MissingInOsm)];
     };
     if squash(old) == squash(atp_value) {

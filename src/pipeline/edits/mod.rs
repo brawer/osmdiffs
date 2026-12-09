@@ -49,6 +49,7 @@ mod fountain;
 mod fuel;
 mod host_service;
 mod opening_hours;
+pub(crate) mod osm_ready;
 mod post_partner;
 mod read;
 mod rebrand;
@@ -137,6 +138,14 @@ pub(crate) struct Change {
 }
 
 impl Change {
+    /// Whether the web app should start the change as *edited*,
+    /// rather than show it as *different* for a mapper to decide;
+    /// written as `changes.approved`. So far everything but
+    /// [Reason::NeedsReview], whose `new` is only OSM's value.
+    pub(crate) fn approved(&self) -> bool {
+        self.reason != Reason::NeedsReview
+    }
+
     fn new(key: &str, old: Option<&str>, new: Option<String>, reason: Reason) -> Change {
         Change {
             key: key.to_string(),
@@ -893,6 +902,26 @@ pub fn make_edits(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn needs_review_is_not_approved() {
+        let change = |reason| Change::new("opening_hours", Some("x"), Some("x".into()), reason);
+        assert!(!change(Reason::NeedsReview).approved());
+        for reason in [
+            Reason::MissingInOsm,
+            Reason::Differs,
+            Reason::GenericValue,
+            Reason::AddedValue,
+            Reason::Small,
+            Reason::Over60Min,
+            Reason::OtherDays,
+            Reason::PublicHolidays,
+            Reason::Misaligned,
+            Reason::WikidataOnly,
+        ] {
+            assert!(change(reason).approved(), "{reason:?}");
+        }
+    }
 
     fn tags(t: &[(&str, &str)]) -> Tags {
         t.iter()
