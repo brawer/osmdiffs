@@ -441,13 +441,17 @@ still. Of 106,000 parcel lockers, 9.4% have `addr:street` and 1.0%
 have `object:street`. Most of the 169,000 objects with
 `object:street` are trees from imports.
 
-So OSMDiffs won't suggest address tags for street furniture, neither
-`addr:*` nor `object:*`. Doing either would set a tagging convention
-that OSM mappers haven't agreed on. The `address` column of
-`conflated.parquet` is still filled for these features, because data
-consumers know the feature type and can decide for themselves. If
-mappers in a country ask for `object:*` tags, that's a small change
-for that country.
+We first planned not to suggest address tags for street furniture
+at all. Since then, the web app lets mappers review each suggested
+tag, so on 2026-12-09 we decided to suggest `object:street` and
+`object:housenumber` for street furniture, never `addr:*`. The
+street must match a nearby OSM street, as for every address
+suggestion. In Germany, where mappers use `object:*`, the pipeline
+pre-approves these tags; elsewhere, they show as unapproved, for a
+mapper to decide. Unlike `addr:*`, they aren't limited to the
+countries that a labelled sample has turned on. The `address` column
+of `conflated.parquet` is filled for these features as for any
+other.
 
 ## Other scripts
 
@@ -720,7 +724,7 @@ pairs agree on `addr:street` and `addr:housenumber`.
 ### Checking suggestions against OSM's own addresses
 
 `make_edits` would suggest an address for a matched OSM feature with
-no address tags, unless it's street furniture. To see how often such
+no address tags (or `object:*` tags on street furniture). To see how often such
 a suggestion would be right, we compared each with the addresses
 that OSM already has around the feature: the building the feature
 stands in, and address points and buildings within 50 m. For houses
@@ -790,10 +794,14 @@ The stages, tracked in
    - `addr:street` is always the street's `name` in OSM. Add
      `addr:street:<lang>` only in places where mappers do so
      ([Bilingual places](#bilingual-places)).
-   - Never overwrite an address. Suggest nothing if the building
+   - Never pre-approve a change to an existing address. Since the
+     web app lets mappers decide each tag, a value that differs from
+     OSM's, or a tag on a feature that already has some address, is
+     suggested unapproved (decided 2026-12-09). Suggest nothing if the building
      around the feature already has the address, because mappers
      often put a shop's address on its building.
-   - Skip street furniture ([Street furniture](#street-furniture)).
+   - On street furniture, suggest `object:*` instead of `addr:*`,
+     pre-approved only in Germany ([Street furniture](#street-furniture)).
    - Leave out units and floors (`Ste 100`) for now.
    - Leave out `addr:postcode` and `addr:city` at first. ATP's city
      isn't always what OSM uses for `addr:city` (a post town in the

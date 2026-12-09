@@ -1,19 +1,28 @@
 //! Edits of `addr:street` and `addr:housenumber`: the address of an
-//! OSM feature that has none, from the `address` column of
-//! `conflated.parquet`, which spells the street as OSM does. Stage 4 of
+//! OSM feature, from the `address` column of `conflated.parquet`,
+//! which spells the street as OSM does. Stage 4 of
 //! [brawer/osmdiffs#1158](https://github.com/brawer/osmdiffs/issues/1158);
 //! see `docs/notes/2026-12-08-address-splitting.md`.
 //!
-//! - Only for an OSM feature matched as `same`, and only if it has no
-//!   address at all: we never overwrite or complete an address.
-//! - Not for street furniture, such as post boxes, parcel lockers,
-//!   vending machines or standalone ATMs, whose address in AllThePlaces
-//!   is that of a nearby building ("Street furniture" in the note).
+//! - Only for an OSM feature matched as `same`.
+//! - A tag that OSM lacks is pre-approved only if OSM has no address
+//!   at all, neither `addr:*` nor `object:*`. A tag whose OSM value
+//!   differs, or any tag on a feature that already has some address,
+//!   is suggested unapproved, for a mapper to decide in the web app.
+//!   A tag that OSM already has, with the same value, is left alone.
 //! - Every source with an address must give the same one.
-//! - Only in the countries of [COUNTRIES], which is empty until a
-//!   labelled sample shows that a country's suggestions are right
-//!   often enough. Until then, [Gate] counts what would be suggested,
-//!   by country, for the run log.
+//! - Street furniture, such as post boxes, parcel lockers, vending
+//!   machines, fountains or standalone ATMs, gets `object:street` and
+//!   `object:housenumber` instead: AllThePlaces gives it the address
+//!   of a nearby building, which is what `object:*` means ("Street
+//!   furniture" in the note). These are suggested everywhere, but
+//!   pre-approved only in Germany, where mappers use `object:*` most;
+//!   elsewhere a mapper decides ([Change::unapproved]).
+//! - Other features get `addr:street` and `addr:housenumber`, only in
+//!   the countries of [COUNTRIES], which is empty until a labelled
+//!   sample shows that a country's suggestions are right often
+//!   enough. Until then, [Gate] counts what would be suggested, by
+//!   country, for the run log.
 
 use super::{Change, Reason, Source, Tags};
 use crate::utils::countries::Country;
@@ -23,14 +32,19 @@ use std::sync::Mutex;
 /// The topic of these edits in `edits.parquet`.
 pub(super) const TOPIC: &str = "address";
 
+/// The country, by ISO 3166-1 alpha-2 code, in which `object:street`
+/// and `object:housenumber` of street furniture are pre-approved.
+const OBJECT_APPROVED_COUNTRY: &str = "DE";
+
 /// The countries, by ISO 3166-1 alpha-2 code, in which we suggest
-/// addresses. Empty until a labelled sample per country says that the
+/// `addr:*` addresses. Empty until a labelled sample per country says that the
 /// suggestions are right often enough.
 const COUNTRIES: &[&str] = &[];
 
-/// Keys that make an OSM feature count as having an address. A
-/// feature with any of them gets no suggestion, so that we never
-/// overwrite an address or mix ours into it.
+/// Keys that make an OSM feature count as having an address. On a
+/// feature with any of them, our suggestions are never pre-approved,
+/// so that a mapper decides before we overwrite an address or mix
+/// ours into it.
 const ADDRESS_KEYS: &[&str] = &[
     "addr:street",
     "addr:housenumber",
@@ -38,9 +52,14 @@ const ADDRESS_KEYS: &[&str] = &[
     "addr:full",
     "addr:conscriptionnumber",
     "addr:block_number",
+    "object:street",
+    "object:housenumber",
+    "object:place",
+    "object:full",
 ];
 
-/// `amenity` values of street furniture, which gets no address.
+/// `amenity` values of street furniture, which gets `object:*` tags
+/// rather than `addr:*`.
 const FURNITURE_AMENITIES: &[&str] = &[
     "atm",
     "bench",
@@ -69,8 +88,8 @@ fn get<'a>(tags: &'a Tags, key: &str) -> Option<&'a str> {
     tags.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
 }
 
-/// Whether `tags` describe street furniture or a stop, which gets no
-/// address.
+/// Whether `tags` describe street furniture or a stop, which gets
+/// `object:*` tags rather than `addr:*`.
 fn is_furniture(tags: &Tags) -> bool {
     get(tags, "amenity").is_some_and(|a| FURNITURE_AMENITIES.contains(&a))
         || get(tags, "highway") == Some("bus_stop")
@@ -82,9 +101,11 @@ fn is_furniture(tags: &Tags) -> bool {
 #[derive(Debug, Default)]
 pub(crate) struct Gate {
     countries: Vec<String>,
-    /// Features that would get an address, by country code, and
-    /// whether the country is on.
+    /// Features that would get an `addr:*` address, by country code.
     counts: Mutex<BTreeMap<String, u64>>,
+    /// Street furniture that gets `object:*` tags, by whether they are
+    /// pre-approved.
+    objects: Mutex<[u64; 2]>,
 }
 
 impl Gate {
@@ -98,6 +119,7 @@ impl Gate {
         Gate {
             countries: countries.iter().map(|c| c.to_string()).collect(),
             counts: Mutex::new(BTreeMap::new()),
+            objects: Mutex::new([0; 2]),
         }
     }
 
@@ -132,8 +154,11 @@ impl Gate {
             .map(|(c, n)| format!("{c}:{n}"))
             .collect::<Vec<_>>()
             .join(",");
+        let [objects, objects_approved] = *self.objects.lock().expect("address objects lock");
         log::info!(
             would_suggest = total,
+            objects = objects + objects_approved,
+            objects_approved = objects_approved,
             suggested = suggested,
             countries = self.countries.join(",").as_str(),
             top_countries = top.as_str();
@@ -150,17 +175,14 @@ pub(super) fn address_changes(
     country: impl Fn(&Source) -> Option<Country>,
     gate: &Gate,
 ) -> Vec<Change> {
-    if ADDRESS_KEYS.iter().any(|k| get(osm, k).is_some()) || is_furniture(osm) {
-        return Vec::new();
-    }
+    let has_address = ADDRESS_KEYS.iter().any(|k| get(osm, k).is_some());
+    let mut furniture = is_furniture(osm);
     let mut found: Option<(&Tags, Country)> = None;
     for source in sources {
         let Some(address) = &source.address else {
             continue;
         };
-        if is_furniture(&source.tags) {
-            return Vec::new();
-        }
+        furniture |= is_furniture(&source.tags);
         let Some(c) = country(source) else {
             continue;
         };
@@ -174,22 +196,50 @@ pub(super) fn address_changes(
         return Vec::new();
     };
     let code = country.code();
+    if furniture {
+        let approved = code == OBJECT_APPROVED_COUNTRY;
+        gate.objects.lock().expect("address objects lock")[usize::from(approved)] += 1;
+        return changes(osm, address, "object:", !approved || has_address);
+    }
     gate.count(code);
     if !gate.allows(code) {
         return Vec::new();
     }
-    ["addr:housenumber", "addr:street"]
+    changes(osm, address, "addr:", has_address)
+}
+
+/// The changes that set `address`, whose keys start with `addr:`, on
+/// `osm`, with keys that start with `prefix` instead. A tag that OSM
+/// lacks is unapproved if `unapproved` is; a tag whose OSM value
+/// differs always is.
+fn changes(osm: &Tags, address: &Tags, prefix: &str, unapproved: bool) -> Vec<Change> {
+    ["housenumber", "street"]
         .into_iter()
         .filter_map(|key| {
-            let value = get(address, key)?;
-            Some(Change::new(
-                key,
-                None,
-                Some(value.to_string()),
-                Reason::MissingInOsm,
-            ))
+            let value = get(address, &format!("addr:{key}"))?;
+            let key = format!("{prefix}{key}");
+            let old = get(osm, &key);
+            let (reason, unapproved) = match old {
+                None => (Reason::MissingInOsm, unapproved),
+                Some(old) if same_value(&key, old, value) => return None,
+                Some(_) => (Reason::Differs, true),
+            };
+            let mut change = Change::new(&key, old, Some(value.to_string()), reason);
+            change.unapproved = unapproved;
+            Some(change)
         })
         .collect()
+}
+
+/// Whether OSM's value `old` of `key` already says `new`. A house
+/// number compares without case, and matches any one of several
+/// numbers in OSM (`28;30`).
+fn same_value(key: &str, old: &str, new: &str) -> bool {
+    if key.ends_with("housenumber") {
+        old.split(';').any(|n| n.trim().eq_ignore_ascii_case(new))
+    } else {
+        old == new
+    }
 }
 
 /// Whether two `address` columns give the same street and house
@@ -223,13 +273,64 @@ mod tests {
         }
     }
 
-    fn changes(osm: &[(&str, &str)], sources: &[Source], gate: &Gate) -> Vec<(String, String)> {
+    fn changes_in(
+        country: &[u8; 2],
+        osm: &[(&str, &str)],
+        sources: &[Source],
+        gate: &Gate,
+    ) -> Vec<Change> {
         let sources: Vec<&Source> = sources.iter().collect();
-        let ch = Country::from_code(*b"CH");
-        address_changes(&tags(osm), &sources, |_| ch, gate)
+        let country = Country::from_code(*country);
+        address_changes(&tags(osm), &sources, |_| country, gate)
+    }
+
+    fn changes(osm: &[(&str, &str)], sources: &[Source], gate: &Gate) -> Vec<(String, String)> {
+        changes_in(b"CH", osm, sources, gate)
             .into_iter()
             .map(|c| (c.key, c.new.unwrap()))
             .collect()
+    }
+
+    #[test]
+    fn test_furniture() {
+        let gate = Gate::trusting(&[]);
+        let post_box = [("amenity", "post_box")];
+        let box_de = source(&post_box, Some(("Hauptstraße", "5")));
+        // Pre-approved in Germany, whatever the gate says about `addr:*`.
+        let de = changes_in(b"DE", &post_box, std::slice::from_ref(&box_de), &gate);
+        assert_eq!(de.len(), 2);
+        assert!(de.iter().all(|c| c.approved()));
+        assert_eq!(de[1].key, "object:street");
+        // Elsewhere, for a mapper to decide.
+        let fr = changes_in(b"FR", &post_box, std::slice::from_ref(&box_de), &gate);
+        assert_eq!(fr.len(), 2);
+        assert!(fr.iter().all(|c| !c.approved()));
+        // OSM's kind counts, even if the ATP feature has another.
+        let fountain = [("amenity", "fountain")];
+        let register = source(&[("historic", "fountain")], Some(("Marktplatz", "1")));
+        assert_eq!(
+            changes_in(b"DE", &fountain, &[register], &gate)[0].key,
+            "object:housenumber"
+        );
+        // The same `object:street` already there: only the house
+        // number, and not pre-approved, since OSM has some address.
+        let tagged = [("amenity", "post_box"), ("object:street", "Hauptstraße")];
+        let c = changes_in(b"DE", &tagged, std::slice::from_ref(&box_de), &gate);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].key, "object:housenumber");
+        assert!(!c[0].approved());
+        // An `addr:*` already there: suggested, for a mapper to decide.
+        let tagged = [("amenity", "post_box"), ("addr:housenumber", "5")];
+        let c = changes_in(b"DE", &tagged, std::slice::from_ref(&box_de), &gate);
+        assert_eq!(c.len(), 2);
+        assert!(c.iter().all(|c| !c.approved()));
+        // Another `object:street`: replaced, but not pre-approved.
+        let tagged = [("amenity", "post_box"), ("object:street", "Bahnhofstraße")];
+        let c = changes_in(b"DE", &tagged, &[box_de], &gate);
+        assert_eq!(c[1].reason, Reason::Differs);
+        assert_eq!(c[1].old.as_deref(), Some("Bahnhofstraße"));
+        assert!(!c[1].approved());
+        assert_eq!(*gate.objects.lock().unwrap(), [1, 5]);
     }
 
     #[test]
@@ -244,13 +345,36 @@ mod tests {
                 ("addr:street".to_string(), "Bahnhofstrasse".to_string()),
             ]
         );
-        // Never touch an existing address, even a partial one.
+        // The same address already there: nothing. House numbers
+        // compare without case, and any one of several counts.
+        for (number, expected) in [("12a", 0), ("10; 12a", 0), ("12", 1)] {
+            let mut osm = vec![("shop", "supermarket"), ("addr:street", "Bahnhofstrasse")];
+            osm.push(("addr:housenumber", number));
+            let a = source(&shop, Some(("Bahnhofstrasse", "12A")));
+            assert_eq!(changes(&osm, &[a], &gate).len(), expected, "{number}");
+        }
+        // Complete a partial address, but leave it to a mapper.
         let osm = [("shop", "supermarket"), ("addr:housenumber", "12")];
-        assert!(changes(&osm, std::slice::from_ref(&migros), &gate).is_empty());
-        // Not for street furniture.
+        let c = changes_in(b"CH", &osm, std::slice::from_ref(&migros), &gate);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].key, "addr:street");
+        assert!(!c[0].approved());
+        // Another value in OSM: suggested, but never pre-approved.
+        let osm = [("shop", "supermarket"), ("addr:housenumber", "10")];
+        let c = changes_in(b"CH", &osm, std::slice::from_ref(&migros), &gate);
+        assert_eq!(c[0].reason, Reason::Differs);
+        assert_eq!(c[0].old.as_deref(), Some("10"));
+        assert!(c.iter().all(|c| !c.approved()));
+        // `object:*` for street furniture; see [test_furniture].
         let post_box = [("amenity", "post_box")];
         let swiss_post = source(&post_box, Some(("Bahnhofstrasse", "12")));
-        assert!(changes(&post_box, &[swiss_post], &gate).is_empty());
+        assert_eq!(
+            changes(&post_box, &[swiss_post], &gate),
+            vec![
+                ("object:housenumber".to_string(), "12".to_string()),
+                ("object:street".to_string(), "Bahnhofstrasse".to_string()),
+            ]
+        );
         // Sources must agree.
         let other = source(&shop, Some(("Bahnhofstrasse", "14")));
         assert!(changes(&shop, &[migros.clone(), other], &gate).is_empty());

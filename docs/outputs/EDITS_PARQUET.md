@@ -73,15 +73,22 @@ these topics:
   have no `no` in OpenStreetMap on at least 90% of at least 10
   matched containers. See
   [the evaluation](../notes/2026-12-07-recycling-containers.md).
-- `address`: on an OpenStreetMap feature without any address tags
-  that an AllThePlaces feature matched as `same`, `addr:street` and
-  `addr:housenumber` from the `address` column of
-  `conflated.parquet`, which spells the street as OpenStreetMap
-  does. Not on street furniture such as post boxes or vending
-  machines, and only if every AllThePlaces feature with an address
-  gives the same one. Turned on country by country, once a labelled
-  sample shows that the suggestions are right often enough; no
-  country is on yet. See
+- `address`: on an OpenStreetMap feature that an AllThePlaces
+  feature matched as `same`, `addr:street` and `addr:housenumber`
+  from the `address` column of `conflated.parquet`, which spells the
+  street as OpenStreetMap does, and only if every AllThePlaces
+  feature with an address gives the same one. Turned on country by
+  country, once a labelled sample shows that the suggestions are
+  right often enough; no country is on yet. Street furniture, such as
+  post boxes, vending machines, benches or bus stops, gets
+  `object:street` and `object:housenumber` instead, since
+  AllThePlaces gives it the address of a nearby building. These are
+  suggested in every country, but pre-approved only in Germany, where
+  mappers use `object:*`. A tag that OpenStreetMap already has with
+  the same value is left out; a house number matches without case,
+  and any one of several (`28;30`). A tag whose value differs
+  (`differs`), and any tag on a feature that already has some
+  `addr:*` or `object:*` tag, is never pre-approved. See
   [the design note](../notes/2026-12-08-address-splitting.md).
 - `brand`: on an OpenStreetMap feature whose brand AllThePlaces'
   brand replaced, such as a 出光 (Idemitsu) or Shell fuel station in
@@ -245,7 +252,9 @@ editor should start the line as *edited*, with `new` filled in, and
 `false` if it should show the line as *different*, with the change's
 `reason`, for a mapper to decide
 ([#1175](https://github.com/brawer/osmdiffs/issues/1175)). For now,
-every change is approved except `needs_review`:
+every change is approved except `needs_review` and some changes of
+the `address` topic: `object:*` tags outside Germany, and any tag on
+a feature that already has an address:
 
 ```json
 [{"key": "phone", "old": null, "new": "+49 30 45081234", "reason": "missing_in_osm", "approved": true},
