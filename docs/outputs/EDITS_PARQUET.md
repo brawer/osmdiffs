@@ -73,6 +73,16 @@ these topics:
   have no `no` in OpenStreetMap on at least 90% of at least 10
   matched containers. See
   [the evaluation](../notes/2026-12-07-recycling-containers.md).
+- `address`: on an OpenStreetMap feature without any address tags
+  that an AllThePlaces feature matched as `same`, `addr:street` and
+  `addr:housenumber` from the `address` column of
+  `conflated.parquet`, which spells the street as OpenStreetMap
+  does. Not on street furniture such as post boxes or vending
+  machines, and only if every AllThePlaces feature with an address
+  gives the same one. Turned on country by country, once a labelled
+  sample shows that the suggestions are right often enough; no
+  country is on yet. See
+  [the design note](../notes/2026-12-08-address-splitting.md).
 - `brand`: on an OpenStreetMap feature whose brand AllThePlaces'
   brand replaced, such as a 出光 (Idemitsu) or Shell fuel station in
   Japan that is now apollostation, AllThePlaces' `brand`,
@@ -122,7 +132,7 @@ above, for tools that never read this page.
 ```text
 id            UTF8                 non-null, stable across weeks (see below)
 action        UTF8                 non-null: "modify" | "create"
-topics        LIST<UTF8>           non-null: "contact", "wikidata", "opening_hours", "fuel", "fountain", "collection_times", "recycling", "brand", "post_partner", "atm", "money_transfer", "new_poi"
+topics        LIST<UTF8>           non-null: "contact", "wikidata", "opening_hours", "fuel", "fountain", "collection_times", "recycling", "address", "brand", "post_partner", "atm", "money_transfer", "new_poi"
 
 osm           STRUCT               nullable; null only for creates, which don't exist yet
   type        UTF8                 non-null: "node" | "way" | "relation"

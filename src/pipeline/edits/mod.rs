@@ -40,6 +40,7 @@
 //! deletion candidates, per-spider counts), not with the number of
 //! matched rows or edits.
 
+mod address;
 mod agreement;
 mod collection_times;
 mod contact;
@@ -186,6 +187,9 @@ pub(crate) struct Source {
     /// `atm=yes`; see [post_partner::has_partner_edits] and
     /// [host_service::has_service_edits].
     pub service_tags: Option<Tags>,
+    /// The `address` column: `addr:street` and `addr:housenumber`, the
+    /// street spelled as in OSM; see [address].
+    pub address: Option<Tags>,
 }
 
 impl Source {
@@ -251,6 +255,8 @@ pub(crate) struct RuleContext<'a> {
     pub collection_times: &'a collection_times::Gate,
     /// The spiders whose materials of recycling containers we trust.
     pub recycling: &'a recycling::Gate,
+    /// The countries in which we suggest addresses.
+    pub address: &'a address::Gate,
 }
 
 /// What [opening_hours::Gate] says about one spider.
@@ -440,6 +446,18 @@ pub(crate) fn decide(element: &mut Element, ctx: &RuleContext) -> Option<Decisio
     let changes = recycling::recycling_changes(osm, &same_sources, ctx.recycling);
     if !changes.is_empty() {
         decision.topics.push(recycling::TOPIC);
+        decision.changes.extend(changes);
+    }
+    // A feature without an address: the street and house number from
+    // AllThePlaces, with the street spelled as in OSM.
+    let changes = address::address_changes(
+        osm,
+        &business,
+        |s| create::feature_country(&s.tags, s.atp_point?),
+        ctx.address,
+    );
+    if !changes.is_empty() {
+        decision.topics.push(address::TOPIC);
         decision.changes.extend(changes);
     }
 
@@ -719,6 +737,7 @@ pub fn make_edits(
     log_memory("make_edits: shared values");
     let hours_gate = opening_hours::Gate::open(spider_stats)?;
     let (fuel_gate, collection_gate, recycling_gate) = attribute_gates(&grouped)?;
+    let address_gate = address::Gate::new();
     let ctx = RuleContext {
         nondescript: &nondescript,
         nsi: &nsi,
@@ -727,6 +746,7 @@ pub fn make_edits(
         fuel: &fuel_gate,
         collection_times: &collection_gate,
         recycling: &recycling_gate,
+        address: &address_gate,
     };
 
     // The edits, sorted as in the file; see [read::EditKey].
@@ -762,6 +782,7 @@ pub fn make_edits(
         }
     }
     drop(grouped);
+    address_gate.log_counts();
     let num_decided = decided.len();
     log_memory("make_edits: decisions");
 
@@ -901,8 +922,33 @@ mod tests {
                 fuel: &fuel::Gate::trusting(&[("eni", "IT", "fuel:lpg")]),
                 collection_times: &collection_times::Gate::trusting(&["royal_mail_gb"]),
                 recycling: &recycling::Gate::trusting(&["texcycle_bg"]),
+                address: &address::Gate::trusting(&["CH"]),
             },
         )
+    }
+
+    #[test]
+    fn suggests_address_in_trusted_country() {
+        let mut migros = source("migros_ch", "same", &[("shop", "supermarket")]);
+        migros.address = Some(tags(&[
+            ("addr:housenumber", "12"),
+            ("addr:street", "Bahnhofstrasse"),
+        ]));
+        let mut element = Element {
+            tags: tags(&[("shop", "supermarket")]),
+            sources: vec![migros.clone()],
+            ..Element::default()
+        };
+        // Without a position, the country is unknown.
+        assert_eq!(ctx_decide(&mut element), None);
+        migros.atp_point = Some((8.5155, 47.1665)); // Zug, Switzerland
+        element.sources = vec![migros.clone()];
+        let decision = ctx_decide(&mut element).expect("decision");
+        assert_eq!(decision.topics, ["address"]);
+        assert_eq!(decision.changes.len(), 2);
+        migros.atp_point = Some((13.4, 52.5)); // Berlin, Germany
+        element.sources = vec![migros];
+        assert_eq!(ctx_decide(&mut element), None);
     }
 
     #[test]
