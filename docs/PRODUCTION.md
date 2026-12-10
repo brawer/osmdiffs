@@ -85,7 +85,9 @@ behind, about 23GB in all, most of it tiles. The street-name index
 and AllThePlaces growing, and the outputs added since the sweep.
 AllThePlaces data can jump in a single week: in this run, the older
 data for broken spiders took 4.3GB, up from 1.5GB, because two
-Australian address spiders fell back to 3.2GB of older data.
+Australian address spiders fell back to 3.2GB of older data, which
+`import_atp` then drops entirely, since their license doesn't allow
+use in OSM.
 
 **Size the scratch volume at 250–300GiB.** Production uses 300GiB
 (316GB usable after formatting), which leaves about 120GB free at
@@ -464,9 +466,10 @@ run. The largest `rss_anon_bytes`, seen in `conflate.match`'s progress
 records rather than at step boundaries, was 1.1–1.2GiB from v0.9.3 to
 v0.9.7, and 2.3GiB in v0.9.8, in `conflate.deletion_candidates`. That
 run had twice as many coverage radii (161k, against 80k) and a third
-more name countries; the fallback data of the Australian address
-spiders (see the disk section above) is the likely cause. It's well
-below the limit, but each GiB of heap is a GiB less page cache.
+more name countries, which may explain it. It's not the Australian
+address spiders of the disk section above: their CC-BY-4.0 data is
+`not_for_osm`, so `import_atp` drops all of it. It's well below the
+limit, but each GiB of heap is a GiB less page cache.
 
 ## Serving the outputs (CDN)
 
