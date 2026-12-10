@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.9.8](https://github.com/brawer/osmdiffs/compare/v0.9.7...v0.9.8) (2026-12-09)
+
+
+### 🆕 Enhancements
+
+* add an address column to conflated.parquet, with streets spelled as in OSM ([#1169](https://github.com/brawer/osmdiffs/issues/1169)) ([8726344](https://github.com/brawer/osmdiffs/commit/872634401275c2ea3ab1eed2f31c2e9e5074ef04))
+* **edits:** suggest addr:street and addr:housenumber, off until a country is labelled ([#1170](https://github.com/brawer/osmdiffs/issues/1170)) ([075d0f1](https://github.com/brawer/osmdiffs/commit/075d0f15e731f933bd2e880931acb7d6851e9699))
+* garbage-collect old releases in the public bucket ([a795923](https://github.com/brawer/osmdiffs/commit/a79592391431118983a40e7ae6402d9c54135235)), closes [#1164](https://github.com/brawer/osmdiffs/issues/1164)
+* garbage-collect old releases without breaking open app sessions ([#1165](https://github.com/brawer/osmdiffs/issues/1165)) ([a795923](https://github.com/brawer/osmdiffs/commit/a79592391431118983a40e7ae6402d9c54135235))
+* log the workdir's disk usage and its peak with every step ([#1168](https://github.com/brawer/osmdiffs/issues/1168)) ([f2623f7](https://github.com/brawer/osmdiffs/commit/f2623f7c6d84eb1be6952273a46db349a4a64654))
+* OSM-ready AllThePlaces tags in conflated.pmtiles, and approved changes ([#1176](https://github.com/brawer/osmdiffs/issues/1176)) ([ff27904](https://github.com/brawer/osmdiffs/commit/ff27904277c1771a8c145cff6615445faa0b2ae5))
+* suggest object:* addresses for street furniture ([#1178](https://github.com/brawer/osmdiffs/issues/1178)) ([2b9d109](https://github.com/brawer/osmdiffs/commit/2b9d109e46621c019f83177a774673d5e79ce613))
+
+
+### 📚 Documentation
+
+* record the street-name index's size on the planet ([#1167](https://github.com/brawer/osmdiffs/issues/1167)) ([850d028](https://github.com/brawer/osmdiffs/commit/850d028ea4dd09bff29835eaf694958c89b860a6))
+
+
+### 🚧 Maintenance
+
+* **ci:** Bump astral-sh/setup-uv from 10.4.0 to 10.4.2 ([#1171](https://github.com/brawer/osmdiffs/issues/1171)) ([4f6411b](https://github.com/brawer/osmdiffs/commit/4f6411b8eeeedd8bf76634708f4a2fcfa847019a))
+* **ci:** Bump awalsh128/cache-apt-pkgs-action from 2.0.0 to 2.0.3 ([#1172](https://github.com/brawer/osmdiffs/issues/1172)) ([eb54f65](https://github.com/brawer/osmdiffs/commit/eb54f65f729761c805951c8ea859a1711e3ab9f6))
+* **ci:** Bump EmbarkStudios/cargo-deny-action from 2.1.3 to 2.1.5 ([#1174](https://github.com/brawer/osmdiffs/issues/1174)) ([1569f97](https://github.com/brawer/osmdiffs/commit/1569f9740e114beb044847280b841aad92843137))
+* **ci:** Bump taiki-e/install-action from 2.90.11 to 2.90.15 ([#1173](https://github.com/brawer/osmdiffs/issues/1173)) ([8d7ef14](https://github.com/brawer/osmdiffs/commit/8d7ef1485a1bbecc21e04b5bb1a5bf3825f4ef2f))
+
 ## [0.9.7](https://github.com/brawer/osmdiffs/compare/v0.9.6...v0.9.7) (2026-12-08)
 
 
