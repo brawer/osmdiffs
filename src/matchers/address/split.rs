@@ -5,6 +5,8 @@
 //! the reasoning and measurements are in
 //! `docs/notes/2026-12-08-address-splitting.md`.
 
+use super::Crossing;
+
 /// What [split_street_address] makes of a one-line address.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SplitAddress<'a> {
@@ -27,7 +29,11 @@ pub(crate) enum SplitAddress<'a> {
     /// The line names a street corner, with or without a house number:
     /// `Cnr Logan & Charles De Gaulle Crescent`, `NIEVES RAVELO 15 ESQ
     /// CUPIDO`, `YALE ST AND W 26TH ST`; see [super::corner].
-    Crossing(super::Crossing<'a>),
+    Crossing(Crossing<'a>),
+    /// The line names a street and says it has no house number:
+    /// `RUA MARECHAL DEODORO DA FONSECA, SN` gives `RUA MARECHAL
+    /// DEODORO DA FONSECA`, as written; see [super::nonumber].
+    NoNumber { street: &'a str },
     /// The line names a street corner, but its streets couldn't be
     /// told apart, as in `calle 76 49C esquina`. We suggest nothing for
     /// these; see `docs/notes/2026-12-08-address-splitting.md`.
@@ -71,6 +77,9 @@ pub(crate) enum SplitAddress<'a> {
 /// Lines in Chinese, Japanese, Korean or Thai script are left
 /// [SplitAddress::Unsplit]: their addresses work differently.
 ///
+/// A street without a house number (`Calle Mayor S/N`) gives
+/// [SplitAddress::NoNumber].
+///
 /// A road and kilometre (`SS 16 KM 309+314`) gives
 /// [SplitAddress::Milestone]. Turkish lines (`Kiremitli Mah. Atatürk
 /// Cad. No:12`) and lines in
@@ -97,7 +106,7 @@ pub(crate) fn split_street_address(line: &str) -> SplitAddress<'_> {
         return SplitAddress::Milestone {
             road,
             km,
-            no_number: super::milestone::says_no_number(line),
+            no_number: super::nonumber::says_no_number(line),
         };
     }
     // `Kiremitli Mah. Atatürk Cad. No:12-D`; see [super::turkish].
@@ -114,11 +123,19 @@ pub(crate) fn split_street_address(line: &str) -> SplitAddress<'_> {
             housenumber,
         };
     }
+    let no_number = super::nonumber::says_no_number(line);
     if is_corner(line) {
         return match super::corner::split_corner(line) {
-            Some(crossing) => SplitAddress::Crossing(crossing),
+            Some(crossing) => SplitAddress::Crossing(Crossing {
+                no_number,
+                ..crossing
+            }),
             None => SplitAddress::Corner,
         };
+    }
+    // `RUA MARECHAL DEODORO DA FONSECA, SN`; see [super::nonumber].
+    if no_number && let Some(street) = super::nonumber::split_no_number(line) {
+        return SplitAddress::NoNumber { street };
     }
     match split_segments(line) {
         Some((street, housenumber)) => SplitAddress::Street {
@@ -127,7 +144,10 @@ pub(crate) fn split_street_address(line: &str) -> SplitAddress<'_> {
         },
         // `YALE ST AND W 26TH ST`; see [super::corner].
         None => match super::corner::split_two_streets(line) {
-            Some(crossing) => SplitAddress::Crossing(crossing),
+            Some(crossing) => SplitAddress::Crossing(Crossing {
+                no_number,
+                ..crossing
+            }),
             None => SplitAddress::Unsplit,
         },
     }

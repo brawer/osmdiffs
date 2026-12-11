@@ -261,6 +261,7 @@ fn split_house_number(street: &str) -> Option<(&str, &str)> {
             housenumber,
         } => Some((street, housenumber)),
         SplitAddress::Milestone { .. }
+        | SplitAddress::NoNumber { .. }
         | SplitAddress::Crossing(_)
         | SplitAddress::Corner
         | SplitAddress::Unsplit => None,

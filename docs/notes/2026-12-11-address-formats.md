@@ -707,3 +707,112 @@ oceanica`), the first street alone for 11%, and no road for 14%.
 - Lines with a corner and a house number on the cross street
   (`PABLO SIDAR NORTE ESQ BENITO JUAREZ 7`), where the number goes
   with neither street.
+
+## No house number
+
+### The format
+
+Spain, Portugal, Italy and Latin America write that an address has
+no house number:
+
+```text
+RUA MARECHAL DEODORO DA FONSECA, SN
+Calle Mayor S/N
+EN 125, S/N, PARQUE CAMPISMO - ESPICHE, ESPICHE
+VIA PALMIRO TOGLIATTI SNC
+Avda. Salobreña S/N-Pol. La Puchilla. Motril - Granada 18600
+Via Roma Snc 1
+```
+
+`S/N` and `SN` stand for *sin número* (Spanish) or *sem número*
+(Portuguese), and `SNC` for *senza numero civico* (Italian). Poste
+Italiane writes a number after `Snc` for its post boxes, which counts
+the boxes at that address: `Via Roma Snc 1`, `Via Del Corallo Snc
+27`.
+
+OSM tags such a place
+[`nohousenumber=yes`](https://wiki.openstreetmap.org/wiki/Key:nohousenumber),
+"for explicitly stating that no house number is assigned to a
+place". On 2026-12-11, taginfo counted 133,183 uses of
+`nohousenumber=yes`.
+
+### The rule
+
+`src/matchers/address/nonumber.rs` runs after the corner rule and
+before the general rules, for lines that say they have no house
+number. The street is the text before `S/N` in its part of the line,
+or the part before it if nothing precedes `S/N` there (`RUA X, SN`).
+Only a Poste Italiane box number, or another `SN`, may follow in
+the same part. Otherwise, as in `Plaza Juan Carlos I s/n Sector
+III`, the line is left to the general rules.
+
+In `conflate`, the street is looked up as any other, and the address
+gets `addr:street` and `nohousenumber=yes`. If OSM has no such
+street, but it ends in a number that the general rules take for a
+house number (`Carretera de Ojén 180, s/n`), the address gets that
+number instead. Corner addresses that say `S/N` (`IRIGOYEN S/N ESQ.
+TORNSQUIST`) lose the `S/N` from both streets, and get
+`nohousenumber=yes` unless the line has a house number. Roads with a
+kilometre already got it in #1190.
+
+### How we measured
+
+- **All lines of the planet.** The lines of the published
+  `conflated.parquet` of release 2026-12-09, as for Turkey.
+- **Three regional runs**, which ran `conflate` once with the rules of
+  `main` (commit `570aba6`) and once with the new ones: Andalusia and
+  south Italy, as for roads and kilometres, and Brazil's Sudeste
+  region (Rio de Janeiro, São Paulo, Minas Gerais and Espírito Santo),
+  from an earlier evaluation, whose street index was built before
+  roads were indexed by their `ref`.
+- **libpostal**, the same build as for Turkey, on the 21,929 planet
+  lines that the new rule splits, with the country set.
+
+### Results
+
+On the planet, 21,929 more lines now give a street without a house
+number. 18,556 of them split into nothing before. 3,116 split into a
+wrong street and house number before, such as `EN` and `125` for
+`EN 125, S/N`, or `Via Mulini Snc` and `1` for a post box. 257
+counted as corners before (`Calle ramon y cajal s/n`). Corners that
+say `S/N` now lose it from their streets (386 lines). No other line
+changed.
+
+| country | lines | unsplit before | split otherwise before |
+|---|---:|---:|---:|
+| Italy | 6,046 | 3,739 | 2,307 |
+| Spain | 5,661 | 5,496 | 165 |
+| Portugal | 3,900 | 3,586 | 314 |
+| Brazil | 3,138 | 2,883 | 255 |
+| Mexico | 2,510 | 2,253 | 257 |
+
+In the regional runs (`conflate.address: street lookups`):
+
+| | Andalusia before | after | south Italy before | after | Sudeste before | after |
+|---|---:|---:|---:|---:|---:|---:|
+| street found | 4,852 | 5,312 | 10,773 | 11,670 | 10,343 | 10,529 |
+| of these, with `nohousenumber=yes` | 1 | 466 | 170 | 1,070 | 343 | 532 |
+| no such street nearby | 7,776 | 8,509 | 7,919 | 8,368 | 22,386 | 24,149 |
+| several streets match | 29 | 35 | 131 | 138 | 184 | 202 |
+| unsplit | 3,885 | 2,686 | 6,018 | 4,665 | 5,296 | 3,329 |
+
+Before, `nohousenumber=yes` came only with a kilometre. Where the
+matched OSM feature has its own `addr:street`, the street of the new
+addresses is the same for 46 of 77 in Andalusia, 61 of 86 in south
+Italy and 19 of 27 in the Sudeste. Most of the others name a nearby
+street (`Calle Hortensia` for `C/ DEL GAS S/N`), or spell the same
+street otherwise in OSM (`Avenida de Medina Azahara`, `Avenida Otávio
+Tasca`).
+
+libpostal takes `S/N` for a house number in 63% of the 21,929 lines.
+It gives the same street as ours for 58%, and keeps `S/N` and what
+follows in the road for 28% (`av. lacerda agostinho sn area de
+virgem santa botafogo`).
+
+### Not yet handled
+
+- A village or district after `S/N` taken for the street
+  (`Estrada Nacional 204, Lagoa, s/n` gives `Lagoa`), which finds no
+  street nearby unless one has that name.
+- Lines with more after `S/N` in the same part (`Plaza Juan Carlos I
+  s/n Sector III`), which go to the general rules.

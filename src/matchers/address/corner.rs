@@ -14,7 +14,12 @@
 pub(crate) struct Crossing<'a> {
     pub side: &'a str,
     pub cross: &'a str,
+    /// Whether the line says it has no house number, as in `DECIMA
+    /// AVENIDA NTE. S/N ESQUINA CALLE 8 S/N`.
+    pub no_number: bool,
 }
+
+use super::nonumber::strip_no_number;
 
 /// Whether `word`, lowercase and without a trailing dot, says that a
 /// corner follows: `cnr`, `esq.`, `esquina`, `cor.`, `@`. `corner`
@@ -235,9 +240,14 @@ fn split_slash(s: &str) -> Option<(&str, &str)> {
 }
 
 fn crossing<'a>(side: &'a str, cross: &'a str) -> Option<Crossing<'a>> {
-    let (side, cross) = (tidy(side), tidy(cross));
-    (is_name(side) && is_name(cross) && !side.eq_ignore_ascii_case(cross))
-        .then_some(Crossing { side, cross })
+    // `DECIMA AVENIDA NTE. S/N ESQUINA CALLE 8 S/N`
+    let side = tidy(strip_no_number(tidy(side)));
+    let cross = tidy(strip_no_number(tidy(cross)));
+    (is_name(side) && is_name(cross) && !side.eq_ignore_ascii_case(cross)).then_some(Crossing {
+        side,
+        cross,
+        no_number: false,
+    })
 }
 
 #[cfg(test)]
@@ -314,6 +324,10 @@ mod tests {
         assert_eq!(c("calle 76 49C esquina"), None);
         assert_eq!(c("12 Corner Brook Rd"), None);
         assert_eq!(c("Cor Ruysstraat 5"), None);
+        assert_eq!(
+            c("DECIMA AVENIDA NTE. S/N ESQUINA CALLE 8 S/N, CENTRO"),
+            Some(("DECIMA AVENIDA NTE", "CALLE 8"))
+        );
         assert_eq!(
             c("SHOP 41 COSMO MALL Cnr MALIBONGWE DR / DAWN RD COSMO CITY Gauteng"),
             Some(("MALIBONGWE DR", "DAWN RD COSMO CITY Gauteng"))
