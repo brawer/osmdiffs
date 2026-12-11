@@ -24,9 +24,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 /// How many cut street names each thread keeps; see [Streets::key].
 /// `conflate` works in spatial order, so nearby features ask for the
-/// same streets, and a cache this size holds the streets of many
-/// cells. It is cleared when full.
-const KEY_CACHE_SIZE: usize = 200_000;
+/// same streets, and a cache this size holds the streets of a few
+/// cells. It is cleared when full. A cut name takes about 0.7 KB of
+/// heap, so this costs about 3.5 MB per thread. With 200,000 names,
+/// the caches of v0.9.8's six threads took about 1.2 GiB of heap.
+/// Measured on Brazil Sudeste, the densest region we tried, 5,000
+/// names hit 85.5% of lookups against 89.6% for 200,000, at the same
+/// speed; below 1,000 names, the hit rate collapses, and without a
+/// cache the street lookups take twice as long. See "Memory: the
+/// street-name cache" in `docs/notes/2026-12-08-address-splitting.md`.
+const KEY_CACHE_SIZE: usize = 5_000;
 
 thread_local! {
     /// The [street_key] of names in the street table, by the address
