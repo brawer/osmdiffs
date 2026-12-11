@@ -816,3 +816,102 @@ virgem santa botafogo`).
   street nearby unless one has that name.
 - Lines with more after `S/N` in the same part (`Plaza Juan Carlos I
   s/n Sector III`), which go to the general rules.
+
+## What we didn't parse
+
+### The question
+
+Once an address is found, which parts of the line went into none of
+its tags? `Hauptstrasse 5, 2. OG` gives `addr:street` and
+`addr:housenumber`, but drops `2. OG` (second floor). For stats,
+for debugging, and later for a warning that shows the line in the
+web app, `conflated.parquet` now has `address.line`, the line itself,
+and `address.unparsed`, the parts of it that we didn't use, as
+slices of the line with their offsets in Unicode code points.
+
+### The rule
+
+`src/matchers/address/unparsed.rs` takes the line, the slices of it
+that the lookup used, and the values of the feature's
+`addr:postcode`, `addr:city`, `addr:state`, `addr:province`,
+`addr:district`, `addr:suburb`, `addr:neighbourhood`, `addr:county`
+and `addr:country`. The lookup in `conflate` uses:
+
+- the street and the house number;
+- the road and the kilometre;
+- the street of an address with `S/N`;
+- for a corner, the first street, and as many words of the cross
+  street as were needed to find it: `General Luna` of `General Luna
+  Ermita`;
+- for a Turkish address, the neighbourhood, if OSM has it nearby.
+
+What is left is split at commas, semicolons, brackets and the used
+slices. A part counts as understood if it has nothing but
+punctuation, words that only mark other parts (`No.`, `nº`, `S/N`,
+`Km`, `Cnr`, `&`, `esq.`, `Mah.`, `д.`, `г.`), and values of the tags
+above, in any letter case; or if it is a country name, such as
+`South Africa`, `Suisse` or `USA`. A value of the tags only counts
+as a whole part or as words of it: with `addr:city=Evaton`, the part
+`Evaton Mall` stays unparsed, but `8001 Zürich` is understood with
+`addr:postcode=8001` and `addr:city=Zürich`.
+
+The rest goes into `address.unparsed`. Without a one-line address
+(`addr:street` and `addr:housenumber` apart), `address.line` is null
+and `address.unparsed` empty. Addresses that aren't found have no
+`address` at all, as before; their lines are counted, by outcome, in
+`conflate.address: street lookups`.
+
+### How we measured
+
+The six regional runs of the sections above, with `conflate` built
+from the branch of this change, on top of commit `5a5a291` (the
+`S/N` rule): Switzerland (OSM data of 2026-10-20), Andalusia
+(2026-12-07), south Italy (2026-12-11), Brazil's Sudeste region,
+Gauteng (2026-12-09) and the Philippines (2026-12-09). The counts
+are the new `line_clean` and `line_unparsed` of `conflate.address:
+street lookups`; the examples come from `conflated.parquet`. Found
+addresses are unchanged.
+
+### Results
+
+| region | found | from a line | clean | share clean |
+|---|---:|---:|---:|---:|
+| Switzerland | 43,874 | 34,970 | 33,094 | 95% |
+| south Italy | 11,670 | 11,549 | 10,399 | 90% |
+| Andalusia | 5,312 | 5,245 | 4,589 | 87% |
+| Brazil Sudeste | 10,529 | 9,198 | 5,842 | 64% |
+| Gauteng | 6,730 | 6,340 | 2,366 | 37% |
+| Philippines | 967 | 967 | 278 | 29% |
+
+What is left, from the most common:
+
+- **Postcodes and places without tags of their own.** Most spiders
+  that give `addr:full` give no `addr:city` or `addr:postcode`:
+  `8200 Schaffhausen` in `Weiherweg 1, 8200 Schaffhausen,
+  Switzerland`, `Bedworth Park, Vereeniging, Gauteng, 1939` in
+  Gauteng, `SP 12710-080` and `Centro` in Brazil, `Ermita` and
+  `Brgy. 4` in the Philippines. This is most of the unparsed parts
+  in Gauteng and the Philippines.
+- **Units.** `Shop 22`, `Shop L48` (Gauteng, 31% of lines), `LOJA 01`,
+  `SALA 07` (Brazil, 11%), `Local 3`, `Bajo` (Andalusia), `Ground
+  Floor` (Philippines). OSM would put these in `addr:unit` or
+  `addr:floor`.
+- **Names of buildings and malls**, before or after the street:
+  `Evaton Mall`, `Eastgate Shopping Centre`, `Edif. Nadal`.
+- **Notes.** `[CLOSED, ATM available]` in the Philippines, `ENI
+  Station pv.55051` and `Stazione ESSO` in Italy.
+- **Poste Italiane box numbers**, which the `S/N` rule drops:
+  `Snc 1` in `Via Gela Snc 1` (378 in south Italy).
+- **A cross street's type that OSM doesn't have.** `Cnr Voortrekker
+  St & Merriman St` leaves `St` if OSM calls the cross street
+  `Merriman Avenue`, which the lookup found as `Merriman` with
+  another type.
+
+### Not yet handled
+
+- Splitting postcodes, cities and districts out of the line, which
+  would make them understood and also fill `addr:postcode` and
+  `addr:city` (see #1188 for normalizing `addr:city`).
+- Units and floors, for `addr:unit` and `addr:floor`.
+- Country names other than the most common ones in English and the
+  local language.

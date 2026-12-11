@@ -68,6 +68,11 @@ importance    FLOAT                          non-null, 0.0 to 1.0
 
 address                                      STRUCT, nullable — null unless OSM confirmed the street, see below
   tags        MAP<UTF8, UTF8>                non-null map, non-null keys and values
+  line        UTF8                           nullable — the one-line address that tags came from
+  unparsed    LIST<STRUCT>                   non-null, empty if all of line was understood
+    text      UTF8                           non-null — a part of line, as written there
+    start     UINT32                         non-null — its first code point in line
+    end       UINT32                         non-null — the code point after it
 ```
 
 A few things worth calling out that aren’t obvious from the above:
@@ -433,6 +438,33 @@ Mayor S/N` or `VIA PALMIRO TOGLIATTI SNC`, `address` has
 ```
 
 See [the note on address formats](../notes/2026-12-11-address-formats.md).
+
+`line` is the AllThePlaces tag that `tags` were split from:
+`addr:street`, `addr:street_address` or `addr:full`, the first of
+these that the feature has. It is null if AllThePlaces gave
+`addr:street` and `addr:housenumber` apart. `unparsed` holds the
+parts of `line` that went into none of `tags`, split at commas,
+semicolons and brackets:
+
+```text
+{"line": "Shop 22, Cnr Easton Rd & Golden Hwy, Evaton Mall",
+ "tags": {"addr:street": "Easton Road", "addr:street:corner": "Golden Highway"},
+ "unparsed": [{"text": "Shop 22", "start": 0, "end": 7},
+              {"text": "Evaton Mall", "start": 37, "end": 48}]}
+```
+
+Each `text` is a slice of `line`, in the same letter case, and
+`start` and `end` count Unicode code points, so a web page can
+highlight it in `Array.from(line).slice(start, end)`. Not counted as
+unparsed are words that only mark the other parts, such as `No.`,
+`S/N`, `Km`, `Cnr`, `&` or `Mah.`; a country name such as `South
+Africa` or `Suisse`; and any value of the feature's `addr:postcode`,
+`addr:city`, `addr:state` and similar tags, in any letter case. So
+`Calle Mayor 5, 28013 Madrid, Spain` with `addr:postcode=28013` and
+`addr:city=Madrid` has an empty `unparsed`, but without those tags,
+`28013 Madrid` is unparsed. A postcode or city in the line is thus
+flagged until we split those too; see "What we didn't parse" in the
+note on address formats.
 
 `address` is null when there is no address, when no street or
 several different streets nearby match, when the address names a

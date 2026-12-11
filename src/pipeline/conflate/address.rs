@@ -19,7 +19,7 @@
 use super::evidence::house_number;
 use crate::matchers::address::{
     Crossing, SplitAddress, neighbourhood_base, neighbourhood_key, ref_key, ref_keys,
-    split_street_address, tidy_milestone, turkish_neighbourhood, turkish_title_case,
+    split_street_address, tidy_milestone, turkish_neighbourhood, turkish_title_case, unparsed,
 };
 use crate::matchers::street::{StreetWords, same_words, street_key};
 use crate::places::Place;
@@ -69,6 +69,47 @@ pub(super) enum Lookup {
     Found(Vec<(String, String)>),
 }
 
+/// The `address` of one ATP feature in `conflated.parquet`.
+#[derive(
+    Clone, Debug, PartialEq, Eq, deepsize::DeepSizeOf, serde::Deserialize, serde::Serialize,
+)]
+pub(super) struct Address {
+    /// The address as OSM would tag it.
+    pub(super) tags: Vec<(String, String)>,
+    /// The one-line address that `tags` were split from, or `None` if
+    /// ATP gave `addr:street` and `addr:housenumber` apart.
+    pub(super) line: Option<String>,
+    /// The parts of `line` that went into none of `tags`, and aren't
+    /// the feature's city, postcode or such either; see [unparsed].
+    pub(super) unparsed: Vec<UnparsedPart>,
+}
+
+/// A part of [Address::line] that wasn't understood: a slice of the
+/// line, and its offsets in Unicode code points.
+#[derive(
+    Clone, Debug, PartialEq, Eq, deepsize::DeepSizeOf, serde::Deserialize, serde::Serialize,
+)]
+pub(super) struct UnparsedPart {
+    pub(super) text: String,
+    pub(super) start: u32,
+    pub(super) end: u32,
+}
+
+/// Tags of an ATP feature whose values, found in its one-line
+/// address, count as understood: `8001 Zürich` in `Hauptstrasse 5,
+/// 8001 Zürich` with `addr:postcode=8001` and `addr:city=Zürich`.
+const KNOWN_KEYS: &[&str] = &[
+    "addr:city",
+    "addr:country",
+    "addr:county",
+    "addr:district",
+    "addr:neighbourhood",
+    "addr:postcode",
+    "addr:province",
+    "addr:state",
+    "addr:suburb",
+];
+
 /// Counts of [Lookup] outcomes, and of how found addresses compare
 /// with the address of the matched OSM feature, for the run log.
 #[derive(Default)]
@@ -99,6 +140,10 @@ pub(super) struct Counts {
     no_number_osm_same_street: AtomicU64,
     /// ... or another `addr:street`.
     no_number_osm_other_street: AtomicU64,
+    /// Found from a one-line address that has no [unparsed] parts.
+    line_clean: AtomicU64,
+    /// ... or that has some.
+    line_unparsed: AtomicU64,
     /// Found at a street corner, with `addr:street:corner`.
     cross_street: AtomicU64,
     /// ... without a house number, and the matched OSM feature has the
@@ -146,8 +191,9 @@ impl<'a> Streets<'a> {
         &self,
         atp: &Place,
         osm_tags: Option<impl Iterator<Item = (&'t str, &'t str)>>,
-    ) -> Option<Vec<(String, String)>> {
-        let lookup = self.lookup(atp);
+    ) -> Option<Address> {
+        let mut used = Vec::new();
+        let (lookup, line) = self.lookup_used(atp, &mut used);
         let c = &self.counts;
         let counter = match &lookup {
             Lookup::NoAddress => &c.no_address,
@@ -170,11 +216,12 @@ impl<'a> Streets<'a> {
         if tags.iter().any(|(k, _)| k == "nohousenumber") {
             c.no_number.fetch_add(1, Ordering::Relaxed);
         }
-        let neighbourhood =
-            turkish_neighbourhood_line(atp).map(|line| self.neighbourhood(atp, line));
+        let neighbourhood_line = turkish_neighbourhood_line(atp);
+        let neighbourhood = neighbourhood_line.map(|line| self.neighbourhood(atp, line));
         match &neighbourhood {
             Some(Some(name)) => {
                 c.neighbourhood_found.fetch_add(1, Ordering::Relaxed);
+                used.extend(neighbourhood_line.and_then(turkish_neighbourhood));
                 tags.push(("addr:neighbourhood".to_string(), name.clone()));
                 tags.sort();
             }
@@ -220,19 +267,73 @@ impl<'a> Streets<'a> {
                 counter.fetch_add(1, Ordering::Relaxed);
             }
         }
-        Some(tags)
+        let unparsed = match line {
+            Some(line) => {
+                let known: Vec<&str> = KNOWN_KEYS
+                    .iter()
+                    .filter_map(|key| atp.tags.iter().find(|(k, _)| k == key))
+                    .map(|(_, v)| v.as_str())
+                    .collect();
+                let found = unparsed(line, &used, &known);
+                if found.is_empty() {
+                    c.line_clean.fetch_add(1, Ordering::Relaxed);
+                } else {
+                    c.line_unparsed.fetch_add(1, Ordering::Relaxed);
+                }
+                found
+                    .into_iter()
+                    .map(|u| UnparsedPart {
+                        text: u.text.to_string(),
+                        start: u.start as u32,
+                        end: u.end as u32,
+                    })
+                    .collect()
+            }
+            None => Vec::new(),
+        };
+        Some(Address {
+            tags,
+            line: line.map(str::to_string),
+            unparsed,
+        })
     }
 
     /// Looks up the address of `atp`, without counting.
+    #[cfg(test)]
     pub(super) fn lookup(&self, atp: &Place) -> Lookup {
-        let (street, housenumber) = match split(atp) {
-            Ok(Parts::Street(street, housenumber)) => (street, housenumber),
-            Ok(Parts::Milestone(road, km, no_number)) => {
+        self.lookup_used(atp, &mut Vec::new()).0
+    }
+
+    /// Looks up the address of `atp`, without counting, and the
+    /// one-line address it was split from, if any. If found, `used`
+    /// gets the slices of the line that went into the tags.
+    fn lookup_used<'p>(
+        &self,
+        atp: &'p Place,
+        used: &mut Vec<&'p str>,
+    ) -> (Lookup, Option<&'p str>) {
+        let (parts, line) = match split(atp) {
+            Ok(split) => split,
+            Err(lookup) => return (lookup, None),
+        };
+        let lookup = self.lookup_parts(atp, parts, used);
+        if !matches!(lookup, Lookup::Found(_)) {
+            used.clear();
+        }
+        (lookup, line)
+    }
+
+    fn lookup_parts<'p>(&self, atp: &Place, parts: Parts<'p>, used: &mut Vec<&'p str>) -> Lookup {
+        let (street, housenumber) = match parts {
+            Parts::Street(street, housenumber) => (street, housenumber),
+            Parts::Milestone(road, km, no_number) => {
+                used.extend([road, km]);
                 return self.lookup_milestone(atp, road, km, no_number);
             }
-            Ok(Parts::Crossing(crossing)) => return self.lookup_crossing(atp, crossing),
+            Parts::Crossing(crossing) => return self.lookup_crossing(atp, crossing, used),
             // `Calle Mayor S/N`
-            Ok(Parts::NoNumber(street)) => {
+            Parts::NoNumber(street) => {
+                used.push(street);
                 return match self.find_street(atp, street) {
                     Ok(name) => Lookup::Found(vec![
                         ("addr:street".to_string(), name.to_string()),
@@ -258,8 +359,8 @@ impl<'a> Streets<'a> {
                     Err(lookup) => lookup,
                 };
             }
-            Err(lookup) => return lookup,
         };
+        used.extend([street, housenumber]);
         match self.find_street(atp, street) {
             Ok(name) => Lookup::Found(vec![
                 (
@@ -334,7 +435,12 @@ impl<'a> Streets<'a> {
     /// `addr:street:corner`, and `addr:housenumber` if the line has
     /// one. Without the cross street, a line with a house number still
     /// gives `addr:street` and `addr:housenumber`.
-    fn lookup_crossing(&self, atp: &Place, crossing: Crossing) -> Lookup {
+    fn lookup_crossing<'p>(
+        &self,
+        atp: &Place,
+        crossing: Crossing<'p>,
+        used: &mut Vec<&'p str>,
+    ) -> Lookup {
         // `Cnr Lawes & High Streets`: the type is shared, and plural.
         let (cross, shared_type) = shared_street_type(crossing.cross);
         let cross = cross.as_ref();
@@ -369,13 +475,30 @@ impl<'a> Streets<'a> {
         let prefixes = || {
             (1..=words.len()).rev().map(|n| {
                 let (at, last) = words[n - 1];
-                &cross[..at + last.len()]
+                (n, &cross[..at + last.len()])
             })
         };
-        let cross = prefixes()
-            .find_map(|wanted| self.find_street(atp, wanted).ok())
-            .or_else(|| prefixes().find_map(|wanted| self.find_untyped_street(atp, wanted)))
-            .filter(|name| *name != street);
+        let found = prefixes()
+            .find_map(|(n, wanted)| Some((n, self.find_street(atp, wanted).ok()?)))
+            .or_else(|| {
+                prefixes().find_map(|(n, wanted)| Some((n, self.find_untyped_street(atp, wanted)?)))
+            })
+            .filter(|(_, name)| *name != street);
+        used.push(crossing.side);
+        if let Some((n, _)) = found {
+            // The same words of the cross street as written, since
+            // `cross` may have a singular type: `High Street` for
+            // `High Streets`.
+            let written = crossing.cross;
+            if let Some((at, last)) = written
+                .split_whitespace()
+                .map(|w| (w.as_ptr() as usize - written.as_ptr() as usize, w))
+                .nth(n - 1)
+            {
+                used.push(&written[..at + last.len()]);
+            }
+        }
+        let cross = found.map(|(_, name)| name);
         let mut tags = vec![("addr:street".to_string(), street.to_string())];
         match (cross, housenumber) {
             (Some(cross), _) => tags.push(("addr:street:corner".to_string(), cross.to_string())),
@@ -561,6 +684,8 @@ impl<'a> Streets<'a> {
             cross_street = get(&c.cross_street),
             cross_street_osm_same_street = get(&c.cross_street_osm_same_street),
             cross_street_osm_other_street = get(&c.cross_street_osm_other_street),
+            line_clean = get(&c.line_clean),
+            line_unparsed = get(&c.line_unparsed),
             neighbourhood_found = get(&c.neighbourhood_found),
             neighbourhood_unknown = get(&c.neighbourhood_unknown),
             osm_same_neighbourhood = get(&c.osm_same_neighbourhood),
@@ -590,7 +715,7 @@ enum Parts<'a> {
 /// `addr:street`, `addr:street_address` or `addr:full`, the first of
 /// these that it has. Or a road and kilometre, as in `SS 16 KM
 /// 309+314`. `Err` says why there are none.
-fn split(atp: &Place) -> Result<Parts<'_>, Lookup> {
+fn split(atp: &Place) -> Result<(Parts<'_>, Option<&str>), Lookup> {
     let tag = |key: &str| {
         atp.tags
             .iter()
@@ -607,29 +732,30 @@ fn split(atp: &Place) -> Result<Parts<'_>, Lookup> {
         } = split_street_address(street)
             && house_number(h) == house_number(housenumber)
         {
-            return Ok(Parts::Street(s, housenumber));
+            return Ok((Parts::Street(s, housenumber), None));
         }
-        return Ok(Parts::Street(street, housenumber));
+        return Ok((Parts::Street(street, housenumber), None));
     }
     let line = tag("addr:street")
         .or_else(|| tag("addr:street_address"))
         .or_else(|| tag("addr:full"))
         .ok_or(Lookup::NoAddress)?;
-    match split_street_address(line) {
+    let parts = match split_street_address(line) {
         SplitAddress::Street {
             street,
             housenumber,
-        } => Ok(Parts::Street(street, housenumber)),
+        } => Parts::Street(street, housenumber),
         SplitAddress::Milestone {
             road,
             km,
             no_number,
-        } => Ok(Parts::Milestone(road, km, no_number)),
-        SplitAddress::Crossing(crossing) => Ok(Parts::Crossing(crossing)),
-        SplitAddress::NoNumber { street } => Ok(Parts::NoNumber(street)),
-        SplitAddress::Corner => Err(Lookup::Corner),
-        SplitAddress::Unsplit => Err(Lookup::Unsplit),
-    }
+        } => Parts::Milestone(road, km, no_number),
+        SplitAddress::Crossing(crossing) => Parts::Crossing(crossing),
+        SplitAddress::NoNumber { street } => Parts::NoNumber(street),
+        SplitAddress::Corner => return Err(Lookup::Corner),
+        SplitAddress::Unsplit => return Err(Lookup::Unsplit),
+    };
+    Ok((parts, Some(line)))
 }
 
 /// `cross` with a plural street type made singular, and that type, if
@@ -962,7 +1088,18 @@ mod tests {
         );
         let address = |line: &str, osm: &'static [(&'static str, &'static str)]| {
             let p = place(lat, lng, &[("addr:street_address", line)]);
-            streets.address(&p, Some(osm.iter().copied()))
+            let address = streets.address(&p, Some(osm.iter().copied()));
+            let unparsed: Vec<String> = address
+                .iter()
+                .flat_map(|a| &a.unparsed)
+                .map(|u| u.text.clone())
+                .collect();
+            if line.starts_with("Uzak") {
+                assert_eq!(unparsed, ["Uzak Mah."], "{line}");
+            } else {
+                assert!(unparsed.is_empty(), "{line}: {unparsed:?}");
+            }
+            address.map(|a| a.tags)
         };
         let found = |n: &str| {
             Some(vec![
@@ -1057,6 +1194,63 @@ mod tests {
         let c = &streets.counts;
         assert_eq!(c.no_number.load(Ordering::Relaxed), 1);
         assert_eq!(c.no_number_osm_same_street.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn test_unparsed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (lat, lng) = (40.4168, -3.7038);
+        let streets = Streets::new(
+            Some(table(
+                dir.path(),
+                &[
+                    (lat, lng, "Calle Mayor", "Calle Mayor"),
+                    (lat, lng, "Calle de Toledo", "Calle de Toledo"),
+                    (lat, lng, "Calle de Segovia", "Calle de Segovia"),
+                    (lat, lng, "Autovía del Sur", "A-4"),
+                ],
+            )),
+            None,
+        );
+        let unparsed = |t: &[(&str, &str)]| {
+            let address = streets.address(&place(lat, lng, t), None::<std::iter::Empty<_>>);
+            let address = address.expect("found");
+            let line = address.line.clone().expect("line");
+            let chars: Vec<char> = line.chars().collect();
+            address
+                .unparsed
+                .iter()
+                .map(|u| {
+                    let (start, end) = (u.start as usize, u.end as usize);
+                    assert_eq!(chars[start..end].iter().collect::<String>(), u.text);
+                    u.text.clone()
+                })
+                .collect::<Vec<_>>()
+        };
+        let none: Vec<String> = Vec::new();
+        let line = |line| [("addr:street_address", line)];
+        assert_eq!(unparsed(&line("Calle Mayor 5")), none);
+        assert_eq!(unparsed(&line("Calle Mayor, nº 5")), none);
+        assert_eq!(unparsed(&line("Calle Mayor 5, 2º Izda.")), ["2º Izda."]);
+        assert_eq!(unparsed(&line("Calle Mayor S/N, Local 3")), ["Local 3"]);
+        assert_eq!(unparsed(&line("A-4, Km 12,5")), none);
+        assert_eq!(
+            unparsed(&line("Calle de Toledo S/N esquina Calle de Segovia Centro")),
+            ["Centro"]
+        );
+        let full = [
+            ("addr:full", "Calle Mayor 5, 28013 MADRID"),
+            ("addr:postcode", "28013"),
+            ("addr:city", "Madrid"),
+        ];
+        assert_eq!(unparsed(&full), none);
+        assert_eq!(unparsed(&full[..2]), ["28013 MADRID"]);
+        let apart = [("addr:street", "Calle Mayor"), ("addr:housenumber", "5")];
+        let address = streets.address(&place(lat, lng, &apart), None::<std::iter::Empty<_>>);
+        assert_eq!(address.map(|a| (a.line, a.unparsed)), Some((None, vec![])));
+        let c = &streets.counts;
+        assert_eq!(c.line_clean.load(Ordering::Relaxed), 4);
+        assert_eq!(c.line_unparsed.load(Ordering::Relaxed), 4);
     }
 
     #[test]
