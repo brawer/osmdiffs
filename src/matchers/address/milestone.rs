@@ -99,10 +99,24 @@ fn tidy_road(road: &str) -> &str {
     road
 }
 
+/// `s` without punctuation at its ends, and without brackets there
+/// that aren't closed: `(E.N. 247` gives `E.N. 247`, but `AUTOPISTA
+/// TF-1 (AUTOPISTA SUR)` stays.
 fn trim(s: &str) -> &str {
-    s.trim_matches(|c: char| {
-        c.is_whitespace() || matches!(c, '.' | ',' | ';' | ':' | '-' | '–' | '(' | ')')
-    })
+    let s = s.trim_matches(|c: char| {
+        c.is_whitespace() || matches!(c, '.' | ',' | ';' | ':' | '-' | '–')
+    });
+    let s = if s.contains(')') {
+        s
+    } else {
+        s.trim_start_matches('(')
+    };
+    let s = if s.contains('(') {
+        s
+    } else {
+        s.trim_end_matches(')')
+    };
+    s.trim()
 }
 
 fn is_corner(word: &str) -> bool {
@@ -485,6 +499,10 @@ mod tests {
             Some(("E.N. 247", "102, 8"))
         );
         assert_eq!(s("ROD RJ 140, N 500, KM 05"), None);
+        assert_eq!(
+            s("AUTOPISTA TF-1 (AUTOPISTA SUR) KM 39"),
+            Some(("AUTOPISTA TF-1 (AUTOPISTA SUR)", "39"))
+        );
         assert_eq!(s("Rod Rio Santos, 2424, Km 8"), None);
         assert_eq!(s("Kmart Plaza 5"), None);
         assert_eq!(s("Hauptstrasse 5"), None);

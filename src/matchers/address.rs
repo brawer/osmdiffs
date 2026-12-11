@@ -7,10 +7,12 @@ use super::street;
 
 // Splitting one-line addresses into street and house number, for
 // [brawer/osmdiffs#1158](https://github.com/brawer/osmdiffs/issues/1158).
+mod corner;
 mod cyrillic;
 mod milestone;
 mod split;
 mod turkish;
+pub(crate) use corner::Crossing;
 pub(crate) use milestone::{ref_key, ref_keys, tidy_milestone};
 pub(crate) use split::{SplitAddress, split_street_address};
 pub(crate) use turkish::{

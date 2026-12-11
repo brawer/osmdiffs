@@ -590,6 +590,10 @@ number. For now we suggest nothing for them. Later, in places where
 mappers use `addr:street:corner`, we could suggest it when both
 street names match OSM streets close to the feature.
 
+Corner addresses now give `addr:street:corner` when OSM has both
+streets near the feature; see "Street corners" in
+[2026-12-11-address-formats.md](2026-12-11-address-formats.md).
+
 ## Japan
 
 Japanese addresses mostly name blocks, not streets. OSM tags them

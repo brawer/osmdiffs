@@ -414,12 +414,22 @@ for the tag describes:
 The `nohousenumber=yes` is there because the line says it has no
 house number, with `SNC` (*senza numero civico*), `S/N` or `SN`.
 
+For an address at a street corner, such as `Cnr Lawes & High
+Streets` or `2340 TAFT AVENUE COR DAGONOY ST`, `address` has the
+second street in `addr:street:corner`, if OpenStreetMap has both
+streets within about 1 km, and `addr:housenumber` only if the line
+has one:
+
+```text
+{"tags": {"addr:housenumber": "2340", "addr:street": "Taft Avenue", "addr:street:corner": "Dagonoy Street"}}
+```
+
 See [the note on address formats](../notes/2026-12-11-address-formats.md).
 
 `address` is null when there is no address, when no street or
 several different streets nearby match, when the address names a
-street corner instead of a house number, or when no house number
-could be found. Postcodes, cities and units such as `Suite 100` are
+street corner whose streets aren't both found nearby, or when no house
+number could be found. Postcodes, cities and units such as `Suite 100` are
 left out for now. The row's `relation` doesn't matter: `address` is
 also filled for `missing_in_osm` and `located_in` rows, and for
 street furniture such as post boxes, whose address in AllThePlaces
