@@ -31,7 +31,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// Measured on Brazil Sudeste, the densest region we tried, 5,000
 /// names hit 85.5% of lookups against 89.6% for 200,000, at the same
 /// speed; below 1,000 names, the hit rate collapses, and without a
-/// cache the street lookups take twice as long.
+/// cache the street lookups take twice as long. See "Memory: the
+/// street-name cache" in `docs/notes/2026-12-08-address-splitting.md`.
 const KEY_CACHE_SIZE: usize = 5_000;
 
 thread_local! {
