@@ -397,6 +397,19 @@ OpenStreetMap spells it there, with `Mahallesi` written out:
 {"tags": {"addr:housenumber": "12", "addr:neighbourhood": "Kiremitli Mahallesi", "addr:street": "Atatürk Caddesi"}}
 ```
 
+For an address on a road at a kilometre, such as `SS 16 KM 309+314`
+or `N-630, Km 177`, `address` has `addr:street` and `addr:milestone`
+instead of a house number. The road may be named by its number, as
+here: `addr:street` is then the `name` of a nearby road with that
+`ref`, or the `ref` itself if the road has no name. `addr:milestone`
+is the distance in kilometres, with a dot before any fraction, as the
+[proposal](https://wiki.openstreetmap.org/wiki/Proposal:Addr:milestone)
+for the tag describes:
+
+```text
+{"tags": {"addr:milestone": "309.314", "addr:street": "Strada Statale 16 Adriatica"}}
+```
+
 See [the note on address formats](../notes/2026-12-11-address-formats.md).
 
 `address` is null when there is no address, when no street or

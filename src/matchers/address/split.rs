@@ -15,6 +15,10 @@ pub(crate) enum SplitAddress<'a> {
         street: &'a str,
         housenumber: &'a str,
     },
+    /// The line names a road and a kilometre along it, instead of a
+    /// house number: `SS 16 KM 309+314` gives `SS 16` and `309+314`, as
+    /// written in the line; see [super::milestone].
+    Milestone { road: &'a str, km: &'a str },
     /// The line names a street corner instead of a house number, such
     /// as `Cnr Logan & Charles De Gaulle Crescent` or `BELGRANO ESQ.
     /// SARMIENTO`. We suggest nothing for these for now; see
@@ -58,7 +62,9 @@ pub(crate) enum SplitAddress<'a> {
 /// Lines in Chinese, Japanese, Korean or Thai script are left
 /// [SplitAddress::Unsplit]: their addresses work differently.
 ///
-/// Turkish lines (`Kiremitli Mah. Atatürk Cad. No:12`) and lines in
+/// A road and kilometre (`SS 16 KM 309+314`) gives
+/// [SplitAddress::Milestone]. Turkish lines (`Kiremitli Mah. Atatürk
+/// Cad. No:12`) and lines in
 /// Cyrillic script (`г. Москва, Варшавское шоссе, д. 87`) have rules of
 /// their own, in [super::turkish] and [super::cyrillic].
 ///
@@ -76,6 +82,10 @@ pub(crate) fn split_street_address(line: &str) -> SplitAddress<'_> {
     }
     if line.chars().any(is_unsupported_script) {
         return SplitAddress::Unsplit;
+    }
+    // `SS 16 KM 309+314`, `N-630, Km 177`; see [super::milestone].
+    if let Some((road, km)) = super::milestone::split_milestone(line) {
+        return SplitAddress::Milestone { road, km };
     }
     // `Kiremitli Mah. Atatürk Cad. No:12-D`; see [super::turkish].
     if let Some((street, housenumber)) = super::turkish::split_turkish(line) {

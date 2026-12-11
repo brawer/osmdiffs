@@ -18,8 +18,8 @@
 
 use super::evidence::house_number;
 use crate::matchers::address::{
-    SplitAddress, neighbourhood_base, neighbourhood_key, split_street_address,
-    turkish_neighbourhood, turkish_title_case,
+    SplitAddress, neighbourhood_base, neighbourhood_key, ref_key, ref_keys, split_street_address,
+    tidy_milestone, turkish_neighbourhood, turkish_title_case,
 };
 use crate::matchers::street::{StreetWords, same_words, street_key};
 use crate::places::Place;
@@ -85,6 +85,12 @@ pub(super) struct Counts {
     osm_other_street: AtomicU64,
     /// ... where only OSM's `addr:housenumber` differs.
     osm_other_housenumber: AtomicU64,
+    /// Found on a road and kilometre, with `addr:milestone`.
+    milestone: AtomicU64,
+    /// ... and the matched OSM feature has the same `addr:street`.
+    milestone_osm_same_street: AtomicU64,
+    /// ... or another `addr:street`.
+    milestone_osm_other_street: AtomicU64,
     /// Found, and the address names a Turkish neighbourhood that OSM
     /// knows nearby.
     neighbourhood_found: AtomicU64,
@@ -140,6 +146,9 @@ impl<'a> Streets<'a> {
         let Lookup::Found(mut tags) = lookup else {
             return None;
         };
+        if tags.iter().any(|(k, _)| k == "addr:milestone") {
+            c.milestone.fetch_add(1, Ordering::Relaxed);
+        }
         let neighbourhood =
             turkish_neighbourhood_line(atp).map(|line| self.neighbourhood(atp, line));
         match &neighbourhood {
@@ -155,7 +164,18 @@ impl<'a> Streets<'a> {
         }
         if let Some(osm_tags) = osm_tags {
             let osm_tags: Vec<(&str, &str)> = osm_tags.collect();
-            if let Some(agreement) = compare(&tags, osm_tags.iter().copied()) {
+            let osm_street = osm_tags.iter().find(|(k, _)| *k == "addr:street");
+            if let Some((_, osm_street)) = osm_street
+                && let Some((_, street)) = tags.iter().find(|(k, _)| k == "addr:street")
+                && tags.iter().any(|(k, _)| k == "addr:milestone")
+            {
+                let counter = if street == osm_street {
+                    &c.milestone_osm_same_street
+                } else {
+                    &c.milestone_osm_other_street
+                };
+                counter.fetch_add(1, Ordering::Relaxed);
+            } else if let Some(agreement) = compare(&tags, osm_tags.iter().copied()) {
                 let counter = match agreement {
                     Agreement::Same => &c.osm_same,
                     Agreement::OtherStreet => &c.osm_other_street,
@@ -180,7 +200,8 @@ impl<'a> Streets<'a> {
     /// Looks up the address of `atp`, without counting.
     pub(super) fn lookup(&self, atp: &Place) -> Lookup {
         let (street, housenumber) = match split(atp) {
-            Ok(split) => split,
+            Ok(Parts::Street(street, housenumber)) => (street, housenumber),
+            Ok(Parts::Milestone(road, km)) => return self.lookup_milestone(atp, road, km),
             Err(lookup) => return lookup,
         };
         let Some(table) = &self.table else {
@@ -207,6 +228,57 @@ impl<'a> Streets<'a> {
                     "addr:housenumber".to_string(),
                     tidy_housenumber(housenumber),
                 ),
+                ("addr:street".to_string(), name.to_string()),
+            ]),
+            None => Lookup::NoStreet,
+        }
+    }
+
+    /// Looks up `road` near `atp`, for an address on a road and
+    /// kilometre such as `SS 16 KM 309+314`. The road is found by its
+    /// name, as streets are, or else by its `ref`: `S.S. 16` finds a
+    /// road with `ref=SS16`. Such a road may have several names near
+    /// `atp`, such as `Strada Statale 16 Adriatica` and `Via Trani`,
+    /// so the name of the most cells wins, a name over a bare `ref`.
+    fn lookup_milestone(&self, atp: &Place, road: &str, km: &str) -> Lookup {
+        let Some(km) = tidy_milestone(km) else {
+            return Lookup::Unsplit;
+        };
+        let Some(table) = &self.table else {
+            return Lookup::NoStreet;
+        };
+        let wanted = street_key(road);
+        let wanted_refs = ref_keys(road);
+        let mut by_name: Option<&str> = None;
+        let mut by_ref: HashMap<&str, usize> = HashMap::new();
+        for candidate in table.near_cell(CellID(atp.s2_cell_id)) {
+            // `N-340` names several streets, such as `Carretera de
+            // Cádiz` and `Avenida de Andalucía`: count them, rather than
+            // calling the road ambiguous.
+            if !wanted_refs.is_empty() && wanted_refs.contains(&ref_key(candidate.match_name)) {
+                *by_ref.entry(candidate.name).or_default() += 1;
+                continue;
+            }
+            if Some(candidate.name) == by_name
+                || !same_words(&wanted, &Self::key(candidate.match_name))
+            {
+                continue;
+            }
+            if by_name.is_some() {
+                return Lookup::Ambiguous;
+            }
+            by_name = Some(candidate.name);
+        }
+        let is_ref = |name: &str| wanted_refs.contains(&ref_key(name));
+        let road = by_name.or_else(|| {
+            by_ref
+                .into_iter()
+                .max_by(|(a, m), (b, n)| (!is_ref(a), m, b).cmp(&(!is_ref(b), n, a)))
+                .map(|(name, _)| name)
+        });
+        match road {
+            Some(name) => Lookup::Found(vec![
+                ("addr:milestone".to_string(), km),
                 ("addr:street".to_string(), name.to_string()),
             ]),
             None => Lookup::NoStreet,
@@ -293,6 +365,9 @@ impl<'a> Streets<'a> {
             osm_same = get(&c.osm_same),
             osm_other_street = get(&c.osm_other_street),
             osm_other_housenumber = get(&c.osm_other_housenumber),
+            milestone = get(&c.milestone),
+            milestone_osm_same_street = get(&c.milestone_osm_same_street),
+            milestone_osm_other_street = get(&c.milestone_osm_other_street),
             neighbourhood_found = get(&c.neighbourhood_found),
             neighbourhood_unknown = get(&c.neighbourhood_unknown),
             osm_same_neighbourhood = get(&c.osm_same_neighbourhood),
@@ -304,11 +379,21 @@ impl<'a> Streets<'a> {
     }
 }
 
+/// What [split] finds in the address of an ATP feature.
+#[derive(Debug, PartialEq, Eq)]
+enum Parts<'a> {
+    /// A street and house number.
+    Street(&'a str, &'a str),
+    /// A road and a kilometre along it.
+    Milestone(&'a str, &'a str),
+}
+
 /// The street and house number of `atp`: from `addr:street` and
 /// `addr:housenumber` if it has both, or else split from
 /// `addr:street`, `addr:street_address` or `addr:full`, the first of
-/// these that it has. `Err` says why there are none.
-fn split(atp: &Place) -> Result<(&str, &str), Lookup> {
+/// these that it has. Or a road and kilometre, as in `SS 16 KM
+/// 309+314`. `Err` says why there are none.
+fn split(atp: &Place) -> Result<Parts<'_>, Lookup> {
     let tag = |key: &str| {
         atp.tags
             .iter()
@@ -325,9 +410,9 @@ fn split(atp: &Place) -> Result<(&str, &str), Lookup> {
         } = split_street_address(street)
             && house_number(h) == house_number(housenumber)
         {
-            return Ok((s, housenumber));
+            return Ok(Parts::Street(s, housenumber));
         }
-        return Ok((street, housenumber));
+        return Ok(Parts::Street(street, housenumber));
     }
     let line = tag("addr:street")
         .or_else(|| tag("addr:street_address"))
@@ -337,7 +422,8 @@ fn split(atp: &Place) -> Result<(&str, &str), Lookup> {
         SplitAddress::Street {
             street,
             housenumber,
-        } => Ok((street, housenumber)),
+        } => Ok(Parts::Street(street, housenumber)),
+        SplitAddress::Milestone { road, km } => Ok(Parts::Milestone(road, km)),
         SplitAddress::Corner => Err(Lookup::Corner),
         SplitAddress::Unsplit => Err(Lookup::Unsplit),
     }
@@ -691,5 +777,64 @@ mod tests {
         assert_eq!(get(&c.neighbourhood_unknown), 1);
         assert_eq!(get(&c.osm_same_neighbourhood), 1);
         assert_eq!(get(&c.osm_other_neighbourhood), 1);
+    }
+
+    #[test]
+    fn test_milestone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (lat, lng) = (41.1171, 16.8719);
+        let streets = Streets::new(
+            Some(table(
+                dir.path(),
+                &[
+                    (
+                        lat,
+                        lng,
+                        "Strada Statale 16 Adriatica",
+                        "Strada Statale 16 Adriatica",
+                    ),
+                    (lat, lng, "Strada Statale 16 Adriatica", "SS16"),
+                    (lat + 0.01, lng, "Strada Statale 16 Adriatica", "SS16"),
+                    (lat, lng, "Via Trani", "Via Trani"),
+                    (lat, lng, "Via Trani", "SS16"),
+                    (lat, lng, "N-630", "N-630"),
+                    (lat, lng, "Carretera de Mijas", "Carretera de Mijas"),
+                    (lat, lng, "Carretera de Cádiz", "Carretera de Cádiz"),
+                    (lat, lng, "Carretera de Cádiz", "N-340"),
+                    (lat + 0.01, lng, "Carretera de Cádiz", "N-340"),
+                    (lat, lng, "Avenida de Andalucía", "Avenida de Andalucía"),
+                    (lat, lng, "Avenida de Andalucía", "N-340"),
+                    (lat, lng, "Autovía del Sur", "A-4"),
+                ],
+            )),
+            None,
+        );
+        let lookup =
+            |line: &str| streets.lookup(&place(lat, lng, &[("addr:street_address", line)]));
+        let found =
+            |street: &str, km: &str| tags(&[("addr:milestone", km), ("addr:street", street)]);
+        assert_eq!(
+            lookup("S.S. 16 KM 309+314 SNC"),
+            found("Strada Statale 16 Adriatica", "309.314")
+        );
+        assert_eq!(lookup("N-630, Km 177"), found("N-630", "177"));
+        assert_eq!(
+            lookup("CARRETERA DE MIJAS, KM 5, 5"),
+            found("Carretera de Mijas", "5.5")
+        );
+        assert_eq!(
+            lookup("N-340, Km 11, 375"),
+            found("Carretera de Cádiz", "11.375")
+        );
+        assert_eq!(
+            lookup("Carretera A-IV, Km 555"),
+            found("Autovía del Sur", "555")
+        );
+        assert_eq!(lookup("A-7, Km 1148"), Lookup::NoStreet);
+        let p = place(lat, lng, &[("addr:street_address", "SS 16 KM 309")]);
+        streets.address(&p, Some([("addr:street", "Via Trani")].into_iter()));
+        let c = &streets.counts;
+        assert_eq!(c.milestone.load(Ordering::Relaxed), 1);
+        assert_eq!(c.milestone_osm_other_street.load(Ordering::Relaxed), 1);
     }
 }
