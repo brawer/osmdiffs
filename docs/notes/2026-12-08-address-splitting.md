@@ -753,6 +753,67 @@ can't see them yet. That check comes before any country is turned
 on. The labelled lists are in the project files
 (`address-splitting/labels/`).
 
+### First planet run
+
+Release v0.9.8 ran stage 4 on the whole planet for the first time
+(production run of 2026-12-10, planet of 2026-11-30). The run log's
+line `conflate.address: street lookups` counts every ATP feature
+with a point, 5,692,914 of them, not only those matched to an OSM
+feature:
+
+| outcome | features | of those with an address |
+|---|---:|---:|
+| no address | 476,106 | |
+| found: exactly one nearby street | 2,765,329 | 53.0% |
+| unsplit: no street and house number | 1,551,279 | 29.7% |
+| no nearby street of that name | 857,612 | 16.4% |
+| street corner | 27,540 | 0.5% |
+| ambiguous: several streets | 15,048 | 0.3% |
+
+Where the matched OSM feature has its own street and house number,
+the `address` column agrees with it for 627,829 of 713,204 features
+(88.0%); the street differs for 4.9%, the house number for 7.0%. That
+is in line with the eval regions above.
+
+"Found" is lower here than in the table above, because this counts
+all ATP features, also those that match nothing in OSM. The large
+unsplit share needs a look by spider, which the log doesn't give;
+spiders of trees and street lights, whose addresses name only a
+street, may be much of it. Japan isn't split yet ([Japan](#japan)).
+
+### Memory: the street-name cache
+
+The same run doubled the peak heap of `conflate`, from 1.1–1.2 GiB in
+v0.9.7 to 2.3 GiB. The cause was a cache in `conflate::address`:
+every thread keeps the `street_key` of the street names it looked
+up, since cutting a name into words and their full forms is costly,
+and each lookup compares every name in a cell and its 8 neighbours.
+The cache held up to 200,000 names per thread, and a cut name takes
+about 0.7–1 KB of heap, so six threads held about 1.2 GiB. In the
+log, heap reached 1.1 GiB within 90 seconds of matching (v0.9.7: 0.2
+GiB), and 1.49 GiB was still held at the end of `conflate` (0.17
+GiB).
+
+`conflate` works in spatial order, so a much smaller cache does as
+well. Measured with 4 threads; each cell gives the hit rate of the
+lookups and the time of the whole `conflate` step:
+
+| names cached | Brazil Sudeste | Berlin | Massachusetts | Switzerland |
+|---:|---|---|---|---|
+| 200,000 | 89.6%, 11.5 s | 98.6%, 61.3 s | 97.8%, 244 s | 97.6%, 36 s |
+| 20,000 | 87.7%, 12.1 s | 98.6%, 61.2 s | 97.3%, 245 s | 97.2%, 36 s |
+| 5,000 | 85.5%, 12.0 s | 98.2%, 61.6 s | 96.2%, 243 s | 96.8%, 37 s |
+| 2,000 | 83.0%, 11.9 s | 97.8%, 60.7 s | 95.3%, 232 s | |
+| 1,000 | 78.2%, 12.4 s | 97.2%, 61.1 s | 93.8%, 226 s | |
+| 500 | 57.0%, 16.2 s | 95.3%, 60.2 s | | |
+| 100 | 6.9%, 23.2 s | 12.3%, 67.8 s | | |
+| none | 0%, 22.9 s | 0%, 68.2 s | | 0%, 63 s |
+
+Brazil Sudeste, with São Paulo, is the densest of these regions:
+there, the hit rate collapses below about 1,000 names, and the
+street lookups then take twice as long. So the cache now holds
+5,000 names per thread, about 3.5 MB.
+
 ## Plan
 
 The stages, tracked in
