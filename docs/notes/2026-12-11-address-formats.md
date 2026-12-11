@@ -1,7 +1,5 @@
 # Address formats by country
 
-*Sascha Brawer and Claude, December 2026*
-
 [2026-12-08-address-splitting.md](2026-12-08-address-splitting.md)
 describes how OSMDiffs splits the one-line addresses of AllThePlaces
 into `addr:street` and `addr:housenumber`. Its rules are general, and
@@ -109,8 +107,10 @@ general rules:
   near Turkey, comparing the `conflate.address: street lookups` line
   of the run log, which looks for the street among the OSM streets
   near the feature.
-- **libpostal**, built from its master branch with the v1.0.0 model, on the same lines,
-  with the country set to `tr`. We took its first `road` and
+- **libpostal**, built from commit
+  [`25099c5`](https://github.com/openvenues/libpostal/commit/25099c506612b34b23b1bfe286ca6321fcf06f35)
+  of 2025-12-06 with its v1.0.0 model, on the same lines, with the
+  country set to `tr`. We took its first `road` and
   `house_number`.
 
 ### Results
