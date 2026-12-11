@@ -17,8 +17,13 @@ pub(crate) enum SplitAddress<'a> {
     },
     /// The line names a road and a kilometre along it, instead of a
     /// house number: `SS 16 KM 309+314` gives `SS 16` and `309+314`, as
-    /// written in the line; see [super::milestone].
-    Milestone { road: &'a str, km: &'a str },
+    /// written in the line; see [super::milestone]. `no_number` tells
+    /// whether the line says it has no house number, as `SNC` does here.
+    Milestone {
+        road: &'a str,
+        km: &'a str,
+        no_number: bool,
+    },
     /// The line names a street corner instead of a house number, such
     /// as `Cnr Logan & Charles De Gaulle Crescent` or `BELGRANO ESQ.
     /// SARMIENTO`. We suggest nothing for these for now; see
@@ -85,7 +90,11 @@ pub(crate) fn split_street_address(line: &str) -> SplitAddress<'_> {
     }
     // `SS 16 KM 309+314`, `N-630, Km 177`; see [super::milestone].
     if let Some((road, km)) = super::milestone::split_milestone(line) {
-        return SplitAddress::Milestone { road, km };
+        return SplitAddress::Milestone {
+            road,
+            km,
+            no_number: super::milestone::says_no_number(line),
+        };
     }
     // `Kiremitli Mah. Atatürk Cad. No:12-D`; see [super::turkish].
     if let Some((street, housenumber)) = super::turkish::split_turkish(line) {

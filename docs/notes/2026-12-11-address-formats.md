@@ -426,6 +426,10 @@ a dash (`R. Lagoa Nº 25 - E.N. 8`).
 
 `addr:milestone` gets the kilometre as the proposal writes it:
 `309+314` gives `309.314`, `5, 5` gives `5.5`, `63.500` gives `63.5`.
+If the line says it has no house number (`S/N`, `SN`, `SNC`, `sin
+número`), the address also gets `nohousenumber=yes`. Of the 21,635
+planet lines with a kilometre, 2,726 do so: 1,486 in Brazil, 898 in
+Italy and 230 in Mexico.
 
 The road is then looked up near the feature, in two ways:
 

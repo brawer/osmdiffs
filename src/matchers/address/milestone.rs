@@ -17,12 +17,41 @@ const KM_WORDS: &[&str] = &[
 
 /// Words that say a line has no house number, such as Brazil's `SN`
 /// in `ROD BR 324, SN KM 12`. Lowercase.
-const NO_NUMBER_WORDS: &[&str] = &["s/n", "s/nº", "s/no", "sin numero", "sn", "snc"];
+const NO_NUMBER_WORDS: &[&str] = &[
+    "s/n",
+    "s/nº",
+    "s/n°",
+    "s/no",
+    "sin numero",
+    "sin número",
+    "sn",
+    "snc",
+];
 
 /// The road and the kilometre of an address such as `SS 16 KM 309+314`,
 /// with both as written in `line`: `SS 16` and `309+314`. `None` if
 /// the line names no kilometre, or no road with letters next to it.
 pub(super) fn split_milestone(line: &str) -> Option<(&str, &str)> {
+    split_road_km(line)
+}
+
+/// Whether `line` says that it has no house number, with `S/N`, `SN`,
+/// `SNC` (*senza numero civico*) or `sin número`, as in `SS 16 KM
+/// 309+314 SNC`. OSM tags that `nohousenumber=yes`.
+pub(super) fn says_no_number(line: &str) -> bool {
+    let lower = line.to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '(' | ')' | '-'))
+        .map(|w| w.trim_end_matches('.'))
+        .filter(|w| !w.is_empty())
+        .collect();
+    words.iter().any(|w| NO_NUMBER_WORDS.contains(w))
+        || words
+            .windows(2)
+            .any(|w| NO_NUMBER_WORDS.contains(&format!("{} {}", w[0], w[1]).as_str()))
+}
+
+fn split_road_km(line: &str) -> Option<(&str, &str)> {
     let (km_start, number_start, number_end) = find_km(line)?;
     let number = &line[number_start..number_end];
     let before = line[..km_start].trim_end_matches(|c: char| c.is_whitespace() || is_sep(c));
@@ -461,6 +490,18 @@ mod tests {
         assert_eq!(s("Hauptstrasse 5"), None);
         assert_eq!(s("Km 5"), None);
         assert_eq!(s("CARRETERA ANTIGUA A MINATITLAN KM"), None);
+    }
+
+    #[test]
+    fn no_number() {
+        assert!(says_no_number("SS 16 KM 309+314 SNC"));
+        assert!(says_no_number("RODOVIA MG 260. S/N. KM 18"));
+        assert!(says_no_number("ROD BR 324, SN KM 12"));
+        assert!(says_no_number("CARR. MIGUEL ALEMAN KM. 13.5 S/N"));
+        assert!(says_no_number("Ctra. de Ronda km 5 sin número"));
+        assert!(says_no_number("ROD.BR 101, S/NO., KM 8"));
+        assert!(!says_no_number("N-630, Km 177"));
+        assert!(!says_no_number("SNCF, Km 3"));
     }
 
     #[test]

@@ -201,7 +201,9 @@ impl<'a> Streets<'a> {
     pub(super) fn lookup(&self, atp: &Place) -> Lookup {
         let (street, housenumber) = match split(atp) {
             Ok(Parts::Street(street, housenumber)) => (street, housenumber),
-            Ok(Parts::Milestone(road, km)) => return self.lookup_milestone(atp, road, km),
+            Ok(Parts::Milestone(road, km, no_number)) => {
+                return self.lookup_milestone(atp, road, km, no_number);
+            }
             Err(lookup) => return lookup,
         };
         let Some(table) = &self.table else {
@@ -240,7 +242,9 @@ impl<'a> Streets<'a> {
     /// road with `ref=SS16`. Such a road may have several names near
     /// `atp`, such as `Strada Statale 16 Adriatica` and `Via Trani`,
     /// so the name of the most cells wins, a name over a bare `ref`.
-    fn lookup_milestone(&self, atp: &Place, road: &str, km: &str) -> Lookup {
+    /// If the line says it has no house number (`SNC`, `S/N`), the
+    /// tags also have `nohousenumber=yes`.
+    fn lookup_milestone(&self, atp: &Place, road: &str, km: &str, no_number: bool) -> Lookup {
         let Some(km) = tidy_milestone(km) else {
             return Lookup::Unsplit;
         };
@@ -277,10 +281,16 @@ impl<'a> Streets<'a> {
                 .map(|(name, _)| name)
         });
         match road {
-            Some(name) => Lookup::Found(vec![
-                ("addr:milestone".to_string(), km),
-                ("addr:street".to_string(), name.to_string()),
-            ]),
+            Some(name) => {
+                let mut tags = vec![
+                    ("addr:milestone".to_string(), km),
+                    ("addr:street".to_string(), name.to_string()),
+                ];
+                if no_number {
+                    tags.push(("nohousenumber".to_string(), "yes".to_string()));
+                }
+                Lookup::Found(tags)
+            }
             None => Lookup::NoStreet,
         }
     }
@@ -385,7 +395,7 @@ enum Parts<'a> {
     /// A street and house number.
     Street(&'a str, &'a str),
     /// A road and a kilometre along it.
-    Milestone(&'a str, &'a str),
+    Milestone(&'a str, &'a str, bool),
 }
 
 /// The street and house number of `atp`: from `addr:street` and
@@ -423,7 +433,11 @@ fn split(atp: &Place) -> Result<Parts<'_>, Lookup> {
             street,
             housenumber,
         } => Ok(Parts::Street(street, housenumber)),
-        SplitAddress::Milestone { road, km } => Ok(Parts::Milestone(road, km)),
+        SplitAddress::Milestone {
+            road,
+            km,
+            no_number,
+        } => Ok(Parts::Milestone(road, km, no_number)),
         SplitAddress::Corner => Err(Lookup::Corner),
         SplitAddress::Unsplit => Err(Lookup::Unsplit),
     }
@@ -815,7 +829,11 @@ mod tests {
             |street: &str, km: &str| tags(&[("addr:milestone", km), ("addr:street", street)]);
         assert_eq!(
             lookup("S.S. 16 KM 309+314 SNC"),
-            found("Strada Statale 16 Adriatica", "309.314")
+            tags(&[
+                ("addr:milestone", "309.314"),
+                ("addr:street", "Strada Statale 16 Adriatica"),
+                ("nohousenumber", "yes"),
+            ])
         );
         assert_eq!(lookup("N-630, Km 177"), found("N-630", "177"));
         assert_eq!(
