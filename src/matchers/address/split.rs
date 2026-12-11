@@ -58,6 +58,10 @@ pub(crate) enum SplitAddress<'a> {
 /// Lines in Chinese, Japanese, Korean or Thai script are left
 /// [SplitAddress::Unsplit]: their addresses work differently.
 ///
+/// Turkish lines (`Kiremitli Mah. Atatürk Cad. No:12`) and lines in
+/// Cyrillic script (`г. Москва, Варшавское шоссе, д. 87`) have rules of
+/// their own, in [super::turkish] and [super::cyrillic].
+///
 /// The result is only a guess of how the line divides. A later stage
 /// of the plan confirms the street against the names of nearby OSM
 /// streets, and takes OSM's spelling, so a city or a mall name taken
@@ -75,6 +79,13 @@ pub(crate) fn split_street_address(line: &str) -> SplitAddress<'_> {
     }
     // `Kiremitli Mah. Atatürk Cad. No:12-D`; see [super::turkish].
     if let Some((street, housenumber)) = super::turkish::split_turkish(line) {
+        return SplitAddress::Street {
+            street,
+            housenumber,
+        };
+    }
+    // `г. Москва, Варшавское шоссе, д. 87`; see [super::cyrillic].
+    if let Some((street, housenumber)) = super::cyrillic::split_cyrillic(line) {
         return SplitAddress::Street {
             street,
             housenumber,

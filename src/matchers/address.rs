@@ -7,6 +7,7 @@ use super::street;
 
 // Splitting one-line addresses into street and house number, for
 // [brawer/osmdiffs#1158](https://github.com/brawer/osmdiffs/issues/1158).
+mod cyrillic;
 mod split;
 mod turkish;
 pub(crate) use split::{SplitAddress, split_street_address};
