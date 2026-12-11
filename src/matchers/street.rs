@@ -42,8 +42,48 @@ struct Dictionary {
     numbers: HashMap<String, Vec<u32>>,
 }
 
-static DICTIONARY: LazyLock<Dictionary> =
-    LazyLock::new(|| Dictionary::parse(include_str!("street_abbreviations.txt")));
+static DICTIONARY: LazyLock<Dictionary> = LazyLock::new(|| {
+    Dictionary::parse(
+        &[
+            include_str!("street_abbreviations.txt"),
+            include_str!("street_abbreviations_extra.txt"),
+        ]
+        .join("\n"),
+    )
+});
+
+/// Street types that Russian, Ukrainian, Belarusian and Bulgarian put
+/// before or after the name: `улица Ленина`, but `Коммунистическая
+/// улица`, which addresses write as `ул. Коммунистическая`. Folded by
+/// [street_fold].
+static MOVABLE_TYPES: LazyLock<Vec<String>> = LazyLock::new(|| {
+    [
+        "алея",
+        "аллея",
+        "булевард",
+        "бульвар",
+        "вулиця",
+        "вуліца",
+        "линия",
+        "набережна",
+        "набережная",
+        "переулок",
+        "площа",
+        "площад",
+        "площадь",
+        "провулок",
+        "проезд",
+        "проїзд",
+        "проспект",
+        "тупик",
+        "улица",
+        "шосе",
+        "шоссе",
+    ]
+    .iter()
+    .map(|w| street_fold(w))
+    .collect()
+});
 
 impl Dictionary {
     fn parse(text: &str) -> Dictionary {
@@ -412,10 +452,36 @@ fn same_cut(a: &[StreetWord], b: &[StreetWord]) -> bool {
     !a.is_empty() && a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.same(b))
 }
 
+/// Whether `a` and `b` have the same words in any order, if one of
+/// them is a [MOVABLE_TYPES] word: `улица Коммунистическая` and
+/// `Коммунистическая улица`, or `вул. Павлова Академіка` and `вулиця
+/// Академіка Павлова`, since Ukrainian addresses often put the surname
+/// first. Only for these Cyrillic street types, so that `Main Street`
+/// and `Street Main` stay different.
+fn same_cut_any_order(a: &[StreetWord], b: &[StreetWord]) -> bool {
+    if a.len() < 2 || a.len() != b.len() {
+        return false;
+    }
+    let movable = |w: &StreetWord| w.forms.iter().any(|f| MOVABLE_TYPES.contains(f));
+    if !a.iter().any(movable) {
+        return false;
+    }
+    let mut used = vec![false; b.len()];
+    a.iter().all(|a| {
+        let found = (0..b.len()).find(|&k| !used[k] && a.same(&b[k]));
+        if let Some(k) = found {
+            used[k] = true;
+        }
+        found.is_some()
+    })
+}
+
 /// Whether two [street_words] are the same, word by word, cut either
-/// way.
+/// way. A street with a Cyrillic street type may have its words in
+/// any order; see [same_cut_any_order].
 pub(crate) fn same_words(a: &StreetWords, b: &StreetWords) -> bool {
-    a.cuts().any(|a| b.cuts().any(|b| same_cut(a, b)))
+    a.cuts()
+        .any(|a| b.cuts().any(|b| same_cut(a, b) || same_cut_any_order(a, b)))
 }
 
 /// Whether `a` and `b` name the same street. A leading `ul.` or
@@ -463,6 +529,17 @@ mod tests {
             ("Al. Jana Pawła II", "Aleja Jana Pawła II"),
             ("Dozsa György ut.", "Dózsa György út"),
             ("ул. Ларина", "улица Ларина"),
+            ("ул. Коммунистическая", "Коммунистическая улица"),
+            ("Каслинская Улица", "Каслинская улица"),
+            ("пр-т Мира", "проспект Мира"),
+            ("Московский пр-кт", "Московский проспект"),
+            ("б-р Умберто Нобиле", "бульвар Умберто Нобиле"),
+            ("вул. Космічна", "Космічна вулиця"),
+            ("бульв. Миколи Міхновського", "бульвар Миколи Міхновського"),
+            ("ул. \"Витоша\"", "улица „Витоша“"),
+            ("Варшавское шоссе", "Варшавское ш."),
+            ("вул. Павлова Академіка", "вулиця Академіка Павлова"),
+            ("вул. Онікієнка Олега", "вулиця Олега Онікієнка"),
             ("Gustav-Ree-Anlage", "Gustav-Rée-Anlage"),
             ("ul. Tucholska", "Tucholska"),
             ("ulica Kościuszki", "Kościuszki"),
@@ -506,6 +583,11 @@ mod tests {
             ("N Main St", "S Main St"),
             ("Rua 13 de Maio", "Rua 14 de Maio"),
             ("Kurfürstendamm", "Kurfürstenstraße"),
+            ("улица Ленина", "Ленина"),
+            ("Main Street", "Street Main"),
+            ("Садовая улица", "Садовый переулок"),
+            ("улица Ленина", "улица Ленина Ленина"),
+            ("Главная улица Малая", "Малая Главная Главная"),
         ] {
             assert!(!same_street(a, b), "{a} | {b}");
         }

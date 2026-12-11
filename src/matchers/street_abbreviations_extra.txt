@@ -1,0 +1,18 @@
+# Street abbreviations that libpostal's dictionaries lack, in the
+# format of street_abbreviations.txt, which is generated. Hand-written:
+# the ones AllThePlaces uses in Russia, Ukraine and Bulgaria, see
+# docs/notes/2026-12-11-address-formats.md.
+word	ru	проспект|пр-т|пр-кт|прт
+word	ru	бульвар|б-р|бульв
+word	ru	микрорайон|мкр|мкрн|мкр-н
+word	ru	проезд|пр-д
+word	ru	тракт
+word	uk	бульвар|бульв|б-р
+word	uk	проспект|пр-т|пр-кт
+word	uk	проїзд|пр-д
+word	uk	набережна|наб
+word	uk	майдан
+word	uk	узвіз
+word	uk	мікрорайон|мкрн|мкр
+word	uk	алея|ал
+word	bg	квартал|кв

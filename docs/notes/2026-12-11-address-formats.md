@@ -217,3 +217,161 @@ gap.
   postal service publishes
   [a list of neighbourhoods with their postcodes](https://postakodu.ptt.gov.tr/Dosyalar/pk_list.zip),
   but we found no licence for it, so we don't vendor it.
+
+## Cyrillic script
+
+### The format
+
+Russia, Ukraine, Belarus, Kazakhstan and Bulgaria write the street
+first and the house number last, as the general rules expect, but
+these rules missed most of their lines:
+
+```text
+г. Москва, Варшавское шоссе, д. 87
+Москва, Родниковая улица 5А
+Санкт-Петербург, Проспект Науки 17к2
+вул. Космічна, 119 (біля складу)
+бульв. Миколи Міхновського, 8а, під'їзд №1 (ТІЛЬКИ ДЛЯ МЕШКАНЦІВ)
+ул. "Витоша" №1
+```
+
+- The settlement and region come first: `г. Москва` (city), `пгт`,
+  `с.`, `станица`, `м. Київ`, `Динской р-н`, `Краснодарский край`.
+  Some lines start with a country and a postcode, `Россия, 392000,
+  …`.
+- A sign may stand before the house number: `д.` or `дом` (house),
+  `буд.` (Ukrainian), `зд.` (building), `соор.`, `вл.`, and `№` in
+  Bulgaria.
+- The house number has a Cyrillic letter (`5А`, `121А`, `1 б`) and
+  often a building number after `к` or `с`, written as OSM writes it
+  in Russia: `17к2`, `54 к3`, `13к5с2`, `д 3 стр 1`.
+- Nova Poshta, with 30,000 of the Ukrainian lines, adds an entrance
+  and a note: `під'їзд №1 (ТІЛЬКИ ДЛЯ МЕШКАНЦІВ)`, "entrance 1 (for
+  residents only)". Old street names follow in brackets:
+  `вул. Алмазна(Погребняка), 37`.
+
+### The rule
+
+A line whose letters are mostly Cyrillic goes to
+`src/matchers/address/cyrillic.rs` before the general rules. If that
+rule finds nothing, the general rules still try.
+
+- Notes in brackets are dropped, and the line is cut at the commas
+  outside brackets.
+- Parts that name a settlement, region or country are skipped, by
+  their first word (`г`, `пгт`, `с`, `м`, …) or last word (`р-н`,
+  `край`, `обл.`, …).
+- A part that ends in a house number gives street and number:
+  `Родниковая улица 5А`, `ул. Смърч №20`. Otherwise, a part with
+  letters is the street if the next part is a house number, with or
+  without a sign: `Варшавское шоссе, д. 87`.
+- A house number may be followed by an entrance, a room or a note,
+  which is cut off (`8Б під'їзд №1`, `5 прим. 81`), but not by `км`,
+  so `1024 км` stays a kilometre post. A postcode of five or six
+  digits is never a house number, and neither is an ordinal such as
+  `6-я` in `линия 6-я`.
+
+The street lookup in `conflate` needed two changes as well:
+
+- **Word order.** Russian puts the street type after an adjective
+  but before a name in the genitive: `Коммунистическая улица`, but
+  `улица Ленина`. Addresses write `ул. Коммунистическая` regardless.
+  Ukrainian addresses also put the surname first: `вул. Павлова
+  Академіка` for `вулиця Академіка Павлова`. If either name has a
+  Cyrillic street type (`улица`, `вулиця`, `проспект`, `переулок`,
+  `шоссе`, `бульвар`, `площадь` and a few more), the words may come
+  in any order. Other names, such as `Main Street` and `Street
+  Main`, still need the same order.
+- **Abbreviations.** libpostal's dictionaries lack `пр-т` and `пр-кт`
+  (проспект), `б-р` and `бульв.` (бульвар), `мкр` (микрорайон) and a
+  few others, which are now in
+  `src/matchers/street_abbreviations_extra.txt`, next to the
+  generated list.
+
+### How we measured
+
+- **All Cyrillic lines of the planet.** The lines of the published
+  `conflated.parquet` of release 2026-12-09, as for Turkey.
+- **A Ukraine run and a Central Russia run.** The pipeline on the
+  extracts of openstreetmap.fr: the 27 Ukrainian oblast extracts,
+  merged with osmium and deduplicated (OSM data of 2026-12-09), and
+  the Central Federal District of Russia (2026-12-09). ATP features
+  come from run `2026-11-28-13-32-35`, those in a bounding box
+  around each region. For each region, the same workdir ran
+  `conflate` once with the rules of `main` and once with the new
+  ones.
+- **libpostal**, the same build as for Turkey, on the 86,536 Cyrillic
+  lines of the two runs that needed splitting, with the country set
+  to `ua` or `ru`. To see whether a street exists, we compared it
+  with all named highways of the region, after expanding the common
+  abbreviations and ignoring word order.
+
+### Results
+
+On the planet, the Cyrillic lines that split went from 93,426 to
+173,101. The unsplit ones went from 96,407 to 16,732. No line in
+another script changed.
+
+| country | split before | split after | still unsplit |
+|---|---:|---:|---:|
+| Russia | 62,103 | 102,324 | 8,461 |
+| Ukraine | 19,226 | 51,392 | 867 |
+| Bulgaria | 7,491 | 12,862 | 6,143 |
+| Belarus | 2,057 | 3,010 | 134 |
+| Kazakhstan | 1,428 | 2,170 | 163 |
+
+In the regional runs (`conflate.address: street lookups`):
+
+| | Ukraine before | Ukraine after | Central Russia before | Central Russia after |
+|---|---:|---:|---:|---:|
+| street found | 9,576 | 43,125 | 12,032 | 26,275 |
+| no such street nearby | 16,177 | 13,947 | 7,350 | 7,096 |
+| several streets match | 120 | 843 | 87 | 270 |
+| unsplit | 32,969 | 927 | 17,085 | 2,913 |
+
+Where the matched OSM feature has its own street and house number,
+ours agree as well as before. In Ukraine, 91% name the same street
+(87% before) and 78% also the same house number (76% before). In
+Central Russia, 97% name the same street (95% before) and 82% also
+the same house number (83% before). Of the house numbers that
+differ, 82% (Ukraine) and 83% (Central Russia) start with the same
+number and differ in form only. In Ukraine, ATP and OSM write the
+letter differently (`57-Г` against `57г`, `30А` against `30-А`). In
+Russia, OSM puts a space before the building and capitalizes the
+letter (`46к1` against `46 к1`, `53б` against `53Б`). Since a
+different house number is never pre-approved, a mapper decides each
+one.
+
+Against libpostal, on the 86,536 lines of the two runs:
+
+| | Ukraine: split | street exists | Central Russia: split | street exists |
+|---|---:|---:|---:|---:|
+| general rules (before) | 19,049 | 16,059 | 18,312 | 14,227 |
+| Cyrillic rule (after) | 51,092 | 46,274 | 33,224 | 29,431 |
+| libpostal | 49,753 | 44,268 | 32,162 | 25,015 |
+
+libpostal does much better here than on Turkish lines, since its
+parser was trained on many Russian addresses. Where both split a
+line, they agree on the street for 96% of the Ukrainian lines and
+84% of the Russian ones. libpostal often keeps the settlement in the
+road (`посёлок городского типа никологоры советская улица`) and the
+sign in the house number (`д. 105/7`).
+
+Of the regional lines that split but found no street, most of a
+sample of 30 were split right, but named streets that OSM lacks
+nearby or spells otherwise.
+
+### Not yet handled
+
+- Bulgarian lines without a street type or number sign
+  (`ОРЛАНДОВЦИ Железопътна №43`), and blocks in housing estates
+  (`ж.к. Люлин, бл. 15`), which are most of the 6,143 Bulgarian lines
+  that still don't split.
+- A settlement and street in one part, without a comma (`м.Конотоп
+  вул. Успенсько-Троїцька, буд. 102`).
+- Turkish addresses written in Cyrillic (`ШАХИН МАХ. САИТ ПОЛАТ
+  БУЛЬВАРЫ`), which `lukoil` gives for its Turkish stations.
+- `стр.` and `корп.` in a part of their own (`д. 8, корп. 2`), which
+  we drop, so the house number lacks its building.
+- House numbers in the local form of OSM: `46 к1` and `53Б` in
+  Russia, as above.
