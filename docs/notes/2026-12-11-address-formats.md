@@ -548,3 +548,162 @@ it gives the road alone.
   with a section (`A23, LANÇO KM 18, 5`).
 - Lines with a road and a house number, such as Brazil's `ROD RJ
   140, N 500, KM 05`, which keep going to the general rules.
+
+## Street corners
+
+### The format
+
+Many addresses name the corner of two streets, sometimes with a house
+number on one of them:
+
+```text
+Cnr Logan & Charles De Gaulle Crescent
+Shop 13 East Maitland Village Walk, Cnr Lawes & High Streets
+2340 TAFT AVENUE COR DAGONOY ST MAL
+BELGRANO ESQ. SARMIENTO
+623-631 FERNTREE GULLY RD (CNR SPRINGVALE RD)
+YALE ST AND W 26TH ST
+Hauptstr. 199/Leukersdorfer Str.
+```
+
+- South Africa and Australia put `Cnr` or `Corner (of)` before both
+  streets, joined by `&` or `and`. The street type is often shared
+  and plural: `Lawes & High Streets`, `Kerk and Margrietha Streets`.
+- The Philippines put `cor.` or `corner` between the streets, and
+  Latin America and Spain put `esq.`, `esquina` or `esquina con`
+  there. A district and city often follow without a comma: `Asuncion
+  Street corner Zaragoza Street Divisoria Tondo Manila`.
+- France and Morocco start with `Angle`, and China's English
+  addresses with `Intersection of`.
+- Without a corner word, the streets are joined by `&`, `and`, `y`,
+  `@` or `at` (United States, Canada, Argentina, Greece), or by a
+  slash (`/`), as in Germany, where Deutsche Post gives its post
+  boxes this way.
+
+OSM tags the second street as
+[`addr:street:corner`](https://wiki.openstreetmap.org/wiki/Key:addr:street:corner).
+On 2026-12-11, taginfo counted 4,405 uses. The wiki notes that the
+key is often used in the Philippines, and the most common values
+are streets in Manila, such as `Makati Avenue` (48 uses).
+`addr:street2`, with 3,659 uses, means something else: a building
+with two addresses, and it goes with `addr:housenumber2`.
+
+### The rule
+
+`src/matchers/address/corner.rs` takes over from the corner check of
+the general rules. It cuts the line at commas and brackets, and
+finds the corner word:
+
+- **Before both streets** (`Cnr`, `Corner of`, `Angle`,
+  `Intersection of`): the streets are on either side of the first
+  `&`, `and`, `y`, `/` or `et`. If nothing follows the join word, the
+  cross street is the next part, as in `Cnr Thomas Rd &, Kardan
+  Blvd`.
+- **At the start of a part**, with no join word after it: the first
+  street is the part before, as in `Rizal St., cor. Lacson St.` or
+  `623-631 FERNTREE GULLY RD (CNR SPRINGVALE RD)`.
+- **Between the streets** (`A esq. B`, `A cor. B`, `A @ B`): the first
+  street is before the word, and the cross street after it.
+
+Lines that split no other way, and join two streets in their first
+part (`A and B`, `A y B`, `A / B`), are tried as corners too. A slash
+next to a short word is an abbreviation, not a corner: `S/N`, `C/`
+(calle), `C/O`.
+
+The lookup in `conflate` then needs OSM to have both streets near the
+feature:
+
+- The first street is tried as written (`Calle 5`), and then split
+  into a street and a house number (`TAFT AVENUE` and `2340`).
+- The cross street is tried as written, and then with words dropped
+  from its end, until it names a street (`Zaragoza Street` in
+  `Zaragoza Street Divisoria Tondo Manila`).
+- A plural type is made singular and shared: `Cnr Lawes & High
+  Streets` gives `Lawes Street` and `High Street`.
+- A name without a type is tried with `Street`, `Avenue`, `Road`,
+  `Drive` and `Boulevard`, if just one of these is found: `Moriones
+  cor Nicolas Zamora Sts` gives `Moriones Street`.
+
+With both streets found, the address has `addr:street`,
+`addr:street:corner` and, if the line has one, `addr:housenumber`.
+If OSM lacks the cross street, a line with a house number still
+gives `addr:street` and `addr:housenumber`, and a line without one
+gives nothing.
+
+### How we measured
+
+- **All lines of the planet.** The lines of the published
+  `conflated.parquet` of release 2026-12-09, as for Turkey.
+- **A Gauteng run and a Philippines run.** The pipeline on the
+  extracts of openstreetmap.fr: the South African province of Gauteng
+  (OSM data of 2026-12-09) and the Philippines (2026-12-09). ATP
+  features come from run `2026-11-28-13-32-35`, those in a bounding
+  box around each region. Each region ran once with the rules of
+  `main` (commit `41c7f1c`) and once with the new ones.
+- **libpostal**, the same build as for Turkey, on the 53,335 planet
+  lines that the new rule splits, with the country set.
+
+### Results
+
+On the planet, 53,335 lines now split into two streets. Before,
+25,536 of them counted as corners and gave nothing, and 27,763 split
+into nothing. 2,099 lines still count as corners without two
+streets that could be told apart, such as `calle 76 49C esquina`.
+
+| country | lines | corner before | unsplit before |
+|---|---:|---:|---:|
+| South Africa | 11,934 | 11,043 | 887 |
+| Australia | 7,435 | 6,729 | 705 |
+| Germany | 6,346 | 1 | 6,345 |
+| United States | 3,090 | 635 | 2,452 |
+| Turkey | 3,038 | 5 | 3,033 |
+| Argentina | 2,503 | 526 | 1,977 |
+| India | 2,452 | 28 | 2,424 |
+| Great Britain | 2,348 | 283 | 2,065 |
+| Mexico | 2,005 | 1,475 | 530 |
+| Philippines | 1,956 | 1,808 | 148 |
+
+Lines that join two names without a corner word are often no corner
+at all, as most of the Turkish, Indian and British ones show:
+`SEYHAN/ADANA` (district and province), `VILLAGE & POST OFFICE
+CHAMIYALA`, `The Croft Retail & Leisure Park`. These find no streets
+in OSM and give nothing, as before.
+
+In the regional runs (`conflate.address: street lookups`):
+
+| | Gauteng before | Gauteng after | Philippines before | Philippines after |
+|---|---:|---:|---:|---:|
+| street found | 3,866 | 6,730 | 342 | 958 |
+| of these, with `addr:street:corner` | 0 | 2,858 | 0 | 597 |
+| no such street nearby | 2,632 | 5,146 | 1,346 | 2,647 |
+| several streets match | 1 | 2 | 2 | 11 |
+| corner, nothing suggested | 5,363 | 359 | 1,842 | 61 |
+| unsplit | 8,099 | 7,724 | 8,343 | 8,198 |
+
+The other lookups did not change. Where the matched OSM feature has
+its own `addr:street`, it names one of our two streets for 79% in
+Gauteng (192 of 359 the same street, 90 our cross street) and for
+88% in the Philippines (200 of 306, and 70). OSM may give either
+street of a corner. Of the rest, many in Gauteng hold both streets
+in `addr:street`, such as `Cnr Bierman Road & Brickfield Road`. In
+the Philippines, 65 matched features have `addr:street:corner`, and
+45 of these name one of our two streets.
+
+Most corners that found no streets in OSM are split as written, but
+ATP spells a street otherwise (`Osborn` for `Osborne Road`), or OSM
+lacks the cross street (`Old Brits Rd`).
+
+libpostal has no label for a cross street. Of the 53,335 lines, it
+puts both streets into one road for 59% (`av saquarema 320 esq av
+oceanica`), the first street alone for 11%, and no road for 14%.
+
+### Not yet handled
+
+- Corners of three streets (`Cnr Bloed, Boom And Vd Walt Streets`),
+  which we don't split right.
+- Streets that ATP misspells (`Osborn` for `Osborne Road`).
+- Corners in Germany, the United States and Argentina were measured
+  on the planet only, without a regional run.
+- Lines with a corner and a house number on the cross street
+  (`PABLO SIDAR NORTE ESQ BENITO JUAREZ 7`), where the number goes
+  with neither street.

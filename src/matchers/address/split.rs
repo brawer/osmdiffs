@@ -24,10 +24,13 @@ pub(crate) enum SplitAddress<'a> {
         km: &'a str,
         no_number: bool,
     },
-    /// The line names a street corner instead of a house number, such
-    /// as `Cnr Logan & Charles De Gaulle Crescent` or `BELGRANO ESQ.
-    /// SARMIENTO`. We suggest nothing for these for now; see
-    /// `docs/notes/2026-12-08-address-splitting.md`.
+    /// The line names a street corner, with or without a house number:
+    /// `Cnr Logan & Charles De Gaulle Crescent`, `NIEVES RAVELO 15 ESQ
+    /// CUPIDO`, `YALE ST AND W 26TH ST`; see [super::corner].
+    Crossing(super::Crossing<'a>),
+    /// The line names a street corner, but its streets couldn't be
+    /// told apart, as in `calle 76 49C esquina`. We suggest nothing for
+    /// these; see `docs/notes/2026-12-08-address-splitting.md`.
     Corner,
     /// No street and house number could be found, as in `The Mall`,
     /// `Shop 27 Ipswich Riverlink Shopping Centre` or a Japanese block
@@ -60,9 +63,10 @@ pub(crate) enum SplitAddress<'a> {
 ///   (`Highway 101`, `S.s. 7 Appia Km 236`), post boxes, and streets
 ///   named after dates (`25 de Mayo`, `3 Maja`, `4 Novembre`).
 /// - Street corners (`Cnr A & B`, `A esq. B`, `A cor. B`, `A corner B`,
-///   `A @ B`) give [SplitAddress::Corner], even when a house number
+///   `A @ B`) give [SplitAddress::Crossing], even when a house number
 ///   is there too, so that the second street is never taken for the
-///   first.
+///   first. Lines that split no other way and join two streets (`A
+///   and B`, `A y B`, `A / B`) give it as well.
 ///
 /// Lines in Chinese, Japanese, Korean or Thai script are left
 /// [SplitAddress::Unsplit]: their addresses work differently.
@@ -111,14 +115,21 @@ pub(crate) fn split_street_address(line: &str) -> SplitAddress<'_> {
         };
     }
     if is_corner(line) {
-        return SplitAddress::Corner;
+        return match super::corner::split_corner(line) {
+            Some(crossing) => SplitAddress::Crossing(crossing),
+            None => SplitAddress::Corner,
+        };
     }
     match split_segments(line) {
         Some((street, housenumber)) => SplitAddress::Street {
             street,
             housenumber,
         },
-        None => SplitAddress::Unsplit,
+        // `YALE ST AND W 26TH ST`; see [super::corner].
+        None => match super::corner::split_two_streets(line) {
+            Some(crossing) => SplitAddress::Crossing(crossing),
+            None => SplitAddress::Unsplit,
+        },
     }
 }
 
@@ -257,44 +268,10 @@ fn is_corner(line: &str) -> bool {
         .split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '(' | ')'))
         .filter(|w| !w.is_empty())
         .collect();
-    words.iter().enumerate().any(|(i, word)| {
-        let w = word.to_lowercase();
-        let bare = w.trim_end_matches('.');
-        match bare {
-            "cnr" | "crn" | "esq" | "esquina" | "@" => true,
-            // Not first without a dot, for Dutch streets named after a
-            // Cor, such as `Cor Ruysstraat`.
-            "cor" => i > 0 || bare.len() < w.len(),
-            // But not in `Corner Brook`, `Bailey's Corner Rd`, `Corner
-            // Shop`, or at the end, as in `Westfield Corner`.
-            "corner" => words.get(i + 1).is_some_and(|next| {
-                let next = next.trim_end_matches('.').to_lowercase();
-                !matches!(
-                    next.as_str(),
-                    "ave"
-                        | "avenue"
-                        | "blvd"
-                        | "brook"
-                        | "dr"
-                        | "drive"
-                        | "hwy"
-                        | "lane"
-                        | "ln"
-                        | "market"
-                        | "pike"
-                        | "rd"
-                        | "road"
-                        | "shop"
-                        | "shopping"
-                        | "st"
-                        | "store"
-                        | "street"
-                        | "way"
-                )
-            }),
-            _ => false,
-        }
-    })
+    words
+        .iter()
+        .enumerate()
+        .any(|(i, word)| super::corner::is_corner_word(word, words.get(i + 1).copied(), i == 0))
 }
 
 /// The words of `s`, split at whitespace, with their byte offsets.
@@ -692,7 +669,10 @@ mod tests {
     }
 
     fn is_corner(line: &str) -> bool {
-        split_street_address(line) == SplitAddress::Corner
+        matches!(
+            split_street_address(line),
+            SplitAddress::Corner | SplitAddress::Crossing(_)
+        )
     }
 
     // The test addresses below are from AllThePlaces, run 2026-11-28.

@@ -18,8 +18,8 @@
 
 use super::evidence::house_number;
 use crate::matchers::address::{
-    SplitAddress, neighbourhood_base, neighbourhood_key, ref_key, ref_keys, split_street_address,
-    tidy_milestone, turkish_neighbourhood, turkish_title_case,
+    Crossing, SplitAddress, neighbourhood_base, neighbourhood_key, ref_key, ref_keys,
+    split_street_address, tidy_milestone, turkish_neighbourhood, turkish_title_case,
 };
 use crate::matchers::street::{StreetWords, same_words, street_key};
 use crate::places::Place;
@@ -55,7 +55,8 @@ pub(super) enum Lookup {
     /// The feature has no `addr:street`, `addr:street_address` or
     /// `addr:full`.
     NoAddress,
-    /// The address names a street corner, not a house number.
+    /// The address names a street corner, but its two streets couldn't
+    /// be told apart.
     Corner,
     /// No street and house number were found in the address.
     Unsplit,
@@ -91,6 +92,13 @@ pub(super) struct Counts {
     milestone_osm_same_street: AtomicU64,
     /// ... or another `addr:street`.
     milestone_osm_other_street: AtomicU64,
+    /// Found at a street corner, with `addr:street:corner`.
+    cross_street: AtomicU64,
+    /// ... without a house number, and the matched OSM feature has the
+    /// same `addr:street`.
+    cross_street_osm_same_street: AtomicU64,
+    /// ... or another `addr:street`.
+    cross_street_osm_other_street: AtomicU64,
     /// Found, and the address names a Turkish neighbourhood that OSM
     /// knows nearby.
     neighbourhood_found: AtomicU64,
@@ -149,6 +157,9 @@ impl<'a> Streets<'a> {
         if tags.iter().any(|(k, _)| k == "addr:milestone") {
             c.milestone.fetch_add(1, Ordering::Relaxed);
         }
+        if tags.iter().any(|(k, _)| k == "addr:street:corner") {
+            c.cross_street.fetch_add(1, Ordering::Relaxed);
+        }
         let neighbourhood =
             turkish_neighbourhood_line(atp).map(|line| self.neighbourhood(atp, line));
         match &neighbourhood {
@@ -165,14 +176,17 @@ impl<'a> Streets<'a> {
         if let Some(osm_tags) = osm_tags {
             let osm_tags: Vec<(&str, &str)> = osm_tags.collect();
             let osm_street = osm_tags.iter().find(|(k, _)| *k == "addr:street");
+            let has = |key: &str| tags.iter().any(|(k, _)| k == key);
             if let Some((_, osm_street)) = osm_street
                 && let Some((_, street)) = tags.iter().find(|(k, _)| k == "addr:street")
-                && tags.iter().any(|(k, _)| k == "addr:milestone")
+                && !has("addr:housenumber")
             {
-                let counter = if street == osm_street {
-                    &c.milestone_osm_same_street
-                } else {
-                    &c.milestone_osm_other_street
+                let same = street == osm_street;
+                let counter = match (has("addr:milestone"), same) {
+                    (true, true) => &c.milestone_osm_same_street,
+                    (true, false) => &c.milestone_osm_other_street,
+                    (false, true) => &c.cross_street_osm_same_street,
+                    (false, false) => &c.cross_street_osm_other_street,
                 };
                 counter.fetch_add(1, Ordering::Relaxed);
             } else if let Some(agreement) = compare(&tags, osm_tags.iter().copied()) {
@@ -204,10 +218,26 @@ impl<'a> Streets<'a> {
             Ok(Parts::Milestone(road, km, no_number)) => {
                 return self.lookup_milestone(atp, road, km, no_number);
             }
+            Ok(Parts::Crossing(crossing)) => return self.lookup_crossing(atp, crossing),
             Err(lookup) => return lookup,
         };
+        match self.find_street(atp, street) {
+            Ok(name) => Lookup::Found(vec![
+                (
+                    "addr:housenumber".to_string(),
+                    tidy_housenumber(housenumber),
+                ),
+                ("addr:street".to_string(), name.to_string()),
+            ]),
+            Err(lookup) => lookup,
+        }
+    }
+
+    /// The OSM name of the one street near `atp` that `street` names, or
+    /// [Lookup::NoStreet] or [Lookup::Ambiguous].
+    fn find_street(&self, atp: &Place, street: &str) -> Result<&'a str, Lookup> {
         let Some(table) = &self.table else {
-            return Lookup::NoStreet;
+            return Err(Lookup::NoStreet);
         };
         let wanted = street_key(street);
         let cell = CellID(atp.s2_cell_id);
@@ -220,20 +250,107 @@ impl<'a> Streets<'a> {
                 continue;
             }
             if found.is_some() {
-                return Lookup::Ambiguous;
+                return Err(Lookup::Ambiguous);
             }
             found = Some(candidate.name);
         }
-        match found {
-            Some(name) => Lookup::Found(vec![
-                (
-                    "addr:housenumber".to_string(),
-                    tidy_housenumber(housenumber),
-                ),
-                ("addr:street".to_string(), name.to_string()),
-            ]),
-            None => Lookup::NoStreet,
+        found.ok_or(Lookup::NoStreet)
+    }
+
+    /// The street near `atp` that `name` names without its type, as
+    /// in `Moriones` for `Moriones Street` or `JUANA OSMENA` for `Juana
+    /// Osmeña Street`: `name` with each common type, as long as just
+    /// one of these is found. Only for corner addresses, where the
+    /// other street confirms the place. For a cross street whose type
+    /// OSM doesn't know, this also tries a shorter `name` with another
+    /// type (`Hospital Street` for `Hospital Road`), which more often
+    /// agreed with the matched OSM feature in the evaluation than not.
+    fn find_untyped_street(&self, atp: &Place, name: &str) -> Option<&'a str> {
+        const TYPES: &[&str] = &["Street", "Avenue", "Road", "Drive", "Boulevard"];
+        let last = name
+            .rsplit(' ')
+            .next()?
+            .trim_end_matches('.')
+            .to_lowercase();
+        if shared_street_type(&format!("x {last}")).1.is_some() {
+            return None;
         }
+        let mut found = TYPES
+            .iter()
+            .filter_map(|t| self.find_street(atp, &format!("{name} {t}")).ok());
+        let first = found.next()?;
+        found.all(|other| other == first).then_some(first)
+    }
+
+    /// Looks up both streets of a corner address near `atp`, such as
+    /// `Cnr Logan & Kessels Rds` or `NIEVES RAVELO 15 ESQ CUPIDO`.
+    ///
+    /// The first street is tried as written (`Calle 5`), and then split
+    /// into street and house number (`NIEVES RAVELO` and `15`). The
+    /// cross street is tried as written, and then with words dropped
+    /// from its end, since it may go on with a district or city
+    /// (`General Luna Ermita Manila`).
+    ///
+    /// With both streets found, the tags have `addr:street` and
+    /// `addr:street:corner`, and `addr:housenumber` if the line has
+    /// one. Without the cross street, a line with a house number still
+    /// gives `addr:street` and `addr:housenumber`.
+    fn lookup_crossing(&self, atp: &Place, crossing: Crossing) -> Lookup {
+        // `Cnr Lawes & High Streets`: the type is shared, and plural.
+        let (cross, shared_type) = shared_street_type(crossing.cross);
+        let cross = cross.as_ref();
+        let side_typed = shared_type.map(|t| format!("{} {t}", crossing.side));
+        let (street, housenumber) = match self.find_street(atp, crossing.side) {
+            Ok(name) => (name, None),
+            Err(Lookup::NoStreet) => match split_street_address(crossing.side) {
+                SplitAddress::Street {
+                    street,
+                    housenumber,
+                } => match self.find_street(atp, street) {
+                    Ok(name) => (name, Some(housenumber)),
+                    Err(lookup) => return lookup,
+                },
+                _ => {
+                    let typed = side_typed.as_deref().map(|s| self.find_street(atp, s));
+                    match typed {
+                        Some(Ok(name)) => (name, None),
+                        _ => match self.find_untyped_street(atp, crossing.side) {
+                            Some(name) => (name, None),
+                            None => return Lookup::NoStreet,
+                        },
+                    }
+                }
+            },
+            Err(lookup) => return lookup,
+        };
+        let words: Vec<(usize, &str)> = cross
+            .split_whitespace()
+            .map(|w| (w.as_ptr() as usize - cross.as_ptr() as usize, w))
+            .collect();
+        let prefixes = || {
+            (1..=words.len()).rev().map(|n| {
+                let (at, last) = words[n - 1];
+                &cross[..at + last.len()]
+            })
+        };
+        let cross = prefixes()
+            .find_map(|wanted| self.find_street(atp, wanted).ok())
+            .or_else(|| prefixes().find_map(|wanted| self.find_untyped_street(atp, wanted)))
+            .filter(|name| *name != street);
+        let mut tags = vec![("addr:street".to_string(), street.to_string())];
+        match (cross, housenumber) {
+            (Some(cross), _) => tags.push(("addr:street:corner".to_string(), cross.to_string())),
+            (None, Some(_)) => {}
+            (None, None) => return Lookup::NoStreet,
+        }
+        if let Some(housenumber) = housenumber {
+            tags.push((
+                "addr:housenumber".to_string(),
+                tidy_housenumber(housenumber),
+            ));
+        }
+        tags.sort();
+        Lookup::Found(tags)
     }
 
     /// Looks up `road` near `atp`, for an address on a road and
@@ -395,6 +512,9 @@ impl<'a> Streets<'a> {
             milestone = get(&c.milestone),
             milestone_osm_same_street = get(&c.milestone_osm_same_street),
             milestone_osm_other_street = get(&c.milestone_osm_other_street),
+            cross_street = get(&c.cross_street),
+            cross_street_osm_same_street = get(&c.cross_street_osm_same_street),
+            cross_street_osm_other_street = get(&c.cross_street_osm_other_street),
             neighbourhood_found = get(&c.neighbourhood_found),
             neighbourhood_unknown = get(&c.neighbourhood_unknown),
             osm_same_neighbourhood = get(&c.osm_same_neighbourhood),
@@ -413,6 +533,8 @@ enum Parts<'a> {
     Street(&'a str, &'a str),
     /// A road and a kilometre along it.
     Milestone(&'a str, &'a str, bool),
+    /// A street corner.
+    Crossing(Crossing<'a>),
 }
 
 /// The street and house number of `atp`: from `addr:street` and
@@ -455,8 +577,43 @@ fn split(atp: &Place) -> Result<Parts<'_>, Lookup> {
             km,
             no_number,
         } => Ok(Parts::Milestone(road, km, no_number)),
+        SplitAddress::Crossing(crossing) => Ok(Parts::Crossing(crossing)),
         SplitAddress::Corner => Err(Lookup::Corner),
         SplitAddress::Unsplit => Err(Lookup::Unsplit),
+    }
+}
+
+/// `cross` with a plural street type made singular, and that type, if
+/// the street before it may share it: `High Street` and `Street` for
+/// `High Streets` in `Cnr Lawes & High Streets`, `Oranje Street` and
+/// `Street` for `Oranje Street` in `Cnr Phillip And Oranje Street`.
+fn shared_street_type(cross: &str) -> (std::borrow::Cow<'_, str>, Option<&'static str>) {
+    // Lowercase form, singular, and whether the form is plural.
+    const TYPES: &[(&str, &str, bool)] = &[
+        ("avenues", "Avenue", true),
+        ("aves", "Ave", true),
+        ("drives", "Drive", true),
+        ("rds", "Rd", true),
+        ("roads", "Road", true),
+        ("streets", "Street", true),
+        ("sts", "St", true),
+        ("avenue", "Avenue", false),
+        ("ave", "Ave", false),
+        ("drive", "Drive", false),
+        ("dr", "Dr", false),
+        ("rd", "Rd", false),
+        ("road", "Road", false),
+        ("street", "Street", false),
+        ("st", "St", false),
+    ];
+    let Some((head, last)) = cross.rsplit_once(' ') else {
+        return (cross.into(), None);
+    };
+    let key = last.trim_end_matches('.').to_lowercase();
+    match TYPES.iter().find(|(form, _, _)| *form == key) {
+        Some((_, singular, true)) => (format!("{head} {singular}").into(), Some(singular)),
+        Some((_, singular, false)) => (cross.into(), Some(singular)),
+        None => (cross.into(), None),
     }
 }
 
@@ -658,7 +815,7 @@ mod tests {
             Lookup::Unsplit
         );
         assert_eq!(
-            lookup(&[("addr:street", "Cnr Bahnhofstrasse & Poststrasse")]),
+            lookup(&[("addr:street", "calle 76 49C esquina")]),
             Lookup::Corner
         );
         assert_eq!(lookup(&[("name", "Migros")]), Lookup::NoAddress);
@@ -808,6 +965,73 @@ mod tests {
         assert_eq!(get(&c.neighbourhood_unknown), 1);
         assert_eq!(get(&c.osm_same_neighbourhood), 1);
         assert_eq!(get(&c.osm_other_neighbourhood), 1);
+    }
+
+    #[test]
+    fn test_crossing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (lat, lng) = (14.5839, 120.9853);
+        let streets = Streets::new(
+            Some(table(
+                dir.path(),
+                &[
+                    (lat, lng, "Gonzales Street", "Gonzales Street"),
+                    (lat, lng, "General Luna Street", "General Luna Street"),
+                    (lat, lng, "Calle 5", "Calle 5"),
+                    (lat, lng, "Avenida Belgrano", "Avenida Belgrano"),
+                    (lat, lng, "Sarmiento", "Sarmiento"),
+                    (lat, lng, "Lawes Street", "Lawes Street"),
+                    (lat, lng, "High Street", "High Street"),
+                    (lat, lng, "Hospital Street", "Hospital Street"),
+                ],
+            )),
+            None,
+        );
+        let lookup =
+            |line: &str| streets.lookup(&place(lat, lng, &[("addr:street_address", line)]));
+        assert_eq!(
+            lookup("910 Gonzales Street corner General Luna Street Ermita Manila"),
+            tags(&[
+                ("addr:housenumber", "910"),
+                ("addr:street", "Gonzales Street"),
+                ("addr:street:corner", "General Luna Street"),
+            ])
+        );
+        assert_eq!(
+            lookup("AV BELGRANO ESQ. SARMIENTO"),
+            tags(&[
+                ("addr:street", "Avenida Belgrano"),
+                ("addr:street:corner", "Sarmiento"),
+            ])
+        );
+        assert_eq!(
+            lookup("Calle 5 y Sarmiento"),
+            tags(&[
+                ("addr:street", "Calle 5"),
+                ("addr:street:corner", "Sarmiento")
+            ])
+        );
+        // No such cross street, but a house number.
+        assert_eq!(
+            lookup("Gonzales Street 12 esq. Rizal"),
+            tags(&[
+                ("addr:housenumber", "12"),
+                ("addr:street", "Gonzales Street")
+            ])
+        );
+        assert_eq!(
+            lookup("Cnr Gonzales Street & Rizal Avenue"),
+            Lookup::NoStreet
+        );
+        let p = place(
+            lat,
+            lng,
+            &[("addr:street_address", "Cnr Calle 5 & Sarmiento")],
+        );
+        streets.address(&p, Some([("addr:street", "Calle 5")].into_iter()));
+        let c = &streets.counts;
+        assert_eq!(c.cross_street.load(Ordering::Relaxed), 1);
+        assert_eq!(c.cross_street_osm_same_street.load(Ordering::Relaxed), 1);
     }
 
     #[test]
