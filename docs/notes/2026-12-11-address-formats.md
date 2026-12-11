@@ -396,8 +396,11 @@ Carr. #2 Km. 116.7, Bo Ceiba Baja, Aguadilla, 602
   `Carr. #2`) or its name (`Carretera de Mijas`). In Central America
   the kilometre may come first.
 - The kilometre has metres after a dot, a comma or a plus: `116.7`,
-  `5, 5`, `309+314`, `22 + 260`. A plus always means metres, so
-  `9+5` is 9.005 km.
+  `5, 5`, `309+314`, `22 + 260`. The plus is the chainage notation
+  of road engineering (Italian *progressiva chilometrica*, Spanish
+  *punto kilométrico*): kilometre 309 plus 314 metres. So `9+5` is
+  9.005 km. One station in south Italy is `S.S. 598 Km 83.200` in ATP
+  and `Km. 83+180` in OSM.
 - `SN`, `S/N` and `SNC` say there is no house number.
 
 OSM has no accepted tag for the kilometre. The
@@ -447,7 +450,13 @@ The road is then looked up near the feature, in two ways:
   bare ref.
 
 `addr:street` is the name that OSM gives the road. If the road has
-no name, it is the `ref` (`N-630`).
+no name, it is the `ref` (`N-630`). If it was found by its `ref` and
+also has a name, the `ref` goes into `addr:street:ref`, as OSM spells
+it: `addr:street=Carretera de Cádiz` and `addr:street:ref=N-340`.
+There is no established key for this. taginfo counts 2 uses of
+`addr:street:ref`, and the 599 uses of `addr:ref` are mostly UUIDs,
+so this is a trial. In the regional runs, 234 of the 329 milestones
+in Andalusia and 1,024 of the 1,163 in south Italy got one.
 
 The street index grows by 10% (Andalusia) to 12% (south Italy) with
 the refs.
@@ -539,5 +548,3 @@ it gives the road alone.
   with a section (`A23, LANÇO KM 18, 5`).
 - Lines with a road and a house number, such as Brazil's `ROD RJ
   140, N 500, KM 05`, which keep going to the general rules.
-- `addr:street` as the road's number, for Spain, if Spanish mappers
-  prefer that.

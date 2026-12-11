@@ -401,13 +401,14 @@ For an address on a road at a kilometre, such as `SS 16 KM 309+314
 SNC` or `N-630, Km 177`, `address` has `addr:street` and `addr:milestone`
 instead of a house number. The road may be named by its number, as
 here: `addr:street` is then the `name` of a nearby road with that
-`ref`, or the `ref` itself if the road has no name. `addr:milestone`
+`ref`, or the `ref` itself if the road has no name. A road found by
+its `ref` that also has a name gets that `ref` in `addr:street:ref`. `addr:milestone`
 is the distance in kilometres, with a dot before any fraction, as the
 [proposal](https://wiki.openstreetmap.org/wiki/Proposal:Addr:milestone)
 for the tag describes:
 
 ```text
-{"tags": {"addr:milestone": "309.314", "addr:street": "Strada Statale 16 Adriatica", "nohousenumber": "yes"}}
+{"tags": {"addr:milestone": "309.314", "addr:street": "Strada Statale 16 Adriatica", "addr:street:ref": "SS16", "nohousenumber": "yes"}}
 ```
 
 The `nohousenumber=yes` is there because the line says it has no

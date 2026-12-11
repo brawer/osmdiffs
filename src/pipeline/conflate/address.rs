@@ -242,8 +242,10 @@ impl<'a> Streets<'a> {
     /// road with `ref=SS16`. Such a road may have several names near
     /// `atp`, such as `Strada Statale 16 Adriatica` and `Via Trani`,
     /// so the name of the most cells wins, a name over a bare `ref`.
-    /// If the line says it has no house number (`SNC`, `S/N`), the
-    /// tags also have `nohousenumber=yes`.
+    /// If the road was found by its `ref` and also has a name, the tags
+    /// have `addr:street:ref` with the `ref` as OSM spells it. If the
+    /// line says it has no house number (`SNC`, `S/N`), the tags also
+    /// have `nohousenumber=yes`.
     fn lookup_milestone(&self, atp: &Place, road: &str, km: &str, no_number: bool) -> Lookup {
         let Some(km) = tidy_milestone(km) else {
             return Lookup::Unsplit;
@@ -255,12 +257,17 @@ impl<'a> Streets<'a> {
         let wanted_refs = ref_keys(road);
         let mut by_name: Option<&str> = None;
         let mut by_ref: HashMap<&str, usize> = HashMap::new();
+        // How often each street goes by each spelling of the ref.
+        let mut refs: HashMap<(&str, &str), usize> = HashMap::new();
         for candidate in table.near_cell(CellID(atp.s2_cell_id)) {
             // `N-340` names several streets, such as `Carretera de
             // Cádiz` and `Avenida de Andalucía`: count them, rather than
             // calling the road ambiguous.
             if !wanted_refs.is_empty() && wanted_refs.contains(&ref_key(candidate.match_name)) {
                 *by_ref.entry(candidate.name).or_default() += 1;
+                *refs
+                    .entry((candidate.name, candidate.match_name))
+                    .or_default() += 1;
                 continue;
             }
             if Some(candidate.name) == by_name
@@ -286,6 +293,16 @@ impl<'a> Streets<'a> {
                     ("addr:milestone".to_string(), km),
                     ("addr:street".to_string(), name.to_string()),
                 ];
+                // `Carretera de Cádiz` also gets `addr:street:ref=N-340`,
+                // but a road that only has a ref doesn't repeat it.
+                let street_ref = refs
+                    .into_iter()
+                    .filter(|((street, osm_ref), _)| *street == name && *osm_ref != name)
+                    .max_by(|((_, a), m), ((_, b), n)| (m, b).cmp(&(n, a)))
+                    .map(|((_, osm_ref), _)| osm_ref);
+                if let Some(street_ref) = street_ref {
+                    tags.push(("addr:street:ref".to_string(), street_ref.to_string()));
+                }
                 if no_number {
                     tags.push(("nohousenumber".to_string(), "yes".to_string()));
                 }
@@ -827,11 +844,19 @@ mod tests {
             |line: &str| streets.lookup(&place(lat, lng, &[("addr:street_address", line)]));
         let found =
             |street: &str, km: &str| tags(&[("addr:milestone", km), ("addr:street", street)]);
+        let found_ref = |street: &str, street_ref: &str, km: &str| {
+            tags(&[
+                ("addr:milestone", km),
+                ("addr:street", street),
+                ("addr:street:ref", street_ref),
+            ])
+        };
         assert_eq!(
             lookup("S.S. 16 KM 309+314 SNC"),
             tags(&[
                 ("addr:milestone", "309.314"),
                 ("addr:street", "Strada Statale 16 Adriatica"),
+                ("addr:street:ref", "SS16"),
                 ("nohousenumber", "yes"),
             ])
         );
@@ -842,11 +867,11 @@ mod tests {
         );
         assert_eq!(
             lookup("N-340, Km 11, 375"),
-            found("Carretera de Cádiz", "11.375")
+            found_ref("Carretera de Cádiz", "N-340", "11.375")
         );
         assert_eq!(
             lookup("Carretera A-IV, Km 555"),
-            found("Autovía del Sur", "555")
+            found_ref("Autovía del Sur", "A-4", "555")
         );
         assert_eq!(lookup("A-7, Km 1148"), Lookup::NoStreet);
         let p = place(lat, lng, &[("addr:street_address", "SS 16 KM 309")]);
