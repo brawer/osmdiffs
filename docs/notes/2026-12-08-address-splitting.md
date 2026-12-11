@@ -781,6 +781,10 @@ unsplit share needs a look by spider, which the log doesn't give;
 spiders of trees and street lights, whose addresses name only a
 street, may be much of it. Japan isn't split yet ([Japan](#japan)).
 
+Which addresses don't split, and the rules for formats of single
+countries, such as Turkey's `Mah. … Cad. No:12`, are in
+[2026-12-11-address-formats.md](2026-12-11-address-formats.md).
+
 ### Memory: the street-name cache
 
 The same run doubled the peak heap of `conflate`, from 1.1–1.2 GiB in

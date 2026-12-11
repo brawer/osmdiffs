@@ -73,6 +73,13 @@ pub(crate) fn split_street_address(line: &str) -> SplitAddress<'_> {
     if line.chars().any(is_unsupported_script) {
         return SplitAddress::Unsplit;
     }
+    // `Kiremitli Mah. Atatürk Cad. No:12-D`; see [super::turkish].
+    if let Some((street, housenumber)) = super::turkish::split_turkish(line) {
+        return SplitAddress::Street {
+            street,
+            housenumber,
+        };
+    }
     if is_corner(line) {
         return SplitAddress::Corner;
     }
