@@ -375,3 +375,176 @@ nearby or spells otherwise.
   we drop, so the house number lacks its building.
 - House numbers in the local form of OSM: `46 к1` and `53Б` in
   Russia, as above.
+
+## Roads and kilometres
+
+### The format
+
+Outside towns, Italy, Spain, Portugal and Latin America give an
+address as a road and a kilometre:
+
+```text
+SS 16 KM 309+314 SNC
+N-630, Km 177
+CARRETERA DE MIJAS, KM 5, 5
+ROD BR 324, SN KM 12
+KM 14.5 CARRETERA AL PACIFICO
+Carr. #2 Km. 116.7, Bo Ceiba Baja, Aguadilla, 602
+```
+
+- The road comes by its number (`SS 16`, `N-630`, `ROD BR 324`,
+  `Carr. #2`) or its name (`Carretera de Mijas`). In Central America
+  the kilometre may come first.
+- The kilometre has metres after a dot, a comma or a plus: `116.7`,
+  `5, 5`, `309+314`, `22 + 260`. The plus is the chainage notation
+  of road engineering (Italian *progressiva chilometrica*, Spanish
+  *punto kilométrico*): kilometre 309 plus 314 metres. So `9+5` is
+  9.005 km. One station in south Italy is `S.S. 598 Km 83.200` in ATP
+  and `Km. 83+180` in OSM.
+- `SN`, `S/N` and `SNC` say there is no house number.
+
+OSM has no accepted tag for the kilometre. The
+[proposal](https://wiki.openstreetmap.org/wiki/Proposal:Addr:milestone)
+for `addr:milestone` (status *Proposed*, request for comments since
+2024-10-07, no vote) puts the road in `addr:street` and the distance
+in `addr:milestone`, as kilometres with a dot before any fraction.
+On 2026-12-11, [taginfo](https://taginfo.openstreetmap.org/keys/addr:milestone)
+counted 6,818 uses of `addr:milestone`, 6,554 of them with
+`addr:street`. The alternative `addr:km` has 25 uses. Mappers also
+put the kilometre in the house number (`addr:housenumber=km 27+400`),
+which 3,230 distinct values of `addr:housenumber` do.
+
+### The rule
+
+`src/matchers/address/milestone.rs` runs before all other rules. It
+looks for a kilometre word (`km`, `k.m.`, `kilómetro`, `quilômetro`)
+before a number, not followed by a letter (so not `Kmart`).
+The road is the comma-separated part before it, skipping an `SN`. If
+that part is a plain house number (`Rod Rio Santos, 2424, Km 8`),
+the line is left to the general rules. With nothing before the
+kilometre, the road is the text after its number. The road loses a
+leading corner word and the street it meets (`Esq. Carr. #2`,
+`Autopista Orizaba-Córdoba Esq. Av. 21`), and a house number before
+a dash (`R. Lagoa Nº 25 - E.N. 8`).
+
+`addr:milestone` gets the kilometre as the proposal writes it:
+`309+314` gives `309.314`, `5, 5` gives `5.5`, `63.500` gives `63.5`.
+If the line says it has no house number (`S/N`, `SN`, `SNC`, `sin
+número`), the address also gets `nohousenumber=yes`. Of the 21,635
+planet lines with a kilometre, 2,726 do so: 1,486 in Brazil, 898 in
+Italy and 230 in Mexico.
+
+The road is then looked up near the feature, in two ways:
+
+- **By name**, as any street: `Carretera de Mijas`.
+- **By number.** The street index now also holds each road's `ref`,
+  and a road without a name goes by its `ref`. A road number in the
+  line (one to four letters, then digits: `S.S. 16`, `Ctra. N-340`,
+  `ROD BR 101 SUL`) is compared with the refs nearby, ignoring dots,
+  dashes and spaces. Spain's national roads also come as `N-IV`,
+  `Carretera Nacional IV` and `CN-432`, and Italy's as `Strada
+  Statale 96`, which are compared as `N-4`, `N-432` and `SS96`. One
+  number often names several streets, such as the `N-340` that is
+  `Carretera de Cádiz` out of town and `Avenida de Andalucía` in it.
+  The name used in the most cells wins, and a real name wins over a
+  bare ref.
+
+`addr:street` is the name that OSM gives the road. If the road has
+no name, it is the `ref` (`N-630`). If it was found by its `ref` and
+also has a name, the `ref` goes into `addr:street:ref`, as OSM spells
+it: `addr:street=Carretera de Cádiz` and `addr:street:ref=N-340`.
+There is no established key for this. taginfo counts 2 uses of
+`addr:street:ref`, and the 599 uses of `addr:ref` are mostly UUIDs,
+so this is a trial. In the regional runs, 234 of the 329 milestones
+in Andalusia and 1,024 of the 1,163 in south Italy got one.
+
+The street index grows by 10% (Andalusia) to 12% (south Italy) with
+the refs.
+
+### How we measured
+
+- **All lines of the planet.** The lines of the published
+  `conflated.parquet` of release 2026-12-09, as for Turkey.
+- **A south Italy run and an Andalusia run.** The pipeline on the
+  extracts of openstreetmap.fr: Campania, Puglia, Basilicata,
+  Calabria and Sicily, merged with osmium (OSM data of 2026-12-11),
+  and Andalusia (OSM data of 2026-12-07). ATP features come from run
+  `2026-11-28-13-32-35`, those in a bounding box around each region.
+  Each region ran once with the rules of `main` (commit `0ff4845`,
+  after the Cyrillic rules) and once with the new ones.
+- **libpostal**, the same build as for Turkey, on the 21,635 planet
+  lines that the new rule splits, with the country set.
+
+### Results
+
+On the planet, 21,635 lines now split into a road and a kilometre.
+18,299 of them split into nothing before. 3,244 split into a wrong
+street and house number, such as `Aguadilla` and `602` for the line
+of Puerto Rico above, and 92 counted as a corner. No other line
+changed. The class "road and kilometre" of the first table also has
+lines that name a road without a kilometre (`Highway 7`, `Route 66`),
+which stay unsplit.
+
+| country | lines | unsplit before | split otherwise before |
+|---|---:|---:|---:|
+| Italy | 6,599 | 6,006 | 593 |
+| Spain | 5,245 | 4,642 | 603 |
+| Brazil | 2,212 | 1,392 | 820 |
+| Mexico | 1,573 | 1,386 | 187 |
+| Argentina | 972 | 848 | 124 |
+| Puerto Rico | 819 | 621 | 198 |
+| Portugal | 612 | 359 | 253 |
+
+In the regional runs (`conflate.address: street lookups`):
+
+| | south Italy before | south Italy after | Andalusia before | Andalusia after |
+|---|---:|---:|---:|---:|
+| street found | 9,601 | 10,758 | 4,499 | 4,823 |
+| of these, with `addr:milestone` | 0 | 1,163 | 0 | 329 |
+| no such street nearby | 7,365 | 7,854 | 6,974 | 7,625 |
+| several streets match | 126 | 131 | 28 | 28 |
+| unsplit | 7,749 | 6,098 | 4,888 | 3,916 |
+
+The other lookups did not change. Where the matched OSM feature has
+its own `addr:street`, it is the same as ours for 53 of 105 in south
+Italy and 8 of 79 in Andalusia. That is lower than for streets in
+towns, for reasons that a mapper can see at once:
+
+- In Andalusia, 42 of the 71 others give the road by its number,
+  where we give its name: `A-367` for `Carretera de Ardales a Ronda`,
+  `N-431` for `Carretera de Sevilla a Portugal por Huelva`. Of the
+  434 features in the Andalusia extract with `addr:milestone` or a
+  kilometre in their house number, 282 give the road's name and 152
+  its number, so we use the name.
+- 13 of the 52 others in south Italy, and 4 in Andalusia, have a
+  whole address in `addr:street`, such as `CARRETERA N-322 KM. 119`.
+- Most of the rest are in town, where OSM gives the local street
+  (`Via Appia`, `Via della Libertà`) and ATP the road through it
+  (`SS.7 KM.210+270`).
+
+Of the 27 matched features in Andalusia that have `addr:milestone`,
+17 have the same value as ours, within 50 m.
+
+Of the Andalusian lines with a kilometre that found no road, 431
+name the road without a number (`Ctra. Sevilla-Málaga`), mostly by
+the towns it joins, which OSM rarely has as a name. 164 have a
+number that the extract lacks, because the road lies outside
+Andalusia (`CM-412`) or has been renumbered (`N-IV`, now `A-4`).
+152 have a road with that number 2 km away or more, which we don't
+search.
+
+libpostal has no label for a kilometre. Of the 21,635 lines, it
+keeps the kilometre in the road for 86% (`rod amaral peixoto km
+164`), and gives it as the house number for 7% (`sn km 52`). For 3%,
+it gives the road alone.
+
+### Not yet handled
+
+- Roads named by the towns they join (`Ctra. Sevilla-Málaga`,
+  `Carretera Guadalajara - Chapala`), where OSM has a ref or another
+  name.
+- Hectometres in Puerto Rico (`CARR 946 KM 0 HM 9`), which we drop.
+- Roads that the line names twice (`VIA TORINO SS 28 KM27+900`), or
+  with a section (`A23, LANÇO KM 18, 5`).
+- Lines with a road and a house number, such as Brazil's `ROD RJ
+  140, N 500, KM 05`, which keep going to the general rules.

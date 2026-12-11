@@ -16,6 +16,11 @@
 //!    [match_names]. This needs the positions from step 2, so it can't
 //!    ride along.
 //!
+//! A road without a name, such as a motorway, goes by its `ref`, and a
+//! road with a name can also be found by its `ref`, so that `SS 16 KM
+//! 309+314` finds `Strada Statale 16 Adriatica`; see
+//! `matchers::address::milestone`.
+//!
 //! `conflate` looks streets up in the index for the `address` column of
 //! `conflated.parquet`; see `pipeline::conflate::address`.
 
@@ -99,17 +104,22 @@ pub(super) fn cell(lat: f64, lng: f64) -> u64 {
 /// The `name` of a way if it is a named street: a `highway=*` way,
 /// other than one that doesn't exist on the ground (`proposed`,
 /// `abandoned`, `razed`) or isn't a street (`platform`, `bus_stop`,
-/// `services`, `rest_area`, `elevator`).
+/// `services`, `rest_area`, `elevator`). A road without a `name` but
+/// with a `ref`, such as `N-630`, goes by its first `ref`, so that an
+/// address on a road and kilometre (`N-630, Km 177`) can find it.
 pub(super) fn street_name<'t>(tags: impl Iterator<Item = (&'t str, &'t str)>) -> Option<&'t str> {
     let mut highway = None;
     let mut name = None;
+    let mut road_ref = None;
     for (key, value) in tags {
         match key {
             "highway" => highway = Some(value),
             "name" => name = Some(value),
+            "ref" => road_ref = road_refs(value).into_iter().next(),
             _ => {}
         }
     }
+    let name = name.filter(|n| !n.trim().is_empty()).or(road_ref);
     let street = !matches!(
         highway?,
         "proposed"
@@ -122,6 +132,15 @@ pub(super) fn street_name<'t>(tags: impl Iterator<Item = (&'t str, &'t str)>) ->
             | "elevator"
     );
     name.filter(|n| street && !n.trim().is_empty())
+}
+
+/// The road numbers in a `ref` value: `SS16` and `E55` for `SS16;E55`.
+pub(super) fn road_refs(value: &str) -> Vec<&str> {
+    value
+        .split(';')
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+        .collect()
 }
 
 /// The names by which a street with `name` may be found: `name` itself,
@@ -249,7 +268,18 @@ pub(super) fn build<'a>(
                         .collect();
                     cells.sort_unstable();
                     cells.dedup();
-                    let names = match_names(name, way.tags());
+                    let mut names = match_names(name, way.tags());
+                    // A road's `ref`, as in `SS16`, for addresses on a
+                    // road and kilometre (`SS 16 KM 309+314`).
+                    for (key, value) in way.tags() {
+                        if key == "ref" {
+                            for road_ref in road_refs(value) {
+                                if !names.contains(&road_ref) {
+                                    names.push(road_ref);
+                                }
+                            }
+                        }
+                    }
                     for cell in cells {
                         for match_name in &names {
                             rows_tx.send((cell, name.to_string(), match_name.to_string()))?;
@@ -329,11 +359,12 @@ mod tests {
         let progress = MultiProgress::new();
         let prunings = Prunings::create(&mut reader, &progress, workdir.path())?;
         let table = build(&mut reader, &prunings, &progress, workdir.path())?;
-        // The test extract, around Rotkreuz ZG, has five named streets,
-        // with 20 kept nodes in four cells.
-        assert_eq!(prunings.street_coords.len(), 20);
-        assert_eq!(table.len(), 9);
-        assert_eq!(table.string_count(), 5);
+        // The test extract, around Rotkreuz ZG, has five named streets
+        // and the motorway A14, known by its `ref`, with 30 kept nodes.
+        // Hinterbergstrasse also has `ref=F`.
+        assert_eq!(prunings.street_coords.len(), 30);
+        assert_eq!(table.len(), 14);
+        assert_eq!(table.string_count(), 7);
         // The extract has no neighbourhood names, but the empty index
         // is built. The Turkey run in
         // `docs/notes/2026-12-11-address-formats.md` exercises it.
@@ -344,6 +375,7 @@ mod tests {
         assert_eq!(
             near,
             [
+                "A14",
                 "Beim Bahnhof",
                 "Gleisweg",
                 "Hinterbergstrasse",
@@ -355,7 +387,7 @@ mod tests {
         // Built once, then reused.
         let modified = std::fs::metadata(path(workdir.path()))?.modified()?;
         let again = build(&mut reader, &prunings, &progress, workdir.path())?;
-        assert_eq!(again.len(), 9);
+        assert_eq!(again.len(), 14);
         assert_eq!(
             std::fs::metadata(path(workdir.path()))?.modified()?,
             modified
@@ -398,6 +430,18 @@ mod tests {
             Some("Baarerstrasse")
         );
         assert_eq!(name(&[("highway", "residential")]), None);
+        assert_eq!(
+            name(&[("highway", "primary"), ("ref", "N-630;E-803")]),
+            Some("N-630")
+        );
+        assert_eq!(
+            name(&[
+                ("highway", "primary"),
+                ("ref", "SS16"),
+                ("name", "Strada Statale 16 Adriatica")
+            ]),
+            Some("Strada Statale 16 Adriatica")
+        );
         assert_eq!(name(&[("highway", "residential"), ("name", " ")]), None);
         assert_eq!(name(&[("building", "yes"), ("name", "Metalli")]), None);
         assert_eq!(name(&[("highway", "platform"), ("name", "Zug")]), None);
