@@ -142,17 +142,78 @@ in Northern Cyprus (`Bedrettin Demirel Caddesi No:31 Girne`), and a
 few Turkish shops that ATP places in another country. No line in
 another format changed.
 
+### Neighbourhoods
+
+A Turkish address names its neighbourhood (*mahalle*) before the
+street: `Kiremitli Mah. Atatürk Cad. No:12`. When the street of such
+an address is found, the `address` column also gets
+`addr:neighbourhood`, spelled as OSM spells that neighbourhood
+nearby. The OSM key is `addr:neighbourhood`, in British spelling.
+
+The name is the text before the first `Mahallesi`, `Mah.` or `Mh.`
+of the line, back to a comma, slash or bracket. `import_osm` builds a
+second index next to the street names, of the neighbourhood names that
+OSM uses within about 1 km: the `addr:neighbourhood` of nodes and
+ways, and the `name` of `place=neighbourhood`, `quarter` and `suburb`
+nodes. Names compare after folding case and Turkish letters, without
+`Mahallesi`, `Mah.` or `Mh.`, and without spaces, so `KAZIM DİRİK
+MAH.`, `Kazım Dirik Mahallesi` and `Kazımdirik` are one name.
+
+OSM spells one neighbourhood in several ways, so we pick one. A name
+in mixed case beats one in capitals alone or in small letters alone.
+Then the name with the most Turkish letters wins, so `Kemalpaşa`
+beats `Kemalpasa`. Then the spelling used in the most cells wins.
+The output is that name with `Mahallesi`, which is how 6,065 of the
+38,205 rows of the Turkey index end, against 3,195 for `Mah.`. A
+name that OSM has only in capitals is put in title case by Turkish
+rules (`IŞIKLAR` → `Işıklar`). There are two exceptions. A name
+whose winning spelling ends in `Mahalle` keeps it, because OSM mostly
+spells *Yeni Mahalle* that way, 112 times against 45 for `Yeni
+Mahallesi`. And some OSM names carry `i̇`, an `i` with a combining
+dot, left by lowercasing `İ` outside Turkish; we drop the dot.
+
+Turkey's neighbourhoods are also `admin_level=8` boundary relations
+in OSM, 13,868 of them named. We don't read them yet: the 222,000
+features with `addr:neighbourhood` and the place nodes already give
+the results below.
+
+In the Turkey run, 13,939 of the 15,662 found addresses name a
+neighbourhood. OSM knows 12,914 of them (93%) near the feature. Where
+the matched OSM feature has its own `addr:neighbourhood`, 745 have the
+same name and 70 another one (91% agree). Among the 70 are OSM
+features with a whole address in `addr:neighbourhood`, and features
+that ATP and OSM put in different neighbourhoods, such as `Şeyhli`
+and `Kurtköy` in Pendik.
+
+How the 12,914 names compare with what ATP wrote:
+
+| change | addresses | share |
+|---|---:|---:|
+| `Mah.` or `Mh.` expanded to `Mahallesi` | 9,051 | 70.1% |
+| case fixed (`EGE MAH` → `Ege Mahallesi`) | 2,176 | 16.8% |
+| Turkish letters restored (`Goztepe` → `Göztepe`) | 1,006 | 7.8% |
+| spaces as in OSM (`Turgutreis` → `Turgut Reis`) | 612 | 4.7% |
+| unchanged | 2,875 | 22.3% |
+
+One address can have several changes. In 54 addresses, OSM also
+differs in punctuation (`Kuvai Milliye` → `Kuva-i Milliye`,
+`8.Kasım` → `8 Kasım`). Some of OSM's spellings are doubtful, such as
+`Or-An` for Ankara's Oran. Since the column only proposes tags, a
+mapper sees them first.
+
+The other 1,025 neighbourhoods aren't in OSM nearby, or the name
+before `Mah.` holds more than the neighbourhood (`Görükle Beldesi
+Sakarya Mahallesi`). The boundary relations could fill the first
+gap.
+
 ### Not yet handled
 
 - Abbreviations not in the list, such as `Bul.` (`SULTAN ALPASLAN
   BUL. NO.96A`), and words broken by a space (`C AD.`, `SOK AK`).
 - Lines without a house number (`Cumhuriyet Mh. Karlıdere Cd.`),
   which are most of the 18,433 Turkish lines that still don't split.
-- Neighbourhood names. The postal service publishes
+- Neighbourhoods that OSM knows only as a boundary relation, and
+  names after a town (`Görükle Beldesi Sakarya Mahallesi`). The
+  postal service publishes
   [a list of neighbourhoods with their postcodes](https://postakodu.ptt.gov.tr/Dosyalar/pk_list.zip),
-  but we found no licence for it, so we don't vendor it. We don't
-  need it either, since ATP marks the neighbourhood with `Mah.` or
-  `Mahallesi`. If we ever do, OSM has about 24,000
-  `place=neighbourhood`, `quarter` or `suburb` features and 17,000
-  `admin_level=8` boundaries in Turkey, from which the pipeline
-  could build a list, as it does for street names.
+  but we found no licence for it, so we don't vendor it.
