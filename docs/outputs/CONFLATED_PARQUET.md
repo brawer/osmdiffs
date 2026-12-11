@@ -424,6 +424,14 @@ has one:
 {"tags": {"addr:housenumber": "2340", "addr:street": "Taft Avenue", "addr:street:corner": "Dagonoy Street"}}
 ```
 
+For an address that says it has no house number, such as `Calle
+Mayor S/N` or `VIA PALMIRO TOGLIATTI SNC`, `address` has
+`nohousenumber=yes` instead of `addr:housenumber`:
+
+```text
+{"tags": {"addr:street": "Calle Mayor", "nohousenumber": "yes"}}
+```
+
 See [the note on address formats](../notes/2026-12-11-address-formats.md).
 
 `address` is null when there is no address, when no street or

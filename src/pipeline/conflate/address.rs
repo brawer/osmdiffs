@@ -92,6 +92,13 @@ pub(super) struct Counts {
     milestone_osm_same_street: AtomicU64,
     /// ... or another `addr:street`.
     milestone_osm_other_street: AtomicU64,
+    /// Found with `nohousenumber=yes`, as for `Calle Mayor S/N`.
+    no_number: AtomicU64,
+    /// ... on a street, not a road and kilometre or a corner, and the
+    /// matched OSM feature has the same `addr:street`.
+    no_number_osm_same_street: AtomicU64,
+    /// ... or another `addr:street`.
+    no_number_osm_other_street: AtomicU64,
     /// Found at a street corner, with `addr:street:corner`.
     cross_street: AtomicU64,
     /// ... without a house number, and the matched OSM feature has the
@@ -160,6 +167,9 @@ impl<'a> Streets<'a> {
         if tags.iter().any(|(k, _)| k == "addr:street:corner") {
             c.cross_street.fetch_add(1, Ordering::Relaxed);
         }
+        if tags.iter().any(|(k, _)| k == "nohousenumber") {
+            c.no_number.fetch_add(1, Ordering::Relaxed);
+        }
         let neighbourhood =
             turkish_neighbourhood_line(atp).map(|line| self.neighbourhood(atp, line));
         match &neighbourhood {
@@ -182,11 +192,13 @@ impl<'a> Streets<'a> {
                 && !has("addr:housenumber")
             {
                 let same = street == osm_street;
-                let counter = match (has("addr:milestone"), same) {
-                    (true, true) => &c.milestone_osm_same_street,
-                    (true, false) => &c.milestone_osm_other_street,
-                    (false, true) => &c.cross_street_osm_same_street,
-                    (false, false) => &c.cross_street_osm_other_street,
+                let counter = match (has("addr:milestone"), has("addr:street:corner"), same) {
+                    (true, _, true) => &c.milestone_osm_same_street,
+                    (true, _, false) => &c.milestone_osm_other_street,
+                    (false, true, true) => &c.cross_street_osm_same_street,
+                    (false, true, false) => &c.cross_street_osm_other_street,
+                    (false, false, true) => &c.no_number_osm_same_street,
+                    (false, false, false) => &c.no_number_osm_other_street,
                 };
                 counter.fetch_add(1, Ordering::Relaxed);
             } else if let Some(agreement) = compare(&tags, osm_tags.iter().copied()) {
@@ -219,6 +231,33 @@ impl<'a> Streets<'a> {
                 return self.lookup_milestone(atp, road, km, no_number);
             }
             Ok(Parts::Crossing(crossing)) => return self.lookup_crossing(atp, crossing),
+            // `Calle Mayor S/N`
+            Ok(Parts::NoNumber(street)) => {
+                return match self.find_street(atp, street) {
+                    Ok(name) => Lookup::Found(vec![
+                        ("addr:street".to_string(), name.to_string()),
+                        ("nohousenumber".to_string(), "yes".to_string()),
+                    ]),
+                    // `Carretera de Ojén 180, s/n` has a number after all.
+                    Err(Lookup::NoStreet) => match split_street_address(street) {
+                        SplitAddress::Street {
+                            street,
+                            housenumber,
+                        } => match self.find_street(atp, street) {
+                            Ok(name) => Lookup::Found(vec![
+                                (
+                                    "addr:housenumber".to_string(),
+                                    tidy_housenumber(housenumber),
+                                ),
+                                ("addr:street".to_string(), name.to_string()),
+                            ]),
+                            Err(lookup) => lookup,
+                        },
+                        _ => Lookup::NoStreet,
+                    },
+                    Err(lookup) => lookup,
+                };
+            }
             Err(lookup) => return lookup,
         };
         match self.find_street(atp, street) {
@@ -343,11 +382,15 @@ impl<'a> Streets<'a> {
             (None, Some(_)) => {}
             (None, None) => return Lookup::NoStreet,
         }
-        if let Some(housenumber) = housenumber {
-            tags.push((
+        match housenumber {
+            Some(housenumber) => tags.push((
                 "addr:housenumber".to_string(),
                 tidy_housenumber(housenumber),
-            ));
+            )),
+            None if crossing.no_number => {
+                tags.push(("nohousenumber".to_string(), "yes".to_string()));
+            }
+            None => {}
         }
         tags.sort();
         Lookup::Found(tags)
@@ -512,6 +555,9 @@ impl<'a> Streets<'a> {
             milestone = get(&c.milestone),
             milestone_osm_same_street = get(&c.milestone_osm_same_street),
             milestone_osm_other_street = get(&c.milestone_osm_other_street),
+            no_number = get(&c.no_number),
+            no_number_osm_same_street = get(&c.no_number_osm_same_street),
+            no_number_osm_other_street = get(&c.no_number_osm_other_street),
             cross_street = get(&c.cross_street),
             cross_street_osm_same_street = get(&c.cross_street_osm_same_street),
             cross_street_osm_other_street = get(&c.cross_street_osm_other_street),
@@ -535,6 +581,8 @@ enum Parts<'a> {
     Milestone(&'a str, &'a str, bool),
     /// A street corner.
     Crossing(Crossing<'a>),
+    /// A street, and no house number.
+    NoNumber(&'a str),
 }
 
 /// The street and house number of `atp`: from `addr:street` and
@@ -578,6 +626,7 @@ fn split(atp: &Place) -> Result<Parts<'_>, Lookup> {
             no_number,
         } => Ok(Parts::Milestone(road, km, no_number)),
         SplitAddress::Crossing(crossing) => Ok(Parts::Crossing(crossing)),
+        SplitAddress::NoNumber { street } => Ok(Parts::NoNumber(street)),
         SplitAddress::Corner => Err(Lookup::Corner),
         SplitAddress::Unsplit => Err(Lookup::Unsplit),
     }
@@ -965,6 +1014,49 @@ mod tests {
         assert_eq!(get(&c.neighbourhood_unknown), 1);
         assert_eq!(get(&c.osm_same_neighbourhood), 1);
         assert_eq!(get(&c.osm_other_neighbourhood), 1);
+    }
+
+    #[test]
+    fn test_no_number() {
+        let dir = tempfile::tempdir().unwrap();
+        let (lat, lng) = (40.4168, -3.7038);
+        let streets = Streets::new(
+            Some(table(
+                dir.path(),
+                &[
+                    (lat, lng, "Calle Mayor", "Calle Mayor"),
+                    (lat, lng, "Calle de Toledo", "Calle de Toledo"),
+                    (lat, lng, "Calle de Segovia", "Calle de Segovia"),
+                ],
+            )),
+            None,
+        );
+        let lookup =
+            |line: &str| streets.lookup(&place(lat, lng, &[("addr:street_address", line)]));
+        let no_number = tags(&[("addr:street", "Calle Mayor"), ("nohousenumber", "yes")]);
+        assert_eq!(lookup("Calle Mayor S/N"), no_number);
+        assert_eq!(lookup("CALLE MAYOR, SN, 28013 Madrid"), no_number);
+        assert_eq!(lookup("Calle Desconocida S/N"), Lookup::NoStreet);
+        assert_eq!(
+            lookup("Calle de Toledo 180, s/n, Local"),
+            tags(&[
+                ("addr:housenumber", "180"),
+                ("addr:street", "Calle de Toledo")
+            ])
+        );
+        assert_eq!(
+            lookup("Calle de Toledo S/N esquina Calle de Segovia"),
+            tags(&[
+                ("addr:street", "Calle de Toledo"),
+                ("addr:street:corner", "Calle de Segovia"),
+                ("nohousenumber", "yes"),
+            ])
+        );
+        let p = place(lat, lng, &[("addr:street_address", "Calle Mayor s/n")]);
+        streets.address(&p, Some([("addr:street", "Calle Mayor")].into_iter()));
+        let c = &streets.counts;
+        assert_eq!(c.no_number.load(Ordering::Relaxed), 1);
+        assert_eq!(c.no_number_osm_same_street.load(Ordering::Relaxed), 1);
     }
 
     #[test]

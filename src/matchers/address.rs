@@ -10,6 +10,7 @@ use super::street;
 mod corner;
 mod cyrillic;
 mod milestone;
+mod nonumber;
 mod split;
 mod turkish;
 pub(crate) use corner::Crossing;
