@@ -21,6 +21,7 @@ mod id_tagging_schema;
 mod index;
 mod prune;
 mod streets;
+pub(crate) use streets::neighbourhoods_path;
 pub(crate) use streets::path as streets_path;
 
 use prune::Prunings;
@@ -80,7 +81,10 @@ pub fn import_osm<'a>(
     let strings_path = assemble::strings_path(workdir);
     // Without the street-name index, which came after the feature index,
     // run the steps again; each reuses what it built before.
-    if OsmFeatures::exists(&osm_index_path, &strings_path) && streets::path(workdir).exists() {
+    if OsmFeatures::exists(&osm_index_path, &strings_path)
+        && streets::path(workdir).exists()
+        && streets::neighbourhoods_path(workdir).exists()
+    {
         let features = OsmFeatures::open(&osm_index_path, &strings_path)?;
         // Compare against the planet PBF's own mtime, if it's still
         // around. The PBF can legitimately be gone (e.g. deleted by hand

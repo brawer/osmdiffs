@@ -285,9 +285,155 @@ fn street_start(line: &str, before: &[Word]) -> usize {
     }
 }
 
+/// Words that end the name of a neighbourhood (*mahalle*), folded by
+/// [fold], without a trailing dot.
+const MAHALLE_WORDS: &[&str] = &["mah", "mahalle", "mahallesi", "mahellesi", "mh", "mahh"];
+
+/// The name of the neighbourhood (*mahalle*) in a Turkish one-line
+/// address, without the word `Mahallesi`, `Mah.` or `Mh.` after it:
+/// `Kiremitli` in `Kiremitli Mah. Atatürk Cad. No:12-D`, `19 Mayıs`
+/// in `19 Mayıs Mahallesi Nutuk Caddesi No:48a/1`. The name starts
+/// after the last comma, slash or bracket before it, as in `GEYİKLİ
+/// BELDESİ/HÜRRİYET MAHALLESİ`.
+pub(crate) fn turkish_neighbourhood(line: &str) -> Option<&str> {
+    let words = words(line);
+    let marker = words
+        .iter()
+        .find(|w| MAHALLE_WORDS.contains(&w.folded.as_str()))?;
+    let before = &line[..marker.start];
+    let start = before.rfind([',', '/', ')']).map_or(0, |at| at + 1);
+    let name =
+        before[start..].trim_matches(|c: char| c.is_whitespace() || matches!(c, '.' | ',' | '-'));
+    name.chars().any(char::is_alphabetic).then_some(name)
+}
+
+/// `name` as a key that compares Turkish neighbourhood names: folded
+/// by [fold], without a trailing `Mahallesi`, `Mah.` or `Mh.`, and with
+/// only letters and digits, without spaces. `KİREMİTLİ MAH.`,
+/// `Kiremitli Mahallesi` and `Kiremitli` have the same key, as do
+/// `Sarigazi` and `Sarıgazi`, and `Fevzi Çakmak` and `Fevziçakmak`,
+/// which OSM spells both ways.
+pub(crate) fn neighbourhood_key(name: &str) -> String {
+    let mut words: Vec<String> = words(name).into_iter().map(|w| w.folded).collect();
+    if words.len() > 1
+        && words
+            .last()
+            .is_some_and(|w| MAHALLE_WORDS.contains(&w.as_str()))
+    {
+        words.pop();
+    }
+    words.concat()
+}
+
+/// `name` in title case by Turkish rules, for a name that OSM spells
+/// only in capitals: `KAZIM DİRİK` becomes `Kazım Dirik`, and
+/// `IŞIKLAR` becomes `Işıklar`. A Persian *izafet* stays small, as in
+/// `İbn-i Sina` and `Kuva-i Milliye`.
+pub(crate) fn turkish_title_case(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut word_start = true;
+    let chars: Vec<char> = name.chars().collect();
+    for (i, &c) in chars.iter().enumerate() {
+        let izafet = i > 0
+            && chars[i - 1] == '-'
+            && !chars
+                .get(i + 1)
+                .is_some_and(|n| n.is_alphanumeric() || *n == '\u{0307}');
+        if izafet {
+            word_start = false;
+        }
+        if c == '\u{0307}' {
+            // `I` and a combining dot above: a decomposed `İ`.
+            if out.ends_with('ı') {
+                out.pop();
+                out.push('i');
+            } else if out.ends_with('I') {
+                out.pop();
+                out.push('İ');
+            }
+            continue;
+        }
+        if word_start {
+            match c {
+                'i' => out.push('İ'),
+                'ı' => out.push('I'),
+                _ => out.extend(c.to_uppercase()),
+            }
+        } else {
+            match c {
+                'I' => out.push('ı'),
+                'İ' => out.push('i'),
+                _ => out.extend(c.to_lowercase()),
+            }
+        }
+        word_start = !c.is_alphanumeric() && c != '\'';
+    }
+    out
+}
+
+/// `name` without a trailing `Mahallesi`, `Mah.` or `Mh.`: `Kiremitli`
+/// for `Kiremitli Mah.`. A name that is only such a word is kept.
+pub(crate) fn neighbourhood_base(name: &str) -> &str {
+    let name = name.trim();
+    let words = words(name);
+    match words.as_slice() {
+        [.., before, last] if MAHALLE_WORDS.contains(&last.folded.as_str()) => {
+            name[..before.end].trim_end()
+        }
+        _ => name,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn neighbourhood() {
+        let n = turkish_neighbourhood;
+        assert_eq!(n("Kiremitli Mah. Atatürk cad. No:12-D"), Some("Kiremitli"));
+        assert_eq!(
+            n("19 Mayıs Mahallesi Nutuk Caddesi No:48a/1"),
+            Some("19 Mayıs")
+        );
+        assert_eq!(
+            n("Kazım Dirik-Turan Mh. 2. SokakN:93"),
+            Some("Kazım Dirik-Turan")
+        );
+        assert_eq!(
+            n("GEYİKLİ BELDESİ/HÜRRİYET MAHALLESİ ATATÜRK CADDE No: 12"),
+            Some("HÜRRİYET")
+        );
+        assert_eq!(n("Seferşah Mah.Seferşah Cad.No:10"), Some("Seferşah"));
+        assert_eq!(n("Adnan Kahveci, Atakent Cd. No: 27A"), None);
+        assert_eq!(n("Mah. Cad. No:5"), None);
+    }
+
+    #[test]
+    fn neighbourhood_keys() {
+        let k = neighbourhood_key;
+        assert_eq!(k("KİREMİTLİ MAH."), "kiremitli");
+        assert_eq!(k("Kiremitli Mahallesi"), "kiremitli");
+        assert_eq!(k("Sarigazi"), k("Sarıgazi Mahallesi"));
+        assert_eq!(k("100. Yıl Mh."), "100yil");
+        assert_eq!(k("Fevzi Çakmak Mah."), k("Fevziçakmak Mahallesi"));
+        assert_eq!(k("Mahalle"), "mahalle");
+        assert_eq!(neighbourhood_base("Kiremitli Mah."), "Kiremitli");
+        assert_eq!(neighbourhood_base("19 Mayıs Mahallesi"), "19 Mayıs");
+        assert_eq!(neighbourhood_base("Sarıgazi"), "Sarıgazi");
+        assert_eq!(neighbourhood_base("Mahalle"), "Mahalle");
+        assert_eq!(turkish_title_case("KAZIM DİRİK"), "Kazım Dirik");
+        assert_eq!(turkish_title_case("IŞIKLAR"), "Işıklar");
+        assert_eq!(turkish_title_case("İSMET İNÖNÜ"), "İsmet İnönü");
+        assert_eq!(turkish_title_case("19 MAYIS"), "19 Mayıs");
+        assert_eq!(turkish_title_case("İBN-İ SİNA"), "İbn-i Sina");
+        assert_eq!(turkish_title_case("KUVA-I MILLIYE"), "Kuva-ı Mıllıye");
+        assert_eq!(
+            turkish_title_case("FEVZİPAŞA-VEHBİBEY"),
+            "Fevzipaşa-Vehbibey"
+        );
+        assert_eq!(turkish_title_case("I\u{0307}NÖNÜ"), "İnönü");
+    }
 
     // The test addresses are from AllThePlaces, run 2026-11-28.
 

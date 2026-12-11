@@ -387,6 +387,18 @@ nearby street matches, `addr:street` is that street's `name` in
 OpenStreetMap, and `addr:housenumber` is the house number as
 AllThePlaces gives it.
 
+For a Turkish address, which names its neighbourhood (*mahalle*)
+before the street, as in `Kiremitli Mah. Atatürk Cad. No:12`,
+`address` also has `addr:neighbourhood` if OpenStreetMap knows a
+neighbourhood of that name within about 1 km. It is spelled as
+OpenStreetMap spells it there, with `Mahallesi` written out:
+
+```text
+{"tags": {"addr:housenumber": "12", "addr:neighbourhood": "Kiremitli Mahallesi", "addr:street": "Atatürk Caddesi"}}
+```
+
+See [the note on address formats](../notes/2026-12-11-address-formats.md).
+
 `address` is null when there is no address, when no street or
 several different streets nearby match, when the address names a
 street corner instead of a house number, or when no house number

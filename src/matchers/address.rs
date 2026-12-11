@@ -10,6 +10,9 @@ use super::street;
 mod split;
 mod turkish;
 pub(crate) use split::{SplitAddress, split_street_address};
+pub(crate) use turkish::{
+    neighbourhood_base, neighbourhood_key, turkish_neighbourhood, turkish_title_case,
+};
 
 fn find<'a>(tags: &[(&'a str, &'a str)], key: &str) -> Option<&'a str> {
     tags.iter().find(|(k, _)| *k == key).map(|(_, v)| *v)

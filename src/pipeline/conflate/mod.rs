@@ -128,6 +128,10 @@ pub fn conflate(
     if streets_path.exists() {
         inputs.push(&streets_path);
     }
+    let neighbourhoods_path = super::osm::neighbourhoods_path(workdir);
+    if neighbourhoods_path.exists() {
+        inputs.push(&neighbourhoods_path);
+    }
     let input_modified = last_modified(&inputs)?.max(osm.modified()?);
     let out_path = workdir.join("conflated.parquet");
     let diagnostics_path = diagnostics::path(workdir);
@@ -165,11 +169,17 @@ pub fn conflate(
         importance.osmviews_ranks,
         importance.qrank_quantiles,
     )?;
-    let streets = Streets::new(if streets_path.exists() {
-        Some(StreetTable::open(&streets_path)?)
-    } else {
-        None
-    });
+    let open_table = |path: &Path| -> Result<Option<StreetTable>> {
+        Ok(if path.exists() {
+            Some(StreetTable::open(path)?)
+        } else {
+            None
+        })
+    };
+    let streets = Streets::new(
+        open_table(&streets_path)?,
+        open_table(&neighbourhoods_path)?,
+    );
     let atp_reader = PlaceReader::open(atp)?;
     let num_atp_features = atp_reader.total_rows() as u64;
     let producer_progress =

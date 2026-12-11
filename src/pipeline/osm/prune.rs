@@ -474,6 +474,13 @@ fn prune_ways<'a>(
                                 street_nodes_tx.send(node_id)?;
                             }
                         }
+                        // The neighbourhood-name index places a way at
+                        // its first node.
+                        if !streets::neighbourhood_names(way.tags()).is_empty()
+                            && let Some(node_id) = way.refs().find(|id| *id > 0)
+                        {
+                            street_nodes_tx.send(node_id as u64)?;
+                        }
                     }
                 }
                 progress_bar.inc(1);
@@ -599,11 +606,13 @@ fn prune_nodes<'a>(
     let strings_path = PathBuf::from(workdir).join("osm-prune.strings");
     let street_nodes = &ways_output.street_nodes;
     let street_coords_path = PathBuf::from(workdir).join("osm-prune.street-coords");
-    let output_paths: [&Path; 4] = [
+    let neighbourhood_nodes_path = streets::neighbourhood_nodes_path(workdir);
+    let output_paths: [&Path; 5] = [
         &keep_nodes_path,
         &coords_path,
         &strings_path,
         &street_coords_path,
+        &neighbourhood_nodes_path,
     ];
     if output_paths.iter().all(|p| p.exists()) {
         let input_modified = reader
@@ -641,6 +650,7 @@ fn prune_nodes<'a>(
         let (coords_tx, coords_rx) = sync_channel::<(u64, Coord)>(64 * 1024);
         let (street_coords_tx, street_coords_rx) = sync_channel::<(u64, Coord)>(64 * 1024);
         let (strings_tx, strings_rx) = sync_channel::<(String, u64)>(64 * 1024);
+        let (neighbourhood_tx, neighbourhood_rx) = sync_channel::<(u64, String)>(64 * 1024);
         let producer = s.spawn(|| reader.send_node_blobs(blob_tx));
 
         let strings_tx_1 = strings_tx.clone(); // ownership moved into consumer
@@ -660,6 +670,10 @@ fn prune_nodes<'a>(
                         }
                         if street_nodes.contains(node_id) {
                             street_coords_tx.send((node_id, coord))?;
+                        }
+                        for name in streets::neighbourhood_names(node.tags.iter().copied()) {
+                            let cell = streets::cell(node.lat, node.lon);
+                            neighbourhood_tx.send((cell, name.to_string()))?;
                         }
 
                         let keep_node = {
@@ -698,6 +712,26 @@ fn prune_nodes<'a>(
         // combined peak memory stays within one EXTERNAL_SORT_CHUNK_BYTES,
         // not four times it.
         const CONCURRENT_SORTS: usize = 4;
+        let neighbourhood_writer = s.spawn(|| {
+            use std::io::Write;
+            let tmp = neighbourhood_nodes_path.with_extension("tmp");
+            let mut out = std::io::BufWriter::new(File::create(&tmp)?);
+            // Nodes come in id order, and imports give neighbouring
+            // ids neighbouring positions, so many repeats are adjacent.
+            let mut last: Option<(u64, String)> = None;
+            for (cell, name) in neighbourhood_rx {
+                let name = name.replace(['\t', '\n'], " ");
+                if last.as_ref().is_some_and(|(c, n)| *c == cell && *n == name) {
+                    continue;
+                }
+                writeln!(out, "{cell}\t{name}")?;
+                last = Some((cell, name));
+            }
+            out.flush()?;
+            drop(out);
+            std::fs::rename(&tmp, &neighbourhood_nodes_path)?;
+            Ok(())
+        });
         let street_coords_writer = s.spawn(|| {
             CoordTable::create(
                 street_coords_rx.into_iter(),
@@ -737,6 +771,9 @@ fn prune_nodes<'a>(
         street_coords_writer
             .join()
             .expect("panic in street_coords_writer")?;
+        neighbourhood_writer
+            .join()
+            .expect("panic in neighbourhood_writer")?;
         keep_nodes_writer
             .join()
             .expect("panic in keep_nodes_writer")?;

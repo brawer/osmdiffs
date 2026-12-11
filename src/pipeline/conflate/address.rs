@@ -10,9 +10,17 @@
 //! `import_osm` builds). The column is filled only when exactly one
 //! nearby street has that name; it then holds `addr:street` as the
 //! street's `name` in OSM, and `addr:housenumber` as ATP gives it.
+//!
+//! A Turkish address also names its neighbourhood (*mahalle*), as in
+//! `Kiremitli Mah. Atatürk Cad. No:12`. If OSM knows a neighbourhood of
+//! that name nearby (the neighbourhood-name index of `import_osm`), the
+//! column also holds `addr:neighbourhood`, spelled as OSM spells it.
 
 use super::evidence::house_number;
-use crate::matchers::address::{SplitAddress, split_street_address};
+use crate::matchers::address::{
+    SplitAddress, neighbourhood_base, neighbourhood_key, split_street_address,
+    turkish_neighbourhood, turkish_title_case,
+};
 use crate::matchers::street::{StreetWords, same_words, street_key};
 use crate::places::Place;
 use crate::tables::StreetTable;
@@ -77,19 +85,35 @@ pub(super) struct Counts {
     osm_other_street: AtomicU64,
     /// ... where only OSM's `addr:housenumber` differs.
     osm_other_housenumber: AtomicU64,
+    /// Found, and the address names a Turkish neighbourhood that OSM
+    /// knows nearby.
+    neighbourhood_found: AtomicU64,
+    /// Found, and the address names a Turkish neighbourhood that OSM
+    /// doesn't know nearby.
+    neighbourhood_unknown: AtomicU64,
+    /// A neighbourhood was found, and the matched OSM feature has the
+    /// same `addr:neighbourhood`.
+    osm_same_neighbourhood: AtomicU64,
+    /// ... or another `addr:neighbourhood`.
+    osm_other_neighbourhood: AtomicU64,
 }
 
-/// The street-name index, if `import_osm` built one, and counts of
-/// what lookups found.
+/// The street-name and neighbourhood-name indices, if `import_osm`
+/// built them, and counts of what lookups found.
 pub(super) struct Streets<'a> {
     table: Option<StreetTable<'a>>,
+    neighbourhoods: Option<StreetTable<'a>>,
     counts: Counts,
 }
 
 impl<'a> Streets<'a> {
-    pub(super) fn new(table: Option<StreetTable<'a>>) -> Self {
+    pub(super) fn new(
+        table: Option<StreetTable<'a>>,
+        neighbourhoods: Option<StreetTable<'a>>,
+    ) -> Self {
         Streets {
             table,
+            neighbourhoods,
             counts: Counts::default(),
         }
     }
@@ -113,18 +137,42 @@ impl<'a> Streets<'a> {
             Lookup::Found(_) => &c.found,
         };
         counter.fetch_add(1, Ordering::Relaxed);
-        let Lookup::Found(tags) = lookup else {
+        let Lookup::Found(mut tags) = lookup else {
             return None;
         };
-        if let Some(osm_tags) = osm_tags
-            && let Some(agreement) = compare(&tags, osm_tags)
-        {
-            let counter = match agreement {
-                Agreement::Same => &c.osm_same,
-                Agreement::OtherStreet => &c.osm_other_street,
-                Agreement::OtherHousenumber => &c.osm_other_housenumber,
-            };
-            counter.fetch_add(1, Ordering::Relaxed);
+        let neighbourhood =
+            turkish_neighbourhood_line(atp).map(|line| self.neighbourhood(atp, line));
+        match &neighbourhood {
+            Some(Some(name)) => {
+                c.neighbourhood_found.fetch_add(1, Ordering::Relaxed);
+                tags.push(("addr:neighbourhood".to_string(), name.clone()));
+                tags.sort();
+            }
+            Some(None) => {
+                c.neighbourhood_unknown.fetch_add(1, Ordering::Relaxed);
+            }
+            None => {}
+        }
+        if let Some(osm_tags) = osm_tags {
+            let osm_tags: Vec<(&str, &str)> = osm_tags.collect();
+            if let Some(agreement) = compare(&tags, osm_tags.iter().copied()) {
+                let counter = match agreement {
+                    Agreement::Same => &c.osm_same,
+                    Agreement::OtherStreet => &c.osm_other_street,
+                    Agreement::OtherHousenumber => &c.osm_other_housenumber,
+                };
+                counter.fetch_add(1, Ordering::Relaxed);
+            }
+            if let Some(Some(name)) = &neighbourhood
+                && let Some((_, osm)) = osm_tags.iter().find(|(k, _)| *k == "addr:neighbourhood")
+            {
+                let counter = if neighbourhood_key(osm) == neighbourhood_key(name) {
+                    &c.osm_same_neighbourhood
+                } else {
+                    &c.osm_other_neighbourhood
+                };
+                counter.fetch_add(1, Ordering::Relaxed);
+            }
         }
         Some(tags)
     }
@@ -165,6 +213,55 @@ impl<'a> Streets<'a> {
         }
     }
 
+    /// The neighbourhood that the Turkish address `line` of `atp` names,
+    /// spelled as OSM spells it around `atp`, or `None` if OSM doesn't
+    /// know it there. OSM spells one neighbourhood in several ways,
+    /// such as `KİREMİTLİ`, `Kiremitli Mah.` and `Kiremitli Mahallesi`.
+    /// The winner is in mixed case, then has the most Turkish
+    /// letters (`Kemalpaşa`, not `Kemalpasa`), then is used in the most
+    /// cells, then ends in `Mahallesi`. Its name, without `Mah.` and in
+    /// title case if OSM has only capitals or small letters, gets `Mahallesi` appended,
+    /// or `Mahalle` if the winner ends in that: OSM mostly calls the
+    /// neighbourhoods named *Yeni Mahalle* that, not `Yeni Mahallesi`.
+    fn neighbourhood(&self, atp: &Place, line: &str) -> Option<String> {
+        let table = self.neighbourhoods.as_ref()?;
+        let wanted = neighbourhood_key(turkish_neighbourhood(line)?);
+        let mut spellings: HashMap<&str, usize> = HashMap::new();
+        for candidate in table.near_cell(CellID(atp.s2_cell_id)) {
+            if neighbourhood_key(candidate.match_name) == wanted {
+                *spellings.entry(candidate.name).or_default() += 1;
+            }
+        }
+        let rank = |name: &str| {
+            let mixed_case = is_mixed_case(name);
+            let turkish = name
+                .chars()
+                .filter(|c| !c.is_ascii() && *c != '\u{0307}')
+                .count();
+            (mixed_case, turkish)
+        };
+        let (best, _) = spellings.into_iter().max_by(|(a, m), (b, n)| {
+            let has_word = |name: &str| name.ends_with(" Mahallesi");
+            (rank(a), m, has_word(a), b).cmp(&(rank(b), n, has_word(b), a))
+        })?;
+        // Some OSM names have `i̇`, an `i` with a combining dot above
+        // that lowercasing `İ` leaves outside Turkish.
+        let best = best.replace("i\u{0307}", "i").replace("I\u{0307}", "İ");
+        let base = neighbourhood_base(&best);
+        let word = if best.len() > base.len()
+            && best[base.len()..].trim().eq_ignore_ascii_case("mahalle")
+        {
+            "Mahalle"
+        } else {
+            "Mahallesi"
+        };
+        if is_mixed_case(base) {
+            Some(format!("{base} {word}"))
+        } else {
+            Some(format!("{} {word}", turkish_title_case(base)))
+        }
+    }
+
     /// The [street_key] of `name`, a string in the memory-mapped
     /// table, from this thread's cache.
     fn key(name: &str) -> Rc<StreetWords> {
@@ -196,7 +293,12 @@ impl<'a> Streets<'a> {
             osm_same = get(&c.osm_same),
             osm_other_street = get(&c.osm_other_street),
             osm_other_housenumber = get(&c.osm_other_housenumber),
-            street_index = self.table.is_some();
+            neighbourhood_found = get(&c.neighbourhood_found),
+            neighbourhood_unknown = get(&c.neighbourhood_unknown),
+            osm_same_neighbourhood = get(&c.osm_same_neighbourhood),
+            osm_other_neighbourhood = get(&c.osm_other_neighbourhood),
+            street_index = self.table.is_some(),
+            neighbourhood_index = self.neighbourhoods.is_some();
             "conflate.address: street lookups"
         );
     }
@@ -239,6 +341,22 @@ fn split(atp: &Place) -> Result<(&str, &str), Lookup> {
         SplitAddress::Corner => Err(Lookup::Corner),
         SplitAddress::Unsplit => Err(Lookup::Unsplit),
     }
+}
+
+/// Whether `name` has both capital and small letters, as in
+/// `Kiremitli`, but not `KİREMİTLİ` or `kiremitli`.
+fn is_mixed_case(name: &str) -> bool {
+    name.chars().any(char::is_lowercase) && name.chars().any(char::is_uppercase)
+}
+
+/// The first of `atp`'s `addr:street_address`, `addr:full` and
+/// `addr:street` that names a Turkish neighbourhood.
+fn turkish_neighbourhood_line(atp: &Place) -> Option<&str> {
+    ["addr:street_address", "addr:full", "addr:street"]
+        .iter()
+        .filter_map(|key| atp.tags.iter().find(|(k, _)| k == key))
+        .map(|(_, v)| v.as_str())
+        .find(|v| turkish_neighbourhood(v).is_some())
 }
 
 /// `housenumber` without spaces around `-` and `/`, as OSM writes
@@ -327,6 +445,14 @@ mod tests {
     }
 
     fn table(dir: &std::path::Path, rows: &[(f64, f64, &str, &str)]) -> StreetTable<'static> {
+        table_at(dir, "streets.table", rows)
+    }
+
+    fn table_at(
+        dir: &std::path::Path,
+        file: &str,
+        rows: &[(f64, f64, &str, &str)],
+    ) -> StreetTable<'static> {
         let rows: Vec<(u64, String, String)> = rows
             .iter()
             .map(|&(lat, lng, name, match_name)| {
@@ -335,7 +461,7 @@ mod tests {
                 (cell.0, name.to_string(), match_name.to_string())
             })
             .collect();
-        let out = dir.join("streets.table");
+        let out = dir.join(file);
         StreetTable::create(rows.into_iter(), dir, &out, 1 << 20).unwrap()
     }
 
@@ -352,24 +478,27 @@ mod tests {
     fn test_lookup() {
         let dir = tempfile::tempdir().unwrap();
         let (lat, lng) = (47.1665, 8.5155);
-        let streets = Streets::new(Some(table(
-            dir.path(),
-            &[
-                (lat, lng, "Bahnhofstrasse", "Bahnhofstrasse"),
-                (lat, lng, "Industriestrasse", "Industriestrasse"),
-                (lat + 0.001, lng, "Industriestrasse", "Industriestrasse"),
-                (
-                    lat,
-                    lng,
-                    "Rue de Boujean / Bözingenstrasse",
-                    "Rue de Boujean",
-                ),
-                (lat, lng, "Poststrasse", "Poststrasse"),
-                (lat, lng, "Postweg", "Poststrasse"),
-                // Too far away.
-                (lat + 0.1, lng, "Seestrasse", "Seestrasse"),
-            ],
-        )));
+        let streets = Streets::new(
+            Some(table(
+                dir.path(),
+                &[
+                    (lat, lng, "Bahnhofstrasse", "Bahnhofstrasse"),
+                    (lat, lng, "Industriestrasse", "Industriestrasse"),
+                    (lat + 0.001, lng, "Industriestrasse", "Industriestrasse"),
+                    (
+                        lat,
+                        lng,
+                        "Rue de Boujean / Bözingenstrasse",
+                        "Rue de Boujean",
+                    ),
+                    (lat, lng, "Poststrasse", "Poststrasse"),
+                    (lat, lng, "Postweg", "Poststrasse"),
+                    // Too far away.
+                    (lat + 0.1, lng, "Seestrasse", "Seestrasse"),
+                ],
+            )),
+            None,
+        );
         let lookup = |t: &[(&str, &str)]| streets.lookup(&place(lat, lng, t));
         assert_eq!(
             lookup(&[("addr:street", "Bahnhofstr. 12")]),
@@ -429,7 +558,7 @@ mod tests {
 
     #[test]
     fn test_lookup_without_table() {
-        let streets = Streets::new(None);
+        let streets = Streets::new(None, None);
         let p = place(47.0, 8.0, &[("addr:street", "Bahnhofstr. 12")]);
         assert_eq!(streets.lookup(&p), Lookup::NoStreet);
     }
@@ -438,10 +567,13 @@ mod tests {
     fn test_address_counts_agreement() {
         let dir = tempfile::tempdir().unwrap();
         let (lat, lng) = (47.1665, 8.5155);
-        let streets = Streets::new(Some(table(
-            dir.path(),
-            &[(lat, lng, "Bahnhofstrasse", "Bahnhofstrasse")],
-        )));
+        let streets = Streets::new(
+            Some(table(
+                dir.path(),
+                &[(lat, lng, "Bahnhofstrasse", "Bahnhofstrasse")],
+            )),
+            None,
+        );
         let p = place(lat, lng, &[("addr:street", "Bahnhofstr. 12")]);
         let osm = |t: &'static [(&'static str, &'static str)]| Some(t.iter().copied());
         streets.address(
@@ -468,5 +600,96 @@ mod tests {
         assert_eq!(c.osm_same.load(Ordering::Relaxed), 1);
         assert_eq!(c.osm_other_street.load(Ordering::Relaxed), 1);
         assert_eq!(c.osm_other_housenumber.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn test_neighbourhood() {
+        let dir = tempfile::tempdir().unwrap();
+        let (lat, lng) = (41.0255, 28.9744);
+        let streets = Streets::new(
+            Some(table(
+                dir.path(),
+                &[(lat, lng, "Atatürk Caddesi", "Atatürk Caddesi")],
+            )),
+            Some(table_at(
+                dir.path(),
+                "neighbourhoods.table",
+                &[
+                    (lat, lng, "KİREMİTLİ", "KİREMİTLİ"),
+                    (lat, lng, "Kiremitli Mah.", "Kiremitli Mah."),
+                    (lat + 0.01, lng, "Kiremitli Mah.", "Kiremitli Mah."),
+                    (lat, lng, "Sarıgazi Mahallesi", "Sarıgazi Mahallesi"),
+                    (lat, lng, "SARIGAZİ MAHALLESİ", "SARIGAZİ MAHALLESİ"),
+                    // Too far away.
+                    (lat + 0.1, lng, "Uzak Mahallesi", "Uzak Mahallesi"),
+                    (lat, lng, "Yeni Mahalle", "Yeni Mahalle"),
+                    (lat + 0.01, lng, "Yeni Mahalle", "Yeni Mahalle"),
+                    (lat, lng, "Yeni Mahallesi", "Yeni Mahallesi"),
+                    (lat, lng, "FEVZİ ÇAKMAK MAH.", "FEVZİ ÇAKMAK MAH."),
+                    (lat, lng, "armutalan mahallesi", "armutalan mahallesi"),
+                    (
+                        lat,
+                        lng,
+                        "Emi\u{0307}netti\u{0307}n",
+                        "Emi\u{0307}netti\u{0307}n",
+                    ),
+                    (lat, lng, "Eminettin Mah.", "Eminettin Mah."),
+                ],
+            )),
+        );
+        let address = |line: &str, osm: &'static [(&'static str, &'static str)]| {
+            let p = place(lat, lng, &[("addr:street_address", line)]);
+            streets.address(&p, Some(osm.iter().copied()))
+        };
+        let found = |n: &str| {
+            Some(vec![
+                ("addr:housenumber".to_string(), "12".to_string()),
+                ("addr:neighbourhood".to_string(), n.to_string()),
+                ("addr:street".to_string(), "Atatürk Caddesi".to_string()),
+            ])
+        };
+        assert_eq!(
+            address(
+                "KİREMİTLİ MAH. Atatürk Cad. No:12",
+                &[("addr:neighbourhood", "Kiremitli Mah.")]
+            ),
+            found("Kiremitli Mahallesi")
+        );
+        assert_eq!(
+            address(
+                "Sarigazi Mh. Atatürk Cad. No:12",
+                &[("addr:neighbourhood", "Merkez Mahallesi")]
+            ),
+            found("Sarıgazi Mahallesi")
+        );
+        assert_eq!(
+            address("Yeni Mahallesi Atatürk Cad. No:12", &[]),
+            found("Yeni Mahalle")
+        );
+        assert_eq!(
+            address("Fevziçakmak Mh. Atatürk Cad. No:12", &[]),
+            found("Fevzi Çakmak Mahallesi")
+        );
+        assert_eq!(
+            address("Armutalan Mah. Atatürk Cad. No:12", &[]),
+            found("Armutalan Mahallesi")
+        );
+        assert_eq!(
+            address("EMİNETTİN MH. Atatürk Cad. No:12", &[]),
+            found("Eminettin Mahallesi")
+        );
+        assert_eq!(
+            address("Uzak Mah. Atatürk Cad. No:12", &[]),
+            Some(vec![
+                ("addr:housenumber".to_string(), "12".to_string()),
+                ("addr:street".to_string(), "Atatürk Caddesi".to_string()),
+            ])
+        );
+        let c = &streets.counts;
+        let get = |a: &AtomicU64| a.load(Ordering::Relaxed);
+        assert_eq!(get(&c.neighbourhood_found), 6);
+        assert_eq!(get(&c.neighbourhood_unknown), 1);
+        assert_eq!(get(&c.osm_same_neighbourhood), 1);
+        assert_eq!(get(&c.osm_other_neighbourhood), 1);
     }
 }
