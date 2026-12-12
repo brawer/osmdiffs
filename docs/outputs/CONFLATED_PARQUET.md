@@ -69,10 +69,7 @@ importance    FLOAT                          non-null, 0.0 to 1.0
 address                                      STRUCT, nullable — null unless OSM confirmed the street, see below
   tags        MAP<UTF8, UTF8>                non-null map, non-null keys and values
   line        UTF8                           nullable — the one-line address that tags came from
-  unparsed    LIST<STRUCT>                   non-null, empty if all of line was understood
-    text      UTF8                           non-null — a part of line, as written there
-    start     UINT32                         non-null — its first code point in line
-    end       UINT32                         non-null — the code point after it
+  unparsed    LIST<UINT32>                   non-null — run lengths, empty if all of line was understood
 ```
 
 A few things worth calling out that aren’t obvious from the above:
@@ -444,18 +441,20 @@ See [the note on address formats](../notes/2026-12-11-address-formats.md).
 these that the feature has. It is null if AllThePlaces gave
 `addr:street` and `addr:housenumber` apart. `unparsed` holds the
 parts of `line` that went into none of `tags`, split at commas,
-semicolons and brackets:
+semicolons and brackets. They are given as run lengths in Unicode
+code points of `line`, alternating between understood and unparsed
+text, starting with understood text. The last run is left out:
+`[4, 2, 5]` says that code points 4 to 5 and 11 to the end are
+unparsed, and `[4, 2]` that only 4 to 5 are.
 
 ```text
-{"line": "Shop 22, Cnr Easton Rd & Golden Hwy, Evaton Mall",
+{"line": "Cnr Easton Rd & Golden Hwy, Shop 22, Evaton Mall",
  "tags": {"addr:street": "Easton Road", "addr:street:corner": "Golden Highway"},
- "unparsed": [{"text": "Shop 22", "start": 0, "end": 7},
-              {"text": "Evaton Mall", "start": 37, "end": 48}]}
+ "unparsed": [28, 7, 2]}
 ```
 
-Each `text` is a slice of `line`, in the same letter case, and
-`start` and `end` count Unicode code points, so a web page can
-highlight it in `Array.from(line).slice(start, end)`. Not counted as
+Here, `Shop 22` and `Evaton Mall` are unparsed; a web page can cut
+`Array.from(line)` at these lengths to highlight them. Not counted as
 unparsed are words that only mark the other parts, such as `No.`,
 `S/N`, `Km`, `Cnr`, `&` or `Mah.`; a country name such as `South
 Africa` or `Suisse`; and any value of the feature's `addr:postcode`,

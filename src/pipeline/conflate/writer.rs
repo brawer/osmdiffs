@@ -26,7 +26,7 @@ use std::{
 };
 
 use super::ConflatedFeature;
-use super::address::{Address, UnparsedPart};
+use super::address::Address;
 use super::similar::Similar;
 use crate::{
     geometry::GeometryTally,
@@ -92,7 +92,7 @@ pub struct ParquetWriter {
     address_present: NullBufferBuilder,
     address_tags: MapBuilder<StringBuilder, StringBuilder>,
     address_lines: StringBuilder,
-    address_unparsed: ListBuilder<StructBuilder>,
+    address_unparsed: ListBuilder<UInt32Builder>,
 }
 
 /// A builder for a list of non-null strings, such as
@@ -238,29 +238,16 @@ impl MatchInfo {
     }
 }
 
-/// Appends `similar` to `builder`, a null if there is none.
-/// Appends `address.unparsed`, which is an empty list if all of the
-/// line was understood, or if there is no line.
-fn append_unparsed(builder: &mut ListBuilder<StructBuilder>, unparsed: &[UnparsedPart]) {
-    let entries = builder.values();
-    for u in unparsed {
-        entries
-            .field_builder::<StringBuilder>(0)
-            .expect("unparsed.text")
-            .append_value(&u.text);
-        entries
-            .field_builder::<UInt32Builder>(1)
-            .expect("unparsed.start")
-            .append_value(u.start);
-        entries
-            .field_builder::<UInt32Builder>(2)
-            .expect("unparsed.end")
-            .append_value(u.end);
-        entries.append(true);
+/// Appends `address.unparsed`, an empty list if all of the line was
+/// understood or there is no line; see [Address::unparsed_runs].
+fn append_unparsed(builder: &mut ListBuilder<UInt32Builder>, address: Option<&Address>) {
+    for run in address.map(Address::unparsed_runs).unwrap_or_default() {
+        builder.values().append_value(run);
     }
     builder.append(true);
 }
 
+/// Appends `similar` to `builder`, a null if there is none.
 fn append_similar(builder: &mut ListBuilder<StructBuilder>, similar: &[Similar]) {
     if similar.is_empty() {
         builder.append(false);
@@ -488,17 +475,9 @@ impl ParquetWriter {
             address_present: NullBufferBuilder::new(max_rows_per_group),
             address_tags: Self::new_key_value_map_builder(max_rows_per_group),
             address_lines: StringBuilder::with_capacity(max_rows_per_group, 0),
-            address_unparsed: ListBuilder::new(StructBuilder::new(
-                schema::unparsed_fields(),
-                vec![
-                    Box::new(StringBuilder::new()), // text
-                    Box::new(UInt32Builder::new()), // start
-                    Box::new(UInt32Builder::new()), // end
-                ],
-            ))
-            .with_field(Field::new(
+            address_unparsed: ListBuilder::new(UInt32Builder::new()).with_field(Field::new(
                 "item",
-                DataType::Struct(schema::unparsed_fields()),
+                DataType::UInt32,
                 /* nullable */ false,
             )),
         })
@@ -703,19 +682,19 @@ impl ParquetWriter {
         match row.address {
             Some(address) => {
                 self.address_present.append_non_null();
-                for (key, value) in address.tags {
+                for (key, value) in &address.tags {
                     self.address_tags.keys().append_value(key);
                     self.address_tags.values().append_value(value);
                 }
                 self.address_tags.append(true)?;
+                append_unparsed(&mut self.address_unparsed, Some(&address));
                 self.address_lines.append_option(address.line);
-                append_unparsed(&mut self.address_unparsed, &address.unparsed);
             }
             None => {
                 self.address_present.append_null();
                 self.address_tags.append(false)?;
                 self.address_lines.append_null();
-                append_unparsed(&mut self.address_unparsed, &[]);
+                append_unparsed(&mut self.address_unparsed, None);
             }
         }
 
@@ -1306,7 +1285,7 @@ mod schema {
                 Field::new("line", DataType::Utf8, NULLABLE),
                 Field::new_list(
                     "unparsed",
-                    Field::new("item", DataType::Struct(unparsed_fields()), NOT_NULLABLE),
+                    Field::new("item", DataType::UInt32, NOT_NULLABLE),
                     NOT_NULLABLE,
                 ),
             ],
@@ -1338,17 +1317,6 @@ mod schema {
             Field::new("id", DataType::UInt64, NOT_NULLABLE),
             Field::new("distance_m", DataType::Float32, NOT_NULLABLE),
             Field::new("by", DataType::Utf8, NOT_NULLABLE),
-        ]
-        .into()
-    }
-
-    /// Fields of one `address.unparsed` entry: a slice of
-    /// `address.line`, and its offsets in Unicode code points.
-    pub fn unparsed_fields() -> Fields {
-        vec![
-            Field::new("text", DataType::Utf8, NOT_NULLABLE),
-            Field::new("start", DataType::UInt32, NOT_NULLABLE),
-            Field::new("end", DataType::UInt32, NOT_NULLABLE),
         ]
         .into()
     }

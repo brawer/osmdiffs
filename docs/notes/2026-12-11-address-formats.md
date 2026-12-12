@@ -826,8 +826,9 @@ its tags? `Hauptstrasse 5, 2. OG` gives `addr:street` and
 `addr:housenumber`, but drops `2. OG` (second floor). For stats,
 for debugging, and later for a warning that shows the line in the
 web app, `conflated.parquet` now has `address.line`, the line itself,
-and `address.unparsed`, the parts of it that we didn't use, as
-slices of the line with their offsets in Unicode code points.
+and `address.unparsed`, the parts of it that we didn't use, as run
+lengths in Unicode code points that alternate between used and
+unused text.
 
 ### The rule
 

@@ -84,6 +84,28 @@ pub(super) struct Address {
     pub(super) unparsed: Vec<UnparsedPart>,
 }
 
+impl Address {
+    /// [Address::unparsed] as run lengths in code points of `line`,
+    /// alternating between understood and unparsed, starting with
+    /// understood: `[4, 2, 5]` says that code points 4..6 and 11 to
+    /// the end are unparsed. The last run is left out, so the list ends
+    /// with an unparsed run unless that one goes to the end of the
+    /// line. Empty if all of the line was understood.
+    pub(super) fn unparsed_runs(&self) -> Vec<u32> {
+        let len = self.line.as_deref().map_or(0, |l| l.chars().count() as u32);
+        let mut runs = Vec::with_capacity(2 * self.unparsed.len());
+        let mut at = 0;
+        for part in &self.unparsed {
+            runs.push(part.start - at);
+            if part.end < len {
+                runs.push(part.end - part.start);
+            }
+            at = part.end;
+        }
+        runs
+    }
+}
+
 /// A part of [Address::line] that wasn't understood: a slice of the
 /// line, and its offsets in Unicode code points.
 #[derive(
@@ -1194,6 +1216,40 @@ mod tests {
         let c = &streets.counts;
         assert_eq!(c.no_number.load(Ordering::Relaxed), 1);
         assert_eq!(c.no_number_osm_same_street.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn test_unparsed_runs() {
+        let address = |line: &str, parts: &[(u32, u32)]| Address {
+            tags: Vec::new(),
+            line: Some(line.to_string()),
+            unparsed: parts
+                .iter()
+                .map(|&(start, end)| UnparsedPart {
+                    text: line
+                        .chars()
+                        .skip(start as usize)
+                        .take((end - start) as usize)
+                        .collect(),
+                    start,
+                    end,
+                })
+                .collect(),
+        };
+        let line = "Calle Mayor 5, 2º Izda., Tienda";
+        assert_eq!(address(line, &[]).unparsed_runs(), Vec::<u32>::new());
+        assert_eq!(address(line, &[(15, 23)]).unparsed_runs(), [15, 8]);
+        assert_eq!(
+            address(line, &[(15, 23), (25, 31)]).unparsed_runs(),
+            [15, 8, 2]
+        );
+        assert_eq!(
+            address(line, &[(0, 5), (25, 31)]).unparsed_runs(),
+            [0, 5, 20]
+        );
+        let mut apart = address(line, &[]);
+        apart.line = None;
+        assert_eq!(apart.unparsed_runs(), Vec::<u32>::new());
     }
 
     #[test]
