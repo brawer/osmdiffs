@@ -68,17 +68,17 @@ pub(super) fn is_corner_word(word: &str, next: Option<&str>, first: bool) -> boo
 
 /// Words that may follow a corner word: `Corner of`, `corner with`,
 /// `esquina con`, `esquina com a` (Portuguese).
-const CORNER_TAIL_WORDS: &[&str] = &["of", "with", "con", "com", "a", "c/"];
+pub(super) const CORNER_TAIL_WORDS: &[&str] = &["of", "with", "con", "com", "a", "c/"];
 
 /// Corner words that come before both streets, as in `Cnr Logan &
 /// Kessels Rds`, even after other text: `SHOP 41 COSMO MALL Cnr
 /// MALIBONGWE DR / DAWN RD`.
-const LEADING_CORNER_WORDS: &[&str] = &["angle", "cnr", "corner", "crn", "intersection"];
+pub(super) const LEADING_CORNER_WORDS: &[&str] = &["angle", "cnr", "corner", "crn", "intersection"];
 
 /// Words that join two streets: `Cnr Logan & Kessels Rds`, `Corner of
 /// Queen and Marine Drive`, `RUTA 205 Y PEREYRA`, `Angle rue X / Place
 /// Y`.
-const JOIN_WORDS: &[&str] = &["&", "and", "y", "x", "at", "@", "with", "/", "et"];
+pub(super) const JOIN_WORDS: &[&str] = &["&", "and", "y", "x", "at", "@", "with", "/", "et"];
 
 /// The parts of `line` between commas, semicolons and brackets, with
 /// their byte offsets, trimmed and without empty ones.

@@ -8,7 +8,7 @@
 use super::nonumber::NO_NUMBER_WORDS;
 
 /// Words for a kilometre, lowercase, without a trailing dot.
-const KM_WORDS: &[&str] = &[
+pub(super) const KM_WORDS: &[&str] = &[
     "k.m",
     "kilometro",
     "kilómetro",
@@ -39,7 +39,7 @@ fn split_road_km(line: &str) -> Option<(&str, &str)> {
 }
 
 /// Words for a corner, lowercase: `Esq. Av. 21`, `cor. Calle 5`.
-const CORNER_WORDS: &[&str] = &["cor", "esq", "esquina"];
+pub(super) const CORNER_WORDS: &[&str] = &["cor", "esq", "esquina"];
 
 /// `road` without what isn't part of its name: a leading corner word
 /// (`Esq. Carr. #2`), the street it meets at a corner (`Autopista

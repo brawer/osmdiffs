@@ -11,7 +11,7 @@
 /// trailing dot: `г. Москва`, `пгт Уразово`, `с. Лозно`, `м. Київ`,
 /// `ж.к. Сердика`. `д` (деревня) counts only if no number follows it,
 /// since `д. 87` is a house number.
-const SETTLEMENT_WORDS: &[&str] = &[
+pub(super) const SETTLEMENT_WORDS: &[&str] = &[
     "аг",
     "агрогородок",
     "аул",
@@ -51,7 +51,7 @@ const SETTLEMENT_WORDS: &[&str] = &[
 
 /// Words that end a region or district: `Краснодарский край`, `Динской
 /// р-н`, `Орловская обл.`. Lowercase, without a trailing dot.
-const REGION_WORDS: &[&str] = &[
+pub(super) const REGION_WORDS: &[&str] = &[
     "край",
     "обл",
     "область",
@@ -63,7 +63,7 @@ const REGION_WORDS: &[&str] = &[
 
 /// Countries, which some lines start with: `Россия, 392000, Тамбовская
 /// обл., …`. Lowercase.
-const COUNTRIES: &[&str] = &[
+pub(super) const COUNTRIES: &[&str] = &[
     "беларусь",
     "българия",
     "казахстан",
@@ -74,7 +74,7 @@ const COUNTRIES: &[&str] = &[
 
 /// Words before a house number: `д. 87`, `дом 5`, `буд. 63 А`, `зд.
 /// 212`, `№ 14`. Lowercase, without a trailing dot.
-const NUMBER_SIGNS: &[&str] = &[
+pub(super) const NUMBER_SIGNS: &[&str] = &[
     "буд",
     "будинок",
     "вл",

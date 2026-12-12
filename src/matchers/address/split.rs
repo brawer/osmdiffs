@@ -259,7 +259,7 @@ const MONTHS: &[&str] = &[
 
 /// Words between a street and its house number: `Via Roma n. 6`,
 /// `Rua X nº 12`. Lowercase.
-const NUMBER_SIGNS: &[&str] = &[
+pub(super) const NUMBER_SIGNS: &[&str] = &[
     "n", "n.", "n°", "nº", "no", "no.", "nr", "nr.", "nro", "nro.", "num", "num.", "núm", "núm.",
 ];
 

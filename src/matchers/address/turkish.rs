@@ -287,7 +287,8 @@ fn street_start(line: &str, before: &[Word]) -> usize {
 
 /// Words that end the name of a neighbourhood (*mahalle*), folded by
 /// [fold], without a trailing dot.
-const MAHALLE_WORDS: &[&str] = &["mah", "mahalle", "mahallesi", "mahellesi", "mh", "mahh"];
+pub(super) const MAHALLE_WORDS: &[&str] =
+    &["mah", "mahalle", "mahallesi", "mahellesi", "mh", "mahh"];
 
 /// The name of the neighbourhood (*mahalle*) in a Turkish one-line
 /// address, without the word `Mahallesi`, `Mah.` or `Mh.` after it:

@@ -270,8 +270,8 @@ struct ConflatedFeature {
     /// See `pipeline::importance::score`.
     score: f32,
     matching: MatchInfo,
-    /// The `addr:*` tags of the `address` column; see [address].
-    address: Option<Vec<(String, String)>>,
+    /// The `address` column; see [address].
+    address: Option<address::Address>,
 }
 
 /// What [send_row] needs besides the features themselves.

@@ -26,6 +26,7 @@ use std::{
 };
 
 use super::ConflatedFeature;
+use super::address::Address;
 use super::similar::Similar;
 use crate::{
     geometry::GeometryTally,
@@ -90,6 +91,8 @@ pub struct ParquetWriter {
 
     address_present: NullBufferBuilder,
     address_tags: MapBuilder<StringBuilder, StringBuilder>,
+    address_lines: StringBuilder,
+    address_unparsed: ListBuilder<UInt32Builder>,
 }
 
 /// A builder for a list of non-null strings, such as
@@ -235,6 +238,15 @@ impl MatchInfo {
     }
 }
 
+/// Appends `address.unparsed`, an empty list if all of the line was
+/// understood or there is no line; see [Address::unparsed_runs].
+fn append_unparsed(builder: &mut ListBuilder<UInt32Builder>, address: Option<&Address>) {
+    for run in address.map(Address::unparsed_runs).unwrap_or_default() {
+        builder.values().append_value(run);
+    }
+    builder.append(true);
+}
+
 /// Appends `similar` to `builder`, a null if there is none.
 fn append_similar(builder: &mut ListBuilder<StructBuilder>, similar: &[Similar]) {
     if similar.is_empty() {
@@ -315,9 +327,9 @@ pub struct ParquetRow {
     agreeing: Vec<String>,
     /// See [super::evidence::disagreeing].
     disagreeing: Vec<String>,
-    /// The `addr:*` tags of the `address` column, sorted by key; see
-    /// `conflate::address`.
-    address: Option<Vec<(String, String)>>,
+    /// The `address` column: `addr:*` tags sorted by key, and what of
+    /// the line wasn't understood; see `conflate::address`.
+    address: Option<Address>,
 }
 
 /// Key under which the CycloneDX provenance BOM (see `pipeline::provenance`)
@@ -462,6 +474,12 @@ impl ParquetWriter {
 
             address_present: NullBufferBuilder::new(max_rows_per_group),
             address_tags: Self::new_key_value_map_builder(max_rows_per_group),
+            address_lines: StringBuilder::with_capacity(max_rows_per_group, 0),
+            address_unparsed: ListBuilder::new(UInt32Builder::new()).with_field(Field::new(
+                "item",
+                DataType::UInt32,
+                /* nullable */ false,
+            )),
         })
     }
 
@@ -662,17 +680,21 @@ impl ParquetWriter {
         self.importance.append_value(importance);
 
         match row.address {
-            Some(tags) => {
+            Some(address) => {
                 self.address_present.append_non_null();
-                for (key, value) in tags {
+                for (key, value) in &address.tags {
                     self.address_tags.keys().append_value(key);
                     self.address_tags.values().append_value(value);
                 }
                 self.address_tags.append(true)?;
+                append_unparsed(&mut self.address_unparsed, Some(&address));
+                self.address_lines.append_option(address.line);
             }
             None => {
                 self.address_present.append_null();
                 self.address_tags.append(false)?;
+                self.address_lines.append_null();
+                append_unparsed(&mut self.address_unparsed, None);
             }
         }
 
@@ -884,7 +906,11 @@ impl ParquetWriter {
         };
         let address_struct = StructArray::try_new(
             address_fields.clone(),
-            vec![Arc::new(self.address_tags.finish()) as ArrayRef],
+            vec![
+                Arc::new(self.address_tags.finish()) as ArrayRef,
+                Arc::new(self.address_lines.finish()) as ArrayRef,
+                Arc::new(self.address_unparsed.finish()) as ArrayRef,
+            ],
             self.address_present.finish(),
         )?;
 
@@ -1249,9 +1275,22 @@ mod schema {
         );
 
         // The street and house number of the ATP feature, as OSM would
-        // tag them; null unless OSM confirmed the street. See
-        // `conflate::address`.
-        let address = Field::new_struct("address", vec![new_key_value_field("tags")], NULLABLE);
+        // tag them; null unless OSM confirmed the street. `line` is the
+        // one-line address they came from, if any, and `unparsed` the
+        // parts of it that went into no tag. See `conflate::address`.
+        let address = Field::new_struct(
+            "address",
+            vec![
+                new_key_value_field("tags"),
+                Field::new("line", DataType::Utf8, NULLABLE),
+                Field::new_list(
+                    "unparsed",
+                    Field::new("item", DataType::UInt32, NOT_NULLABLE),
+                    NOT_NULLABLE,
+                ),
+            ],
+            NULLABLE,
+        );
 
         Schema::new(vec![
             atp,
