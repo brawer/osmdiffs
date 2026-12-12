@@ -11,7 +11,7 @@ use crate::{
     },
     pipeline::EXTERNAL_SORT_CHUNK_BYTES,
     places::{Place, PlaceReader},
-    tables::{Feature, LocalFeatureRef, OsmFeatures, StreetTable},
+    tables::{AdminTable, Feature, LocalFeatureRef, OsmFeatures, StreetTable},
 };
 use anyhow::{Context, Ok, Result};
 use ext_sort::{ExternalSorter, ExternalSorterBuilder, buffer::mem::MemoryLimitedBufferBuilder};
@@ -63,6 +63,7 @@ macro_rules! info_with_memory {
 }
 
 mod address;
+mod admin_units;
 pub(super) mod deletion;
 pub(super) mod diagnostics;
 pub(super) mod evidence;
@@ -72,6 +73,7 @@ mod s2_util;
 mod similar;
 mod writer;
 use address::Streets;
+use admin_units::AdminUnits;
 use deletion::{AtpCoverage, Candidate, Reason, deletion_reason, local_keys, place_country};
 use diagnostics::{Diagnostics, Missing};
 use local_coverage::{LocalCoverage, LocalKey, MIN_LOCAL_SHARE};
@@ -132,6 +134,11 @@ pub fn conflate(
     if neighbourhoods_path.exists() {
         inputs.push(&neighbourhoods_path);
     }
+    // Without the admin-unit table, as in some tests, nothing is looked up.
+    let admin_units_path = super::osm::admin_units_path(workdir);
+    if admin_units_path.exists() {
+        inputs.push(&admin_units_path);
+    }
     let input_modified = last_modified(&inputs)?.max(osm.modified()?);
     let out_path = workdir.join("conflated.parquet");
     let diagnostics_path = diagnostics::path(workdir);
@@ -180,6 +187,11 @@ pub fn conflate(
         open_table(&streets_path)?,
         open_table(&neighbourhoods_path)?,
     );
+    let admin_units = AdminUnits::new(if admin_units_path.exists() {
+        Some(AdminTable::open(&admin_units_path)?)
+    } else {
+        None
+    });
     let atp_reader = PlaceReader::open(atp)?;
     let num_atp_features = atp_reader.total_rows() as u64;
     let producer_progress =
@@ -203,6 +215,7 @@ pub fn conflate(
                 &RowInputs {
                     signals: &signals,
                     streets: &streets,
+                    admin_units: &admin_units,
                 },
                 producer_progress,
                 tx,
@@ -215,6 +228,7 @@ pub fn conflate(
     });
     writer_result?;
     streets.log_counts();
+    admin_units.log_counts();
     producer_result?.write(&diagnostics_path)?;
 
     Ok(out_path)
@@ -278,6 +292,8 @@ struct ConflatedFeature {
 struct RowInputs<'a> {
     signals: &'a Signals<'a>,
     streets: &'a Streets<'a>,
+    /// Looked up for every row, for logging only; see [admin_units].
+    admin_units: &'a AdminUnits<'a>,
 }
 
 /// How many candidates we keep for an ATP feature with an exclusive
@@ -1313,6 +1329,7 @@ fn send_row(
     let address = rows
         .streets
         .address(atp, osm_tags.as_ref().map(|t| t.iter().copied()));
+    rows.admin_units.observe(atp);
     let conflated = ConflatedFeature {
         atp: Some(atp.deep_clone()),
         osm: feature,

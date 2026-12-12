@@ -12,6 +12,7 @@
 //! Arrow/Parquet instead (compressed, opened and decoded batch by
 //! batch, not mapped into memory).
 
+mod admin_table;
 mod blob_table;
 mod coord_table;
 mod feature_index;
@@ -29,6 +30,7 @@ mod features {
     include!(concat!(env!("OUT_DIR"), "/tables.features.rs"));
 }
 
+pub use admin_table::{AdminLookupStats, AdminTable, AdminTableWriter, AdminUnit, NewAdminUnit};
 pub use blob_table::BlobTable;
 pub use coord_table::CoordTable;
 #[allow(unused)]
