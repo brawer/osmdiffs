@@ -165,7 +165,7 @@ pub(super) fn match_names<'t>(
 /// Whether `key` is `name:` and a language tag, such as `name:fr`,
 /// `name:sr-Latn` or `name:zh-Hant-TW`, unlike `name:etymology` or
 /// `name:left`.
-fn is_language_name_key(key: &str) -> bool {
+pub(super) fn is_language_name_key(key: &str) -> bool {
     let Some(tag) = key.strip_prefix("name:") else {
         return false;
     };

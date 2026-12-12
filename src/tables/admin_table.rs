@@ -1,0 +1,723 @@
+//! Disk-based table of OpenStreetMap's administrative units and place
+//! areas -- states, municipalities, districts, neighbourhoods -- for
+//! finding the units that a point lies in
+//! ([brawer/osmdiffs#1188](https://github.com/brawer/osmdiffs/issues/1188);
+//! see `docs/notes/2026-12-12-admin-units.md`).
+//!
+//! Each unit has a kind (such as `admin_level=8` or `place=suburb`),
+//! its names, and a simplified polygon. To find the units around a
+//! point without reading every polygon, each unit is also covered by a
+//! handful of [S2 cells](https://s2geometry.io/devguide/s2cell_hierarchy)
+//! at mixed levels, and the table has one row per (cell, unit), sorted
+//! by cell. A row may be marked *interior*: every point of the cell is
+//! in the unit, so no polygon test is needed.
+//!
+//! # File format
+//!
+//! All numbers are little-endian. Every array starts at a multiple of
+//! 8 bytes.
+//!
+//! ```text
+//! byte 0..8:     magic "admunit0"
+//! byte 8..16:    unit count
+//! byte 16..24:   row count
+//! byte 24..32:   string count
+//! byte 32..40:   kind count
+//! byte 40..48:   name reference count
+//! byte 48..56:   bit set of the S2 levels that the cells array uses
+//! byte 56..64:   offset of the units array
+//! byte 64..72:   offset of the names array
+//! byte 72..80:   offset of the kinds array
+//! byte 80..88:   offset of the cells array
+//! byte 88..96:   offset of the rows array
+//! byte 96..104:  offset of the starts array
+//! byte 104..112: offset of the chars array
+//! byte 112..120: offset of the geometries
+//! byte 120..128: total size of the geometries, in bytes
+//!
+//! units:  `unit count` records of 32 bytes: OSM feature id (u64, as
+//!         encoded by `pipeline::osm::encode_feature_id`), geometry
+//!         offset (u64, relative to the geometries), geometry length
+//!         (u32), kind (u16), reserved (u16), index of the unit's first
+//!         name in the names array (u32), name count (u32)
+//! names:  `name reference count` string indices (u32); each unit's
+//!         names, its `name` first
+//! kinds:  `kind count` string indices (u32)
+//! cells:  `row count` S2 cell ids (u64), sorted ascending
+//! rows:   `row count` unit indices (u32), aligned 1:1 with the cells
+//!         array; the top bit marks an interior cell
+//! starts: `string count + 1` byte offsets (u64) into the chars array;
+//!         the last is the size of the chars array
+//! chars:  the UTF-8 bytes of every string, concatenated
+//! geoms:  each unit's simplified polygon, as little-endian WKB
+//! ```
+
+use anyhow::{Context, Result};
+use geo::{Geometry, Intersects, Point};
+use geo_traits::to_geo::ToGeoGeometry;
+use memmap2::Mmap;
+use s2::cellid::CellID;
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    fs::{File, remove_file, rename},
+    io::{BufWriter, Write},
+    mem::size_of,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
+
+/// How many decoded polygons each thread keeps; see [AdminUnit::contains].
+/// `conflate` works in spatial order, so nearby features need the
+/// polygons of the same few units. The cache is cleared when full.
+const GEOMETRY_CACHE_SIZE: usize = 256;
+
+thread_local! {
+    /// Decoded polygons, by table address and unit index.
+    static GEOMETRIES: RefCell<HashMap<(usize, u32), Rc<Geometry>>> =
+        RefCell::new(HashMap::new());
+}
+
+/// Magic bytes identifying an `AdminTable` file.
+const FILE_SIGNATURE: &[u8; 8] = b"admunit0";
+
+/// Size of the file header, in bytes.
+const HEADER_SIZE: usize = 16 * 8;
+
+/// Size of one record in the units array, in bytes.
+const UNIT_SIZE: usize = 32;
+
+/// The bit of a row's unit index that marks an interior cell.
+const INTERIOR: u32 = 1 << 31;
+
+/// A unit to be written by [AdminTableWriter::add].
+pub struct NewAdminUnit<'n> {
+    /// The OSM feature id, as encoded by
+    /// `pipeline::osm::encode_feature_id`.
+    pub feature_id: u64,
+    /// Such as `admin_level=8` or `place=suburb`.
+    pub kind: &'n str,
+    /// The unit's names, its `name` first.
+    pub names: &'n [&'n str],
+    /// The simplified polygon or multipolygon.
+    pub geometry: &'n Geometry,
+    /// The S2 cells covering the unit, and for each whether it is
+    /// interior, i.e. lies wholly inside the unit.
+    pub covering: &'n [(CellID, bool)],
+}
+
+/// Writes an [AdminTable], one unit at a time.
+///
+/// Strings, kinds and rows are kept in memory until [Self::finish]:
+/// on the planet, a few million strings and about 10 million rows, a
+/// few hundred MB. Geometries and unit records go to temporary files
+/// right away.
+pub struct AdminTableWriter {
+    out: PathBuf,
+    units: BufWriter<File>,
+    units_path: PathBuf,
+    geoms: BufWriter<File>,
+    geoms_path: PathBuf,
+    geoms_len: u64,
+    unit_count: u32,
+    names: Vec<u32>,
+    strings: HashMap<String, u32>,
+    string_list: Vec<String>,
+    kinds: Vec<u32>,
+    kind_index: HashMap<u32, u16>,
+    rows: Vec<(u64, u32)>,
+}
+
+impl AdminTableWriter {
+    pub fn create(out: &Path) -> Result<AdminTableWriter> {
+        let units_path = tmp_path(out, "units.tmp");
+        let geoms_path = tmp_path(out, "geoms.tmp");
+        Ok(AdminTableWriter {
+            out: out.to_path_buf(),
+            units: BufWriter::new(File::create(&units_path)?),
+            units_path,
+            geoms: BufWriter::new(File::create(&geoms_path)?),
+            geoms_path,
+            geoms_len: 0,
+            unit_count: 0,
+            names: Vec::new(),
+            strings: HashMap::new(),
+            string_list: Vec::new(),
+            kinds: Vec::new(),
+            kind_index: HashMap::new(),
+            rows: Vec::new(),
+        })
+    }
+
+    fn intern(&mut self, s: &str) -> u32 {
+        if let Some(i) = self.strings.get(s) {
+            return *i;
+        }
+        let i = self.string_list.len() as u32;
+        self.strings.insert(s.to_string(), i);
+        self.string_list.push(s.to_string());
+        i
+    }
+
+    /// Adds `unit`, and returns the number of bytes of its geometry.
+    pub fn add(&mut self, unit: &NewAdminUnit) -> Result<usize> {
+        anyhow::ensure!(!unit.names.is_empty(), "admin unit without a name");
+        anyhow::ensure!(self.unit_count < INTERIOR - 1, "too many admin units");
+        let kind_string = self.intern(unit.kind);
+        let kind = match self.kind_index.get(&kind_string) {
+            Some(k) => *k,
+            None => {
+                let k = u16::try_from(self.kinds.len()).context("too many admin unit kinds")?;
+                self.kinds.push(kind_string);
+                self.kind_index.insert(kind_string, k);
+                k
+            }
+        };
+        let first_name = u32::try_from(self.names.len()).context("too many admin unit names")?;
+        for name in unit.names {
+            let i = self.intern(name);
+            self.names.push(i);
+        }
+        let mut wkb = Vec::new();
+        wkb::writer::write_geometry(&mut wkb, unit.geometry, &Default::default())?;
+        self.geoms.write_all(&wkb)?;
+
+        let index = self.unit_count;
+        self.units.write_all(&unit.feature_id.to_le_bytes())?;
+        self.units.write_all(&self.geoms_len.to_le_bytes())?;
+        self.units
+            .write_all(&u32::try_from(wkb.len())?.to_le_bytes())?;
+        self.units.write_all(&kind.to_le_bytes())?;
+        self.units.write_all(&0_u16.to_le_bytes())?;
+        self.units.write_all(&first_name.to_le_bytes())?;
+        self.units
+            .write_all(&(unit.names.len() as u32).to_le_bytes())?;
+        self.geoms_len += wkb.len() as u64;
+        self.unit_count += 1;
+
+        for (cell, interior) in unit.covering {
+            let flag = if *interior { INTERIOR } else { 0 };
+            self.rows.push((cell.0, index | flag));
+        }
+        Ok(wkb.len())
+    }
+
+    /// Writes the table, and opens it.
+    pub fn finish<'a>(mut self) -> Result<AdminTable<'a>> {
+        self.units.flush()?;
+        self.geoms.flush()?;
+        self.rows.sort_unstable();
+        self.rows.dedup();
+        let mut levels = 0_u64;
+        for (cell, _) in &self.rows {
+            levels |= 1 << CellID(*cell).level();
+        }
+
+        let unit_count = self.unit_count as u64;
+        let row_count = self.rows.len() as u64;
+        let string_count = self.string_list.len() as u64;
+        let kind_count = self.kinds.len() as u64;
+        let name_count = self.names.len() as u64;
+        let chars_len: u64 = self.string_list.iter().map(|s| s.len() as u64).sum();
+
+        let units_offset = HEADER_SIZE as u64;
+        let names_offset = units_offset + unit_count * UNIT_SIZE as u64;
+        let kinds_offset = names_offset + name_count * 4;
+        let cells_offset = align8(kinds_offset + kind_count * 4);
+        let rows_offset = cells_offset + row_count * 8;
+        let starts_offset = align8(rows_offset + row_count * 4);
+        let chars_offset = starts_offset + (string_count + 1) * 8;
+        let geoms_offset = align8(chars_offset + chars_len);
+
+        let tmp_out = tmp_path(&self.out, "tmp");
+        let mut w = BufWriter::new(File::create(&tmp_out)?);
+        w.write_all(FILE_SIGNATURE)?;
+        for value in [
+            unit_count,
+            row_count,
+            string_count,
+            kind_count,
+            name_count,
+            levels,
+            units_offset,
+            names_offset,
+            kinds_offset,
+            cells_offset,
+            rows_offset,
+            starts_offset,
+            chars_offset,
+            geoms_offset,
+            self.geoms_len,
+        ] {
+            w.write_all(&value.to_le_bytes())?;
+        }
+        std::io::copy(&mut File::open(&self.units_path)?, &mut w)?;
+        for n in &self.names {
+            w.write_all(&n.to_le_bytes())?;
+        }
+        for k in &self.kinds {
+            w.write_all(&k.to_le_bytes())?;
+        }
+        pad(&mut w, kinds_offset + kind_count * 4, cells_offset)?;
+        for (cell, _) in &self.rows {
+            w.write_all(&cell.to_le_bytes())?;
+        }
+        for (_, unit) in &self.rows {
+            w.write_all(&unit.to_le_bytes())?;
+        }
+        pad(&mut w, rows_offset + row_count * 4, starts_offset)?;
+        let mut start = 0_u64;
+        for s in &self.string_list {
+            w.write_all(&start.to_le_bytes())?;
+            start += s.len() as u64;
+        }
+        w.write_all(&start.to_le_bytes())?;
+        for s in &self.string_list {
+            w.write_all(s.as_bytes())?;
+        }
+        pad(&mut w, chars_offset + chars_len, geoms_offset)?;
+        std::io::copy(&mut File::open(&self.geoms_path)?, &mut w)?;
+        w.flush()?;
+        drop(w);
+        remove_file(&self.units_path)?;
+        remove_file(&self.geoms_path)?;
+        rename(&tmp_out, &self.out)?;
+        AdminTable::open(&self.out)
+    }
+}
+
+/// Read-only, memory-mapped table of admin units; see the module
+/// documentation.
+pub struct AdminTable<'a> {
+    _mmap: Mmap,
+    path: PathBuf,
+    units: &'a [u8],
+    names: &'a [u32],
+    kinds: &'a [u32],
+    cells: &'a [u64],
+    rows: &'a [u32],
+    starts: &'a [u64],
+    chars: &'a [u8],
+    geoms: &'a [u8],
+    levels: Vec<u64>,
+}
+
+/// One unit of an [AdminTable].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AdminUnit<'a> {
+    table: &'a AdminTable<'a>,
+    /// The unit's position in the table.
+    pub index: u32,
+}
+
+/// What one [AdminTable::units_at] call did, for logging.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AdminLookupStats {
+    /// Rows found for the point's cells.
+    pub rows: u32,
+    /// Units found through an interior row, without a polygon test.
+    pub interior_hits: u32,
+    /// Polygon tests made.
+    pub polygon_tests: u32,
+    /// Polygon tests that found the point inside.
+    pub polygon_hits: u32,
+}
+
+impl<'a> AdminTable<'a> {
+    /// Opens a table written by [AdminTableWriter].
+    pub fn open(path: &Path) -> Result<AdminTable<'a>> {
+        let file = File::open(path)?;
+        // SAFETY: We don't modify the file while it is mapped into memory.
+        let mmap = unsafe { Mmap::map(&file)? };
+        if mmap.len() < HEADER_SIZE || &mmap[0..8] != FILE_SIGNATURE {
+            anyhow::bail!("not an AdminTable: {}", path.display());
+        }
+        let header = |i: usize| -> Result<usize> {
+            let bytes: [u8; 8] = mmap[i * 8..i * 8 + 8].try_into()?;
+            Ok(usize::try_from(u64::from_le_bytes(bytes))?)
+        };
+        let bad = |what: &str| format!("bad {what} array in {}", path.display());
+        let (unit_count, row_count) = (header(1)?, header(2)?);
+        let (string_count, kind_count, name_count) = (header(3)?, header(4)?, header(5)?);
+        let level_bits = header(6)? as u64;
+        let units: &'a [u8] =
+            slice(&mmap, header(7)?, unit_count * UNIT_SIZE).with_context(|| bad("units"))?;
+        let names: &'a [u32] =
+            slice(&mmap, header(8)?, name_count).with_context(|| bad("names"))?;
+        let kinds: &'a [u32] =
+            slice(&mmap, header(9)?, kind_count).with_context(|| bad("kinds"))?;
+        let cells: &'a [u64] =
+            slice(&mmap, header(10)?, row_count).with_context(|| bad("cells"))?;
+        let rows: &'a [u32] = slice(&mmap, header(11)?, row_count).with_context(|| bad("rows"))?;
+        let starts: &'a [u64] =
+            slice(&mmap, header(12)?, string_count + 1).with_context(|| bad("starts"))?;
+        let chars_len = starts.last().map_or(0, |s| u64::from_le(*s) as usize);
+        let chars: &'a [u8] = slice(&mmap, header(13)?, chars_len).with_context(|| bad("chars"))?;
+        let geoms: &'a [u8] =
+            slice(&mmap, header(14)?, header(15)?).with_context(|| bad("geometries"))?;
+        let levels = (0..=30).filter(|l| level_bits & (1 << l) != 0).collect();
+        Ok(AdminTable {
+            _mmap: mmap,
+            path: path.to_path_buf(),
+            units,
+            names,
+            kinds,
+            cells,
+            rows,
+            starts,
+            chars,
+            geoms,
+            levels,
+        })
+    }
+
+    /// The number of units.
+    pub fn len(&self) -> usize {
+        self.units.len() / UNIT_SIZE
+    }
+
+    /// The number of (cell, unit) rows.
+    pub fn row_count(&self) -> usize {
+        self.cells.len()
+    }
+
+    /// The number of distinct strings.
+    pub fn string_count(&self) -> usize {
+        self.starts.len() - 1
+    }
+
+    /// The kinds of unit, such as `admin_level=8`, in the order of
+    /// [AdminUnit::kind_index].
+    pub fn kinds(&self) -> impl Iterator<Item = &'a str> + '_ {
+        self.kinds.iter().map(|k| self.string(*k))
+    }
+
+    /// The unit at `index`.
+    pub fn unit(&'a self, index: u32) -> AdminUnit<'a> {
+        AdminUnit { table: self, index }
+    }
+
+    /// The units whose (simplified) polygon contains the point at
+    /// `lat`, `lng`, in no particular order. `stats` counts what the
+    /// lookup did.
+    pub fn units_at(
+        &'a self,
+        lat: f64,
+        lng: f64,
+        stats: &mut AdminLookupStats,
+    ) -> Vec<AdminUnit<'a>> {
+        let leaf = CellID::from(s2::latlng::LatLng::from_degrees(lat, lng));
+        let point = Point::new(lng, lat);
+        let mut found: Vec<AdminUnit<'a>> = Vec::new();
+        for level in &self.levels {
+            let cell = leaf.parent(*level).0;
+            let start = self.cells.partition_point(|c| u64::from_le(*c) < cell);
+            let end = start + self.cells[start..].partition_point(|c| u64::from_le(*c) == cell);
+            for row in &self.rows[start..end] {
+                let row = u32::from_le(*row);
+                let index = row & !INTERIOR;
+                stats.rows += 1;
+                if found.iter().any(|u| u.index == index) {
+                    continue;
+                }
+                let unit = self.unit(index);
+                if row & INTERIOR != 0 {
+                    stats.interior_hits += 1;
+                    found.push(unit);
+                    continue;
+                }
+                stats.polygon_tests += 1;
+                if unit.contains(point) {
+                    stats.polygon_hits += 1;
+                    found.push(unit);
+                }
+            }
+        }
+        found
+    }
+
+    fn string(&self, idx: u32) -> &'a str {
+        let i = u32::from_le(idx) as usize;
+        let (start, end) = (
+            u64::from_le(self.starts[i]) as usize,
+            u64::from_le(self.starts[i + 1]) as usize,
+        );
+        // The strings were written from Rust strings, so they are UTF-8.
+        std::str::from_utf8(&self.chars[start..end]).unwrap_or_default()
+    }
+}
+
+impl<'a> AdminUnit<'a> {
+    fn record(&self) -> &'a [u8] {
+        let start = self.index as usize * UNIT_SIZE;
+        &self.table.units[start..start + UNIT_SIZE]
+    }
+
+    fn u64_at(&self, offset: usize) -> u64 {
+        u64::from_le_bytes(
+            self.record()[offset..offset + 8]
+                .try_into()
+                .expect("8 bytes"),
+        )
+    }
+
+    fn u32_at(&self, offset: usize) -> u32 {
+        u32::from_le_bytes(
+            self.record()[offset..offset + 4]
+                .try_into()
+                .expect("4 bytes"),
+        )
+    }
+
+    /// The OSM feature id, as encoded by
+    /// `pipeline::osm::encode_feature_id`.
+    #[allow(dead_code)] // for the uses in #1188, #1185 and #1198
+    pub fn feature_id(&self) -> u64 {
+        self.u64_at(0)
+    }
+
+    /// The position of [Self::kind] in [AdminTable::kinds].
+    pub fn kind_index(&self) -> u16 {
+        u16::from_le_bytes(self.record()[20..22].try_into().expect("2 bytes"))
+    }
+
+    /// Such as `admin_level=8` or `place=suburb`.
+    #[allow(dead_code)] // for the uses in #1188, #1185 and #1198
+    pub fn kind(&self) -> &'a str {
+        self.table
+            .string(self.table.kinds[self.kind_index() as usize])
+    }
+
+    /// The unit's `name`.
+    #[allow(dead_code)] // for the uses in #1188, #1185 and #1198
+    pub fn name(&self) -> &'a str {
+        self.names().next().unwrap_or_default()
+    }
+
+    /// The unit's names, its `name` first: see `pipeline::osm::admin`.
+    pub fn names(&self) -> impl Iterator<Item = &'a str> + 'a {
+        let first = self.u32_at(24) as usize;
+        let count = self.u32_at(28) as usize;
+        let table = self.table;
+        table.names[first..first + count]
+            .iter()
+            .map(move |n| table.string(*n))
+    }
+
+    /// The unit's simplified polygon.
+    pub fn geometry(&self) -> Option<Geometry> {
+        let offset = self.u64_at(8) as usize;
+        let len = self.u32_at(16) as usize;
+        let bytes = self.table.geoms.get(offset..offset + len)?;
+        Some(wkb::reader::read_wkb(bytes).ok()?.to_geometry())
+    }
+
+    /// Whether the unit's simplified polygon contains `point`, or has it
+    /// on its border. A polygon across the antimeridian may have
+    /// longitudes beyond ±180°, so the point is also tried 360° east
+    /// and west.
+    pub fn contains(&self, point: Point) -> bool {
+        let key = (self.table as *const AdminTable as usize, self.index);
+        let cached = GEOMETRIES.with_borrow(|cache| cache.get(&key).cloned());
+        let geometry = match cached {
+            Some(g) => g,
+            None => {
+                let Some(g) = self.geometry() else {
+                    return false;
+                };
+                let g = Rc::new(g);
+                GEOMETRIES.with_borrow_mut(|cache| {
+                    if cache.len() >= GEOMETRY_CACHE_SIZE {
+                        cache.clear();
+                    }
+                    cache.insert(key, g.clone());
+                });
+                g
+            }
+        };
+        [0.0, 360.0, -360.0]
+            .iter()
+            .any(|dx| geometry.intersects(&Point::new(point.x() + dx, point.y())))
+    }
+}
+
+impl std::fmt::Debug for AdminTable<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AdminTable")
+            .field("path", &self.path)
+            .field("units", &self.len())
+            .field("rows", &self.row_count())
+            .finish()
+    }
+}
+
+impl PartialEq for AdminTable<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+    }
+}
+
+impl Eq for AdminTable<'_> {}
+
+/// `out` with `ext` appended to its file name.
+fn tmp_path(out: &Path, ext: &str) -> PathBuf {
+    let mut p = PathBuf::from(out);
+    p.add_extension(ext);
+    p
+}
+
+fn align8(n: u64) -> u64 {
+    n.div_ceil(8) * 8
+}
+
+/// Writes zero bytes from `at` up to `to`.
+fn pad(w: &mut impl Write, at: u64, to: u64) -> Result<()> {
+    for _ in at..to {
+        w.write_all(&[0])?;
+    }
+    Ok(())
+}
+
+/// `len` values of `T` at `offset` in `mmap`, if aligned and in bounds.
+fn slice<'a, T>(mmap: &Mmap, offset: usize, len: usize) -> Option<&'a [T]> {
+    let size = size_of::<T>();
+    (offset.is_multiple_of(size.max(1)) && offset + len * size <= mmap.len()).then(|| {
+        // SAFETY: Alignment and bounds checked; the caller keeps the
+        // mmap alive for as long as the slice.
+        unsafe { std::slice::from_raw_parts(mmap.as_ptr().add(offset) as *const T, len) }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use geo::{LineString, Polygon};
+    use tempfile::TempDir;
+
+    fn square(x0: f64, y0: f64, size: f64) -> Geometry {
+        Geometry::Polygon(Polygon::new(
+            LineString::from(vec![
+                (x0, y0),
+                (x0 + size, y0),
+                (x0 + size, y0 + size),
+                (x0, y0 + size),
+                (x0, y0),
+            ]),
+            vec![],
+        ))
+    }
+
+    fn cell(lat: f64, lng: f64, level: u64) -> CellID {
+        CellID::from(s2::latlng::LatLng::from_degrees(lat, lng)).parent(level)
+    }
+
+    fn names_at(table: &AdminTable, lat: f64, lng: f64) -> Vec<String> {
+        let mut stats = AdminLookupStats::default();
+        let mut names: Vec<String> = table
+            .units_at(lat, lng, &mut stats)
+            .iter()
+            .map(|u| format!("{} {}", u.kind(), u.name()))
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn test_write_and_look_up() -> Result<()> {
+        let dir = TempDir::new()?;
+        let path = dir.path().join("admin.table");
+        let mut writer = AdminTableWriter::create(&path)?;
+        // A canton covering 8.0..9.0 E, 47.0..48.0 N, with one big
+        // interior cell and one border cell, and a municipality in its
+        // south-west corner, covered by one border cell.
+        let canton = square(8.0, 47.0, 1.0);
+        writer.add(&NewAdminUnit {
+            feature_id: 7,
+            kind: "admin_level=4",
+            names: &["Zug", "Zoug", "ZG"],
+            geometry: &canton,
+            covering: &[(cell(47.5, 8.5, 9), true), (cell(47.05, 8.05, 6), false)],
+        })?;
+        let town = square(8.0, 47.0, 0.1);
+        writer.add(&NewAdminUnit {
+            feature_id: 9,
+            kind: "admin_level=8",
+            names: &["Cham"],
+            geometry: &town,
+            covering: &[(cell(47.05, 8.05, 6), false)],
+        })?;
+        let table = writer.finish()?;
+        assert_eq!(table.len(), 2);
+        assert_eq!(table.row_count(), 3);
+        assert_eq!(
+            table.kinds().collect::<Vec<_>>(),
+            ["admin_level=4", "admin_level=8"]
+        );
+        assert_eq!(
+            names_at(&table, 47.05, 8.05),
+            ["admin_level=4 Zug", "admin_level=8 Cham"]
+        );
+        // In the canton's border cell, but outside the municipality.
+        assert_eq!(names_at(&table, 47.05, 8.15), ["admin_level=4 Zug"]);
+        // In the interior cell: no polygon test.
+        let mut stats = AdminLookupStats::default();
+        let units = table.units_at(47.5, 8.5, &mut stats);
+        assert_eq!(units.len(), 1);
+        assert_eq!(units[0].names().collect::<Vec<_>>(), ["Zug", "Zoug", "ZG"]);
+        assert_eq!(units[0].feature_id(), 7);
+        assert_eq!(units[0].geometry(), Some(canton));
+        assert_eq!((stats.interior_hits, stats.polygon_tests), (1, 0));
+        // Outside every cell.
+        assert!(names_at(&table, 10.0, 10.0).is_empty());
+
+        let reopened = AdminTable::open(&path)?;
+        assert_eq!(reopened.len(), 2);
+        assert_eq!(
+            names_at(&reopened, 47.05, 8.05),
+            ["admin_level=4 Zug", "admin_level=8 Cham"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_empty() -> Result<()> {
+        let dir = TempDir::new()?;
+        let path = dir.path().join("admin.table");
+        let table = AdminTableWriter::create(&path)?.finish()?;
+        assert_eq!(table.len(), 0);
+        assert!(names_at(&table, 47.0, 8.0).is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn test_antimeridian() -> Result<()> {
+        let dir = TempDir::new()?;
+        let path = dir.path().join("admin.table");
+        let mut writer = AdminTableWriter::create(&path)?;
+        // An island group from 179° E to 181° E, i.e. 179° W.
+        let fiji = square(179.0, -17.0, 2.0);
+        writer.add(&NewAdminUnit {
+            feature_id: 1,
+            kind: "admin_level=2",
+            names: &["Fiji"],
+            geometry: &fiji,
+            covering: &[
+                (cell(-16.5, -179.5, 5), false),
+                (cell(-16.5, 179.5, 5), false),
+            ],
+        })?;
+        let table = writer.finish()?;
+        assert_eq!(names_at(&table, -16.5, -179.5), ["admin_level=2 Fiji"]);
+        assert_eq!(names_at(&table, -16.5, 179.5), ["admin_level=2 Fiji"]);
+        Ok(())
+    }
+
+    #[test]
+    fn test_open_rejects_other_files() -> Result<()> {
+        let dir = TempDir::new()?;
+        let path = dir.path().join("junk");
+        std::fs::write(&path, b"not an admin table, but long enough to have a header ...........................................................")?;
+        assert!(AdminTable::open(&path).is_err());
+        Ok(())
+    }
+}

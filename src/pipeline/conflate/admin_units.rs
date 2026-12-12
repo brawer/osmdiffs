@@ -1,0 +1,382 @@
+//! Looks up the admin units of every AllThePlaces feature in the
+//! admin-unit table that `import_osm` builds, and logs what it finds
+//! ([brawer/osmdiffs#1188](https://github.com/brawer/osmdiffs/issues/1188);
+//! see `docs/notes/2026-12-12-admin-units.md`).
+//!
+//! The output doesn't change yet. The logs are meant to tell us
+//! whether the table's assumptions hold before anything depends on it:
+//! how often a lookup needs a polygon test, how long a lookup takes,
+//! and which kinds of unit carry the names that ATP gives as
+//! `addr:city` and `addr:state`, country by country.
+
+use crate::matchers::address::fold_tokens;
+use crate::places::Place;
+use crate::tables::{AdminLookupStats, AdminTable, AdminUnit};
+use crate::utils::countries::country;
+use s2::cellid::CellID;
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
+
+/// One lookup in this many gets timed. Reading the clock costs some
+/// 20–40 ns, against an expected few microseconds per lookup, so
+/// timing a sample keeps the measurement itself out of the way.
+const TIME_EVERY: u64 = 64;
+
+/// How many countries [AdminUnits::log_counts] lists per tag.
+const TOP_COUNTRIES: usize = 40;
+
+/// How many kinds it lists per country.
+const TOP_KINDS: usize = 3;
+
+/// How an ATP tag value compares to the names of the units found.
+#[derive(Default)]
+struct TagCounts {
+    /// Features with the tag, and with at least one unit found.
+    with_tag: AtomicU64,
+    /// The value is a name of a unit, exactly.
+    exact: AtomicU64,
+    /// The value is a name of a unit, ignoring case, accents and
+    /// punctuation.
+    folded: AtomicU64,
+    /// The value is no name of any unit found.
+    none: AtomicU64,
+    /// Features with the tag, but no unit found.
+    no_units: AtomicU64,
+    /// For each (country, kind index), the features whose value is a
+    /// name, exact or folded, of a unit of that kind.
+    kinds: Mutex<HashMap<([u8; 2], u16), u64>>,
+    /// For each country, the features with the tag and some unit.
+    countries: Mutex<HashMap<[u8; 2], u64>>,
+}
+
+/// The admin-unit table, and counts of what [AdminUnits::observe]
+/// found in it.
+pub(super) struct AdminUnits<'a> {
+    table: Option<AdminTable<'a>>,
+    lookups: AtomicU64,
+    lookups_with_units: AtomicU64,
+    units_found: AtomicU64,
+    rows: AtomicU64,
+    interior_hits: AtomicU64,
+    polygon_tests: AtomicU64,
+    polygon_hits: AtomicU64,
+    timed_lookups: AtomicU64,
+    timed_ns: AtomicU64,
+    max_ns: AtomicU64,
+    /// Timed lookups by duration: bucket `i` counts lookups of
+    /// 2<sup>i</sup> to 2<sup>i+1</sup> − 1 ns.
+    histogram: [AtomicU64; 40],
+    city: TagCounts,
+    state: TagCounts,
+}
+
+impl<'a> AdminUnits<'a> {
+    /// Without a table, as in some tests, nothing is looked up.
+    pub(super) fn new(table: Option<AdminTable<'a>>) -> AdminUnits<'a> {
+        AdminUnits {
+            table,
+            lookups: AtomicU64::new(0),
+            lookups_with_units: AtomicU64::new(0),
+            units_found: AtomicU64::new(0),
+            rows: AtomicU64::new(0),
+            interior_hits: AtomicU64::new(0),
+            polygon_tests: AtomicU64::new(0),
+            polygon_hits: AtomicU64::new(0),
+            timed_lookups: AtomicU64::new(0),
+            timed_ns: AtomicU64::new(0),
+            max_ns: AtomicU64::new(0),
+            histogram: std::array::from_fn(|_| AtomicU64::new(0)),
+            city: TagCounts::default(),
+            state: TagCounts::default(),
+        }
+    }
+
+    /// Looks up the units of `atp`, and counts what was found.
+    pub(super) fn observe(&self, atp: &Place) {
+        let Some(table) = &self.table else {
+            return;
+        };
+        let ll = s2::latlng::LatLng::from(CellID(atp.s2_cell_id));
+        let (lat, lng) = (ll.lat.deg(), ll.lng.deg());
+        let n = self.lookups.fetch_add(1, Ordering::Relaxed);
+        let start = n.is_multiple_of(TIME_EVERY).then(Instant::now);
+        let mut stats = AdminLookupStats::default();
+        let units = table.units_at(lat, lng, &mut stats);
+        if let Some(start) = start {
+            let ns = start.elapsed().as_nanos() as u64;
+            self.timed_lookups.fetch_add(1, Ordering::Relaxed);
+            self.timed_ns.fetch_add(ns, Ordering::Relaxed);
+            self.max_ns.fetch_max(ns, Ordering::Relaxed);
+            let bucket = (63 - ns.max(1).leading_zeros() as usize).min(self.histogram.len() - 1);
+            self.histogram[bucket].fetch_add(1, Ordering::Relaxed);
+        }
+        self.rows.fetch_add(stats.rows as u64, Ordering::Relaxed);
+        self.interior_hits
+            .fetch_add(stats.interior_hits as u64, Ordering::Relaxed);
+        self.polygon_tests
+            .fetch_add(stats.polygon_tests as u64, Ordering::Relaxed);
+        self.polygon_hits
+            .fetch_add(stats.polygon_hits as u64, Ordering::Relaxed);
+        self.units_found
+            .fetch_add(units.len() as u64, Ordering::Relaxed);
+        if !units.is_empty() {
+            self.lookups_with_units.fetch_add(1, Ordering::Relaxed);
+        }
+
+        let tag = |key: &str| {
+            atp.tags
+                .iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.trim())
+                .filter(|v| !v.is_empty())
+        };
+        let country = || country(lng, lat).map(|c| c.code_bytes()).unwrap_or(*b"--");
+        if let Some(city) = tag("addr:city") {
+            count_tag(&self.city, city, &units, country);
+        }
+        if let Some(state) = tag("addr:state").or_else(|| tag("addr:province")) {
+            count_tag(&self.state, state, &units, country);
+        }
+    }
+
+    /// Logs the counts, and the duration of the timed lookups.
+    pub(super) fn log_counts(&self) {
+        let Some(table) = &self.table else {
+            return;
+        };
+        let get = |a: &AtomicU64| a.load(Ordering::Relaxed);
+        let timed = get(&self.timed_lookups);
+        let percentile = |p: f64| -> u64 {
+            let target = (timed as f64 * p).ceil() as u64;
+            let mut seen = 0;
+            for (i, bucket) in self.histogram.iter().enumerate() {
+                seen += get(bucket);
+                if seen >= target.max(1) {
+                    return (1_u64 << (i + 1)) - 1; // the bucket's upper bound
+                }
+            }
+            0
+        };
+        log::info!(
+            units = table.len(),
+            lookups = get(&self.lookups),
+            lookups_with_units = get(&self.lookups_with_units),
+            units_found = get(&self.units_found),
+            rows = get(&self.rows),
+            interior_hits = get(&self.interior_hits),
+            polygon_tests = get(&self.polygon_tests),
+            polygon_hits = get(&self.polygon_hits),
+            timed_lookups = timed,
+            lookup_ns_mean = get(&self.timed_ns).checked_div(timed).unwrap_or(0),
+            lookup_ns_p50 = percentile(0.5),
+            lookup_ns_p90 = percentile(0.9),
+            lookup_ns_p99 = percentile(0.99),
+            lookup_ns_max = get(&self.max_ns);
+            "admin units: lookups"
+        );
+        let kinds: Vec<&str> = table.kinds().collect();
+        for (name, counts) in [("addr:city", &self.city), ("addr:state", &self.state)] {
+            log::info!(
+                tag = name,
+                with_tag = get(&counts.with_tag),
+                exact = get(&counts.exact),
+                folded = get(&counts.folded),
+                none = get(&counts.none),
+                no_units = get(&counts.no_units),
+                top_kinds_by_country = top_kinds_by_country(counts, &kinds).as_str();
+                "admin units: {name}"
+            );
+        }
+    }
+}
+
+/// Counts how `value`, the feature's `addr:city` or `addr:state`,
+/// compares to the names of `units`.
+fn count_tag(
+    counts: &TagCounts,
+    value: &str,
+    units: &[AdminUnit],
+    country: impl FnOnce() -> [u8; 2],
+) {
+    if units.is_empty() {
+        counts.no_units.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+    counts.with_tag.fetch_add(1, Ordering::Relaxed);
+    let mut matching: Vec<u16> = units
+        .iter()
+        .filter(|u| u.names().any(|n| n == value))
+        .map(|u| u.kind_index())
+        .collect();
+    if matching.is_empty() {
+        let folded = fold_tokens(value);
+        matching = units
+            .iter()
+            .filter(|u| u.names().any(|n| fold_tokens(n) == folded))
+            .map(|u| u.kind_index())
+            .collect();
+        if matching.is_empty() {
+            counts.none.fetch_add(1, Ordering::Relaxed);
+        } else {
+            counts.folded.fetch_add(1, Ordering::Relaxed);
+        }
+    } else {
+        counts.exact.fetch_add(1, Ordering::Relaxed);
+    }
+    let country = country();
+    *counts
+        .countries
+        .lock()
+        .expect("countries lock")
+        .entry(country)
+        .or_default() += 1;
+    if matching.is_empty() {
+        return;
+    }
+    matching.sort_unstable();
+    matching.dedup();
+    let mut kinds = counts.kinds.lock().expect("kinds lock");
+    for kind in matching {
+        *kinds.entry((country, kind)).or_default() += 1;
+    }
+}
+
+/// For the [TOP_COUNTRIES] countries with the most features with the
+/// tag, the [TOP_KINDS] kinds whose names match it most often, as
+/// `CH:4000:admin_level=8:3500:place=suburb:200`: the country, its
+/// features with the tag, then each kind and its matches. Countries
+/// are separated by `;`.
+fn top_kinds_by_country(counts: &TagCounts, kinds: &[&str]) -> String {
+    let countries = counts.countries.lock().expect("countries lock");
+    let by_kind = counts.kinds.lock().expect("kinds lock");
+    let mut top: Vec<(&[u8; 2], &u64)> = countries.iter().collect();
+    top.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+    top.iter()
+        .take(TOP_COUNTRIES)
+        .map(|(country, total)| {
+            let mut matches: Vec<(&str, u64)> = by_kind
+                .iter()
+                .filter(|((c, _), _)| c == *country)
+                .map(|((_, k), n)| (kinds.get(*k as usize).copied().unwrap_or("?"), *n))
+                .collect();
+            matches.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+            let mut parts = vec![
+                String::from_utf8_lossy(*country).into_owned(),
+                total.to_string(),
+            ];
+            parts.extend(
+                matches
+                    .iter()
+                    .take(TOP_KINDS)
+                    .map(|(kind, n)| format!("{kind}:{n}")),
+            );
+            parts.join(":")
+        })
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tables::{AdminTableWriter, NewAdminUnit};
+    use geo::{Geometry, LineString, Polygon};
+    use tempfile::TempDir;
+
+    fn square(x0: f64, y0: f64, size: f64) -> Geometry {
+        Geometry::Polygon(Polygon::new(
+            LineString::from(vec![
+                (x0, y0),
+                (x0 + size, y0),
+                (x0 + size, y0 + size),
+                (x0, y0 + size),
+                (x0, y0),
+            ]),
+            vec![],
+        ))
+    }
+
+    fn place(lat: f64, lng: f64, tags: &[(&str, &str)]) -> Place {
+        let coord = geo::Coord { x: lng, y: lat };
+        Place::new(
+            &coord,
+            "test".to_string(),
+            crate::matchers::MatchMask::SHOP,
+            tags.iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            &geo::Point::from(coord).into(),
+            crate::utils::UtcTimestamp(
+                time::UtcDateTime::from_unix_timestamp(1_770_000_000).unwrap(),
+            ),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn test_observe() -> anyhow::Result<()> {
+        let dir = TempDir::new()?;
+        let path = dir.path().join("admin.table");
+        let mut writer = AdminTableWriter::create(&path)?;
+        let cell = |lat: f64, lng: f64, level: u64| {
+            CellID::from(s2::latlng::LatLng::from_degrees(lat, lng)).parent(level)
+        };
+        // Zürich, its canton, both covered by one border cell.
+        let covering = [(cell(47.37, 8.54, 8), false)];
+        writer.add(&NewAdminUnit {
+            feature_id: 1,
+            kind: "admin_level=8",
+            names: &["Zürich"],
+            geometry: &square(8.4, 47.3, 0.2),
+            covering: &covering,
+        })?;
+        writer.add(&NewAdminUnit {
+            feature_id: 2,
+            kind: "admin_level=4",
+            names: &["Zürich", "ZH"],
+            geometry: &square(8.3, 47.2, 0.5),
+            covering: &covering,
+        })?;
+        let units = AdminUnits::new(Some(writer.finish()?));
+        units.observe(&place(
+            47.37,
+            8.54,
+            &[("addr:city", "Zürich"), ("addr:state", "ZH")],
+        ));
+        units.observe(&place(47.37, 8.54, &[("addr:city", "ZURICH")]));
+        units.observe(&place(47.37, 8.54, &[("addr:city", "Oerlikon")]));
+        units.observe(&place(10.0, 10.0, &[("addr:city", "Zürich")]));
+        let get = |a: &AtomicU64| a.load(Ordering::Relaxed);
+        assert_eq!(get(&units.lookups), 4);
+        assert_eq!(get(&units.lookups_with_units), 3);
+        assert_eq!(get(&units.polygon_tests), 6);
+        assert_eq!(get(&units.timed_lookups), 1);
+        assert_eq!(get(&units.city.with_tag), 3);
+        assert_eq!(get(&units.city.exact), 1);
+        assert_eq!(get(&units.city.folded), 1);
+        assert_eq!(get(&units.city.none), 1);
+        assert_eq!(get(&units.city.no_units), 1);
+        assert_eq!(get(&units.state.exact), 1);
+        let kinds: Vec<&str> = units.table.as_ref().expect("table").kinds().collect();
+        assert_eq!(
+            top_kinds_by_country(&units.city, &kinds),
+            "CH:3:admin_level=4:2:admin_level=8:2"
+        );
+        assert_eq!(
+            top_kinds_by_country(&units.state, &kinds),
+            "CH:1:admin_level=4:1"
+        );
+        units.log_counts();
+        Ok(())
+    }
+
+    #[test]
+    fn test_without_table() {
+        let units = AdminUnits::new(None);
+        units.observe(&place(47.37, 8.54, &[("addr:city", "Zürich")]));
+        assert_eq!(units.lookups.load(Ordering::Relaxed), 0);
+        units.log_counts();
+    }
+}

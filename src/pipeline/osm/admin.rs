@@ -1,0 +1,1009 @@
+//! Builds the admin-unit table, an [AdminTable] of OpenStreetMap's
+//! administrative boundaries and place areas, for finding the city,
+//! district or neighbourhood that an AllThePlaces feature lies in
+//! ([brawer/osmdiffs#1188](https://github.com/brawer/osmdiffs/issues/1188);
+//! see `docs/notes/2026-12-12-admin-units.md`).
+//!
+//! A *unit* is either
+//!
+//! - a relation tagged `boundary=administrative` with an `admin_level`
+//!   and a `name`, of kind `admin_level=N`;
+//! - a `type=multipolygon` or `type=boundary` relation with one of the
+//!   [PLACE_KINDS] as `place`, and a `name`, of kind `place=…`; or
+//! - a closed way with one of the [PLACE_KINDS] and a `name`.
+//!
+//! As for the street-name index, most of the reading rides along with
+//! `prune.rs`, which decompresses every blob of the planet anyway:
+//!
+//! 1. While pruning relations, keep the IDs of the [is_ring_member]
+//!    ways of every unit relation (`osm-prune.admin-ways`).
+//! 2. While pruning ways, keep the IDs of the nodes of those ways, and
+//!    of closed place ways (`osm-prune.admin-nodes`).
+//! 3. While pruning nodes, keep the positions of those nodes
+//!    (`osm-prune.admin-coords`).
+//!
+//! Then [build] makes two passes of its own:
+//!
+//! 4. Over the ways: store each member way as a line, and turn each
+//!    closed place way into a unit.
+//! 5. Over the relations: stitch the member lines of each unit relation
+//!    into a polygon, with the same [GeometryBuilder] as the feature
+//!    index.
+//!
+//! Every polygon is simplified ([simplify]) and covered by S2 cells
+//! ([covering]) before it goes into the table.
+
+use super::prune::Prunings;
+use super::streets::is_language_name_key;
+use super::{BlobReader, encode_feature_id};
+use crate::geometry::{GeometryBuilder, PolygonFill, build_line, build_ring};
+use crate::make_progress_bar;
+use crate::pipeline::{EXTERNAL_SORT_CHUNK_BYTES, earliest_modified};
+use crate::tables::{AdminTable, AdminTableWriter, GeometryTable, NewAdminUnit};
+use anyhow::{Ok, Result};
+use geo::{
+    BoundingRect, ChamberlainDuquetteArea, Contains, CoordsIter, Geometry, Intersects,
+    MultiPolygon, Polygon, Rect, Simplify, coord,
+};
+use indicatif::MultiProgress;
+use osm_pbf_iter::{Blob, Primitive, PrimitiveBlock, RelationMemberType};
+use rayon::prelude::*;
+use s2::cell::Cell;
+use s2::cellid::CellID;
+use s2::region::RegionCoverer;
+use std::collections::HashMap;
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::sync_channel;
+use std::thread;
+
+/// The values of `place` that make a named area a unit. Left out are
+/// places that aren't settlements or parts of one, such as `island`,
+/// `square` or `farm`.
+pub(super) const PLACE_KINDS: &[&str] = &[
+    "state",
+    "province",
+    "region",
+    "county",
+    "district",
+    "municipality",
+    "city",
+    "town",
+    "village",
+    "hamlet",
+    "borough",
+    "suburb",
+    "quarter",
+    "neighbourhood",
+];
+
+/// At most this many S2 cells cover a unit.
+const MAX_COVERING_CELLS: usize = 32;
+
+/// The finest S2 level of a covering cell, about 150 m across. A finer
+/// border cell would save few polygon tests.
+const MAX_COVERING_LEVEL: u64 = 16;
+
+/// Bounds of the simplification tolerance, in meters; see [simplify].
+const MIN_TOLERANCE_METERS: f64 = 5.0;
+const MAX_TOLERANCE_METERS: f64 = 200.0;
+
+/// Meters per degree of latitude, roughly.
+const METERS_PER_DEGREE: f64 = 111_320.0;
+
+/// Path, within `workdir`, of the admin-unit table.
+pub(crate) fn path(workdir: &Path) -> PathBuf {
+    workdir.join("osm-admin-units.table")
+}
+
+/// Path, within `workdir`, of the lines of the member ways of unit
+/// relations, which [build] writes in its way pass and reads in its
+/// relation pass.
+fn ways_path(workdir: &Path) -> PathBuf {
+    workdir.join("osm-admin.ways.geometry")
+}
+
+/// The kind of unit that a relation with `tags` is, if it is one:
+/// `admin_level=8` for a named `boundary=administrative` with
+/// `admin_level=8`, `place=suburb` for a named multipolygon or boundary
+/// relation with `place=suburb`.
+pub(super) fn relation_kind<'t>(tags: impl Iterator<Item = (&'t str, &'t str)>) -> Option<String> {
+    let (mut boundary, mut admin_level, mut place, mut rel_type, mut name) =
+        (None, None, None, None, false);
+    for (key, value) in tags {
+        match key {
+            "boundary" => boundary = Some(value),
+            "admin_level" => admin_level = Some(value.trim()),
+            "place" => place = Some(value),
+            "type" => rel_type = Some(value),
+            "name" => name = !value.trim().is_empty(),
+            _ => {}
+        }
+    }
+    if !name {
+        return None;
+    }
+    if boundary == Some("administrative")
+        && let Some(level) = admin_level
+        && level.parse::<u8>().is_ok_and(|l| (1..=15).contains(&l))
+    {
+        return Some(format!("admin_level={level}"));
+    }
+    match (rel_type, place) {
+        (Some("multipolygon" | "boundary"), Some(place)) if PLACE_KINDS.contains(&place) => {
+            Some(format!("place={place}"))
+        }
+        _ => None,
+    }
+}
+
+/// The kind of unit that a closed way with `tags` is, if it is one:
+/// `place=suburb` for a named `place=suburb`.
+pub(super) fn place_way_kind<'t>(tags: impl Iterator<Item = (&'t str, &'t str)>) -> Option<String> {
+    let (mut place, mut name) = (None, false);
+    for (key, value) in tags {
+        match key {
+            "place" => place = Some(value),
+            "name" => name = !value.trim().is_empty(),
+            _ => {}
+        }
+    }
+    let place = place.filter(|p| name && PLACE_KINDS.contains(p))?;
+    Some(format!("place={place}"))
+}
+
+/// Whether a way `refs` could be a ring: closed, with at least three
+/// distinct nodes.
+pub(super) fn is_closed(refs: &[i64]) -> bool {
+    refs.len() >= 4 && refs.first() == refs.last()
+}
+
+/// Whether a relation member with `role` is part of the unit's border.
+/// Boundary relations also have `subarea` members, the units inside,
+/// and `admin_centre` or `label` nodes; those aren't part of the
+/// polygon, and a `subarea` would otherwise become a hole.
+pub(super) fn is_ring_member(role: &str) -> bool {
+    matches!(role, "outer" | "inner" | "")
+}
+
+/// The names of a unit with `tags`, its `name` first: its names in
+/// single languages (`name:fr`), `short_name`, `official_name`, and,
+/// for units at `admin_level` 6 or lower (states, provinces,
+/// counties), its `ref`, such as `SP` or `ZH`.
+pub(super) fn unit_names<'t>(
+    kind: &str,
+    tags: impl Iterator<Item = (&'t str, &'t str)> + Clone,
+) -> Vec<&'t str> {
+    let mut names: Vec<&str> = Vec::new();
+    let mut push = |value: &'t str| {
+        let value = value.trim();
+        if !value.is_empty() && !names.contains(&value) {
+            names.push(value);
+        }
+    };
+    let Some(name) = tags.clone().find(|(k, _)| *k == "name").map(|(_, v)| v) else {
+        return Vec::new();
+    };
+    push(name);
+    let high = kind
+        .strip_prefix("admin_level=")
+        .and_then(|l| l.parse::<u8>().ok())
+        .is_some_and(|l| l <= 6);
+    for (key, value) in tags {
+        if is_language_name_key(key)
+            || key == "short_name"
+            || key == "official_name"
+            || (high && key == "ref")
+        {
+            push(value);
+        }
+    }
+    names
+}
+
+/// `geometry` simplified with the Douglas–Peucker algorithm, with a
+/// tolerance of 1% of the square root of its area, but at least
+/// [MIN_TOLERANCE_METERS] and at most [MAX_TOLERANCE_METERS]: about 7 m
+/// for a neighbourhood of 0.5 km², 45 m for a municipality of 20 km²,
+/// and 200 m for a canton. A ring that would collapse stays as it was.
+pub(super) fn simplify(geometry: &MultiPolygon) -> MultiPolygon {
+    let area = geometry.chamberlain_duquette_unsigned_area();
+    let meters = (0.01 * area.sqrt()).clamp(MIN_TOLERANCE_METERS, MAX_TOLERANCE_METERS);
+    let epsilon = meters / METERS_PER_DEGREE;
+    MultiPolygon::new(
+        geometry
+            .iter()
+            .map(|polygon| {
+                let simplified = polygon.simplify(epsilon);
+                let ok = simplified.exterior().0.len() >= 4
+                    && simplified.interiors().iter().all(|r| r.0.len() >= 4);
+                if ok { simplified } else { polygon.clone() }
+            })
+            .collect(),
+    )
+}
+
+/// The polygons in `geometry`, the result of a [GeometryBuilder]: its
+/// polygon area, without any lines or points that could not be closed
+/// into rings.
+fn polygons(geometry: Geometry) -> Option<MultiPolygon> {
+    let polygons: Vec<Polygon> = match geometry {
+        Geometry::Polygon(p) => vec![p],
+        Geometry::MultiPolygon(mp) => mp.0,
+        Geometry::GeometryCollection(gc) => {
+            gc.0.into_iter()
+                .filter_map(polygons)
+                .flat_map(|mp| mp.0)
+                .collect()
+        }
+        _ => Vec::new(),
+    };
+    (!polygons.is_empty()).then(|| MultiPolygon::new(polygons))
+}
+
+/// How a cell relates to a unit's polygon, judged by the cell's
+/// bounding rectangle in degrees.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Relation {
+    /// The rectangle doesn't touch the polygon, so neither does the cell.
+    Outside,
+    /// The rectangle lies inside the polygon, so the cell does too.
+    Inside,
+    /// Anything else.
+    Border,
+}
+
+fn relate(cell: CellID, geometry: &MultiPolygon) -> Relation {
+    let bound = Cell::from(cell).rect_bound();
+    let (lng_lo, lng_hi) = (bound.lng_lo().deg(), bound.lng_hi().deg());
+    let (lat_lo, lat_hi) = (bound.lat_lo().deg(), bound.lat_hi().deg());
+    if lng_lo > lng_hi {
+        return Relation::Border; // across the antimeridian
+    }
+    let mut touches = false;
+    // A polygon across the antimeridian may have longitudes beyond ±180°.
+    for dx in [0.0, 360.0, -360.0] {
+        let rect = Rect::new(
+            coord! { x: lng_lo + dx, y: lat_lo },
+            coord! { x: lng_hi + dx, y: lat_hi },
+        )
+        .to_polygon();
+        if !geometry.intersects(&rect) {
+            continue;
+        }
+        if geometry.contains(&rect) {
+            return Relation::Inside;
+        }
+        touches = true;
+    }
+    if touches {
+        Relation::Border
+    } else {
+        Relation::Outside
+    }
+}
+
+/// The S2 cells covering `geometry`, at most [MAX_COVERING_CELLS], and
+/// for each whether it is interior, i.e. inside the polygon. Starts
+/// from the covering of the bounding box, which the `s2` crate can
+/// compute, drops the cells outside the polygon, and splits the largest
+/// border cells while the budget allows.
+pub(super) fn covering(geometry: &MultiPolygon) -> Vec<(CellID, bool)> {
+    let Some(bbox) = geometry.bounding_rect() else {
+        return Vec::new();
+    };
+    let wrap = |x: f64| (x + 180.0).rem_euclid(360.0) - 180.0;
+    let (lng_lo, lng_hi) = if bbox.width() >= 360.0 {
+        (-180.0, 180.0)
+    } else if bbox.min().x < -180.0 || bbox.max().x > 180.0 {
+        (wrap(bbox.min().x), wrap(bbox.max().x))
+    } else {
+        (bbox.min().x, bbox.max().x)
+    };
+    let rect = s2::rect::Rect::from_degrees(
+        bbox.min().y.max(-90.0),
+        lng_lo,
+        bbox.max().y.min(90.0),
+        lng_hi,
+    );
+    let coverer = RegionCoverer {
+        min_level: 0,
+        max_level: MAX_COVERING_LEVEL as u8,
+        level_mod: 1,
+        max_cells: MAX_COVERING_CELLS / 2,
+    };
+    let mut inside: Vec<CellID> = Vec::new();
+    let mut border: Vec<CellID> = Vec::new();
+    for cell in coverer.covering(&rect).0 {
+        match relate(cell, geometry) {
+            Relation::Outside => {}
+            Relation::Inside => inside.push(cell),
+            Relation::Border => border.push(cell),
+        }
+    }
+    // Split the largest border cell while its children fit the budget.
+    while inside.len() + border.len() + 3 <= MAX_COVERING_CELLS
+        && let Some((i, cell)) = border
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.level() < MAX_COVERING_LEVEL)
+            .min_by_key(|(_, c)| c.level())
+            .map(|(i, c)| (i, *c))
+    {
+        border.swap_remove(i);
+        for child in cell.children() {
+            match relate(child, geometry) {
+                Relation::Outside => {}
+                Relation::Inside => inside.push(child),
+                Relation::Border => border.push(child),
+            }
+        }
+    }
+    let mut cells: Vec<(CellID, bool)> = inside
+        .into_iter()
+        .map(|c| (c, true))
+        .chain(border.into_iter().map(|c| (c, false)))
+        .collect();
+    cells.sort_unstable_by_key(|(c, _)| c.0);
+    cells
+}
+
+/// A unit ready to be written: see [NewAdminUnit].
+struct Unit {
+    feature_id: u64,
+    kind: String,
+    names: Vec<String>,
+    geometry: Geometry,
+    covering: Vec<(CellID, bool)>,
+    /// Vertices before and after [simplify].
+    vertices: (usize, usize),
+}
+
+/// Simplifies and covers `polygons`; see [simplify] and [covering].
+fn make_unit(feature_id: u64, kind: String, names: Vec<String>, polygons: MultiPolygon) -> Unit {
+    let before = polygons.coords_count();
+    let simplified = simplify(&polygons);
+    let after = simplified.coords_count();
+    let covering = covering(&simplified);
+    let geometry = if simplified.0.len() == 1 {
+        Geometry::Polygon(simplified.0.into_iter().next().expect("one polygon"))
+    } else {
+        Geometry::MultiPolygon(simplified)
+    };
+    Unit {
+        feature_id,
+        kind,
+        names,
+        geometry,
+        covering,
+        vertices: (before, after),
+    }
+}
+
+/// What [build] counts, for the log.
+#[derive(Default)]
+struct Counts {
+    units_by_kind: HashMap<String, u64>,
+    rows: u64,
+    interior_rows: u64,
+    geometry_bytes: u64,
+    vertices_before: u64,
+    vertices_after: u64,
+    units_without_covering: u64,
+}
+
+impl Counts {
+    fn add(&mut self, unit: &Unit, geometry_bytes: usize) {
+        *self.units_by_kind.entry(unit.kind.clone()).or_default() += 1;
+        self.rows += unit.covering.len() as u64;
+        self.interior_rows += unit.covering.iter().filter(|(_, i)| *i).count() as u64;
+        self.geometry_bytes += geometry_bytes as u64;
+        self.vertices_before += unit.vertices.0 as u64;
+        self.vertices_after += unit.vertices.1 as u64;
+        if unit.covering.is_empty() {
+            self.units_without_covering += 1;
+        }
+    }
+
+    /// The kinds with the most units, most first, as `kind:count`
+    /// separated by commas.
+    fn by_kind(&self) -> String {
+        let mut kinds: Vec<(&String, &u64)> = self.units_by_kind.iter().collect();
+        kinds.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+        kinds
+            .iter()
+            .take(40)
+            .map(|(k, n)| format!("{k}:{n}"))
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+}
+
+/// Writes `unit` to `writer`, and counts it.
+fn write_unit(writer: &mut AdminTableWriter, counts: &mut Counts, unit: Unit) -> Result<()> {
+    let names: Vec<&str> = unit.names.iter().map(String::as_str).collect();
+    let bytes = writer.add(&NewAdminUnit {
+        feature_id: unit.feature_id,
+        kind: &unit.kind,
+        names: &names,
+        geometry: &unit.geometry,
+        covering: &unit.covering,
+    })?;
+    counts.add(&unit, bytes);
+    Ok(())
+}
+
+/// Builds the admin-unit table from `prunings.admin_coords`, or opens
+/// it if it is newer than its inputs.
+pub(super) fn build<'a>(
+    reader: &mut BlobReader<File>,
+    prunings: &Prunings,
+    progress: &MultiProgress,
+    workdir: &Path,
+) -> Result<AdminTable<'a>> {
+    let out = path(workdir);
+    let coords = &prunings.admin_coords;
+    let admin_ways = &prunings.admin_ways;
+    if out.exists()
+        && earliest_modified(&[&out])?
+            >= reader
+                .modified()?
+                .max(coords.modified()?)
+                .max(admin_ways.modified()?)
+    {
+        return AdminTable::open(&out);
+    }
+
+    let mut writer = AdminTableWriter::create(&out)?;
+    let mut counts = Counts::default();
+
+    // Pass 1: member ways to lines, closed place ways to units.
+    let progress_bar = make_progress_bar(
+        progress,
+        "osm.admin.ways  ",
+        reader.count_way_blobs() as u64,
+        "blobs",
+    );
+    let missing_nodes = AtomicU64::new(0);
+    let place_ways = AtomicU64::new(0);
+    let mut way_lines: Option<GeometryTable> = None;
+    thread::scope(|s| {
+        let progress_bar = &progress_bar;
+        let (missing_nodes, place_ways) = (&missing_nodes, &place_ways);
+        let num_workers = usize::from(thread::available_parallelism()?);
+        let (blob_tx, blob_rx) = sync_channel::<Blob>(num_workers);
+        let (line_tx, line_rx) = sync_channel::<(u64, Geometry)>(1024);
+        let (unit_tx, unit_rx) = sync_channel::<Unit>(1024);
+        let producer = s.spawn(|| reader.send_way_blobs(blob_tx));
+        let consumer = s.spawn(move || {
+            blob_rx.into_iter().par_bridge().try_for_each(|blob| {
+                let data = blob.into_data(); // decompress
+                let block = PrimitiveBlock::parse(&data);
+                for primitive in block.primitives() {
+                    let Primitive::Way(way) = primitive else {
+                        continue;
+                    };
+                    let member = admin_ways.contains(way.id);
+                    let kind = place_way_kind(way.tags());
+                    if !member && kind.is_none() {
+                        continue;
+                    }
+                    let refs: Vec<i64> = way.refs().collect();
+                    let points: Vec<geo::Coord> = refs
+                        .iter()
+                        .filter_map(|id| u64::try_from(*id).ok().and_then(|id| coords.get(id)))
+                        .collect();
+                    if points.len() < refs.len() {
+                        missing_nodes
+                            .fetch_add((refs.len() - points.len()) as u64, Ordering::Relaxed);
+                    }
+                    if member && let Some(line) = build_line(points.clone()) {
+                        line_tx.send((way.id, line))?;
+                    }
+                    if let Some(kind) = kind
+                        && is_closed(&refs)
+                        && let Some(polygons) = build_ring(points).and_then(polygons)
+                    {
+                        let names = unit_names(&kind, way.tags());
+                        let names = names.into_iter().map(String::from).collect();
+                        let id = encode_feature_id(RelationMemberType::Way, way.id);
+                        place_ways.fetch_add(1, Ordering::Relaxed);
+                        unit_tx.send(make_unit(id, kind, names, polygons))?;
+                    }
+                }
+                progress_bar.inc(1);
+                Ok(())
+            })
+        });
+        let lines_writer = s.spawn(|| {
+            way_lines = Some(GeometryTable::create(
+                line_rx.into_iter(),
+                workdir,
+                &ways_path(workdir),
+                EXTERNAL_SORT_CHUNK_BYTES,
+            )?);
+            Ok(())
+        });
+        let (writer, counts) = (&mut writer, &mut counts);
+        let units_writer = s.spawn(move || {
+            for unit in unit_rx {
+                write_unit(writer, counts, unit)?;
+            }
+            Ok(())
+        });
+        units_writer.join().expect("panic in units writer")?;
+        lines_writer.join().expect("panic in lines writer")?;
+        consumer.join().expect("panic in consumer")?;
+        producer.join().expect("panic in producer")?;
+        Ok(())
+    })?;
+    let way_lines = way_lines.expect("way lines");
+    progress_bar.finish_with_message(format!(
+        "blobs → {} member ways, {} place ways",
+        way_lines.len(),
+        place_ways.load(Ordering::Relaxed)
+    ));
+
+    // Pass 2: unit relations to units.
+    let progress_bar = make_progress_bar(
+        progress,
+        "osm.admin.rels  ",
+        reader.count_relation_blobs() as u64,
+        "blobs",
+    );
+    let relations = AtomicU64::new(0);
+    let without_geometry = AtomicU64::new(0);
+    let missing_ways = AtomicU64::new(0);
+    thread::scope(|s| {
+        let progress_bar = &progress_bar;
+        let way_lines = &way_lines;
+        let (relations, without_geometry, missing_ways) =
+            (&relations, &without_geometry, &missing_ways);
+        let num_workers = usize::from(thread::available_parallelism()?);
+        let (blob_tx, blob_rx) = sync_channel::<Blob>(num_workers);
+        let (unit_tx, unit_rx) = sync_channel::<Unit>(1024);
+        let producer = s.spawn(|| reader.send_relation_blobs(blob_tx));
+        let consumer = s.spawn(move || {
+            blob_rx.into_iter().par_bridge().try_for_each(|blob| {
+                let data = blob.into_data(); // decompress
+                let block = PrimitiveBlock::parse(&data);
+                for primitive in block.primitives() {
+                    let Primitive::Relation(relation) = primitive else {
+                        continue;
+                    };
+                    let Some(kind) = relation_kind(relation.tags()) else {
+                        continue;
+                    };
+                    relations.fetch_add(1, Ordering::Relaxed);
+                    let mut builder = GeometryBuilder::new(PolygonFill::Containment);
+                    for (role, id, member_type) in relation.members() {
+                        if member_type != RelationMemberType::Way || !is_ring_member(role) {
+                            continue;
+                        }
+                        match way_lines.lookup(id) {
+                            Some(line) => builder.add(&line),
+                            None => {
+                                missing_ways.fetch_add(1, Ordering::Relaxed);
+                            }
+                        }
+                    }
+                    let Some(polygons) = builder.finish().and_then(polygons) else {
+                        let n = without_geometry.fetch_add(1, Ordering::Relaxed);
+                        if n < 20 {
+                            log::warn!(
+                                "admin units: could not build a polygon for relation/{}",
+                                relation.id
+                            );
+                        }
+                        continue;
+                    };
+                    let names = unit_names(&kind, relation.tags());
+                    let names = names.into_iter().map(String::from).collect();
+                    let id = encode_feature_id(RelationMemberType::Relation, relation.id);
+                    unit_tx.send(make_unit(id, kind, names, polygons))?;
+                }
+                progress_bar.inc(1);
+                Ok(())
+            })
+        });
+        let (writer, counts) = (&mut writer, &mut counts);
+        let units_writer = s.spawn(move || {
+            for unit in unit_rx {
+                write_unit(writer, counts, unit)?;
+            }
+            Ok(())
+        });
+        units_writer.join().expect("panic in units writer")?;
+        consumer.join().expect("panic in consumer")?;
+        producer.join().expect("panic in producer")?;
+        Ok(())
+    })?;
+    let member_ways_bytes = std::fs::metadata(ways_path(workdir))?.len();
+    drop(way_lines);
+    std::fs::remove_file(ways_path(workdir))?;
+
+    let table = writer.finish()?;
+    let bytes = std::fs::metadata(&out)?.len();
+    progress_bar.finish_with_message(format!(
+        "blobs → {} units, {} rows, {} bytes",
+        table.len(),
+        table.row_count(),
+        bytes
+    ));
+    log::info!(
+        units = table.len(),
+        units_by_kind = counts.by_kind().as_str(),
+        unit_relations = relations.load(Ordering::Relaxed),
+        relations_without_geometry = without_geometry.load(Ordering::Relaxed),
+        place_ways = place_ways.load(Ordering::Relaxed),
+        missing_member_ways = missing_ways.load(Ordering::Relaxed),
+        missing_nodes = missing_nodes.load(Ordering::Relaxed),
+        member_ways_bytes = member_ways_bytes,
+        rows = counts.rows,
+        interior_rows = counts.interior_rows,
+        units_without_covering = counts.units_without_covering,
+        strings = table.string_count(),
+        vertices_before_simplify = counts.vertices_before,
+        vertices_after_simplify = counts.vertices_after,
+        geometry_bytes = counts.geometry_bytes,
+        bytes = bytes;
+        "built admin-unit table"
+    );
+    Ok(table)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use geo::{LineString, polygon};
+    use tempfile::TempDir;
+
+    fn tags(
+        pairs: &[(&'static str, &'static str)],
+    ) -> impl Iterator<Item = (&'static str, &'static str)> + Clone {
+        pairs.iter().copied()
+    }
+
+    #[test]
+    fn test_relation_kind() {
+        let kind = |pairs: &[(&'static str, &'static str)]| relation_kind(tags(pairs));
+        assert_eq!(
+            kind(&[
+                ("type", "boundary"),
+                ("boundary", "administrative"),
+                ("admin_level", "8"),
+                ("name", "Cham")
+            ]),
+            Some("admin_level=8".into())
+        );
+        assert_eq!(
+            kind(&[("boundary", "administrative"), ("admin_level", "8")]),
+            None
+        );
+        assert_eq!(
+            kind(&[
+                ("boundary", "administrative"),
+                ("admin_level", "x"),
+                ("name", "Cham")
+            ]),
+            None
+        );
+        assert_eq!(
+            kind(&[
+                ("type", "multipolygon"),
+                ("place", "suburb"),
+                ("name", "Wiedikon")
+            ]),
+            Some("place=suburb".into())
+        );
+        assert_eq!(
+            kind(&[
+                ("type", "multipolygon"),
+                ("place", "island"),
+                ("name", "Ufenau")
+            ]),
+            None
+        );
+        assert_eq!(
+            kind(&[("type", "route"), ("place", "suburb"), ("name", "Wiedikon")]),
+            None
+        );
+    }
+
+    #[test]
+    fn test_place_way_kind() {
+        let kind = |pairs: &[(&'static str, &'static str)]| place_way_kind(tags(pairs));
+        assert_eq!(
+            kind(&[("place", "neighbourhood"), ("name", "Kiremitli")]),
+            Some("place=neighbourhood".into())
+        );
+        assert_eq!(kind(&[("place", "neighbourhood")]), None);
+        assert_eq!(kind(&[("place", "square"), ("name", "Paradeplatz")]), None);
+    }
+
+    #[test]
+    fn test_is_ring_member() {
+        assert!(is_ring_member("outer"));
+        assert!(is_ring_member("inner"));
+        assert!(is_ring_member(""));
+        assert!(!is_ring_member("subarea"));
+        assert!(!is_ring_member("admin_centre"));
+        assert!(!is_ring_member("label"));
+    }
+
+    #[test]
+    fn test_is_closed() {
+        assert!(is_closed(&[1, 2, 3, 1]));
+        assert!(!is_closed(&[1, 2, 1]));
+        assert!(!is_closed(&[1, 2, 3, 4]));
+    }
+
+    #[test]
+    fn test_unit_names() {
+        let canton = [
+            ("name", "Zug"),
+            ("name:fr", "Zoug"),
+            ("name:de", "Zug"),
+            ("ref", "ZG"),
+            ("official_name", "Kanton Zug"),
+            ("name:etymology", "x"),
+        ];
+        assert_eq!(
+            unit_names("admin_level=4", tags(&canton)),
+            ["Zug", "Zoug", "ZG", "Kanton Zug"]
+        );
+        let town = [("name", "Cham"), ("ref", "1702")];
+        assert_eq!(unit_names("admin_level=8", tags(&town)), ["Cham"]);
+        assert!(unit_names("place=suburb", tags(&[("ref", "1")])).is_empty());
+    }
+
+    #[test]
+    fn test_simplify() {
+        // A square of about 1.1 km, with a 0.5 m kink on one side: the
+        // tolerance is about 11 m, so the kink goes.
+        let square = MultiPolygon::new(vec![polygon![
+            (x: 8.0, y: 47.0),
+            (x: 8.005, y: 47.000005),
+            (x: 8.01, y: 47.0),
+            (x: 8.01, y: 47.01),
+            (x: 8.0, y: 47.01),
+            (x: 8.0, y: 47.0),
+        ]]);
+        assert_eq!(simplify(&square).coords_count(), 5);
+        // A triangle too small to simplify further stays as it is.
+        let tiny = MultiPolygon::new(vec![Polygon::new(
+            LineString::from(vec![
+                (8.0, 47.0),
+                (8.00001, 47.0),
+                (8.0, 47.00001),
+                (8.0, 47.0),
+            ]),
+            vec![],
+        )]);
+        assert_eq!(simplify(&tiny), tiny);
+    }
+
+    #[test]
+    fn test_covering() {
+        // A square of about 11 km around Zug.
+        let square = MultiPolygon::new(vec![polygon![
+            (x: 8.45, y: 47.10),
+            (x: 8.60, y: 47.10),
+            (x: 8.60, y: 47.20),
+            (x: 8.45, y: 47.20),
+            (x: 8.45, y: 47.10),
+        ]]);
+        let cells = covering(&square);
+        assert!(!cells.is_empty() && cells.len() <= MAX_COVERING_CELLS);
+        // Every point of the square is in one of the cells.
+        for (lat, lng) in [(47.1, 8.45), (47.15, 8.5), (47.2, 8.6), (47.199, 8.451)] {
+            let leaf = CellID::from(s2::latlng::LatLng::from_degrees(lat, lng));
+            assert!(
+                cells.iter().any(|(c, _)| c.contains(&leaf)),
+                "{lat},{lng} not covered"
+            );
+        }
+        // Interior cells are inside the square.
+        assert!(cells.iter().any(|(_, interior)| *interior));
+        for (cell, interior) in &cells {
+            if *interior {
+                let c = s2::latlng::LatLng::from(Cell::from(*cell).center());
+                assert!(square.contains(&geo::Point::new(c.lng.deg(), c.lat.deg())));
+            }
+        }
+        assert!(covering(&MultiPolygon::new(vec![])).is_empty());
+    }
+
+    #[test]
+    fn test_covering_across_antimeridian() {
+        let fiji = MultiPolygon::new(vec![polygon![
+            (x: 179.0, y: -17.0),
+            (x: 181.0, y: -17.0),
+            (x: 181.0, y: -16.0),
+            (x: 179.0, y: -16.0),
+            (x: 179.0, y: -17.0),
+        ]]);
+        let cells = covering(&fiji);
+        for (lat, lng) in [(-16.5, 179.5), (-16.5, -179.5)] {
+            let leaf = CellID::from(s2::latlng::LatLng::from_degrees(lat, lng));
+            assert!(
+                cells.iter().any(|(c, _)| c.contains(&leaf)),
+                "{lat},{lng} not covered"
+            );
+        }
+    }
+
+    fn names_at(table: &AdminTable, lat: f64, lng: f64) -> Vec<String> {
+        let mut stats = crate::tables::AdminLookupStats::default();
+        let mut names: Vec<String> = table
+            .units_at(lat, lng, &mut stats)
+            .iter()
+            .map(|u| format!("{} {}", u.kind(), u.name()))
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn test_build() -> Result<()> {
+        // A made-up canton with two municipalities, which share a
+        // border way, and a neighbourhood; written by
+        // `tests/test_data/admin-units.py`.
+        let workdir = TempDir::new()?;
+        let pbf =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/test_data/admin-units.osm.pbf");
+        let mut file = File::open(&pbf)?;
+        let mut reader = BlobReader::open(&mut file)?;
+        let progress = MultiProgress::new();
+        let prunings = Prunings::create(&mut reader, &progress, workdir.path())?;
+        // Seven border ways, and the missing way of `Nirgendwo`.
+        assert_eq!(prunings.admin_ways.len(), 8);
+        let table = build(&mut reader, &prunings, &progress, workdir.path())?;
+        let mut units: Vec<String> = (0..table.len() as u32)
+            .map(|i| table.unit(i))
+            .map(|u| format!("{} {}", u.kind(), u.names().collect::<Vec<_>>().join("|")))
+            .collect();
+        units.sort();
+        assert_eq!(
+            units,
+            [
+                "admin_level=4 Musterkanton|MK",
+                "admin_level=8 Ostdorf",
+                "admin_level=8 Westdorf|Village-Ouest",
+                "place=neighbourhood Dorfmatt",
+            ]
+        );
+        assert_eq!(
+            names_at(&table, 47.03, 8.03),
+            [
+                "admin_level=4 Musterkanton",
+                "admin_level=8 Westdorf",
+                "place=neighbourhood Dorfmatt"
+            ]
+        );
+        assert_eq!(
+            names_at(&table, 47.05, 8.15),
+            ["admin_level=4 Musterkanton", "admin_level=8 Ostdorf"]
+        );
+        assert!(names_at(&table, 47.2, 8.15).is_empty());
+        // The `subarea` members did not punch holes into the canton.
+        let canton = (0..table.len() as u32)
+            .map(|i| table.unit(i))
+            .find(|u| u.name() == "Musterkanton")
+            .expect("canton");
+        match canton.geometry() {
+            Some(Geometry::Polygon(p)) => assert!(p.interiors().is_empty()),
+            other => panic!("expected a polygon, got {other:?}"),
+        }
+        assert!(!ways_path(workdir.path()).exists());
+
+        // Built once, then reused.
+        let modified = std::fs::metadata(path(workdir.path()))?.modified()?;
+        let again = build(&mut reader, &prunings, &progress, workdir.path())?;
+        assert_eq!(again.len(), table.len());
+        assert_eq!(
+            std::fs::metadata(path(workdir.path()))?.modified()?,
+            modified
+        );
+        Ok(())
+    }
+
+    /// Builds the table from the extract at `$OSMDIFFS_ADMIN_PBF`, and
+    /// times lookups on a grid of points over its units. Not run by
+    /// default; for trying the table on a regional extract:
+    ///
+    /// ```sh
+    /// OSMDIFFS_ADMIN_PBF=switzerland.osm.pbf \
+    ///     cargo test --release -- --ignored admin_extract --nocapture
+    /// ```
+    #[test]
+    #[ignore]
+    fn admin_extract() -> Result<()> {
+        let Some(pbf) = std::env::var_os("OSMDIFFS_ADMIN_PBF") else {
+            return Ok(());
+        };
+        let workdir = TempDir::new_in(".")?;
+        let mut file = File::open(&pbf)?;
+        let mut reader = BlobReader::open(&mut file)?;
+        let progress = MultiProgress::new();
+        let start = std::time::Instant::now();
+        let prunings = Prunings::create(&mut reader, &progress, workdir.path())?;
+        let prune_secs = start.elapsed().as_secs_f64();
+        let start = std::time::Instant::now();
+        let table = build(&mut reader, &prunings, &progress, workdir.path())?;
+        let build_secs = start.elapsed().as_secs_f64();
+        let mut kinds: HashMap<&str, u64> = HashMap::new();
+        let mut bbox: Option<Rect> = None;
+        for i in 0..table.len() as u32 {
+            let unit = table.unit(i);
+            *kinds.entry(unit.kind()).or_default() += 1;
+            if let Some(r) = unit.geometry().and_then(|g| g.bounding_rect()) {
+                bbox = Some(match bbox {
+                    None => r,
+                    Some(b) => Rect::new(
+                        coord! { x: b.min().x.min(r.min().x), y: b.min().y.min(r.min().y) },
+                        coord! { x: b.max().x.max(r.max().x), y: b.max().y.max(r.max().y) },
+                    ),
+                });
+            }
+        }
+        let mut kinds: Vec<_> = kinds.into_iter().collect();
+        kinds.sort_by_key(|k| std::cmp::Reverse(k.1));
+        println!(
+            "prune {prune_secs:.1}s, build {build_secs:.1}s, {} units, {} rows, {} bytes, admin coords {}",
+            table.len(),
+            table.row_count(),
+            std::fs::metadata(path(workdir.path()))?.len(),
+            prunings.admin_coords.len(),
+        );
+        println!("kinds: {kinds:?}");
+        let Some(bbox) = bbox else {
+            return Ok(());
+        };
+        let mut stats = crate::tables::AdminLookupStats::default();
+        let (mut lookups, mut found, mut hits) = (0_u64, 0_u64, 0_u64);
+        let mut times: Vec<u64> = Vec::new();
+        let n = 400;
+        for i in 0..n {
+            for j in 0..n {
+                let lng = bbox.min().x + bbox.width() * (i as f64 + 0.5) / n as f64;
+                let lat = bbox.min().y + bbox.height() * (j as f64 + 0.5) / n as f64;
+                let t = std::time::Instant::now();
+                let units = table.units_at(lat, lng, &mut stats);
+                times.push(t.elapsed().as_nanos() as u64);
+                lookups += 1;
+                found += units.len() as u64;
+                hits += u64::from(!units.is_empty());
+            }
+        }
+        times.sort_unstable();
+        let pct = |p: f64| times[((times.len() - 1) as f64 * p) as usize];
+        println!(
+            "{lookups} lookups, {hits} with units, {found} units; rows {}, interior hits {}, polygon tests {}, polygon hits {}",
+            stats.rows, stats.interior_hits, stats.polygon_tests, stats.polygon_hits
+        );
+        println!(
+            "lookup ns: mean {}, p50 {}, p90 {}, p99 {}, max {}",
+            times.iter().sum::<u64>() / times.len() as u64,
+            pct(0.5),
+            pct(0.9),
+            pct(0.99),
+            times[times.len() - 1]
+        );
+        for (lat, lng) in [
+            (47.3769, 8.5417),
+            (46.9480, 7.4474),
+            (46.2044, 6.1432),
+            (46.0037, 8.9511),
+        ] {
+            let units = table.units_at(lat, lng, &mut stats);
+            let names: Vec<String> = units
+                .iter()
+                .map(|u| format!("{} {}", u.kind(), u.name()))
+                .collect();
+            println!("{lat},{lng}: {names:?}");
+        }
+        Ok(())
+    }
+}
