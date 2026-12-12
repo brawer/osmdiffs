@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.9.9](https://github.com/brawer/osmdiffs/compare/v0.9.8...v0.9.9) (2026-12-12)
+
+
+### 🆕 Enhancements
+
+* add addr:neighbourhood to Turkish addresses ([#1187](https://github.com/brawer/osmdiffs/issues/1187)) ([abcb21e](https://github.com/brawer/osmdiffs/commit/abcb21e0f32c40501cd6ad28dcaff0fadb769402))
+* extract floors from address lines into addr:floor ([#1205](https://github.com/brawer/osmdiffs/issues/1205)) ([5c319e6](https://github.com/brawer/osmdiffs/commit/5c319e61906c4d6fb4119fcbc696c8f513bf0c66))
+* extract units from address lines into addr:unit ([#1204](https://github.com/brawer/osmdiffs/issues/1204)) ([5c9ebab](https://github.com/brawer/osmdiffs/commit/5c9ebabf8ff60aab672d335ac6c064d78307aec4))
+* read ATP's [@addr](https://github.com/addr):street_address and [@addr](https://github.com/addr):full ([#1209](https://github.com/brawer/osmdiffs/issues/1209)) ([c331613](https://github.com/brawer/osmdiffs/commit/c33161367046b67d37601f193a15c4c69b755116))
+* split Cyrillic one-line addresses ([#1189](https://github.com/brawer/osmdiffs/issues/1189)) ([0ff4845](https://github.com/brawer/osmdiffs/commit/0ff4845ab299f52844f6714d430254dde1f510a0))
+* split road and kilometre addresses into addr:milestone ([#1190](https://github.com/brawer/osmdiffs/issues/1190)) ([41c7f1c](https://github.com/brawer/osmdiffs/commit/41c7f1c11c779fbbe180b52500363d0f589ec0ae))
+* split street corners into addr:street:corner ([#1192](https://github.com/brawer/osmdiffs/issues/1192)) ([570aba6](https://github.com/brawer/osmdiffs/commit/570aba63de9ab3811259e3520ff6bdbfd68653e2))
+* split Turkish addresses ([#1186](https://github.com/brawer/osmdiffs/issues/1186)) ([3a0f41a](https://github.com/brawer/osmdiffs/commit/3a0f41aac4de56ab9d651b5d2ede69beeae19e89))
+* strip unit words from AllThePlaces' own addr:unit ([#1210](https://github.com/brawer/osmdiffs/issues/1210)) ([da69619](https://github.com/brawer/osmdiffs/commit/da69619b216366443f9fa65f2d777bf57701c36a))
+* tag addresses with S/N as nohousenumber=yes ([#1193](https://github.com/brawer/osmdiffs/issues/1193)) ([e48194a](https://github.com/brawer/osmdiffs/commit/e48194afc3b1e13143a73834b747ac626716cb4d))
+* write unparsed parts of address lines to conflated.parquet ([#1194](https://github.com/brawer/osmdiffs/issues/1194)) ([56c425f](https://github.com/brawer/osmdiffs/commit/56c425f594fa3903db053f15daacf81bb8a1dd48))
+
+
+### 🐞 Bug Fixes
+
+* **deps:** update serde to 1.0.230 because 1.0.229 was yanked ([#1179](https://github.com/brawer/osmdiffs/issues/1179)) ([d9ec4a9](https://github.com/brawer/osmdiffs/commit/d9ec4a95972ab38cbcd08d492207428018b1bb52))
+* shrink conflate's street-name cache to cut peak heap ([#1184](https://github.com/brawer/osmdiffs/issues/1184)) ([1d1eacc](https://github.com/brawer/osmdiffs/commit/1d1eacc73a7737e562381ab8a33cae451c4d0e1e))
+
+
+### 📚 Documentation
+
+* measured disk use and timings of the v0.9.5–v0.9.8 weekly runs ([#1181](https://github.com/brawer/osmdiffs/issues/1181)) ([47d3de8](https://github.com/brawer/osmdiffs/commit/47d3de81638d166ddd80fdc2cbb0fb27da700877))
+
 ## [0.9.8](https://github.com/brawer/osmdiffs/compare/v0.9.7...v0.9.8) (2026-12-09)
 
 
