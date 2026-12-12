@@ -18,11 +18,13 @@
 //!
 //! Units in a one-line address, such as `Shop 22` or `Ste 100`, go to
 //! `addr:unit` ([units]), unless ATP gives `addr:unit` itself.
-//! Several units, as in `Shop 7 & 8`, are separated by `;`.
+//! Several units, as in `Shop 7 & 8`, are separated by `;`. Floors,
+//! such as `2. OG` or `Ground Floor`, go to `addr:floor` ([floors]),
+//! as numbers written in the line, unless ATP gives `addr:floor`.
 
 use super::evidence::house_number;
 use crate::matchers::address::{
-    Crossing, SplitAddress, neighbourhood_base, neighbourhood_key, ref_key, ref_keys,
+    Crossing, SplitAddress, floors, neighbourhood_base, neighbourhood_key, ref_key, ref_keys,
     split_street_address, tidy_milestone, turkish_neighbourhood, turkish_title_case, units,
     unparsed,
 };
@@ -173,6 +175,12 @@ pub(super) struct Counts {
     /// ... where ATP gives an `addr:unit` of its own that doesn't name
     /// all of the line's units.
     unit_atp_other: AtomicU64,
+    /// Found from a one-line address that names a floor, with
+    /// `addr:floor` ([floors]).
+    floor: AtomicU64,
+    /// ... where ATP gives an `addr:floor` of its own that doesn't name
+    /// all of the line's floors.
+    floor_atp_other: AtomicU64,
     /// Found from a one-line address that has no [unparsed] parts.
     line_clean: AtomicU64,
     /// ... or that has some.
@@ -304,6 +312,48 @@ impl<'a> Streets<'a> {
                             }
                         }
                         tags.push(("addr:unit".to_string(), values.join(";")));
+                        tags.sort();
+                    }
+                }
+            }
+        }
+        // `2. OG`, `Ground Floor`: as numbers, as the line writes them.
+        if let Some(line) = line {
+            let found = floors(line, &used);
+            if !found.is_empty() {
+                c.floor.fetch_add(1, Ordering::Relaxed);
+                let atp_floor = atp
+                    .tags
+                    .iter()
+                    .find(|(k, v)| k == "addr:floor" && !v.trim().is_empty())
+                    .map(|(_, v)| floor_values(v));
+                match atp_floor {
+                    // As for units: ATP's own `addr:floor` stays, and a
+                    // floor of the line that it doesn't name stays
+                    // unparsed.
+                    Some(atp_values) => {
+                        let mut agrees = true;
+                        for floor in &found {
+                            if floor.values.iter().all(|v| atp_values.contains(v)) {
+                                used.push(floor.text);
+                            } else {
+                                agrees = false;
+                            }
+                        }
+                        if !agrees {
+                            c.floor_atp_other.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                    None => {
+                        used.extend(found.iter().map(|f| f.text));
+                        let mut values: Vec<i32> = Vec::new();
+                        for value in found.iter().flat_map(|f| &f.values) {
+                            if !values.contains(value) {
+                                values.push(*value);
+                            }
+                        }
+                        let values: Vec<String> = values.iter().map(i32::to_string).collect();
+                        tags.push(("addr:floor".to_string(), values.join(";")));
                         tags.sort();
                     }
                 }
@@ -765,6 +815,8 @@ impl<'a> Streets<'a> {
             cross_street_osm_other_street = get(&c.cross_street_osm_other_street),
             unit = get(&c.unit),
             unit_atp_other = get(&c.unit_atp_other),
+            floor = get(&c.floor),
+            floor_atp_other = get(&c.floor_atp_other),
             line_clean = get(&c.line_clean),
             line_unparsed = get(&c.line_unparsed),
             neighbourhood_found = get(&c.neighbourhood_found),
@@ -855,6 +907,20 @@ fn unit_values(value: &str) -> Vec<String> {
             .flat_map(|u| &u.values)
             .map(|v| v.to_lowercase())
             .collect()
+    }
+}
+
+/// The floors that ATP's `addr:floor` names: `2` for `2`, `2nd Floor`
+/// or `2. OG`, `0` and `1` for `0;1` or `Ground & 1st Floor`.
+fn floor_values(value: &str) -> Vec<i32> {
+    let found = floors(value, &[]);
+    if found.is_empty() {
+        value
+            .split([';', ','])
+            .filter_map(|v| v.trim().parse().ok())
+            .collect()
+    } else {
+        found.into_iter().flat_map(|f| f.values).collect()
     }
 }
 
@@ -1390,6 +1456,72 @@ mod tests {
         assert_eq!(c.line_clean.load(Ordering::Relaxed), 5);
         assert_eq!(c.line_unparsed.load(Ordering::Relaxed), 4);
         assert_eq!(c.unit.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn test_floor() {
+        let dir = tempfile::tempdir().unwrap();
+        let (lat, lng) = (47.4, 8.5);
+        let streets = Streets::new(
+            Some(table(
+                dir.path(),
+                &[
+                    (lat, lng, "Hauptstrasse", "Hauptstrasse"),
+                    (lat, lng, "Main Street", "Main Street"),
+                ],
+            )),
+            None,
+        );
+        let floor = |t: &[(&str, &str)]| {
+            let a = streets
+                .address(&place(lat, lng, t), None::<std::iter::Empty<_>>)
+                .expect("found");
+            let unparsed: Vec<String> = a.unparsed.into_iter().map(|u| u.text).collect();
+            let floor = a
+                .tags
+                .into_iter()
+                .find(|(k, _)| k == "addr:floor")
+                .map(|(_, v)| v);
+            (floor, unparsed)
+        };
+        let line = |line| [("addr:street_address", line)];
+        let some = |v: &str| Some(v.to_string());
+        assert_eq!(floor(&line("Hauptstrasse 5, 2. OG")), (some("2"), vec![]));
+        assert_eq!(floor(&line("Hauptstrasse 5, EG")), (some("0"), vec![]));
+        assert_eq!(
+            floor(&line("Ground Floor, 12 Main Street")),
+            (some("0"), vec![])
+        );
+        assert_eq!(
+            floor(&line("Basement & Ground Floor, 12 Main Street")),
+            (some("-1;0"), vec![])
+        );
+        assert_eq!(
+            floor(&line("Shop 4, 2nd Floor, 12 Main Street, 2nd Floor")),
+            (some("2"), vec![])
+        );
+        assert_eq!(floor(&line("12 Main Street")), (None, vec![]));
+        // ATP's own `addr:floor` stays. The line's floor is understood
+        // if ATP's names it, and flagged as unparsed if not.
+        let atp_floor = |line, floor| [("addr:street_address", line), ("addr:floor", floor)];
+        assert_eq!(
+            floor(&atp_floor("Hauptstrasse 5, 2. OG", "2")),
+            (None, vec![])
+        );
+        assert_eq!(
+            floor(&atp_floor("12 Main St, Ground & 1st Floor", "0;1")),
+            (None, vec![])
+        );
+        assert_eq!(
+            floor(&atp_floor("12 Main St, 1st Floor", "1st Floor")),
+            (None, vec![])
+        );
+        assert_eq!(
+            floor(&atp_floor("Hauptstrasse 5, 2. OG", "3")),
+            (None, vec!["2. OG".to_string()])
+        );
+        assert_eq!(streets.counts.floor_atp_other.load(Ordering::Relaxed), 1);
+        assert_eq!(streets.counts.floor.load(Ordering::Relaxed), 9);
     }
 
     #[test]

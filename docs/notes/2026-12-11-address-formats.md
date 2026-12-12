@@ -913,8 +913,8 @@ What is left, from the most common:
 - Splitting postcodes, cities and districts out of the line, which
   would make them understood and also fill `addr:postcode` and
   `addr:city` (see #1188 for normalizing `addr:city`).
-- Floors, for `addr:floor`. Units now go to `addr:unit`; see
-  "Units" below.
+- Floors now go to `addr:floor`, and units to `addr:unit`; see
+  "Floors" and "Units" below.
 - Country names other than the most common ones in English and the
   local language.
 
@@ -986,3 +986,118 @@ after a hall, and lines like it stay unsplit, since `split.rs`
 doesn't take a number after `Sala` for a house number. The change in
 `line_clean` on the regional runs is still to be measured.
 
+## Floors
+
+### The format
+
+Shops in malls and offices give their floor before or after the
+street: `Hauptstrasse 5, 2. OG`, `Ground Floor, Yas Mall`, `Shop 264,
+Level 2 Westfield Liverpool`, `G/F SM City Clark`, `1er étage`,
+`Calle Uria 13 Bajo`, `Av. Paulista, 1000, 2º andar`, `Kat: 2`
+([#1196](https://github.com/brawer/osmdiffs/issues/1196)). Most are
+English and in India: `Ground Floor` alone starts about 18,000 of the
+planet's unsplit lines there.
+
+### Which tag
+
+OSM has two keys for a floor.
+[`addr:floor`](https://wiki.openstreetmap.org/wiki/Key:addr:floor) is
+"the floor where an address feature is located, using locally used
+method of indicating specific floor", when the floor is part of the
+address. [`level`](https://wiki.openstreetmap.org/wiki/Key:level) is
+the floor in the building's indoor model, counted from `0` for the
+ground floor, whatever the building writes; `level:ref` then gives
+the floor as written in the building, which, says the wiki, "will
+usually have the same value as addr:floor".
+
+We use `addr:floor`, because what we parse is an address, as the
+source wrote it, and not a floor plan. Turning `2nd Floor` into a
+`level` would need each country's way of counting floors: it is
+`level=1` in New York, Tokyo or Moscow, where the ground floor is the
+first, but `level=2` in London or Sydney, and Indonesia and Vietnam
+count both ways. A wrong guess would invent data. The AllThePlaces
+spiders that give a floor agree: the Finnish ones (`apteekki_fi`,
+`kirkanta_fi`, `ptv_fi`, `helsinki_servicemap_fi`) write the number
+as written to `addr:floor`, with comments that it is "never OSM
+level", since Finland counts the ground floor as the first; `oporto_au`
+and `chicken_treat_au` copy the source's floor to `addr:floor` too.
+A code search found no spider that sets `level` for a floor.
+
+On taginfo (2026-12-12), `addr:floor` is on 4.7 million features,
+but 4.3 million of them are from Taiwan's address import
+(`addr:TW:dataset`); `level` is on 2.5 million, more often with
+`shop` (358k against 53k) and `amenity` (484k against 58k). The
+`level` values of shops are mostly in indoor-mapped malls and
+stations, which a one-line address can't give. For ground floors,
+`addr:floor=0` (26,907) is more common than `G` (15,598) or `EG`
+(569), so a ground floor is `0`; basements are `-1` (1,552), as
+`B1` (24,422, mostly Korea and Japan) would need the local form.
+
+### The rule
+
+`src/matchers/address/floor.rs` looks for a floor outside the street,
+house number and units that the line was split into. It knows:
+
+- a number before a floor word: `2nd Floor`, `1st Flr`, `3rd Level`,
+  `Second Floor`, `2. OG`, `3.OG`, `2. Stock`, `1er étage`, `2ème
+  étage`, `2º andar`, `2do piso`, `Segundo Piso`, `1° piano`, `Primo
+  Piano`, `1.Kat`, `2. UG`;
+- a floor word before a number: `Floor 3`, `Level 2`, `Lvl. 3`,
+  `Planta 2`, `Planta -1`, `Piso 3`, `Kat: 2`, `Kat:2`, `Sótano 2`;
+- ground floors: `Ground Floor`, `Gr Floor`, `Grd. Flr`, `Ground
+  Level`, `Level G`, `G/F`, `EG`, `Erdgeschoss`, `RDC`,
+  `Rez-de-chaussée`, `Planta Baja`, `Bajo` after a house number or
+  `S/N`, `Térreo`, `Piso Térreo`, `Piano Terra`, `Zemin Kat`;
+- basements: `Basement`, `Lower Ground Floor`, `UG`,
+  `Untergeschoss`, `Sótano`, `Subsolo`, `Sous-sol`, `Bodrum Kat`,
+  `B1F`;
+- the floors of Hong Kong, China and Japan in Latin letters: `2/F`,
+  `4F`, `B2F`;
+- several floors, joined by `&`, `and`, `y`, `e` or `et`: `Ground &
+  1st Floor` gives `0;1`.
+
+`addr:floor` is the number as written: `2nd Floor` is `2` in every
+country. Ground floors are `0` and basements `-1` (or `-2` for `2.
+UG` and `B2F`). Floors of several parts of a line go into one value,
+separated by `;`, without repeats. The floor counts as understood
+for `address.unparsed`. If the feature has `addr:floor` of its own,
+that one is kept, and the line's floor counts as understood only if
+ATP's names all its numbers (`2`, `2;3`, or `2nd Floor` for `2. OG`).
+Otherwise it stays unparsed, and `floor_atp_other` in
+`conflate.address: street lookups` counts it. `floor` counts the
+addresses with a floor in their line.
+
+Left out on purpose: `Upper Ground Floor` in India, which lies above
+a `Lower Ground Floor` but is numbered in different ways;
+`Mezzanine`; a bare `UG`, `OG` or `PB` (`Units UG 32`, Punjab's `PB`,
+post boxes `PB NO.13`); a number before a floor word without an
+ordinal ending, as `Unit 5 Floor`; and `4F` right after `No:`, `#` or
+a `/`, which in Turkey is a house number (`No:55F`, `No:4/54F`).
+
+### How we measured
+
+As for units, without a regional run: the rule was run on all
+1,552,492 lines of the planet's ATP release 2026-12-09 that the
+splitting leaves unsplit. It finds a floor in 31,353 distinct lines
+(16,008 in India, 7,753 in Japan, 2,049 in China, 669 in Malaysia, 640
+in the Philippines, 503 in Great Britain, 498 in Turkey, 440 in Hong
+Kong). Of 100 drawn at random, 99 were right. The wrong one, `Ground
+First & First Floor` in India, is garbled in the source, and gave
+`1` without the ground floor. A first sample showed `No:55F`, Turkish
+house numbers, taken for floors, which the rule now skips. The change
+in `line_clean` on the regional runs is still to be measured.
+
+### Not yet handled
+
+- Floors in Chinese, Japanese and Korean script: `4楼`, `1樓`, `2階`,
+  `地下1階`, `5층`. These are about 16,700 unsplit lines, but the
+  splitting doesn't find their streets yet, so the floor would not
+  show.
+- Spanish floor and door together, as in `Calle Mayor 5, 2º Izda.`
+  (door on the left of the second floor), which would also need
+  `addr:door`; and `entresuelo` and `principal`, the floors that some
+  Spanish buildings have between the ground floor and the first.
+- Finnish `2. krs` and Swedish `vån`; the Finnish spiders already set
+  `addr:floor` themselves.
+- `level`, for features that have none in OSM: this would need a
+  table of how each country counts floors.
