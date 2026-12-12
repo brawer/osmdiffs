@@ -15,11 +15,15 @@
 //! `Kiremitli Mah. Atatürk Cad. No:12`. If OSM knows a neighbourhood of
 //! that name nearby (the neighbourhood-name index of `import_osm`), the
 //! column also holds `addr:neighbourhood`, spelled as OSM spells it.
+//!
+//! Units in a one-line address, such as `Shop 22` or `Ste 100`, go to
+//! `addr:unit` ([units]), unless ATP gives `addr:unit` itself.
 
 use super::evidence::house_number;
 use crate::matchers::address::{
     Crossing, SplitAddress, neighbourhood_base, neighbourhood_key, ref_key, ref_keys,
-    split_street_address, tidy_milestone, turkish_neighbourhood, turkish_title_case, unparsed,
+    split_street_address, tidy_milestone, turkish_neighbourhood, turkish_title_case, units,
+    unparsed,
 };
 use crate::matchers::street::{StreetWords, same_words, street_key};
 use crate::places::Place;
@@ -162,6 +166,9 @@ pub(super) struct Counts {
     no_number_osm_same_street: AtomicU64,
     /// ... or another `addr:street`.
     no_number_osm_other_street: AtomicU64,
+    /// Found from a one-line address that names a unit, with
+    /// `addr:unit` ([units]).
+    unit: AtomicU64,
     /// Found from a one-line address that has no [unparsed] parts.
     line_clean: AtomicU64,
     /// ... or that has some.
@@ -251,6 +258,29 @@ impl<'a> Streets<'a> {
                 c.neighbourhood_unknown.fetch_add(1, Ordering::Relaxed);
             }
             None => {}
+        }
+        // `Shop 22`, `Ste 100`: as written, without the word.
+        if let Some(line) = line {
+            let found = units(line, &used);
+            if !found.is_empty() {
+                c.unit.fetch_add(1, Ordering::Relaxed);
+                used.extend(found.iter().map(|u| u.text));
+                let has_unit = atp
+                    .tags
+                    .iter()
+                    .any(|(k, v)| k == "addr:unit" && !v.trim().is_empty());
+                if !has_unit {
+                    // `Unit 1 Wycombe Trade Park, Lincoln Road Unit 1`
+                    let mut values: Vec<&str> = Vec::new();
+                    for unit in &found {
+                        if !values.contains(&unit.value) {
+                            values.push(unit.value);
+                        }
+                    }
+                    tags.push(("addr:unit".to_string(), values.join(";")));
+                    tags.sort();
+                }
+            }
         }
         if let Some(osm_tags) = osm_tags {
             let osm_tags: Vec<(&str, &str)> = osm_tags.collect();
@@ -706,6 +736,7 @@ impl<'a> Streets<'a> {
             cross_street = get(&c.cross_street),
             cross_street_osm_same_street = get(&c.cross_street_osm_same_street),
             cross_street_osm_other_street = get(&c.cross_street_osm_other_street),
+            unit = get(&c.unit),
             line_clean = get(&c.line_clean),
             line_unparsed = get(&c.line_unparsed),
             neighbourhood_found = get(&c.neighbourhood_found),
@@ -1288,7 +1319,11 @@ mod tests {
         assert_eq!(unparsed(&line("Calle Mayor 5")), none);
         assert_eq!(unparsed(&line("Calle Mayor, nº 5")), none);
         assert_eq!(unparsed(&line("Calle Mayor 5, 2º Izda.")), ["2º Izda."]);
-        assert_eq!(unparsed(&line("Calle Mayor S/N, Local 3")), ["Local 3"]);
+        assert_eq!(unparsed(&line("Calle Mayor S/N, Local 3")), none);
+        assert_eq!(
+            unparsed(&line("Calle Mayor 5, Local 3, Galería Real")),
+            ["Galería Real"]
+        );
         assert_eq!(unparsed(&line("A-4, Km 12,5")), none);
         assert_eq!(
             unparsed(&line("Calle de Toledo S/N esquina Calle de Segovia Centro")),
@@ -1305,8 +1340,80 @@ mod tests {
         let address = streets.address(&place(lat, lng, &apart), None::<std::iter::Empty<_>>);
         assert_eq!(address.map(|a| (a.line, a.unparsed)), Some((None, vec![])));
         let c = &streets.counts;
-        assert_eq!(c.line_clean.load(Ordering::Relaxed), 4);
+        assert_eq!(c.line_clean.load(Ordering::Relaxed), 5);
         assert_eq!(c.line_unparsed.load(Ordering::Relaxed), 4);
+        assert_eq!(c.unit.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn test_unit() {
+        let dir = tempfile::tempdir().unwrap();
+        let (lat, lng) = (-26.5, 27.9);
+        let streets = Streets::new(
+            Some(table(
+                dir.path(),
+                &[
+                    (lat, lng, "Easton Road", "Easton Road"),
+                    (lat, lng, "Golden Highway", "Golden Highway"),
+                    (lat, lng, "Main Street", "Main Street"),
+                ],
+            )),
+            None,
+        );
+        let address = |t: &[(&str, &str)]| {
+            streets
+                .address(&place(lat, lng, t), None::<std::iter::Empty<_>>)
+                .expect("found")
+        };
+        let unit = |t: &[(&str, &str)]| {
+            let a = address(t);
+            let unparsed: Vec<String> = a.unparsed.into_iter().map(|u| u.text).collect();
+            let unit = a
+                .tags
+                .into_iter()
+                .find(|(k, _)| k == "addr:unit")
+                .map(|(_, v)| v);
+            (unit, unparsed)
+        };
+        let line = |line| [("addr:street_address", line)];
+        assert_eq!(
+            unit(&line("Cnr Easton Rd & Golden Hwy, Shop 22, Evaton Mall")),
+            (Some("22".to_string()), vec!["Evaton Mall".to_string()])
+        );
+        assert_eq!(
+            unit(&line("123 Main St Ste 100")),
+            (Some("100".to_string()), vec![])
+        );
+        assert_eq!(
+            unit(&line("Shop No. 7 & 8, 12 Main Street")),
+            (Some("7 & 8".to_string()), vec![])
+        );
+        assert_eq!(
+            unit(&line("Unit 5, Suite 3, 12 Main Street")),
+            (Some("5;3".to_string()), vec![])
+        );
+        assert_eq!(
+            unit(&line("Unit 1, 12 Main Street, Unit 1")),
+            (Some("1".to_string()), vec![])
+        );
+        assert_eq!(unit(&line("12 Main Street")), (None, vec![]));
+        // ATP's own `addr:unit` stays, and the line's unit is understood.
+        assert_eq!(
+            unit(&[
+                ("addr:street_address", "12 Main St, Shop 4"),
+                ("addr:unit", "4")
+            ]),
+            (None, vec![])
+        );
+        let a = address(&line("Shop 4, 12 Main St"));
+        assert_eq!(
+            a.tags,
+            [
+                ("addr:housenumber".to_string(), "12".to_string()),
+                ("addr:street".to_string(), "Main Street".to_string()),
+                ("addr:unit".to_string(), "4".to_string()),
+            ]
+        );
     }
 
     #[test]

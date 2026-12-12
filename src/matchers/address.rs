@@ -13,6 +13,7 @@ mod milestone;
 mod nonumber;
 mod split;
 mod turkish;
+mod unit;
 mod unparsed;
 pub(crate) use corner::Crossing;
 pub(crate) use milestone::{ref_key, ref_keys, tidy_milestone};
@@ -20,6 +21,7 @@ pub(crate) use split::{SplitAddress, split_street_address};
 pub(crate) use turkish::{
     neighbourhood_base, neighbourhood_key, turkish_neighbourhood, turkish_title_case,
 };
+pub(crate) use unit::units;
 pub(crate) use unparsed::unparsed;
 
 fn find<'a>(tags: &[(&'a str, &'a str)], key: &str) -> Option<&'a str> {
