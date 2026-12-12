@@ -12,7 +12,7 @@
 //! any other.
 
 use super::{Tags, collection_times, contact, opening_hours};
-use crate::matchers::address::osm_unit;
+use crate::matchers::address::{is_understood_unit, osm_unit};
 
 /// The address keys that the `address` column replaces: it gives the
 /// street and house number, which ATP may have written as one line in
@@ -56,6 +56,25 @@ pub(crate) fn osm_ready_tags(atp: &Tags, address: Option<&Tags>) -> Tags {
     out.sort();
     out
 }
+
+/// Warnings about `atp`'s tags that [osm_ready_tags] couldn't clean,
+/// for an editor to look at before taking them: `unparsed_unit` where
+/// ATP's own `addr:unit` is more than unit numbers, such as `Level 2`,
+/// `Westfield` or `Level 2, Shop 5`, and so stays as written
+/// ([brawer/osmdiffs#1207](https://github.com/brawer/osmdiffs/issues/1207)).
+pub(crate) fn osm_ready_warnings(atp: &Tags) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    if atp
+        .iter()
+        .any(|(k, v)| k == "addr:unit" && !v.trim().is_empty() && !is_understood_unit(v))
+    {
+        out.push(UNPARSED_UNIT);
+    }
+    out
+}
+
+/// See [osm_ready_warnings].
+pub(crate) const UNPARSED_UNIT: &str = "unparsed_unit";
 
 /// ATP's `value` for `key` as we would write it to OSM, or `None` if
 /// it is empty.
@@ -152,6 +171,18 @@ mod tests {
             ("addr:unit", "Shop 4"),
         ]);
         assert_eq!(osm_ready_tags(&atp, Some(&address)), expected);
+    }
+
+    #[test]
+    fn warns_about_unparsed_units() {
+        let warnings = |unit| osm_ready_warnings(&tags(&[("shop", "bakery"), ("addr:unit", unit)]));
+        assert!(warnings("Suite 100").is_empty());
+        assert!(warnings("100").is_empty());
+        assert!(warnings("7;8").is_empty());
+        assert!(warnings(" ").is_empty());
+        assert_eq!(warnings("Level 2"), [UNPARSED_UNIT]);
+        assert_eq!(warnings("Level 2, Shop 5"), [UNPARSED_UNIT]);
+        assert!(osm_ready_warnings(&tags(&[("shop", "bakery")])).is_empty());
     }
 
     #[test]

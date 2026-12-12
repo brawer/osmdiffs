@@ -71,7 +71,7 @@
 //! [#775](https://github.com/brawer/osmdiffs/issues/775) for
 //! the full design discussion.
 
-use super::edits::osm_ready::osm_ready_tags;
+use super::edits::osm_ready::{osm_ready_tags, osm_ready_warnings};
 use super::tiles::round_importance;
 use crate::matchers::is_kind_key;
 use crate::utils::parquet::{
@@ -461,6 +461,11 @@ impl ConflatedTileRow {
         // compare them with OSM's tags as strings (#1175).
         for (k, v) in osm_ready_tags(&self.atp_tags, self.address.as_ref()) {
             properties.insert(format!("atp:{k}"), Value::String(v));
+        }
+        // What couldn't be cleaned, such as `addr:unit=Level 2` (#1207).
+        let warnings = osm_ready_warnings(&self.atp_tags);
+        if !warnings.is_empty() {
+            properties.insert("warnings".to_string(), Value::String(warnings.join(";")));
         }
         properties
     }
@@ -1472,6 +1477,25 @@ mod tests {
         assert!(props.get("atp:addr:street_address").is_none(), "{props}");
         assert_eq!(props["atp:phone"], "+49 30 45081234");
         assert_eq!(props["atp:website"], "https://example.de/filiale/wedding");
+        assert!(props.get("warnings").is_none(), "{props}");
+    }
+
+    #[test]
+    fn atp_detail_warns_about_unparsed_unit() {
+        let mut row = located_in_row();
+        row.atp_tags
+            .push(("addr:unit".to_string(), "Level 2".to_string()));
+        let value = parse(&row.to_unmatched_detail_geojson_line(1).expect("line"));
+        let props = &value["properties"];
+        assert_eq!(props["atp:addr:unit"], "Level 2");
+        assert_eq!(props["warnings"], "unparsed_unit");
+        let mut row = located_in_row();
+        row.atp_tags
+            .push(("addr:unit".to_string(), "Suite 100".to_string()));
+        let value = parse(&row.to_unmatched_detail_geojson_line(1).expect("line"));
+        let props = &value["properties"];
+        assert_eq!(props["atp:addr:unit"], "100");
+        assert!(props.get("warnings").is_none(), "{props}");
     }
 
     fn located_in_row() -> ConflatedTileRow {

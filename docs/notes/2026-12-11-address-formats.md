@@ -967,7 +967,20 @@ pre-split, without a line) and in the OSM-ready tags of
 `7;8` ([#1207](https://github.com/brawer/osmdiffs/issues/1207)). A
 value with more than its units, such as `Level 2, Shop 5` or `Suite
 100 Westfield`, is kept as written, so that a floor or a building's
-name isn't dropped; so is one without a unit word (`100`, `L48`).
+name isn't dropped; so is one without a unit word (`100`, `L48`). A
+value that is neither unit numbers nor units with their word gets the
+warning `unparsed_unit` in the tiles' `warnings`.
+
+In `conflated-20261209-f8054c87.parquet`, only 938 features of 19
+spiders have an `addr:unit` of their own (spiders mostly leave the
+unit in the line). 709 are unit numbers already (`ptv_fi` in Finland
+gives 788 of all, mostly a staircase letter: `A`, `B`), 76 lose their
+word or `#` (`Suite 100`, `Unit A`, `#5 & 6`, mostly
+`city_electric_supply` in Canada and `bambu` and `keke` in the US),
+and 153 get the warning: 131 from `ptv_fi` (`rak. 3 B-porras`,
+building and staircase, `A 2`, `A-ovi`), and a few such as `Floor 23`,
+`Bay 120`, `Building 2 Suite 300`, `ste b` (a lowercase letter, which
+a line's unit doesn't take either) and `Suites A9 A10`.
 
 Left out on purpose, although `split.rs` skips them when splitting:
 floors and levels (`Level 2`, `Piso 1`), which would be `addr:floor`;

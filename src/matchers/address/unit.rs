@@ -253,17 +253,40 @@ pub(crate) fn units<'a>(line: &'a str, used: &[&str]) -> Vec<Unit<'a>> {
 /// ATP's own `addr:unit`, as OSM would write it: the numbers of its
 /// units without the unit word, joined by `;` and without repeats,
 /// as [units] gives them for a line. `Suite 100` gives `100`, `Shop
-/// No. 7 & 8` gives `7;8`, and `Unit 5, Suite 3` gives `5;3`.
-/// Otherwise, as when there is no unit word (`100`, `7;8`, `#4`), or
-/// when the value has more than its units (`Level 2, Shop 5`, `Suite
-/// 100 Westfield`), the value is kept, trimmed, so that a floor or a
+/// No. 7 & 8` gives `7;8`, `Unit 5, Suite 3` gives `5;3`, and `#4`
+/// gives `4`.
+/// Otherwise, as when there is no unit word (`100`, `7;8`), or when
+/// the value has more than its units (`Level 2, Shop 5`, `Suite 100
+/// Westfield`), the value is kept, trimmed, so that a floor or a
 /// building's name isn't lost
 /// ([brawer/osmdiffs#1207](https://github.com/brawer/osmdiffs/issues/1207)).
 pub(crate) fn osm_unit(value: &str) -> String {
+    parse_unit(value).unwrap_or_else(|| value.trim().to_string())
+}
+
+/// Whether ATP's `addr:unit` is understood: it is only unit numbers
+/// (`100`, `L48`, `7;8`, `#4`), or only units with their word (`Suite
+/// 100`, `Shop 7 & 8`). `Level 2`, `Westfield` and `Level 2, Shop 5`
+/// are not.
+pub(crate) fn is_understood_unit(value: &str) -> bool {
+    parse_unit(value).is_some()
+}
+
+/// ATP's `addr:unit` as [osm_unit] writes it, or `None` if it isn't
+/// understood ([is_understood_unit]).
+fn parse_unit(value: &str) -> Option<String> {
     let value = value.trim();
+    // `#160`, `#5 & 6`, as `Unit #160` would be read.
+    if let Some(rest) = value.strip_prefix('#') {
+        return parse_unit(&format!("Unit {}", rest.trim_start()));
+    }
     let found = units(value, &[]);
     if found.is_empty() {
-        return value.to_string();
+        let numbers = value
+            .split(';')
+            .map(str::trim)
+            .all(|v| !v.contains(char::is_whitespace) && is_unit_number(v));
+        return numbers.then(|| value.to_string());
     }
     let base = value.as_ptr() as usize;
     let mut rest = String::new();
@@ -279,7 +302,7 @@ pub(crate) fn osm_unit(value: &str) -> String {
         .split(|c: char| c.is_whitespace() || is_separator(c))
         .all(|w| w.is_empty() || JOIN_WORDS.contains(&w.to_lowercase().as_str()));
     if !only_units {
-        return value.to_string();
+        return None;
     }
     let mut values: Vec<&str> = Vec::new();
     for v in found.iter().flat_map(|u| &u.values) {
@@ -287,7 +310,7 @@ pub(crate) fn osm_unit(value: &str) -> String {
             values.push(v);
         }
     }
-    values.join(";")
+    Some(values.join(";"))
 }
 
 #[cfg(test)]
@@ -417,11 +440,40 @@ mod tests {
         assert_eq!(osm_unit("100"), "100");
         assert_eq!(osm_unit("L48"), "L48");
         assert_eq!(osm_unit("7;8"), "7;8");
-        assert_eq!(osm_unit("#4"), "#4");
+        assert_eq!(osm_unit("#4"), "4");
+        assert_eq!(osm_unit("#5 & 6"), "5;6");
+        assert_eq!(osm_unit("#I-J"), "#I-J");
         assert_eq!(osm_unit("Level 2"), "Level 2");
         // More than units: kept, so that nothing is lost.
         assert_eq!(osm_unit("Level 2, Shop 5"), "Level 2, Shop 5");
         assert_eq!(osm_unit("Suite 100 Westfield"), "Suite 100 Westfield");
         assert_eq!(osm_unit(""), "");
+    }
+
+    #[test]
+    fn understood_atp_units() {
+        for unit in [
+            "100",
+            "L48",
+            "7;8",
+            "7; 8",
+            "100-B",
+            "Suite 100",
+            "Shop 7 & 8",
+        ] {
+            assert!(is_understood_unit(unit), "{unit}");
+        }
+        for unit in [
+            "",
+            "#",
+            "Level 2",
+            "Westfield",
+            "Level 2, Shop 5",
+            "Suite 100 Westfield",
+            "Ground Floor",
+            "2nd",
+        ] {
+            assert!(!is_understood_unit(unit), "{unit}");
+        }
     }
 }
