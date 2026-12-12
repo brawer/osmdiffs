@@ -434,6 +434,21 @@ Mayor S/N` or `VIA PALMIRO TOGLIATTI SNC`, `address` has
 {"tags": {"addr:street": "Calle Mayor", "nohousenumber": "yes"}}
 ```
 
+For a one-line address that names a unit, such as `Shop 22` in `Cnr
+Easton Rd & Golden Hwy, Shop 22, Evaton Mall`, `Ste 100` in `123
+Main St Ste 100` or `LOJA 01`, `address` also has `addr:unit`, as
+the line writes it without the word: `22`, `L48`. Several units, as
+in `Shop No. 7 & 8` or `LOJA 2013 E 2014`, go in one value, separated
+by `;`: `7;8`, `2013;2014`. If AllThePlaces gives
+`addr:unit` itself, that one is kept, and `address` has none; the
+line's unit then counts as understood only if AllThePlaces'
+`addr:unit` names it too (`4` or `Shop 4` for `Shop 4`, in any letter
+case), and is otherwise left in `unparsed`, to flag the mismatch:
+
+```text
+{"tags": {"addr:housenumber": "123", "addr:street": "Main Street", "addr:unit": "100"}}
+```
+
 See [the note on address formats](../notes/2026-12-11-address-formats.md).
 
 `line` is the AllThePlaces tag that `tags` were split from:
@@ -449,12 +464,13 @@ unparsed, and `[4, 2]` that only 4 to 5 are.
 
 ```text
 {"line": "Cnr Easton Rd & Golden Hwy, Shop 22, Evaton Mall",
- "tags": {"addr:street": "Easton Road", "addr:street:corner": "Golden Highway"},
- "unparsed": [28, 7, 2]}
+ "tags": {"addr:street": "Easton Road", "addr:street:corner": "Golden Highway", "addr:unit": "22"},
+ "unparsed": [37]}
 ```
 
-Here, `Shop 22` and `Evaton Mall` are unparsed; a web page can cut
-`Array.from(line)` at these lengths to highlight them. Not counted as
+Here, `Evaton Mall` is unparsed; a web page can cut
+`Array.from(line)` at these lengths to highlight it. `Shop 22` went
+into `addr:unit`. Not counted as
 unparsed are words that only mark the other parts, such as `No.`,
 `S/N`, `Km`, `Cnr`, `&` or `Mah.`; a country name such as `South
 Africa` or `Suisse`; and any value of the feature's `addr:postcode`,

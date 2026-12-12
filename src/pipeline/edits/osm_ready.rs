@@ -26,8 +26,9 @@ const REPLACED_ADDRESS_KEYS: [&str; 4] = [
 /// `atp`, the tags of an AllThePlaces feature, as we would write them
 /// to OSM, sorted by key. `address` is the row's `address` column, if
 /// any: its `addr:street` (spelled as in OSM) and `addr:housenumber`
-/// then replace ATP's street, house number and one-line address. Other
-/// address parts, such as `addr:postcode`, stay. Values are trimmed,
+/// then replace ATP's street, house number and one-line address, and
+/// its `addr:unit`, found in that line, is added unless ATP has one.
+/// Other address parts, such as `addr:postcode`, stay. Values are trimmed,
 /// and empty ones dropped.
 pub(crate) fn osm_ready_tags(atp: &Tags, address: Option<&Tags>) -> Tags {
     let mut out: Tags = atp
@@ -40,7 +41,10 @@ pub(crate) fn osm_ready_tags(atp: &Tags, address: Option<&Tags>) -> Tags {
             address
                 .iter()
                 .filter(|(k, v)| {
-                    (k == "addr:street" || k == "addr:housenumber") && !v.trim().is_empty()
+                    (k == "addr:street"
+                        || k == "addr:housenumber"
+                        || (k == "addr:unit" && !atp.iter().any(|(a, _)| a == "addr:unit")))
+                        && !v.trim().is_empty()
                 })
                 .map(|(k, v)| (k.clone(), v.trim().to_string())),
         );
@@ -117,6 +121,25 @@ mod tests {
                 ("addr:street", "Bahnhofstrasse")
             ])
         );
+    }
+
+    #[test]
+    fn unit_from_the_address_column() {
+        let atp = tags(&[("addr:street_address", "Shop 4, 12 Main St")]);
+        let address = tags(&[
+            ("addr:housenumber", "12"),
+            ("addr:street", "Main Street"),
+            ("addr:unit", "4"),
+        ]);
+        let expected = tags(&[
+            ("addr:housenumber", "12"),
+            ("addr:street", "Main Street"),
+            ("addr:unit", "4"),
+        ]);
+        assert_eq!(osm_ready_tags(&atp, Some(&address)), expected);
+        // ATP's own `addr:unit` wins.
+        let atp = tags(&[("addr:street_address", "12 Main St"), ("addr:unit", "4")]);
+        assert_eq!(osm_ready_tags(&atp, Some(&address)), expected);
     }
 
     #[test]

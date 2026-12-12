@@ -896,7 +896,7 @@ What is left, from the most common:
 - **Units.** `Shop 22`, `Shop L48` (Gauteng, 31% of lines), `LOJA 01`,
   `SALA 07` (Brazil, 11%), `Local 3`, `Bajo` (Andalusia), `Ground
   Floor` (Philippines). OSM would put these in `addr:unit` or
-  `addr:floor`.
+  `addr:floor`. Units now go to `addr:unit`; see "Units" below.
 - **Names of buildings and malls**, before or after the street:
   `Evaton Mall`, `Eastgate Shopping Centre`, `Edif. Nadal`.
 - **Notes.** `[CLOSED, ATM available]` in the Philippines, `ENI
@@ -913,6 +913,76 @@ What is left, from the most common:
 - Splitting postcodes, cities and districts out of the line, which
   would make them understood and also fill `addr:postcode` and
   `addr:city` (see #1188 for normalizing `addr:city`).
-- Units and floors, for `addr:unit` and `addr:floor`.
+- Floors, for `addr:floor`. Units now go to `addr:unit`; see
+  "Units" below.
 - Country names other than the most common ones in English and the
   local language.
+
+## Units
+
+### The format
+
+Shops in malls, offices and units on industrial estates give their
+unit before or after the street: `Shop 22, Evaton Mall`, `Shop L48`,
+`Unit 7`, `123 Main St Ste 100`, `LOJA 01`, `SALA 07`, `Local 3`,
+`ul. Długa 12 lok. U1`. In the planet lines of release 2026-12-09, a
+regex for `shop`, `unit`, `suite` or `ste` followed by a number
+matches 131,009 lines, most in the US, Great Britain, South Africa
+and Australia; `loja`, `sala`, `lj` and `box` match 6,755 (2,897 in
+Brazil), and Spanish `local` 3,062
+([#1197](https://github.com/brawer/osmdiffs/issues/1197)). OSM tags
+the unit as
+[`addr:unit`](https://wiki.openstreetmap.org/wiki/Key:addr:unit).
+
+### The rule
+
+`src/matchers/address/unit.rs` looks for a unit word followed by a
+unit number, outside the street and house number that the line was
+split into. The words are `Shop`, `Shops`, `Unit`, `Units`, `Suite`,
+`Ste`, `Space`, `Spc`, `Flat`, `Room`, `Apartment`, `Loja`, `Lojas`,
+`Lj`, `Sala`, `Salas`, `Local`, `Locales`, `Lok` and `Lokal`, in any
+letter case, with or without a dot, and optionally with `No.`, `nº`
+or `#` before the number. A unit number has a digit (`22`, `L48`,
+`100-B`, `L47-L47A`, `0.13A`, `217/219`) or is one capital letter
+(`Unit B`); ordinals such as `2nd` are floors. Several numbers joined
+by `&`, `+`, `/`, `and`, `e`, `y` or `i` are several units (`Shop
+No. 7 & 8`, `LOJA 2013 E 2014`). The number may also be glued to the word
+(`LJ14`, `Loja3`, `lok.10U`, `Unit#004`).
+
+`addr:unit` is the unit as written, without the word: `22`, `L48`.
+Several units go into one value, separated by `;`, as OSM separates
+values: `Shop No. 7 & 8` gives `7;8`, and `LOJA 2013 E 2014` gives
+`2013;2014`. Repeats are dropped. A `/` inside a number stays, as in
+`Shop 217/219`, since it may be one unit or two. The unit counts as understood for
+`address.unparsed`. If the feature has `addr:unit` of its own, that
+one is kept, and the line's unit counts as understood only if all its
+numbers are in ATP's `addr:unit` (`4` or `Shop 4`, `7;8`, in any
+letter case). Otherwise it stays unparsed, so that the mismatch shows,
+and `unit_atp_other` in `conflate.address: street lookups` counts it.
+
+Left out on purpose, although `split.rs` skips them when splitting:
+floors and levels (`Level 2`, `Piso 1`), which would be `addr:floor`;
+blocks and lots (`Manzana 054`, `Quadra 07`, `Lot 5`), which are parts
+of the address of their own; `Box`, mostly a post box; `Store 1234`,
+the number of a store in its chain; `SH 7`, a state highway; `RM`,
+both a Texas ranch-to-market road (`2101 RM 1431`) and a British
+postcode area (`RM13 9BH`); and `Apt`, both an airport (`Madrid Apt
+T1`) and a Turkish apartment building (`Özçakır Apt. A`).
+
+The split wins over the unit: in `SHOP 50 HOOF STREET`, if the split
+took `50` for the house number, there is no unit. In Australia's
+`Unit 1/89 Norseman Approach`, the unit is `1` and the house number
+`89`.
+
+### How we measured
+
+Without a regional run: the rule was run on all 1,552,492 lines of
+the planet's ATP release 2026-12-09 that the splitting leaves
+unsplit, as a check of what it takes for a unit. It finds a unit in
+50,208 of them (20,505 in Great Britain, 12,323 in South Africa,
+4,455 in Australia, 4,402 in India). Of 100 drawn at random, 99 were
+right; the wrong one, `Via La Sala 123/b` in Italy, is a street named
+after a hall, and lines like it stay unsplit, since `split.rs`
+doesn't take a number after `Sala` for a house number. The change in
+`line_clean` on the regional runs is still to be measured.
+
