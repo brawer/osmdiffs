@@ -114,24 +114,45 @@ are new.
    unit right away.
 5. **`import_osm.admin`, relation pass (new).** For each unit relation,
    stitch its member lines into a polygon with the same
-   `GeometryBuilder` that the feature index uses, simplify it, cover it
-   with S2 cells (see below), and write it to the table.
+   `GeometryBuilder` that the feature index uses, simplify and grow it,
+   cover it with S2 cells (see below), and write it to the table.
 
 The temporary files of steps 2–4 hold the boundary nodes: we expect 3–
 5.5 GB for their positions and about as much again for their IDs and
 member lines. The workdir's peak, 192 GB in December 2026, should grow
 by less than 10 GB.
 
-### Simplification
+### Simplification, and growing
 
 A polygon is simplified with the Douglas–Peucker algorithm, which
 drops the vertices that lie closer than a tolerance to the line
 through their neighbours. The tolerance is 1% of the square root of
-the polygon's area, but at least 5 m and at most 200 m. A mahalle of 0.5 km² keeps detail to about 7 m; a
-municipality of 20 km² to about 45 m; a canton to 200 m. Neighbouring
-units are simplified independently, so a point within the tolerance of
-a border may be found in both units, or in neither. For finding names,
-that doesn't matter.
+the polygon's area, but at least 5 m and at most 200 m. A mahalle of
+0.5 km² keeps detail to about 7 m; a municipality of 20 km² to about
+45 m; a canton to 200 m.
+
+A simplified border can cut through the original unit, and a feature
+in the cut-off part would then not be found in its unit. That is worse
+than the opposite mistake, so the simplified polygon is grown outwards
+by its tolerance plus 5 m. Since Douglas–Peucker keeps every dropped
+vertex within its tolerance of the simplified border, the grown
+polygon contains the whole original one: a feature inside a unit is
+always found in it. The price is that a feature up to that far outside
+a unit, often in the unit next door, is found in both. For checking
+and filling in names, a second candidate is harmless.
+
+The buffer keeps sharp corners (miter joins), but it cuts many gentle
+corners into two points close together, which would double the
+vertices. A second Douglas–Peucker pass with a tolerance of 1 m merges
+them again; it moves the border by less than the 5 m margin.
+
+Why Douglas–Peucker and not Visvalingam–Whyatt, which cartographers
+tend to prefer because Douglas–Peucker leaves spiky shapes? Growing
+needs a bound on how far simplification moved the border, and only
+Douglas–Peucker gives one. Visvalingam–Whyatt drops vertices by the
+area of the triangle they span: a sliver 1 km long and 2 m wide has
+little area and would be cut off. Nobody looks at these polygons, so
+the spikes don't matter.
 
 ### The S2 covering
 
@@ -162,10 +183,16 @@ binary-search the rows for that cell. A row marked *interior* is a hit
 right away; for any other row, test whether the point is inside the
 unit's polygon.
 
-Decoding a polygon from the table costs more than testing it, so each
-thread keeps the last 256 decoded polygons. `conflate` works through
-the features in spatial order, so neighbouring features mostly need
-the same few polygons.
+The polygon test runs right on the memory-mapped file, without
+decoding anything. Coordinates are stored as degrees times 10⁷ in
+`i32`, half the size of WKB's `f64`, about 1 cm apart, and the test is
+exact integer arithmetic. It is the classic even–odd test: a ray from
+the point towards the east crosses the border an odd number of times
+if the point is inside. To look at only the edges that the ray can
+cross, the polygon's latitude span is cut into bands of equal height,
+about one per two edges, and each band lists the edges that reach into
+it. The point's band is found by one division; a test then looks at
+about 5 edges.
 
 ## Trying it on two extracts
 
@@ -176,23 +203,23 @@ were timed on a grid of 160,000 points over the extract, one thread.
 | | Switzerland | Japan |
 |---|---:|---:|
 | units | 3,339 | 25,391 |
-| table size | 5.0 MB | 21.7 MB |
+| table size | 4.5 MB | 20.3 MB |
+| polygon vertices | 232,000 | 781,000 |
 | boundary node positions kept by `prune` | 0.83 million | 3.5 million |
-| `prune` + `import_osm.admin`, 4 cores | 18 s + 22 s | 69 s + 48 s |
-| lookup, mean / p99 | 5.6 / 19.6 µs | 7.0 / 27.7 µs |
-| polygon tests per lookup | 5.3 | 1.5 |
+| `prune` + `import_osm.admin`, 4 cores | 14 s + 14 s | 48 s + 33 s |
+| lookup, mean / p99 | 0.96 / 2.0 µs | 0.89 / 2.8 µs |
+| polygon tests per lookup | 5.4 | 1.5 |
+| edges looked at per polygon test | 5.1 | 4.0 |
 
-At 0.9–1.5 KB per unit, the planet's 1 million or so units would take
-1–1.5 GB. The cell budget trades table size for speed: on the Swiss
-extract, 16 cells per unit made a 4.5 MB table and 8.0 µs lookups; 64
-cells, 6.1 MB and 4.4 µs. Without the polygon cache, a lookup took
-26 µs. For the planet's ATP features, at about 6 µs each, all lookups
-together should take a few CPU minutes.
-
-Most hits still need a polygon test, because the covering's interior
-cells are small. That is fine at these speeds. If the planet run shows
-otherwise, a polygon test without decoding, or a larger budget for
-large units, would help.
+At 0.8–1.4 KB per unit, the planet's 1 million or so units would take
+about 1–1.4 GB. A first version stored the polygons as WKB and kept the
+last 256 decoded ones per thread: it was slightly larger (5.0 and
+21.7 MB) and six to eight times slower (5.6 and 7.0 µs); without the
+cache, 26 µs. The cell budget trades table size for speed; with WKB,
+16 cells per unit were 10% smaller and 40% slower than 32, and 64
+cells 20% larger and 20% faster. For the planet's ATP features, at
+about 1 µs each, all lookups together should take well under a CPU
+minute.
 
 ## File format
 
@@ -203,8 +230,8 @@ little-endian; arrays start at multiples of 8 bytes.
 header (128 bytes): magic "admunit0", then 15 u64s: unit count,
   row count, string count, kind count, bit set of the cell levels
   in use, and the offsets of the arrays below
-units:  per unit, 32 bytes: OSM feature id (u64), geometry offset (u64),
-        geometry length (u32), kind (u16), reserved (u16),
+units:  per unit, 32 bytes: OSM feature id (u64), polygon offset (u64),
+        polygon length (u32), kind (u16), reserved (u16),
         first name (u32), name count (u32)
 names:  string indices (u32): each unit's names, its `name` first
 kinds:  string indices (u32) of the kinds, such as "admin_level=8"
@@ -214,8 +241,25 @@ rows:   row count unit indices (u32), aligned with `cells`; the top
         bit marks an interior cell
 starts: string count + 1 byte offsets (u64) into `chars`
 chars:  the UTF-8 bytes of all strings
-geoms:  the simplified polygons, as WKB, one after the other
+geoms:  the polygons, one after the other, each at a multiple of 8
+        bytes
 ```
+
+Each polygon:
+
+```text
+header (32 bytes): bounding box as west, south, east, north (i32),
+  vertex count, band count, index width (2 or 4), reserved (u32)
+vertices:    longitude, latitude (i32) per vertex; the rings one after
+             another, each closed by repeating its first vertex
+band starts: band count + 1 indices into `edges`
+edges:       per band, the index of the first vertex of each edge that
+             reaches into the band; the edge runs to the next vertex
+```
+
+Indices are `u16` when they all fit, which on both extracts was every
+polygon, and `u32` otherwise. Horizontal edges are left out, since an
+eastward ray never crosses one.
 
 A unit's names are its `name`, its names in single languages
 (`name:fr`, `name:sr-Latn`), `short_name`, `official_name`, and for
@@ -234,8 +278,10 @@ the planet shows whether the assumptions above hold.
 | polygons can be built for nearly all relations | `relations_without_geometry` |
 | the table is about 1 GB | `bytes`, `geometry_bytes` |
 | the extra passes take about 10 minutes | `import_osm.admin` step timing |
-| a lookup takes a few microseconds, with binary search | `admin units: lookups`: `lookup_ns_mean`, `lookup_ns_p50`, `lookup_ns_p99`, `lookup_ns_max` (every 64th lookup is timed) |
+| a lookup takes about a microsecond, with binary search | `admin units: lookups`: `lookup_ns_mean`, `lookup_ns_p50`, `lookup_ns_p99`, `lookup_ns_max` (every 64th lookup is timed) |
 | a lookup needs a few polygon tests | `interior_hits`, `polygon_tests` |
+| a polygon test looks at a few edges | `edge_tests` per `polygon_tests` |
+| growing doesn't add many vertices | `vertices_after_simplify`, `vertices_after_grow` |
 | ATP's `addr:city` is the name of a unit, at a level that depends on the country | `admin units: addr:city`: `exact`, `folded`, `none`, `top_kinds_by_country` |
 | ATP's `addr:state` and `addr:province` are the name or `ref` of a unit | `admin units: addr:state`: same fields |
 

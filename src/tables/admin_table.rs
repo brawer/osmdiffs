@@ -5,7 +5,10 @@
 //! see `docs/notes/2026-12-12-admin-units.md`).
 //!
 //! Each unit has a kind (such as `admin_level=8` or `place=suburb`),
-//! its names, and a simplified polygon. To find the units around a
+//! its names, and a simplified polygon. The polygon is stored in a
+//! form that [AdminUnit::contains] can test in place, right on the
+//! memory-mapped file, without decoding it first: see *Polygons* below.
+//! To find the units around a
 //! point without reading every polygon, each unit is also covered by a
 //! handful of [S2 cells](https://s2geometry.io/devguide/s2cell_hierarchy)
 //! at mixed levels, and the table has one row per (cell, unit), sorted
@@ -49,34 +52,65 @@
 //! starts: `string count + 1` byte offsets (u64) into the chars array;
 //!         the last is the size of the chars array
 //! chars:  the UTF-8 bytes of every string, concatenated
-//! geoms:  each unit's simplified polygon, as little-endian WKB
+//! geoms:  each unit's polygon, see below; each starts at a multiple
+//!         of 8 bytes
 //! ```
+//!
+//! # Polygons
+//!
+//! A unit's polygon is the set of all edges of all its rings, outer
+//! rings and holes alike. A point is inside if a ray from it towards
+//! the east crosses an odd number of edges, the classic even–odd test;
+//! this works for holes and for several polygons too, as long as they
+//! don't overlap. Coordinates are degrees times 10⁷ as `i32`, about
+//! 1 cm apart, so the test is exact integer arithmetic.
+//!
+//! To touch only the few edges that the ray can cross, the polygon's
+//! latitude span is cut into *bands* of equal height, and each band
+//! lists the edges that reach into it; an edge spanning several bands
+//! is listed in each. A test finds the point's band by one division,
+//! and looks at that band's edges only. The number of bands is chosen
+//! at build time, about one band per two edges, but fewer when long
+//! north–south edges would be listed in too many bands.
+//!
+//! ```text
+//! byte 0..16:   bounding box: west, south, east, north (i32)
+//! byte 16..20:  vertex count (u32)
+//! byte 20..24:  band count (u32)
+//! byte 24..28:  index width in bytes, 2 or 4 (u32)
+//! byte 28..32:  reserved
+//! vertices:     `vertex count` pairs of longitude, latitude (i32);
+//!               the rings one after another, each closed by repeating
+//!               its first vertex
+//! band starts:  `band count + 1` indices into the edges array
+//! edges:        for each band, the index of the first vertex of every
+//!               edge reaching into the band; the edge runs from that
+//!               vertex to the next
+//! ```
+//!
+//! Indices are `u16` if they all fit, else `u32`. Horizontal edges are
+//! left out, since a ray towards the east never crosses one.
 
 use anyhow::{Context, Result};
-use geo::{Geometry, Intersects, Point};
-use geo_traits::to_geo::ToGeoGeometry;
+use geo::MultiPolygon;
 use memmap2::Mmap;
 use s2::cellid::CellID;
 use std::{
-    cell::RefCell,
     collections::HashMap,
     fs::{File, remove_file, rename},
     io::{BufWriter, Write},
     mem::size_of,
     path::{Path, PathBuf},
-    rc::Rc,
 };
 
-/// How many decoded polygons each thread keeps; see [AdminUnit::contains].
-/// `conflate` works in spatial order, so nearby features need the
-/// polygons of the same few units. The cache is cleared when full.
-const GEOMETRY_CACHE_SIZE: usize = 256;
+/// Polygon coordinates are degrees times this, as `i32`.
+const SCALE: f64 = 1e7;
 
-thread_local! {
-    /// Decoded polygons, by table address and unit index.
-    static GEOMETRIES: RefCell<HashMap<(usize, u32), Rc<Geometry>>> =
-        RefCell::new(HashMap::new());
-}
+/// 360 degrees, in polygon coordinates.
+const FULL_TURN: i64 = 3_600_000_000;
+
+/// Size of a polygon's header, in bytes; see the module documentation.
+const POLYGON_HEADER_SIZE: usize = 32;
 
 /// Magic bytes identifying an `AdminTable` file.
 const FILE_SIGNATURE: &[u8; 8] = b"admunit0";
@@ -99,8 +133,9 @@ pub struct NewAdminUnit<'n> {
     pub kind: &'n str,
     /// The unit's names, its `name` first.
     pub names: &'n [&'n str],
-    /// The simplified polygon or multipolygon.
-    pub geometry: &'n Geometry,
+    /// The unit's polygons, simplified and grown; they must not
+    /// overlap.
+    pub geometry: &'n MultiPolygon,
     /// The S2 cells covering the unit, and for each whether it is
     /// interior, i.e. lies wholly inside the unit.
     pub covering: &'n [(CellID, bool)],
@@ -110,7 +145,7 @@ pub struct NewAdminUnit<'n> {
 ///
 /// Strings, kinds and rows are kept in memory until [Self::finish]:
 /// on the planet, a few million strings and about 10 million rows, a
-/// few hundred MB. Geometries and unit records go to temporary files
+/// few hundred MB. Polygons and unit records go to temporary files
 /// right away.
 pub struct AdminTableWriter {
     out: PathBuf,
@@ -159,7 +194,7 @@ impl AdminTableWriter {
         i
     }
 
-    /// Adds `unit`, and returns the number of bytes of its geometry.
+    /// Adds `unit`, and returns the number of bytes of its polygon.
     pub fn add(&mut self, unit: &NewAdminUnit) -> Result<usize> {
         anyhow::ensure!(!unit.names.is_empty(), "admin unit without a name");
         anyhow::ensure!(self.unit_count < INTERIOR - 1, "too many admin units");
@@ -178,28 +213,28 @@ impl AdminTableWriter {
             let i = self.intern(name);
             self.names.push(i);
         }
-        let mut wkb = Vec::new();
-        wkb::writer::write_geometry(&mut wkb, unit.geometry, &Default::default())?;
-        self.geoms.write_all(&wkb)?;
+        let mut polygon = encode_polygon(unit.geometry);
+        polygon.resize(align8(polygon.len() as u64) as usize, 0);
+        self.geoms.write_all(&polygon)?;
 
         let index = self.unit_count;
         self.units.write_all(&unit.feature_id.to_le_bytes())?;
         self.units.write_all(&self.geoms_len.to_le_bytes())?;
         self.units
-            .write_all(&u32::try_from(wkb.len())?.to_le_bytes())?;
+            .write_all(&u32::try_from(polygon.len())?.to_le_bytes())?;
         self.units.write_all(&kind.to_le_bytes())?;
         self.units.write_all(&0_u16.to_le_bytes())?;
         self.units.write_all(&first_name.to_le_bytes())?;
         self.units
             .write_all(&(unit.names.len() as u32).to_le_bytes())?;
-        self.geoms_len += wkb.len() as u64;
+        self.geoms_len += polygon.len() as u64;
         self.unit_count += 1;
 
         for (cell, interior) in unit.covering {
             let flag = if *interior { INTERIOR } else { 0 };
             self.rows.push((cell.0, index | flag));
         }
-        Ok(wkb.len())
+        Ok(polygon.len())
     }
 
     /// Writes the table, and opens it.
@@ -321,6 +356,8 @@ pub struct AdminLookupStats {
     pub polygon_tests: u32,
     /// Polygon tests that found the point inside.
     pub polygon_hits: u32,
+    /// Edges looked at by the polygon tests.
+    pub edge_tests: u32,
 }
 
 impl<'a> AdminTable<'a> {
@@ -397,9 +434,8 @@ impl<'a> AdminTable<'a> {
         AdminUnit { table: self, index }
     }
 
-    /// The units whose (simplified) polygon contains the point at
-    /// `lat`, `lng`, in no particular order. `stats` counts what the
-    /// lookup did.
+    /// The units whose polygon contains the point at `lat`, `lng`, in
+    /// no particular order. `stats` counts what the lookup did.
     pub fn units_at(
         &'a self,
         lat: f64,
@@ -407,7 +443,7 @@ impl<'a> AdminTable<'a> {
         stats: &mut AdminLookupStats,
     ) -> Vec<AdminUnit<'a>> {
         let leaf = CellID::from(s2::latlng::LatLng::from_degrees(lat, lng));
-        let point = Point::new(lng, lat);
+        let (x, y) = (fixed(lng) as i64, fixed(lat) as i64);
         let mut found: Vec<AdminUnit<'a>> = Vec::new();
         for level in &self.levels {
             let cell = leaf.parent(*level).0;
@@ -427,7 +463,7 @@ impl<'a> AdminTable<'a> {
                     continue;
                 }
                 stats.polygon_tests += 1;
-                if unit.contains(point) {
+                if unit.contains_fixed(x, y, &mut stats.edge_tests) {
                     stats.polygon_hits += 1;
                     found.push(unit);
                 }
@@ -504,40 +540,109 @@ impl<'a> AdminUnit<'a> {
             .map(move |n| table.string(*n))
     }
 
-    /// The unit's simplified polygon.
-    pub fn geometry(&self) -> Option<Geometry> {
+    /// The bytes of the unit's polygon; see the module documentation.
+    fn polygon(&self) -> &'a [u8] {
         let offset = self.u64_at(8) as usize;
         let len = self.u32_at(16) as usize;
-        let bytes = self.table.geoms.get(offset..offset + len)?;
-        Some(wkb::reader::read_wkb(bytes).ok()?.to_geometry())
+        self.table
+            .geoms
+            .get(offset..offset + len)
+            .unwrap_or_default()
     }
 
-    /// Whether the unit's simplified polygon contains `point`, or has it
-    /// on its border. A polygon across the antimeridian may have
-    /// longitudes beyond ±180°, so the point is also tried 360° east
-    /// and west.
-    pub fn contains(&self, point: Point) -> bool {
-        let key = (self.table as *const AdminTable as usize, self.index);
-        let cached = GEOMETRIES.with_borrow(|cache| cache.get(&key).cloned());
-        let geometry = match cached {
-            Some(g) => g,
-            None => {
-                let Some(g) = self.geometry() else {
-                    return false;
-                };
-                let g = Rc::new(g);
-                GEOMETRIES.with_borrow_mut(|cache| {
-                    if cache.len() >= GEOMETRY_CACHE_SIZE {
-                        cache.clear();
-                    }
-                    cache.insert(key, g.clone());
-                });
-                g
+    /// The bounding box of the unit's polygon.
+    #[cfg(test)]
+    pub(crate) fn bounding_rect(&self) -> Option<geo::Rect> {
+        let p = self.polygon();
+        let deg = |at: usize| i32_at(p, at) as f64 / SCALE;
+        (p.len() >= POLYGON_HEADER_SIZE && u32_at(p, 16) > 0).then(|| {
+            geo::Rect::new(
+                geo::coord! { x: deg(0), y: deg(4) },
+                geo::coord! { x: deg(8), y: deg(12) },
+            )
+        })
+    }
+
+    /// The size of the unit's polygon in bytes, its number of vertices,
+    /// bands and listed edges, and the width of its indices.
+    #[cfg(test)]
+    pub(crate) fn polygon_sizes(&self) -> [usize; 5] {
+        let p = self.polygon();
+        let (vertices, bands, width) = (
+            u32_at(p, 16) as usize,
+            u32_at(p, 20) as usize,
+            u32_at(p, 24) as usize,
+        );
+        let listed = (p.len() - POLYGON_HEADER_SIZE - vertices * 8) / width - bands - 1;
+        [p.len(), vertices, bands, listed, width]
+    }
+
+    /// Whether the unit's polygon contains the point at `lat`, `lng`.
+    /// A point on the polygon's border may count as inside or outside.
+    #[allow(dead_code)] // for the uses in #1188, #1185 and #1198
+    pub fn contains(&self, lat: f64, lng: f64) -> bool {
+        let mut edge_tests = 0;
+        self.contains_fixed(fixed(lng) as i64, fixed(lat) as i64, &mut edge_tests)
+    }
+
+    /// Like [Self::contains], for a point in polygon coordinates, and
+    /// adding the number of edges looked at to `edge_tests`. A polygon
+    /// across the antimeridian may have longitudes beyond ±180°, so the
+    /// point is also tried 360° east and west.
+    fn contains_fixed(&self, x: i64, y: i64, edge_tests: &mut u32) -> bool {
+        let p = self.polygon();
+        if p.len() < POLYGON_HEADER_SIZE {
+            return false;
+        }
+        let (west, south) = (i32_at(p, 0) as i64, i32_at(p, 4) as i64);
+        let (east, north) = (i32_at(p, 8) as i64, i32_at(p, 12) as i64);
+        if y < south || y >= north {
+            return false;
+        }
+        let vertex_count = u32_at(p, 16) as usize;
+        let band_count = u32_at(p, 20) as i64;
+        let wide = u32_at(p, 24) == 4;
+        let vertices = &p[POLYGON_HEADER_SIZE..POLYGON_HEADER_SIZE + vertex_count * 8];
+        let index_at = |i: usize| -> usize {
+            let at = POLYGON_HEADER_SIZE + vertex_count * 8;
+            if wide {
+                u32_at(p, at + i * 4) as usize
+            } else {
+                u16::from_le_bytes([p[at + i * 2], p[at + i * 2 + 1]]) as usize
             }
         };
-        [0.0, 360.0, -360.0]
-            .iter()
-            .any(|dx| geometry.intersects(&Point::new(point.x() + dx, point.y())))
+        let band = ((y - south) * band_count / (north - south)) as usize;
+        let edges_offset = band_count as usize + 1;
+        let (first, last) = (index_at(band), index_at(band + 1));
+        for x in [x, x + FULL_TURN, x - FULL_TURN] {
+            if x < west || x > east {
+                continue;
+            }
+            let mut inside = false;
+            for e in first..last {
+                let v = index_at(edges_offset + e) * 8;
+                let (x0, y0) = (i32_at(vertices, v) as i64, i32_at(vertices, v + 4) as i64);
+                let (x1, y1) = (
+                    i32_at(vertices, v + 8) as i64,
+                    i32_at(vertices, v + 12) as i64,
+                );
+                if (y0 > y) == (y1 > y) {
+                    continue;
+                }
+                // The ray crosses the edge if the point lies west of
+                // it: x < x0 + (y - y0) * (x1 - x0) / (y1 - y0).
+                let lhs = (x - x0) as i128 * (y1 - y0) as i128;
+                let rhs = (y - y0) as i128 * (x1 - x0) as i128;
+                if (y1 > y0 && lhs < rhs) || (y1 < y0 && lhs > rhs) {
+                    inside = !inside;
+                }
+            }
+            *edge_tests += (last - first) as u32;
+            if inside {
+                return true;
+            }
+        }
+        false
     }
 }
 
@@ -558,6 +663,126 @@ impl PartialEq for AdminTable<'_> {
 }
 
 impl Eq for AdminTable<'_> {}
+
+/// `degrees` in polygon coordinates.
+fn fixed(degrees: f64) -> i32 {
+    (degrees * SCALE)
+        .round()
+        .clamp(i32::MIN as f64, i32::MAX as f64) as i32
+}
+
+fn i32_at(bytes: &[u8], at: usize) -> i32 {
+    i32::from_le_bytes(bytes[at..at + 4].try_into().expect("4 bytes"))
+}
+
+fn u32_at(bytes: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes(bytes[at..at + 4].try_into().expect("4 bytes"))
+}
+
+/// `geometry` in the polygon format of the module documentation.
+fn encode_polygon(geometry: &MultiPolygon) -> Vec<u8> {
+    let mut vertices: Vec<(i32, i32)> = Vec::new();
+    let mut edges: Vec<usize> = Vec::new();
+    for polygon in geometry {
+        for ring in std::iter::once(polygon.exterior()).chain(polygon.interiors()) {
+            let start = vertices.len();
+            for c in ring.coords() {
+                let v = (fixed(c.x), fixed(c.y));
+                if vertices.len() == start || vertices.last() != Some(&v) {
+                    vertices.push(v);
+                }
+            }
+            if vertices.len() - start < 3 {
+                vertices.truncate(start);
+                continue;
+            }
+            if vertices[start] != vertices[vertices.len() - 1] {
+                vertices.push(vertices[start]);
+            }
+            for i in start..vertices.len() - 1 {
+                if vertices[i].1 != vertices[i + 1].1 {
+                    edges.push(i);
+                }
+            }
+        }
+    }
+    let (mut west, mut south, mut east, mut north) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+    for (x, y) in &vertices {
+        (west, east) = (west.min(*x), east.max(*x));
+        (south, north) = (south.min(*y), north.max(*y));
+    }
+    if vertices.is_empty() {
+        (west, south, east, north) = (0, 0, 0, 0);
+    }
+    let height = (north as i64 - south as i64).max(1);
+    // An edge from latitude lo to hi can be crossed by a ray at
+    // latitudes lo ≤ y < hi, so it goes into the bands of lo ..= hi-1.
+    let span = |i: usize, bands: i64| -> (usize, usize) {
+        let (y0, y1) = (vertices[i].1 as i64, vertices[i + 1].1 as i64);
+        let (lo, hi) = (y0.min(y1), y0.max(y1) - 1);
+        let band = |y: i64| ((y - south as i64) * bands / height) as usize;
+        (band(lo), band(hi))
+    };
+    let mut band_count = (edges.len() as i64 / 2).max(1);
+    loop {
+        let listed: usize = edges
+            .iter()
+            .map(|e| {
+                let (lo, hi) = span(*e, band_count);
+                hi - lo + 1
+            })
+            .sum();
+        if listed <= 3 * edges.len() || band_count == 1 {
+            break;
+        }
+        band_count /= 2;
+    }
+    let mut bands: Vec<Vec<usize>> = vec![Vec::new(); band_count as usize];
+    for e in &edges {
+        let (lo, hi) = span(*e, band_count);
+        for band in &mut bands[lo..=hi] {
+            band.push(*e);
+        }
+    }
+    let listed: usize = bands.iter().map(Vec::len).sum();
+    let wide = vertices.len() > u16::MAX as usize + 1 || listed > u16::MAX as usize;
+
+    let mut out = Vec::new();
+    for v in [west, south, east, north] {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    for v in [
+        vertices.len() as u32,
+        band_count as u32,
+        if wide { 4 } else { 2 },
+        0,
+    ] {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    for (x, y) in &vertices {
+        out.extend_from_slice(&x.to_le_bytes());
+        out.extend_from_slice(&y.to_le_bytes());
+    }
+    let mut put = |i: usize| {
+        if wide {
+            out.extend_from_slice(&(i as u32).to_le_bytes());
+        } else {
+            out.extend_from_slice(&(i as u16).to_le_bytes());
+        }
+    };
+    let mut start = 0;
+    for band in &bands {
+        put(start);
+        start += band.len();
+    }
+    put(start);
+    for band in &bands {
+        for e in band {
+            put(*e);
+        }
+    }
+    out
+}
 
 /// `out` with `ext` appended to its file name.
 fn tmp_path(out: &Path, ext: &str) -> PathBuf {
@@ -591,20 +816,120 @@ fn slice<'a, T>(mmap: &Mmap, offset: usize, len: usize) -> Option<&'a [T]> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use geo::{LineString, Polygon};
+    use geo::{Contains, LineString, Point, Polygon};
     use tempfile::TempDir;
 
-    fn square(x0: f64, y0: f64, size: f64) -> Geometry {
-        Geometry::Polygon(Polygon::new(
-            LineString::from(vec![
-                (x0, y0),
-                (x0 + size, y0),
-                (x0 + size, y0 + size),
-                (x0, y0 + size),
-                (x0, y0),
-            ]),
-            vec![],
-        ))
+    fn ring(x0: f64, y0: f64, size: f64) -> LineString {
+        LineString::from(vec![
+            (x0, y0),
+            (x0 + size, y0),
+            (x0 + size, y0 + size),
+            (x0, y0 + size),
+            (x0, y0),
+        ])
+    }
+
+    fn square(x0: f64, y0: f64, size: f64) -> MultiPolygon {
+        MultiPolygon::new(vec![Polygon::new(ring(x0, y0, size), vec![])])
+    }
+
+    /// A table with one unit of `geometry`, covered by the whole world.
+    fn one_unit(dir: &TempDir, geometry: &MultiPolygon) -> Result<AdminTable<'static>> {
+        let path = dir.path().join("one.table");
+        let mut writer = AdminTableWriter::create(&path)?;
+        let covering: Vec<(CellID, bool)> = (0..6)
+            .map(|face| (CellID::from_face(face), false))
+            .collect();
+        writer.add(&NewAdminUnit {
+            feature_id: 1,
+            kind: "admin_level=8",
+            names: &["Test"],
+            geometry,
+            covering: &covering,
+        })?;
+        writer.finish()
+    }
+
+    /// Checks [AdminUnit::contains] against `geo` at a grid of points
+    /// around `geometry`, but not too close to its border.
+    fn check_against_geo(geometry: &MultiPolygon) -> Result<()> {
+        let dir = TempDir::new()?;
+        let table = one_unit(&dir, geometry)?;
+        let unit = table.unit(0);
+        let bbox = geo::BoundingRect::bounding_rect(geometry).expect("bbox");
+        let (w, h) = (bbox.width(), bbox.height());
+        for i in 0..=60 {
+            for j in 0..=60 {
+                let x = bbox.min().x - 0.1 * w + 1.2 * w * i as f64 / 60.0 + 1.3e-6;
+                let y = bbox.min().y - 0.1 * h + 1.2 * h * j as f64 / 60.0 + 1.7e-6;
+                let p = Point::new(x, y);
+                let near = geo::Distance::distance(&geo::Euclidean, geometry, &p) < 1e-5;
+                if !near {
+                    assert_eq!(unit.contains(y, x), geometry.contains(&p), "at {x}, {y}");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn test_contains_with_holes_and_parts() -> Result<()> {
+        // A square with a square hole, and a separate island.
+        let geometry = MultiPolygon::new(vec![
+            Polygon::new(ring(8.0, 47.0, 1.0), vec![ring(8.25, 47.25, 0.5)]),
+            Polygon::new(ring(9.5, 47.0, 0.25), vec![]),
+        ]);
+        let dir = TempDir::new()?;
+        let table = one_unit(&dir, &geometry)?;
+        let unit = table.unit(0);
+        assert!(unit.contains(47.1, 8.1));
+        assert!(!unit.contains(47.5, 8.5)); // in the hole
+        assert!(unit.contains(47.1, 9.6)); // on the island
+        assert!(!unit.contains(47.1, 9.2)); // between
+        assert!(!unit.contains(46.0, 8.5));
+        check_against_geo(&geometry)
+    }
+
+    #[test]
+    fn test_contains_many_vertices() -> Result<()> {
+        // A wiggly ellipse with 70,000 vertices: enough for 4-byte indices,
+        // and many bands.
+        let n = 70_000;
+        let coords: Vec<(f64, f64)> = (0..=n)
+            .map(|i| {
+                let a = std::f64::consts::TAU * (i % n) as f64 / n as f64;
+                let r = if i % 2 == 0 { 1.0 } else { 0.9999 };
+                (10.0 + r * a.cos(), 50.0 + 0.7 * r * a.sin())
+            })
+            .collect();
+        let geometry = MultiPolygon::new(vec![Polygon::new(LineString::from(coords), vec![])]);
+        let dir = TempDir::new()?;
+        let table = one_unit(&dir, &geometry)?;
+        let polygon = table.unit(0).polygon();
+        assert_eq!(u32_at(polygon, 24), 4, "4-byte indices");
+        assert!(u32_at(polygon, 20) > 100, "bands");
+        let mut edge_tests = 0;
+        assert!(
+            table
+                .unit(0)
+                .contains_fixed(10 * 10_000_000, 50 * 10_000_000, &mut edge_tests)
+        );
+        assert!(edge_tests < 50, "{edge_tests} edges tested");
+        check_against_geo(&geometry)
+    }
+
+    #[test]
+    fn test_contains_long_edges() -> Result<()> {
+        // A tall, thin comb: its long north–south edges reach into
+        // every band.
+        let mut coords = vec![(0.0, 0.0)];
+        for i in 0..200 {
+            let x = i as f64 * 0.01;
+            coords.extend([(x, 10.0), (x + 0.005, 10.0), (x + 0.005, 0.1)]);
+        }
+        coords.extend([(2.0, 0.1), (2.0, 0.0), (0.0, 0.0)]);
+        let geometry = MultiPolygon::new(vec![Polygon::new(LineString::from(coords), vec![])]);
+        check_against_geo(&geometry)
     }
 
     fn cell(lat: f64, lng: f64, level: u64) -> CellID {
@@ -665,7 +990,7 @@ mod tests {
         assert_eq!(units.len(), 1);
         assert_eq!(units[0].names().collect::<Vec<_>>(), ["Zug", "Zoug", "ZG"]);
         assert_eq!(units[0].feature_id(), 7);
-        assert_eq!(units[0].geometry(), Some(canton));
+        assert!(units[0].contains(47.5, 8.5));
         assert_eq!((stats.interior_hits, stats.polygon_tests), (1, 0));
         // Outside every cell.
         assert!(names_at(&table, 10.0, 10.0).is_empty());

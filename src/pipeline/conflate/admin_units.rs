@@ -62,6 +62,7 @@ pub(super) struct AdminUnits<'a> {
     interior_hits: AtomicU64,
     polygon_tests: AtomicU64,
     polygon_hits: AtomicU64,
+    edge_tests: AtomicU64,
     timed_lookups: AtomicU64,
     timed_ns: AtomicU64,
     max_ns: AtomicU64,
@@ -84,6 +85,7 @@ impl<'a> AdminUnits<'a> {
             interior_hits: AtomicU64::new(0),
             polygon_tests: AtomicU64::new(0),
             polygon_hits: AtomicU64::new(0),
+            edge_tests: AtomicU64::new(0),
             timed_lookups: AtomicU64::new(0),
             timed_ns: AtomicU64::new(0),
             max_ns: AtomicU64::new(0),
@@ -119,6 +121,8 @@ impl<'a> AdminUnits<'a> {
             .fetch_add(stats.polygon_tests as u64, Ordering::Relaxed);
         self.polygon_hits
             .fetch_add(stats.polygon_hits as u64, Ordering::Relaxed);
+        self.edge_tests
+            .fetch_add(stats.edge_tests as u64, Ordering::Relaxed);
         self.units_found
             .fetch_add(units.len() as u64, Ordering::Relaxed);
         if !units.is_empty() {
@@ -168,6 +172,7 @@ impl<'a> AdminUnits<'a> {
             interior_hits = get(&self.interior_hits),
             polygon_tests = get(&self.polygon_tests),
             polygon_hits = get(&self.polygon_hits),
+            edge_tests = get(&self.edge_tests),
             timed_lookups = timed,
             lookup_ns_mean = get(&self.timed_ns).checked_div(timed).unwrap_or(0),
             lookup_ns_p50 = percentile(0.5),
@@ -282,11 +287,11 @@ fn top_kinds_by_country(counts: &TagCounts, kinds: &[&str]) -> String {
 mod tests {
     use super::*;
     use crate::tables::{AdminTableWriter, NewAdminUnit};
-    use geo::{Geometry, LineString, Polygon};
+    use geo::{LineString, MultiPolygon, Polygon};
     use tempfile::TempDir;
 
-    fn square(x0: f64, y0: f64, size: f64) -> Geometry {
-        Geometry::Polygon(Polygon::new(
+    fn square(x0: f64, y0: f64, size: f64) -> MultiPolygon {
+        MultiPolygon::new(vec![Polygon::new(
             LineString::from(vec![
                 (x0, y0),
                 (x0 + size, y0),
@@ -295,7 +300,7 @@ mod tests {
                 (x0, y0),
             ]),
             vec![],
-        ))
+        )])
     }
 
     fn place(lat: f64, lng: f64, tags: &[(&str, &str)]) -> Place {

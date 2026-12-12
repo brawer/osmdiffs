@@ -30,8 +30,9 @@
 //!    into a polygon, with the same [GeometryBuilder] as the feature
 //!    index.
 //!
-//! Every polygon is simplified ([simplify]) and covered by S2 cells
-//! ([covering]) before it goes into the table.
+//! Every polygon is simplified ([simplify]), grown by a few meters
+//! more than simplification may have moved its border ([grow]), and
+//! covered by S2 cells ([covering]) before it goes into the table.
 
 use super::prune::Prunings;
 use super::streets::is_language_name_key;
@@ -41,8 +42,9 @@ use crate::make_progress_bar;
 use crate::pipeline::{EXTERNAL_SORT_CHUNK_BYTES, earliest_modified};
 use crate::tables::{AdminTable, AdminTableWriter, GeometryTable, NewAdminUnit};
 use anyhow::{Ok, Result};
+use geo::algorithm::buffer::{BufferStyle, LineJoin};
 use geo::{
-    BoundingRect, ChamberlainDuquetteArea, Contains, CoordsIter, Geometry, Intersects,
+    BoundingRect, Buffer, ChamberlainDuquetteArea, Contains, CoordsIter, Geometry, Intersects,
     MultiPolygon, Polygon, Rect, Simplify, coord,
 };
 use indicatif::MultiProgress;
@@ -88,6 +90,14 @@ const MAX_COVERING_LEVEL: u64 = 16;
 /// Bounds of the simplification tolerance, in meters; see [simplify].
 const MIN_TOLERANCE_METERS: f64 = 5.0;
 const MAX_TOLERANCE_METERS: f64 = 200.0;
+
+/// How much farther than the simplification tolerance [grow] moves a
+/// polygon's border outwards, in meters.
+const GROW_MARGIN_METERS: f64 = 5.0;
+
+/// Tolerance of the clean-up after growing, in meters; see [grow].
+/// Must be well below [GROW_MARGIN_METERS].
+const REGROW_TOLERANCE_METERS: f64 = 1.0;
 
 /// Meters per degree of latitude, roughly.
 const METERS_PER_DEGREE: f64 = 111_320.0;
@@ -207,11 +217,21 @@ pub(super) fn unit_names<'t>(
 /// [MIN_TOLERANCE_METERS] and at most [MAX_TOLERANCE_METERS]: about 7 m
 /// for a neighbourhood of 0.5 km², 45 m for a municipality of 20 km²,
 /// and 200 m for a canton. A ring that would collapse stays as it was.
-pub(super) fn simplify(geometry: &MultiPolygon) -> MultiPolygon {
+/// Returns the simplified polygons and the tolerance, in degrees.
+///
+/// Why Douglas–Peucker and not Visvalingam–Whyatt, which cartographers
+/// tend to prefer: Douglas–Peucker bounds how far the border can move,
+/// since every dropped vertex lies within the tolerance of the
+/// simplified border, and [grow] relies on that bound to never miss a
+/// feature inside the unit. Visvalingam–Whyatt drops vertices by the
+/// area of the triangle they span, which bounds no distance: a long,
+/// thin sliver has little area and would be cut off. Douglas–Peucker's
+/// spiky look doesn't matter here, as nobody sees these polygons.
+pub(super) fn simplify(geometry: &MultiPolygon) -> (MultiPolygon, f64) {
     let area = geometry.chamberlain_duquette_unsigned_area();
     let meters = (0.01 * area.sqrt()).clamp(MIN_TOLERANCE_METERS, MAX_TOLERANCE_METERS);
     let epsilon = meters / METERS_PER_DEGREE;
-    MultiPolygon::new(
+    let simplified = MultiPolygon::new(
         geometry
             .iter()
             .map(|polygon| {
@@ -219,6 +239,42 @@ pub(super) fn simplify(geometry: &MultiPolygon) -> MultiPolygon {
                 let ok = simplified.exterior().0.len() >= 4
                     && simplified.interiors().iter().all(|r| r.0.len() >= 4);
                 if ok { simplified } else { polygon.clone() }
+            })
+            .collect(),
+    );
+    (simplified, epsilon)
+}
+
+/// `geometry` grown outwards by `tolerance` degrees, and then by
+/// [GROW_MARGIN_METERS] more. Douglas–Peucker keeps every dropped
+/// vertex within its tolerance of the simplified border, so the grown
+/// polygon contains the whole original one: a feature inside the
+/// original unit is never missed. The price is that a feature up to
+/// that far outside the unit may be found in it too, as in the unit
+/// next door. Both the tolerance and the buffer are measured in
+/// degrees, as if longitude and latitude were the same, so they match.
+///
+/// Corners stay sharp (miter joins), but the buffer still cuts many
+/// gentle corners into two points close together, which would double
+/// the vertices. A second Douglas–Peucker pass with a tolerance of
+/// [REGROW_TOLERANCE_METERS] merges them again; it moves the border by
+/// less than the margin, so the guarantee holds.
+pub(super) fn grow(geometry: &MultiPolygon, tolerance: f64) -> MultiPolygon {
+    let distance = tolerance + GROW_MARGIN_METERS / METERS_PER_DEGREE;
+    let style = BufferStyle::new(distance).line_join(LineJoin::Miter(0.0));
+    let grown = geometry.buffer_with_style(style);
+    if grown.0.is_empty() {
+        return geometry.clone();
+    }
+    let epsilon = REGROW_TOLERANCE_METERS / METERS_PER_DEGREE;
+    MultiPolygon::new(
+        grown
+            .into_iter()
+            .map(|polygon| {
+                let simplified = polygon.simplify(epsilon);
+                let ok = simplified.exterior().0.len() >= 4
+                    && simplified.interiors().iter().all(|r| r.0.len() >= 4);
+                if ok { simplified } else { polygon }
             })
             .collect(),
     )
@@ -354,30 +410,27 @@ struct Unit {
     feature_id: u64,
     kind: String,
     names: Vec<String>,
-    geometry: Geometry,
+    geometry: MultiPolygon,
     covering: Vec<(CellID, bool)>,
-    /// Vertices before and after [simplify].
-    vertices: (usize, usize),
+    /// Vertices before and after [simplify], and after [grow].
+    vertices: (usize, usize, usize),
 }
 
-/// Simplifies and covers `polygons`; see [simplify] and [covering].
+/// Simplifies, grows and covers `polygons`; see [simplify], [grow] and
+/// [covering].
 fn make_unit(feature_id: u64, kind: String, names: Vec<String>, polygons: MultiPolygon) -> Unit {
     let before = polygons.coords_count();
-    let simplified = simplify(&polygons);
+    let (simplified, tolerance) = simplify(&polygons);
     let after = simplified.coords_count();
-    let covering = covering(&simplified);
-    let geometry = if simplified.0.len() == 1 {
-        Geometry::Polygon(simplified.0.into_iter().next().expect("one polygon"))
-    } else {
-        Geometry::MultiPolygon(simplified)
-    };
+    let geometry = grow(&simplified, tolerance);
+    let covering = covering(&geometry);
     Unit {
         feature_id,
         kind,
         names,
+        vertices: (before, after, geometry.coords_count()),
         geometry,
         covering,
-        vertices: (before, after),
     }
 }
 
@@ -390,6 +443,7 @@ struct Counts {
     geometry_bytes: u64,
     vertices_before: u64,
     vertices_after: u64,
+    vertices_grown: u64,
     units_without_covering: u64,
 }
 
@@ -401,6 +455,7 @@ impl Counts {
         self.geometry_bytes += geometry_bytes as u64;
         self.vertices_before += unit.vertices.0 as u64;
         self.vertices_after += unit.vertices.1 as u64;
+        self.vertices_grown += unit.vertices.2 as u64;
         if unit.covering.is_empty() {
             self.units_without_covering += 1;
         }
@@ -646,6 +701,7 @@ pub(super) fn build<'a>(
         strings = table.string_count(),
         vertices_before_simplify = counts.vertices_before,
         vertices_after_simplify = counts.vertices_after,
+        vertices_after_grow = counts.vertices_grown,
         geometry_bytes = counts.geometry_bytes,
         bytes = bytes;
         "built admin-unit table"
@@ -770,7 +826,12 @@ mod tests {
             (x: 8.0, y: 47.01),
             (x: 8.0, y: 47.0),
         ]]);
-        assert_eq!(simplify(&square).coords_count(), 5);
+        let (simplified, tolerance) = simplify(&square);
+        assert_eq!(simplified.coords_count(), 5);
+        assert!(
+            (tolerance * METERS_PER_DEGREE - 9.4).abs() < 0.5,
+            "{tolerance}"
+        );
         // A triangle too small to simplify further stays as it is.
         let tiny = MultiPolygon::new(vec![Polygon::new(
             LineString::from(vec![
@@ -781,7 +842,39 @@ mod tests {
             ]),
             vec![],
         )]);
-        assert_eq!(simplify(&tiny), tiny);
+        assert_eq!(simplify(&tiny).0, tiny);
+    }
+
+    #[test]
+    fn test_grow() {
+        // A square of about 1.1 km with a hole; grown by 11 m + 5 m.
+        let square = MultiPolygon::new(vec![Polygon::new(
+            LineString::from(vec![
+                (8.0, 47.0),
+                (8.01, 47.0),
+                (8.01, 47.01),
+                (8.0, 47.01),
+                (8.0, 47.0),
+            ]),
+            vec![LineString::from(vec![
+                (8.004, 47.004),
+                (8.006, 47.004),
+                (8.006, 47.006),
+                (8.004, 47.006),
+                (8.004, 47.004),
+            ])],
+        )]);
+        let tolerance = 11.0 / METERS_PER_DEGREE;
+        let grown = grow(&square, tolerance);
+        let d = 16.0 / METERS_PER_DEGREE;
+        let bbox = grown.bounding_rect().expect("bbox");
+        assert!((bbox.min().x - (8.0 - d)).abs() < 1e-7, "{bbox:?}");
+        assert!((bbox.max().y - (47.01 + d)).abs() < 1e-7, "{bbox:?}");
+        // Sharp corners: no more vertices than before.
+        assert_eq!(grown.coords_count(), square.coords_count());
+        assert_eq!(grown.0[0].interiors().len(), 1);
+        assert!(grown.contains(&geo::Point::new(8.0 - 0.9 * d, 47.0 - 0.9 * d)));
+        assert!(!grown.contains(&geo::Point::new(8.005, 47.005)));
     }
 
     #[test]
@@ -892,10 +985,8 @@ mod tests {
             .map(|i| table.unit(i))
             .find(|u| u.name() == "Musterkanton")
             .expect("canton");
-        match canton.geometry() {
-            Some(Geometry::Polygon(p)) => assert!(p.interiors().is_empty()),
-            other => panic!("expected a polygon, got {other:?}"),
-        }
+        assert!(canton.contains(47.03, 8.03));
+        assert!(canton.contains(47.05, 8.15));
         assert!(!ways_path(workdir.path()).exists());
 
         // Built once, then reused.
@@ -938,7 +1029,7 @@ mod tests {
         for i in 0..table.len() as u32 {
             let unit = table.unit(i);
             *kinds.entry(unit.kind()).or_default() += 1;
-            if let Some(r) = unit.geometry().and_then(|g| g.bounding_rect()) {
+            if let Some(r) = unit.bounding_rect() {
                 bbox = Some(match bbox {
                     None => r,
                     Some(b) => Rect::new(
@@ -948,6 +1039,19 @@ mod tests {
                 });
             }
         }
+        let mut sizes = [0_usize; 5];
+        let mut wide = 0;
+        for i in 0..table.len() as u32 {
+            let s = table.unit(i).polygon_sizes();
+            for k in 0..4 {
+                sizes[k] += s[k];
+            }
+            wide += usize::from(s[4] == 4);
+        }
+        println!(
+            "polygons: {} bytes, {} vertices, {} bands, {} listed edges, {wide} with 4-byte indices",
+            sizes[0], sizes[1], sizes[2], sizes[3]
+        );
         let mut kinds: Vec<_> = kinds.into_iter().collect();
         kinds.sort_by_key(|k| std::cmp::Reverse(k.1));
         println!(
@@ -980,8 +1084,12 @@ mod tests {
         times.sort_unstable();
         let pct = |p: f64| times[((times.len() - 1) as f64 * p) as usize];
         println!(
-            "{lookups} lookups, {hits} with units, {found} units; rows {}, interior hits {}, polygon tests {}, polygon hits {}",
-            stats.rows, stats.interior_hits, stats.polygon_tests, stats.polygon_hits
+            "{lookups} lookups, {hits} with units, {found} units; rows {}, interior hits {}, polygon tests {}, polygon hits {}, edge tests {}",
+            stats.rows,
+            stats.interior_hits,
+            stats.polygon_tests,
+            stats.polygon_hits,
+            stats.edge_tests
         );
         println!(
             "lookup ns: mean {}, p50 {}, p90 {}, p99 {}, max {}",
