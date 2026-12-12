@@ -222,6 +222,10 @@ with `--no-tile-size-limit`.
 - `atp:<tag>` for every tag in `atp.tags`, as we would write it to
   OpenStreetMap (see [below](#atp-tags-ready-for-openstreetmap)) —
   z13–14 `atp` detail features only.
+- `warnings` — what couldn't be made ready for OpenStreetMap in the
+  `atp:*` tags, joined with `;`; see
+  [below](#atp-tags-ready-for-openstreetmap). On z13–14 `part: "atp"`
+  features only, and only where there is any.
 - `part` (`"atp"` | `"osm"` | `"link"`) — z13–14 detail features only,
   identifying which of the (up to) three a given feature is.
 
@@ -250,6 +254,12 @@ the tiles change.
   `addr:city`, `addr:country` and the other parts stay as they are.
   Where there is no `address` (no unique street nearby, a street
   corner, no house number), the address stays as AllThePlaces gives it.
+- **`addr:unit`** without its unit word, as the `address` column
+  writes a unit it found in a one-line address: `Suite 100` gives
+  `100`, `Shop No. 7 & 8` and `#5 & 6` give `7;8` and `5;6`. A value
+  with more than unit numbers, such as `Level 2`, `rak. 3 B-porras` or
+  `Building 2 Suite 300`, stays as it is, and the feature gets the
+  warning `unparsed_unit`, so that an editor looks before taking it.
 - **Phone and fax numbers** (`phone`, `fax`, `contact:phone`,
   `contact:fax`) in international format, grouped as is usual in the
   country, such as `+49 30 45081234`. A number that doesn't parse

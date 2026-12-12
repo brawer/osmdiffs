@@ -23,7 +23,7 @@ pub(crate) use split::{SplitAddress, split_street_address};
 pub(crate) use turkish::{
     neighbourhood_base, neighbourhood_key, turkish_neighbourhood, turkish_title_case,
 };
-pub(crate) use unit::units;
+pub(crate) use unit::{is_understood_unit, osm_unit, units};
 pub(crate) use unparsed::unparsed;
 
 fn find<'a>(tags: &[(&'a str, &'a str)], key: &str) -> Option<&'a str> {

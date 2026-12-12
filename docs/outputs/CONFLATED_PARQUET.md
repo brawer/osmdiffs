@@ -448,7 +448,10 @@ Main St Ste 100` or `LOJA 01`, `address` also has `addr:unit`, as
 the line writes it without the word: `22`, `L48`. Several units, as
 in `Shop No. 7 & 8` or `LOJA 2013 E 2014`, go in one value, separated
 by `;`: `7;8`, `2013;2014`. If AllThePlaces gives
-`addr:unit` itself, that one is kept, and `address` has none; the
+`addr:unit` itself, `address` has that one instead, also when there
+is no line, and also without its word: `Suite 100` gives `100`, `#5 &
+6` gives `5;6`. A value with more than units, such as `Level 2` or
+`Building 2 Suite 300`, stays as AllThePlaces wrote it. The
 line's unit then counts as understood only if AllThePlaces'
 `addr:unit` names it too (`4` or `Shop 4` for `Shop 4`, in any letter
 case), and is otherwise left in `unparsed`, to flag the mismatch:

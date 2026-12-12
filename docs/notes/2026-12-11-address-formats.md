@@ -960,6 +960,28 @@ numbers are in ATP's `addr:unit` (`4` or `Shop 4`, `7;8`, in any
 letter case). Otherwise it stays unparsed, so that the mismatch shows,
 and `unit_atp_other` in `conflate.address: street lookups` counts it.
 
+ATP's own `addr:unit` loses its unit word in the same way, both in the
+`address` column (which then carries it also when ATP's address came
+pre-split, without a line) and in the OSM-ready tags of
+`conflated.pmtiles`: `Suite 100` gives `100`, `Shop No. 7 & 8` gives
+`7;8` ([#1207](https://github.com/brawer/osmdiffs/issues/1207)). A
+value with more than its units, such as `Level 2, Shop 5` or `Suite
+100 Westfield`, is kept as written, so that a floor or a building's
+name isn't dropped; so is one without a unit word (`100`, `L48`). A
+value that is neither unit numbers nor units with their word gets the
+warning `unparsed_unit` in the tiles' `warnings`.
+
+In `conflated-20261209-f8054c87.parquet`, only 938 features of 19
+spiders have an `addr:unit` of their own (spiders mostly leave the
+unit in the line). 709 are unit numbers already (`ptv_fi` in Finland
+gives 788 of all, mostly a staircase letter: `A`, `B`), 76 lose their
+word or `#` (`Suite 100`, `Unit A`, `#5 & 6`, mostly
+`city_electric_supply` in Canada and `bambu` and `keke` in the US),
+and 153 get the warning: 131 from `ptv_fi` (`rak. 3 B-porras`,
+building and staircase, `A 2`, `A-ovi`), and a few such as `Floor 23`,
+`Bay 120`, `Building 2 Suite 300`, `ste b` (a lowercase letter, which
+a line's unit doesn't take either) and `Suites A9 A10`.
+
 Left out on purpose, although `split.rs` skips them when splitting:
 floors and levels (`Level 2`, `Piso 1`), which would be `addr:floor`;
 blocks and lots (`Manzana 054`, `Quadra 07`, `Lot 5`), which are parts

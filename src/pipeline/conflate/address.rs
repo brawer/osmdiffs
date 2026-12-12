@@ -17,16 +17,17 @@
 //! column also holds `addr:neighbourhood`, spelled as OSM spells it.
 //!
 //! Units in a one-line address, such as `Shop 22` or `Ste 100`, go to
-//! `addr:unit` ([units]), unless ATP gives `addr:unit` itself.
+//! `addr:unit` ([units]), unless ATP gives `addr:unit` itself; then
+//! ATP's goes there, without its unit word ([osm_unit]).
 //! Several units, as in `Shop 7 & 8`, are separated by `;`. Floors,
 //! such as `2. OG` or `Ground Floor`, go to `addr:floor` ([floors]),
 //! as numbers written in the line, unless ATP gives `addr:floor`.
 
 use super::evidence::house_number;
 use crate::matchers::address::{
-    Crossing, SplitAddress, floors, neighbourhood_base, neighbourhood_key, ref_key, ref_keys,
-    split_street_address, tidy_milestone, turkish_neighbourhood, turkish_title_case, units,
-    unparsed,
+    Crossing, SplitAddress, floors, neighbourhood_base, neighbourhood_key, osm_unit, ref_key,
+    ref_keys, split_street_address, tidy_milestone, turkish_neighbourhood, turkish_title_case,
+    units, unparsed,
 };
 use crate::matchers::street::{StreetWords, same_words, street_key};
 use crate::places::Place;
@@ -316,6 +317,16 @@ impl<'a> Streets<'a> {
                     }
                 }
             }
+        }
+        // ATP's own `addr:unit`, also without a line: `Suite 100` as
+        // `100`, as for the line's units.
+        if let Some((_, v)) = atp
+            .tags
+            .iter()
+            .find(|(k, v)| k == "addr:unit" && !v.trim().is_empty())
+        {
+            tags.push(("addr:unit".to_string(), osm_unit(v)));
+            tags.sort();
         }
         // `2. OG`, `Ground Floor`: as numbers, as the line writes them.
         if let Some(line) = line {
@@ -1579,23 +1590,53 @@ mod tests {
         // ATP's own `addr:unit` stays. The line's unit is understood
         // if ATP's names it, and flagged as unparsed if not.
         let atp_unit = |line, unit| [("addr:street_address", line), ("addr:unit", unit)];
-        assert_eq!(unit(&atp_unit("12 Main St, Shop 4", "4")), (None, vec![]));
-        assert_eq!(unit(&atp_unit("12 Main St, Shop L4", "l4")), (None, vec![]));
+        let some = |u: &str| Some(u.to_string());
+        assert_eq!(
+            unit(&atp_unit("12 Main St, Shop 4", "4")),
+            (some("4"), vec![])
+        );
+        assert_eq!(
+            unit(&atp_unit("12 Main St, Shop L4", "l4")),
+            (some("l4"), vec![])
+        );
+        // ... without its unit word.
         assert_eq!(
             unit(&atp_unit("12 Main St, Shop 4", "Shop 4")),
-            (None, vec![])
+            (some("4"), vec![])
         );
         assert_eq!(
             unit(&atp_unit("12 Main St, Shop 7 & 8", "7;8")),
-            (None, vec![])
+            (some("7;8"), vec![])
+        );
+        assert_eq!(
+            unit(&atp_unit("12 Main St, Shop 7 & 8", "Shop 7 & 8")),
+            (some("7;8"), vec![])
         );
         assert_eq!(
             unit(&atp_unit("12 Main St, Shop 4", "5")),
-            (None, vec!["Shop 4".to_string()])
+            (some("5"), vec!["Shop 4".to_string()])
         );
         assert_eq!(
             unit(&atp_unit("12 Main St, Shop 7 & 8", "7")),
-            (None, vec!["Shop 7 & 8".to_string()])
+            (some("7"), vec!["Shop 7 & 8".to_string()])
+        );
+        // Also with no unit in the line, or no line at all.
+        assert_eq!(
+            unit(&atp_unit("12 Main St", "Suite 100")),
+            (some("100"), vec![])
+        );
+        assert_eq!(
+            unit(&[
+                ("addr:street", "Main St"),
+                ("addr:housenumber", "12"),
+                ("addr:unit", "Suite 100")
+            ]),
+            (some("100"), vec![])
+        );
+        // A floor in ATP's `addr:unit` stays as written.
+        assert_eq!(
+            unit(&atp_unit("12 Main St", "Level 2, Shop 5")),
+            (some("Level 2, Shop 5"), vec![])
         );
         assert_eq!(streets.counts.unit_atp_other.load(Ordering::Relaxed), 2);
         let a = address(&line("Shop 4, 12 Main St"));
