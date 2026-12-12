@@ -440,7 +440,10 @@ Main St Ste 100` or `LOJA 01`, `address` also has `addr:unit`, as
 the line writes it without the word: `22`, `L48`. Several units, as
 in `Shop No. 7 & 8` or `LOJA 2013 E 2014`, go in one value, separated
 by `;`: `7;8`, `2013;2014`. If AllThePlaces gives
-`addr:unit` itself, that one is kept, and `address` has none:
+`addr:unit` itself, that one is kept, and `address` has none; the
+line's unit then counts as understood only if AllThePlaces'
+`addr:unit` names it too (`4` or `Shop 4` for `Shop 4`, in any letter
+case), and is otherwise left in `unparsed`, to flag the mismatch:
 
 ```text
 {"tags": {"addr:housenumber": "123", "addr:street": "Main Street", "addr:unit": "100"}}

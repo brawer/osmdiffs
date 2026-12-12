@@ -170,6 +170,9 @@ pub(super) struct Counts {
     /// Found from a one-line address that names a unit, with
     /// `addr:unit` ([units]).
     unit: AtomicU64,
+    /// ... where ATP gives an `addr:unit` of its own that doesn't name
+    /// all of the line's units.
+    unit_atp_other: AtomicU64,
     /// Found from a one-line address that has no [unparsed] parts.
     line_clean: AtomicU64,
     /// ... or that has some.
@@ -265,21 +268,44 @@ impl<'a> Streets<'a> {
             let found = units(line, &used);
             if !found.is_empty() {
                 c.unit.fetch_add(1, Ordering::Relaxed);
-                used.extend(found.iter().map(|u| u.text));
-                let has_unit = atp
+                let atp_unit = atp
                     .tags
                     .iter()
-                    .any(|(k, v)| k == "addr:unit" && !v.trim().is_empty());
-                if !has_unit {
-                    // `Unit 1 Wycombe Trade Park, Lincoln Road Unit 1`
-                    let mut values: Vec<&str> = Vec::new();
-                    for value in found.iter().flat_map(|u| &u.values) {
-                        if !values.contains(value) {
-                            values.push(value);
+                    .find(|(k, v)| k == "addr:unit" && !v.trim().is_empty())
+                    .map(|(_, v)| unit_values(v));
+                match atp_unit {
+                    // ATP's own `addr:unit` stays. A unit of the line
+                    // that it doesn't name stays unparsed, to flag the
+                    // mismatch.
+                    Some(atp_values) => {
+                        let mut agrees = true;
+                        for unit in &found {
+                            if unit
+                                .values
+                                .iter()
+                                .all(|v| atp_values.contains(&v.to_lowercase()))
+                            {
+                                used.push(unit.text);
+                            } else {
+                                agrees = false;
+                            }
+                        }
+                        if !agrees {
+                            c.unit_atp_other.fetch_add(1, Ordering::Relaxed);
                         }
                     }
-                    tags.push(("addr:unit".to_string(), values.join(";")));
-                    tags.sort();
+                    None => {
+                        used.extend(found.iter().map(|u| u.text));
+                        // `Unit 1 Wycombe Trade Park, Lincoln Road Unit 1`
+                        let mut values: Vec<&str> = Vec::new();
+                        for value in found.iter().flat_map(|u| &u.values) {
+                            if !values.contains(value) {
+                                values.push(value);
+                            }
+                        }
+                        tags.push(("addr:unit".to_string(), values.join(";")));
+                        tags.sort();
+                    }
                 }
             }
         }
@@ -738,6 +764,7 @@ impl<'a> Streets<'a> {
             cross_street_osm_same_street = get(&c.cross_street_osm_same_street),
             cross_street_osm_other_street = get(&c.cross_street_osm_other_street),
             unit = get(&c.unit),
+            unit_atp_other = get(&c.unit_atp_other),
             line_clean = get(&c.line_clean),
             line_unparsed = get(&c.line_unparsed),
             neighbourhood_found = get(&c.neighbourhood_found),
@@ -810,6 +837,25 @@ fn split(atp: &Place) -> Result<(Parts<'_>, Option<&str>), Lookup> {
         SplitAddress::Unsplit => return Err(Lookup::Unsplit),
     };
     Ok((parts, Some(line)))
+}
+
+/// The units that ATP's `addr:unit` names, in lowercase: `22` for
+/// `22` or `Shop 22`, `7` and `8` for `7;8` or `Shop 7 & 8`.
+fn unit_values(value: &str) -> Vec<String> {
+    let found = units(value, &[]);
+    if found.is_empty() {
+        value
+            .split([';', ','])
+            .map(|v| v.trim().to_lowercase())
+            .filter(|v| !v.is_empty())
+            .collect()
+    } else {
+        found
+            .iter()
+            .flat_map(|u| &u.values)
+            .map(|v| v.to_lowercase())
+            .collect()
+    }
 }
 
 /// `cross` with a plural street type made singular, and that type, if
@@ -1398,14 +1444,28 @@ mod tests {
             (Some("1".to_string()), vec![])
         );
         assert_eq!(unit(&line("12 Main Street")), (None, vec![]));
-        // ATP's own `addr:unit` stays, and the line's unit is understood.
+        // ATP's own `addr:unit` stays. The line's unit is understood
+        // if ATP's names it, and flagged as unparsed if not.
+        let atp_unit = |line, unit| [("addr:street_address", line), ("addr:unit", unit)];
+        assert_eq!(unit(&atp_unit("12 Main St, Shop 4", "4")), (None, vec![]));
+        assert_eq!(unit(&atp_unit("12 Main St, Shop L4", "l4")), (None, vec![]));
         assert_eq!(
-            unit(&[
-                ("addr:street_address", "12 Main St, Shop 4"),
-                ("addr:unit", "4")
-            ]),
+            unit(&atp_unit("12 Main St, Shop 4", "Shop 4")),
             (None, vec![])
         );
+        assert_eq!(
+            unit(&atp_unit("12 Main St, Shop 7 & 8", "7;8")),
+            (None, vec![])
+        );
+        assert_eq!(
+            unit(&atp_unit("12 Main St, Shop 4", "5")),
+            (None, vec!["Shop 4".to_string()])
+        );
+        assert_eq!(
+            unit(&atp_unit("12 Main St, Shop 7 & 8", "7")),
+            (None, vec!["Shop 7 & 8".to_string()])
+        );
+        assert_eq!(streets.counts.unit_atp_other.load(Ordering::Relaxed), 2);
         let a = address(&line("Shop 4, 12 Main St"));
         assert_eq!(
             a.tags,

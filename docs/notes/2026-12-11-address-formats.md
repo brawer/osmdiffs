@@ -955,7 +955,10 @@ values: `Shop No. 7 & 8` gives `7;8`, and `LOJA 2013 E 2014` gives
 `2013;2014`. Repeats are dropped. A `/` inside a number stays, as in
 `Shop 217/219`, since it may be one unit or two. The unit counts as understood for
 `address.unparsed`. If the feature has `addr:unit` of its own, that
-one is kept and the line's unit is only marked as understood.
+one is kept, and the line's unit counts as understood only if all its
+numbers are in ATP's `addr:unit` (`4` or `Shop 4`, `7;8`, in any
+letter case). Otherwise it stays unparsed, so that the mismatch shows,
+and `unit_atp_other` in `conflate.address: street lookups` counts it.
 
 Left out on purpose, although `split.rs` skips them when splitting:
 floors and levels (`Level 2`, `Piso 1`), which would be `addr:floor`;
