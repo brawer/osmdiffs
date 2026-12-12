@@ -449,6 +449,22 @@ case), and is otherwise left in `unparsed`, to flag the mismatch:
 {"tags": {"addr:housenumber": "123", "addr:street": "Main Street", "addr:unit": "100"}}
 ```
 
+For a one-line address that names a floor, such as `2. OG` in
+`Hauptstrasse 5, 2. OG`, `Ground Floor`, `G/F`, `1er étage` or `Kat:
+2`, `address` also has `addr:floor`, as the number that the line
+writes: `2` for `2. OG` and for `2nd Floor`, whichever floor the
+country counts as the first. Ground floors (`Ground Floor`, `EG`,
+`RDC`, `Térreo`, `Planta Baja`) are `0`, and basements (`Basement`,
+`UG`, `B1F`, `Sótano`) are `-1`, or `-2` for `2. UG` and `B2F`.
+Several floors, as in `Ground & 1st Floor`, are separated by `;`:
+`0;1`. As with units, if AllThePlaces gives `addr:floor` itself, that
+one is kept, and the line's floor counts as understood only if it
+names the same numbers (`2` or `2nd Floor` for `2. OG`):
+
+```text
+{"tags": {"addr:floor": "2", "addr:housenumber": "5", "addr:street": "Hauptstrasse"}}
+```
+
 See [the note on address formats](../notes/2026-12-11-address-formats.md).
 
 `line` is the AllThePlaces tag that `tags` were split from:
