@@ -945,13 +945,15 @@ letter case, with or without a dot, and optionally with `No.`, `nº`
 or `#` before the number. A unit number has a digit (`22`, `L48`,
 `100-B`, `L47-L47A`, `0.13A`, `217/219`) or is one capital letter
 (`Unit B`); ordinals such as `2nd` are floors. Several numbers joined
-by `&`, `+`, `/`, `and`, `e`, `y` or `i` make one unit (`Shop No. 7 &
-8`, `LOJA 2013 E 2014`). The number may also be glued to the word
+by `&`, `+`, `/`, `and`, `e`, `y` or `i` are several units (`Shop
+No. 7 & 8`, `LOJA 2013 E 2014`). The number may also be glued to the word
 (`LJ14`, `Loja3`, `lok.10U`, `Unit#004`).
 
-`addr:unit` is the unit as written, without the word: `22`, `L48`,
-`7 & 8`. Several units in a line go into one value, separated by
-`;`, and repeats are dropped. The unit counts as understood for
+`addr:unit` is the unit as written, without the word: `22`, `L48`.
+Several units go into one value, separated by `;`, as OSM separates
+values: `Shop No. 7 & 8` gives `7;8`, and `LOJA 2013 E 2014` gives
+`2013;2014`. Repeats are dropped. A `/` inside a number stays, as in
+`Shop 217/219`, since it may be one unit or two. The unit counts as understood for
 `address.unparsed`. If the feature has `addr:unit` of its own, that
 one is kept and the line's unit is only marked as understood.
 

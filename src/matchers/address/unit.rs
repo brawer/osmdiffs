@@ -50,12 +50,13 @@ const NUMBER_SIGNS: &[&str] = &[
 const JOIN_WORDS: &[&str] = &["&", "+", "/", "and", "e", "et", "i", "y"];
 
 /// A unit found in a line.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Unit<'a> {
     /// All of the unit in the line, with its word: `Shop No. 7 & 8`.
     pub(crate) text: &'a str,
-    /// The unit as written, without its word: `7 & 8`, `L48`.
-    pub(crate) value: &'a str,
+    /// The unit's numbers as written, without its word: `L48`, or `7`
+    /// and `8` for `Shop No. 7 & 8`.
+    pub(crate) values: Vec<&'a str>,
 }
 
 /// Characters that end a word in addition to whitespace.
@@ -107,6 +108,19 @@ fn glued_number(word: &str) -> Option<usize> {
             ok.then_some(word.len() - number.len())
         })
         .min()
+}
+
+/// The numbers in `value`, the numbers of a unit as written: `7`
+/// and `8` for `7 & 8`, `2013 E 2014` or `192/ 193`; `B29`, `30` and
+/// `31` for `B29+30+31`. A `/` inside a word stays, as in `217/219`,
+/// which may be one unit or two.
+fn numbers(value: &str) -> Vec<&str> {
+    value
+        .split_whitespace()
+        .filter(|w| !JOIN_WORDS.contains(&w.to_lowercase().as_str()))
+        .flat_map(|w| w.trim_end_matches('/').split(['&', '+']))
+        .filter(|n| !n.is_empty())
+        .collect()
 }
 
 /// The words of `line`, split at whitespace and [is_separator], as
@@ -226,7 +240,7 @@ pub(crate) fn units<'a>(line: &'a str, used: &[&str]) -> Vec<Unit<'a>> {
             Some((last, end)) => {
                 out.push(Unit {
                     text: &line[start..end],
-                    value: &line[value_start..end],
+                    values: numbers(&line[value_start..end]),
                 });
                 i = last + 1;
             }
@@ -240,8 +254,12 @@ pub(crate) fn units<'a>(line: &'a str, used: &[&str]) -> Vec<Unit<'a>> {
 mod tests {
     use super::*;
 
-    fn values<'a>(line: &'a str, used: &[&str]) -> Vec<&'a str> {
-        units(line, used).into_iter().map(|u| u.value).collect()
+    /// The units of `line`, each with its numbers joined by `;`.
+    fn values(line: &str, used: &[&str]) -> Vec<String> {
+        units(line, used)
+            .into_iter()
+            .map(|u| u.values.join(";"))
+            .collect()
     }
 
     // The test addresses below are from AllThePlaces, run 2026-12-09.
@@ -253,7 +271,7 @@ mod tests {
             units(line, &[]),
             [Unit {
                 text: "Shop 22",
-                value: "22"
+                values: vec!["22"]
             }]
         );
         assert_eq!(values("Shop L48, Mall of Africa", &[]), ["L48"]);
@@ -284,22 +302,22 @@ mod tests {
 
     #[test]
     fn several_units() {
-        assert_eq!(values("Shop no. 7 & 8, Defense Road", &[]), ["7 & 8"]);
-        assert_eq!(values("Unit No 14 & 23, Ground Floor", &[]), ["14 & 23"]);
+        assert_eq!(values("Shop no. 7 & 8, Defense Road", &[]), ["7;8"]);
+        assert_eq!(values("Unit No 14 & 23, Ground Floor", &[]), ["14;23"]);
         assert_eq!(
             values("AL. DOS ROUXINOIS, LOJA 2013 E 2014", &[]),
-            ["2013 E 2014"]
+            ["2013;2014"]
         );
-        assert_eq!(values("Rue Lumiere, Local 192/ 193", &[]), ["192/ 193"]);
-        assert_eq!(values("Locales 3 y 4", &[]), ["3 y 4"]);
+        assert_eq!(values("Rue Lumiere, Local 192/ 193", &[]), ["192;193"]);
+        assert_eq!(values("Locales 3 y 4", &[]), ["3;4"]);
         assert_eq!(values("SHOP U2 U3, LAKESIDE MALL", &[]), ["U2"]);
         assert_eq!(values("Unit 5, Suite 3", &[]), ["5", "3"]);
-        assert_eq!(values("Unit 5&6 Horniman House", &[]), ["5&6"]);
+        assert_eq!(values("Unit 5&6 Horniman House", &[]), ["5;6"]);
         assert_eq!(
             values("C.C. MAX CENTER, local B29+30+31", &[]),
-            ["B29+30+31"]
+            ["B29;30;31"]
         );
-        assert_eq!(values("UL. TUKANÓW 10 LOK.U25 i U26.", &[]), ["U25 i U26"]);
+        assert_eq!(values("UL. TUKANÓW 10 LOK.U25 i U26.", &[]), ["U25;U26"]);
     }
 
     #[test]

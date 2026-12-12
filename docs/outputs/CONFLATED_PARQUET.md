@@ -437,8 +437,9 @@ Mayor S/N` or `VIA PALMIRO TOGLIATTI SNC`, `address` has
 For a one-line address that names a unit, such as `Shop 22` in `Cnr
 Easton Rd & Golden Hwy, Shop 22, Evaton Mall`, `Ste 100` in `123
 Main St Ste 100` or `LOJA 01`, `address` also has `addr:unit`, as
-the line writes it without the word: `22`, `L48`, `7 & 8`. Several
-units go in one value, separated by `;`. If AllThePlaces gives
+the line writes it without the word: `22`, `L48`. Several units, as
+in `Shop No. 7 & 8` or `LOJA 2013 E 2014`, go in one value, separated
+by `;`: `7;8`, `2013;2014`. If AllThePlaces gives
 `addr:unit` itself, that one is kept, and `address` has none:
 
 ```text

@@ -18,6 +18,7 @@
 //!
 //! Units in a one-line address, such as `Shop 22` or `Ste 100`, go to
 //! `addr:unit` ([units]), unless ATP gives `addr:unit` itself.
+//! Several units, as in `Shop 7 & 8`, are separated by `;`.
 
 use super::evidence::house_number;
 use crate::matchers::address::{
@@ -272,9 +273,9 @@ impl<'a> Streets<'a> {
                 if !has_unit {
                     // `Unit 1 Wycombe Trade Park, Lincoln Road Unit 1`
                     let mut values: Vec<&str> = Vec::new();
-                    for unit in &found {
-                        if !values.contains(&unit.value) {
-                            values.push(unit.value);
+                    for value in found.iter().flat_map(|u| &u.values) {
+                        if !values.contains(value) {
+                            values.push(value);
                         }
                     }
                     tags.push(("addr:unit".to_string(), values.join(";")));
@@ -1386,7 +1387,7 @@ mod tests {
         );
         assert_eq!(
             unit(&line("Shop No. 7 & 8, 12 Main Street")),
-            (Some("7 & 8".to_string()), vec![])
+            (Some("7;8".to_string()), vec![])
         );
         assert_eq!(
             unit(&line("Unit 5, Suite 3, 12 Main Street")),
