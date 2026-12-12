@@ -240,6 +240,14 @@ impl MatchInfo {
 
 /// Appends `address.unparsed`, an empty list if all of the line was
 /// understood or there is no line; see [Address::unparsed_runs].
+/// Whether ATP's tag `key=value` is an unsplit address line that the
+/// row's `address.line` already carries, so that `atp.tags` leaves it
+/// out. A line that no `address` carries, because no street matched,
+/// stays in `atp.tags`.
+fn is_carried_address_line(key: &str, value: &str, address_line: Option<&str>) -> bool {
+    matches!(key, "addr:street_address" | "addr:full") && address_line == Some(value)
+}
+
 fn append_unparsed(builder: &mut ListBuilder<UInt32Builder>, address: Option<&Address>) {
     for run in address.map(Address::unparsed_runs).unwrap_or_default() {
         builder.values().append_value(run);
@@ -542,7 +550,11 @@ impl ParquetWriter {
 
         if let Some(atp_spider) = row.atp_spider {
             self.atp_present.append_non_null();
+            let address_line = row.address.as_ref().and_then(|a| a.line.as_deref());
             for (key, value) in row.atp_tags.iter() {
+                if is_carried_address_line(key, value, address_line) {
+                    continue;
+                }
                 self.atp_tags.keys().append_value(key);
                 self.atp_tags.values().append_value(value);
             }
@@ -1404,6 +1416,35 @@ mod tests {
             matching: super::MatchInfo::same(1.0, "test", Rules::default()),
             address: None,
         }
+    }
+
+    #[test]
+    fn atp_tags_leave_out_address_line_that_address_carries() {
+        let line = Some("Müllerstr. 10");
+        assert!(is_carried_address_line(
+            "addr:street_address",
+            "Müllerstr. 10",
+            line
+        ));
+        assert!(is_carried_address_line("addr:full", "Müllerstr. 10", line));
+        // Another line than the one `address` was split from stays.
+        assert!(!is_carried_address_line(
+            "addr:full",
+            "Müllerstr. 10, 13353 Berlin",
+            line
+        ));
+        // `addr:street` is a tag OSM has too, so it stays.
+        assert!(!is_carried_address_line(
+            "addr:street",
+            "Müllerstr. 10",
+            line
+        ));
+        // Without an `address`, the line stays in `atp.tags`.
+        assert!(!is_carried_address_line(
+            "addr:street_address",
+            "Müllerstr. 10",
+            None
+        ));
     }
 
     #[test]

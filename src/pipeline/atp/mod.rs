@@ -705,6 +705,8 @@ fn make_place(
         Vec::<(String, String)>::with_capacity(if num_tags > 3 { num_tags - 3 } else { num_tags });
     let mut mask = MatchMask::default();
     let mut has_kind = false;
+    // `@addr:street_address` and `@addr:full`, without their `@`.
+    let mut address_lines = Vec::<(String, String)>::new();
 
     for (key, val) in properties {
         // All The Places inserts an "nsi_id" for any features
@@ -734,12 +736,30 @@ fn make_place(
             continue;
         }
 
-        if key.starts_with('@') || value.is_empty() {
+        if value.is_empty() {
+            continue;
+        }
+        if let Some(plain) = key
+            .strip_prefix('@')
+            .filter(|k| ADDRESS_LINE_KEYS.contains(k))
+        {
+            address_lines.push((plain.to_string(), value));
+            continue;
+        }
+        if key.starts_with('@') {
             continue;
         }
 
         mask.add_tag(&key, &value);
         has_kind |= crate::matchers::is_kind_key(&key);
+        tags.push((key, value));
+    }
+    // ATP is moving its unsplit address lines from `addr:street_address`
+    // and `addr:full` to `@addr:street_address` and `@addr:full`, and
+    // gives both during the move. We keep them under the old keys, and
+    // the `@` form wins where both are given.
+    for (key, value) in address_lines {
+        tags.retain(|(k, _)| *k != key);
         tags.push((key, value));
     }
     let spider = spider.unwrap_or_else(|| spider_name.to_string());
@@ -774,6 +794,10 @@ fn make_place(
     })
     .ok_or(Skip::BadGeometry)
 }
+
+/// The keys of ATP's unsplit address lines, which ATP is moving to
+/// `@`-prefixed keys: `@addr:street_address` and `@addr:full`.
+const ADDRESS_LINE_KEYS: [&str; 2] = ["addr:street_address", "addr:full"];
 
 /// Parses a GeoJSON Feature's geometry, as given -- `None` if `geojson`
 /// isn't a Feature, has no geometry, or has a geometry type `geo`
@@ -948,6 +972,62 @@ mod tests {
         let empty = json.replace("https://example.ch/store/7", "");
         let place = super::make_place(&empty, "s", UtcDateTime::now()).expect("place");
         assert_eq!(place.source_uri, None);
+    }
+
+    /// ATP is moving its address lines to `@addr:street_address` and
+    /// `@addr:full`, giving both forms for a while; the `@` form wins.
+    #[test]
+    fn test_make_place_reads_at_address_lines() {
+        let make = |properties: &str| {
+            let json = format!(
+                r#"{{"type":"Feature","geometry":{{"type":"Point","coordinates":[8.5,47.4]}},"properties":{properties}}}"#
+            );
+            let place = super::make_place(&json, "s", UtcDateTime::now()).expect("place");
+            let mut tags = tags(&place)
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect::<Vec<_>>();
+            tags.sort();
+            tags
+        };
+        let t = |pairs: &[(&str, &str)]| {
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            make(r#"{"shop":"bakery","@addr:street_address":"Müllerstr. 10"}"#),
+            t(&[("addr:street_address", "Müllerstr. 10"), ("shop", "bakery")])
+        );
+        assert_eq!(
+            make(r#"{"shop":"bakery","@addr:full":"Bahnhofstr. 12a, 8001 Zürich"}"#),
+            t(&[
+                ("addr:full", "Bahnhofstr. 12a, 8001 Zürich"),
+                ("shop", "bakery")
+            ])
+        );
+        // Both forms, during ATP's move: the `@` form wins.
+        assert_eq!(
+            make(
+                r#"{"shop":"bakery","addr:street_address":"Müllerstr. 1O","@addr:street_address":"Müllerstr. 10","addr:full":"Müllerstr. 10, Berlin","@addr:full":"Müllerstr. 10, 13353 Berlin"}"#
+            ),
+            t(&[
+                ("addr:full", "Müllerstr. 10, 13353 Berlin"),
+                ("addr:street_address", "Müllerstr. 10"),
+                ("shop", "bakery"),
+            ])
+        );
+        // An empty `@` form doesn't hide the plain one.
+        assert_eq!(
+            make(r#"{"shop":"bakery","addr:full":"Müllerstr. 10","@addr:full":""}"#),
+            t(&[("addr:full", "Müllerstr. 10"), ("shop", "bakery")])
+        );
+        // Other `@` properties are still dropped.
+        assert_eq!(
+            make(r#"{"shop":"bakery","@addr:street":"Müllerstr."}"#),
+            t(&[("shop", "bakery")])
+        );
     }
 
     #[test]
