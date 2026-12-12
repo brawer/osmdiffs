@@ -120,6 +120,14 @@ A few things worth calling out that aren’t obvious from the above:
   you want a page that shows the store. Like the other `@` properties
   of AllThePlaces, it isn't in `atp.tags`, which only holds OSM-style
   tags.
+- **One-line addresses.** AllThePlaces is moving its unsplit address
+  lines from `addr:street_address` and `addr:full` to
+  `@addr:street_address` and `@addr:full`, and gives both forms
+  while it does. We read either, and take the `@` form where both are
+  given; `atp.tags` spells them without the `@`. Where the row has an
+  [`address`](#address), its `address.line` carries the line, and
+  `atp.tags` leaves it out. Where there is no `address`, because no
+  street matched, the line stays in `atp.tags`.
 - **We deliberately don’t carry OpenStreetMap’s changeset ID.** A
   changeset number resolves, via OSM’s own public API, to the account
   that made the edit — unlike a node/way/relation ID, which only

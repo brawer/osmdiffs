@@ -238,7 +238,8 @@ write to OpenStreetMap, as if the spider had given them that way
 ([#1175](https://github.com/brawer/osmdiffs/issues/1175)). An editor
 can then compare them with OpenStreetMap's tags as plain strings: a
 value that differs only in notation shows as the same.
-[`conflated.parquet`](CONFLATED_PARQUET.md) keeps the raw tags; only
+[`conflated.parquet`](CONFLATED_PARQUET.md) keeps the raw tags,
+except for a one-line address that its `address.line` carries; only
 the tiles change.
 
 - **Addresses.** Where the row has an

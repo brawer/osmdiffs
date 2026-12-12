@@ -416,7 +416,7 @@ fn create_row(
         atp_point: Some(point),
         tags: atp_tags,
         service_tags: None,
-        address: None,
+        address: address_tags(batch, row)?,
     };
     let (similar_m, similar_name_m) = similar_m(evidence, row)?;
     Ok(Some(FirstPassRow::Create(Box::new(Candidate {

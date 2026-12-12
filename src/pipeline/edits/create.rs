@@ -283,8 +283,10 @@ fn get<'a>(tags: &'a [(String, String)], key: &str) -> Option<&'a str> {
 /// their host, as are postal partners that are no store of their own,
 /// which get tag edits instead;
 /// transit stops need tagging (platforms, stop positions, route
-/// relations) that a point can't give.
-pub(crate) fn excluded_kind(tags: &[(String, String)]) -> Option<&'static str> {
+/// relations) that a point can't give. `has_address` says whether the
+/// row has an `address` column, whose one-line address
+/// `conflated.parquet` leaves out of `atp.tags`.
+pub(crate) fn excluded_kind(tags: &[(String, String)], has_address: bool) -> Option<&'static str> {
     let amenity = get(tags, "amenity");
     if amenity == Some("charging_station") {
         return Some("charging_station");
@@ -335,6 +337,7 @@ pub(crate) fn excluded_kind(tags: &[(String, String)]) -> Option<&'static str> {
     // Protection" advisors of `axa_fr`, which the spider places at the
     // town center; see docs/notes/2026-11-24-offices.md.
     if get(tags, "office").is_some()
+        && !has_address
         && ["addr:street_address", "addr:street", "addr:full"]
             .iter()
             .all(|key| get(tags, key).is_none())
@@ -1103,7 +1106,7 @@ impl CreateStats {
 /// Why `candidate` can never become a create, judged by itself alone:
 /// its kind, or a similar OSM feature nearby.
 pub(crate) fn early_skip(candidate: &Candidate) -> Option<Skip> {
-    if excluded_kind(&candidate.source.tags).is_some()
+    if excluded_kind(&candidate.source.tags, candidate.source.address.is_some()).is_some()
         || excluded_spider(&candidate.source.spider)
         || is_self_service(&candidate.source.tags)
     {
@@ -2442,7 +2445,7 @@ mod tests {
     fn skips_offices_without_address() {
         let advisor = [("office", "insurance"), ("brand", "AXA")];
         assert_eq!(
-            excluded_kind(&tags(&advisor)),
+            excluded_kind(&tags(&advisor), false),
             Some("office_without_address")
         );
         let agency = [
@@ -2450,9 +2453,12 @@ mod tests {
             ("brand", "AXA"),
             ("addr:street_address", "9 Avenue Victor Hugo"),
         ];
-        assert_eq!(excluded_kind(&tags(&agency)), None);
+        assert_eq!(excluded_kind(&tags(&agency), false), None);
+        // `conflated.parquet` leaves the line out of `atp.tags` where
+        // the `address` column has it.
+        assert_eq!(excluded_kind(&tags(&advisor), true), None);
         // Shops without an address may still become creates.
-        assert_eq!(excluded_kind(&tags(&[("shop", "bakery")])), None);
+        assert_eq!(excluded_kind(&tags(&[("shop", "bakery")]), false), None);
     }
 
     #[test]
@@ -2464,16 +2470,16 @@ mod tests {
             ("post_office", "post_partner"),
             ("post_office:service_provider", "Smari"),
         ];
-        assert_eq!(excluded_kind(&tags(&lawson)), None);
+        assert_eq!(excluded_kind(&tags(&lawson), false), None);
         // A counter is a service of its host.
         let counter = [
             ("amenity", "post_office"),
             ("post_office", "post_partner"),
             ("post_office:brand", "DHL"),
         ];
-        assert_eq!(excluded_kind(&tags(&counter)), Some("service"));
+        assert_eq!(excluded_kind(&tags(&counter), false), Some("service"));
         let bare = [("post_office", "post_partner"), ("brand", "Hermes")];
-        assert_eq!(excluded_kind(&tags(&bare)), Some("service"));
+        assert_eq!(excluded_kind(&tags(&bare), false), Some("service"));
     }
 
     #[test]
