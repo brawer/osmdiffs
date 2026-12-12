@@ -960,6 +960,15 @@ numbers are in ATP's `addr:unit` (`4` or `Shop 4`, `7;8`, in any
 letter case). Otherwise it stays unparsed, so that the mismatch shows,
 and `unit_atp_other` in `conflate.address: street lookups` counts it.
 
+ATP's own `addr:unit` loses its unit word in the same way, both in the
+`address` column (which then carries it also when ATP's address came
+pre-split, without a line) and in the OSM-ready tags of
+`conflated.pmtiles`: `Suite 100` gives `100`, `Shop No. 7 & 8` gives
+`7;8` ([#1207](https://github.com/brawer/osmdiffs/issues/1207)). A
+value with more than its units, such as `Level 2, Shop 5` or `Suite
+100 Westfield`, is kept as written, so that a floor or a building's
+name isn't dropped; so is one without a unit word (`100`, `L48`).
+
 Left out on purpose, although `split.rs` skips them when splitting:
 floors and levels (`Level 2`, `Piso 1`), which would be `addr:floor`;
 blocks and lots (`Manzana 054`, `Quadra 07`, `Lot 5`), which are parts
