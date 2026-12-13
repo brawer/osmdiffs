@@ -877,7 +877,7 @@ until the full pipeline was proven out:
 - Nothing yet uploads suggested edits to any of the tools described
   above — that integration (most likely MapRoulette first, given its
   API is the closest fit) is future work, not yet designed in detail.
-- Three matchers are implemented. `PoiMatcher` matches shops,
+- These matchers are implemented. `PoiMatcher` matches shops,
   restaurants, hotels, schools and fuel stations on an exact
   `brand:wikidata` tag, or on a shared phone number, email address,
   website, brand name, brand website domain or street address with a
@@ -914,11 +914,16 @@ until the full pipeline was proven out:
   [`notes/2026-11-06-waste-baskets-fountains-toilets.md`](notes/2026-11-06-waste-baskets-fountains-toilets.md)
   and
   [`notes/2026-11-22-parcel-lockers.md`](notes/2026-11-22-parcel-lockers.md)).
+  `ParkingMatcher` matches car parks (`amenity=parking`) by position:
+  an OSM car park that contains the ATP point, or is within 10 m, or
+  within 50 m if it has the same brand or operator; one of another
+  brand or operator never matches (see
+  [`notes/2026-12-13-parking-lots.md`](notes/2026-12-13-parking-lots.md)).
   Still ahead: matching by name, including CJK names (see
   [#953](https://github.com/brawer/osmdiffs/issues/953)), and
   matching trees by distance and species (see
   [#954](https://github.com/brawer/osmdiffs/issues/954)). Street lamps
-  and car parking have no matcher yet either.
+  have no matcher yet either.
 - There’s no per-row match-confidence signal yet. Low-zoom tiles
   select features by `importance` (see
   [#713](https://github.com/brawer/osmdiffs/issues/713)), but not by
