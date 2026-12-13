@@ -15,12 +15,14 @@ use time::format_description::well_known::Rfc3339;
 use super::inputs::Input;
 use crate::tables::OsmFeatures;
 
+mod admin;
 mod assemble;
 mod fetch;
 mod id_tagging_schema;
 mod index;
 mod prune;
 mod streets;
+pub(crate) use admin::path as admin_units_path;
 pub(crate) use streets::neighbourhoods_path;
 pub(crate) use streets::path as streets_path;
 
@@ -84,6 +86,7 @@ pub fn import_osm<'a>(
     if OsmFeatures::exists(&osm_index_path, &strings_path)
         && streets::path(workdir).exists()
         && streets::neighbourhoods_path(workdir).exists()
+        && admin::path(workdir).exists()
     {
         let features = OsmFeatures::open(&osm_index_path, &strings_path)?;
         // Compare against the planet PBF's own mtime, if it's still
@@ -144,6 +147,11 @@ pub fn import_osm<'a>(
     // streets up in `conflate`.
     super::run_step("import_osm.streets", || {
         streets::build(&mut reader, &prunings, progress, workdir)
+    })?;
+    // Not used downstream yet, other than for logging in `conflate`;
+    // see `docs/notes/2026-12-12-admin-units.md`.
+    super::run_step("import_osm.admin", || {
+        admin::build(&mut reader, &prunings, progress, workdir)
     })?;
     let assembly = super::run_step("import_osm.assemble", || {
         assemble::assemble(&mut reader, &prunings, progress, workdir)

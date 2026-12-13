@@ -228,6 +228,20 @@ fn street_fold(s: &str) -> String {
     out
 }
 
+/// The version of [match_key]. Bump it whenever [match_key] or
+/// [street_fold] changes, so that the tables that store keys made by
+/// it, such as the admin-unit table, get rebuilt.
+pub(crate) const MATCH_KEY_VERSION: u64 = 1;
+
+/// `s` as a key for matching names regardless of case, accents,
+/// Latin-ASCII spelling and punctuation: its [street_fold]ed words,
+/// joined by single spaces. `ZÜRICH`, `Zürich` and `Zurich` give
+/// `zurich`; `Saint-Étienne` and `Saint Etienne` give `saint etienne`;
+/// `Łódź` gives `lodz`.
+pub(crate) fn match_key(s: &str) -> String {
+    folded_words(s).join(" ")
+}
+
 /// The [street_fold]ed words of `s`, split at anything not a letter or
 /// digit.
 fn folded_words(s: &str) -> Vec<String> {
@@ -512,6 +526,29 @@ pub(crate) fn contains_street(text: &StreetWords, street: &StreetWords) -> bool 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Pins what [match_key] does. If this fails because the folding
+    /// changed on purpose, update it and bump [MATCH_KEY_VERSION].
+    #[test]
+    fn test_match_key() {
+        let cases = [
+            ("Zürich", "zurich"),
+            ("ZÜRICH", "zurich"),
+            ("Saint-Étienne", "saint etienne"),
+            ("Łódź", "lodz"),
+            ("Straße", "strasse"),
+            ("KİREMİTLİ Mah.", "kiremitli mah"),
+            ("Sarıgazi", "sarigazi"),
+            ("Ærøskøbing", "aeroskobing"),
+            ("São Paulo", "sao paulo"),
+            ("東京都", "東京都"),
+            ("  --  ", ""),
+        ];
+        for (name, key) in cases {
+            assert_eq!(match_key(name), key, "{name}");
+        }
+        assert_eq!(MATCH_KEY_VERSION, 1);
+    }
 
     #[test]
     fn test_same_street() {

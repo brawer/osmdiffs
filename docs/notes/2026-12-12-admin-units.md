@@ -1,0 +1,401 @@
+# Admin units: a table of cities, districts and neighbourhoods
+
+*December 2026. Tracking issue:
+[#1188](https://github.com/brawer/osmdiffs/issues/1188); related:
+[#1185](https://github.com/brawer/osmdiffs/issues/1185) and
+[#1198](https://github.com/brawer/osmdiffs/issues/1198).*
+
+The conflated output should spell the city, district, neighbourhood and
+state of an AllThePlaces (ATP) address the way OpenStreetMap (OSM)
+spells them. That needs a lookup: which named areas of OSM is this
+point inside? This note describes a new table that answers this
+question: the *admin-unit table*, built by `import_osm` next to the
+street-name index. It also says what the first pipeline run with the
+table should tell us.
+
+In this first step, `conflate` looks units up for every ATP feature
+and logs what it finds, but the output does not change. Using the units
+in the `address` column comes later, once the logs have confirmed the
+assumptions below.
+
+## Background
+
+### What the addresses need
+
+- **City names (#1188).** ATP often gives `addr:city` in another form
+  than OSM: other case, missing accents, abbreviations, or a district
+  where OSM tags the city. We want to replace it by the name of the
+  OSM unit that the feature lies in.
+- **Turkish neighbourhoods (#1188).** A Turkish address names its
+  neighbourhood (*mahalle*). Today we look for the name among
+  neighbourhood names within about 1 km. Containment would be
+  better: is the feature inside the mahalle of that name?
+- **States and provinces (#1185).** ATP always says `addr:state`, but
+  Japan, for example, uses `addr:province`. Knowing which state-level
+  unit the feature is in tells us both the key and the spelling.
+- **One-line addresses (#1198).** Lines like `Rio de Janeiro - RJ,
+  20765-000` hold the city and state. If we know the names of the
+  units around the feature, we can recognise these parts.
+
+### How OSM maps areas
+
+OSM maps a municipality, district or state as a *boundary relation*: a
+relation tagged `boundary=administrative`, whose `admin_level` (2 to
+12) says how high up it is. Its members are the ways that make up its
+border, with the role `outer` or `inner`. A municipality and its
+neighbour share the ways of their common border.
+
+What each `admin_level` means varies by country. In Switzerland, 4 is
+a canton and 8 a municipality; in Japan, 4 is a prefecture and 7 a
+city; in Turkey, 8 is a mahalle. The
+[OSM wiki](https://wiki.openstreetmap.org/wiki/Tag:boundary%3Dadministrative#admin_level)
+has the full table. That is why this table keeps the level of each
+unit, and why its consumers will need a per-country choice of level.
+
+Boundary relations often have other members too. `admin_centre` and
+`label` are nodes (the town hall, a label position). `subarea` points
+to the relations of the units inside (a prefecture lists its cities).
+These members are not part of the border, and must not go into the
+polygon: a `subarea` inside its parent would otherwise be punched out
+as a hole.
+
+Besides boundaries, OSM has *place areas*: a closed way or a
+multipolygon relation tagged `place=suburb`, `place=neighbourhood`,
+`place=village` and so on. They often exist where there is no
+boundary, for example for neighbourhoods. The table takes those too.
+
+### Why not put units into the feature index
+
+The feature index (`osm-features.index`) holds the OSM features that
+ATP features might match: shops, restaurants, fuel stations. Units
+don't belong there. They are not candidates for matching, the index
+finds a feature only near its centroid, and the planet's boundaries
+would add 4–8 GB to it. A separate table, with simplified polygons, is
+about 1 GB.
+
+## Sizes we expect
+
+Measured on five regional extracts (Japan, Brazil Sudeste,
+Switzerland, Kenya, Massachusetts) and scaled to the planet's 773,000
+`boundary=administrative` relations:
+
+| | Planet estimate |
+|---|---:|
+| relations, by `admin_level`: 8 / 9 / 10 | 258,000 / 184,000 / 249,000 |
+| relations at all other levels | 82,000 |
+| full geometry, as WKB (Well-Known Binary, 16 bytes per vertex) | 6–12 GB |
+| geometry simplified to 50 m | 0.7–1.4 GB |
+| distinct nodes on boundary ways | 180–340 million |
+
+Place areas add about 100,000 relations and a few hundred thousand
+closed ways, most of them small. The relation counts are from
+[taginfo](https://taginfo.openstreetmap.org/keys/admin_level); the
+sizes were measured with a pyosmium script on the extracts, see the
+pull request that added this note.
+
+## How the table is built
+
+The planet file is big (about 90 GB), and decompressing it is the
+expensive part of reading it. So, as for the street-name index, most
+of the work rides along with passes over the planet that `prune`
+makes anyway. Only one pass over the ways and one over the relations
+are new.
+
+1. **`prune`, relation pass.** Collect the IDs of every unit relation
+   (a named `boundary=administrative` relation with an `admin_level`,
+   or a named `place` multipolygon), and the IDs of its member ways
+   with role `outer`, `inner` or none.
+2. **`prune`, way pass.** Keep the IDs of the nodes of those ways, and
+   of the nodes of every named, closed `place` way.
+3. **`prune`, node pass.** Keep the positions of those nodes
+   (`osm-prune.admin-coords`).
+4. **`import_osm.admin`, way pass (new).** Turn every member way into a
+   line, and store it by way ID. A named, closed `place` way becomes a
+   unit right away.
+5. **`import_osm.admin`, relation pass (new).** For each unit relation,
+   stitch its member lines into a polygon with the same
+   `GeometryBuilder` that the feature index uses, simplify and grow it,
+   cover it with S2 cells (see below), and write it to the table.
+
+The temporary files of steps 2–4 hold the boundary nodes: we expect 3–
+5.5 GB for their positions and about as much again for their IDs and
+member lines. The workdir's peak, 192 GB in December 2026, should grow
+by less than 10 GB.
+
+### Simplification, and growing
+
+A polygon is simplified with the Douglas–Peucker algorithm, which
+drops the vertices that lie closer than a tolerance to the line
+through their neighbours. The tolerance is 1% of the square root of
+the polygon's area, but at least 5 m and at most 200 m. A mahalle of
+0.5 km² keeps detail to about 7 m; a municipality of 20 km² to about
+45 m; a canton to 200 m.
+
+A simplified border can cut through the original unit, and a feature
+in the cut-off part would then not be found in its unit. That is worse
+than the opposite mistake, so the simplified polygon is grown outwards
+by its tolerance plus 5 m. Since Douglas–Peucker keeps every dropped
+vertex within its tolerance of the simplified border, the grown
+polygon contains the whole original one: a feature inside a unit is
+always found in it. The price is that a feature up to that far outside
+a unit, often in the unit next door, is found in both. For checking
+and filling in names, a second candidate is harmless.
+
+The buffer keeps sharp corners (miter joins), but it cuts many gentle
+corners into two points close together, which would double the
+vertices. A second Douglas–Peucker pass with a tolerance of 1 m merges
+them again; it moves the border by less than the 5 m margin.
+
+Why Douglas–Peucker and not Visvalingam–Whyatt, which cartographers
+tend to prefer because Douglas–Peucker leaves spiky shapes? Growing
+needs a bound on how far simplification moved the border, and only
+Douglas–Peucker gives one. Visvalingam–Whyatt drops vertices by the
+area of the triangle they span: a sliver 1 km long and 2 m wide has
+little area and would be cut off. Nobody looks at these polygons, so
+the spikes don't matter.
+
+### The S2 covering
+
+To find the units around a point fast, without reading every polygon,
+each unit is covered by up to 32 [S2 cells](https://s2geometry.io/devguide/s2cell_hierarchy).
+S2 divides the Earth into a hierarchy of cells: 6 at level 0, each
+split into 4 at the next level, down to level 30. Cells of all levels
+can be numbered so that a cell and everything inside it form one
+contiguous range of numbers.
+
+The `s2` crate can't cover polygons, but it can cover rectangles. So
+we start from the S2 covering of the unit's bounding box (at most 16
+cells), and then refine it with `geo`:
+
+- A cell whose bounding rectangle doesn't touch the polygon is dropped.
+- A cell whose bounding rectangle lies inside the polygon is kept and
+  marked *interior*: every point in it is in the unit.
+- Any other cell is on the border. While the unit has room for more
+  cells, the largest border cell is split into its four children, down
+  to level 16 (about 150 m).
+
+The table holds one row per (cell, unit), sorted by cell number.
+
+### Lookup
+
+For a point, take its S2 cell at each level that the table uses, and
+binary-search the rows for that cell. A row marked *interior* is a hit
+right away; for any other row, test whether the point is inside the
+unit's polygon.
+
+The polygon test runs right on the memory-mapped file, without
+decoding anything. Coordinates are stored as degrees times 10⁷ in
+`i32`, half the size of WKB's `f64`, about 1 cm apart, and the test is
+exact integer arithmetic. It is the classic even–odd test: a ray from
+the point towards the east crosses the border an odd number of times
+if the point is inside. To look at only the edges that the ray can
+cross, the polygon's latitude span is cut into bands of equal height,
+about one per two edges, and each band lists the edges that reach into
+it. The point's band is found by one division; a test then looks at
+about 5 edges.
+
+### The antimeridian
+
+`GeometryBuilder` unwraps a polygon across the antimeridian, so that
+its longitudes run on beyond ±180° instead of jumping: Fiji comes out
+as 177° to 182°. The covering wraps the polygon's bounding box back
+into ±180° for the S2 coverer, and relates each cell to the polygon at
+its own longitude and 360° east and west. A lookup likewise tries the
+point at its longitude and 360° east and west.
+
+The builder lines up every part of a unit with the first member way it
+got, which can push longitudes far out: if the United States started
+in Guam at 144° E, Puerto Rico would end up at 294°. The table's
+`i32` coordinates only reach ±214.7°. So before writing, the unit is
+shifted by 360° where that brings it closer to zero, and if it still
+doesn't fit, each of its polygons is shifted on its own. A unit that
+still doesn't fit is left out and logged, never clamped. A test checks
+this on a very coarse copy of the country's OSM polygon, started from
+four places.
+
+OSM maps some areas differently: as rings in plain longitude and
+latitude, with edges along the ±180° meridians. Antarctica
+(relation 2186646) runs along 60° S from 180° to −180°, down the −180°
+meridian, back along 85.05° S, and up the 180° meridian. Unwrapping
+tears such a ring apart, and the builder leaves open lines. So when
+that happens, the member lines are stitched again as they are, at
+shared end points without any shifting; if that closes every line,
+its result is used instead. A test checks this on a coarse copy of
+Antarctica. The build log counts these units as
+`relations_stitched_planar`, and units that span all longitudes as
+`units_around_pole`. (Antarctica itself is tagged `boundary=continent`,
+so it isn't a unit; but claims or other areas there may be mapped the
+same way.)
+
+### Corner cases
+
+Even–odd counting needs no special cases for collinear or repeated
+vertices, vertical edges, or holes that touch their outer ring;
+horizontal edges are dropped, and the half-open test `(y0 > y) != (y1
+> y)` counts a vertex at the point's latitude exactly once. A point
+right on a border may count either way, which growing makes moot.
+
+Three cases need care, and each has a test. Douglas–Peucker doesn't
+preserve topology, so a hole can end up outside its outer ring, or a
+ring can cross itself; the buffer in the growing step resolves both.
+Overlapping parts of one unit would cancel out under even–odd, so they
+are merged, by the buffer or, if it fails, by a union. And a unit at a
+pole grows past ±90°, which the covering clamps.
+
+## Trying it on two extracts
+
+Built from the Swiss and Japanese extracts of November 2026 with the
+ignored test `admin_extract` in `src/pipeline/osm/admin.rs`. Lookups
+were timed on a grid of 160,000 points over the extract, one thread.
+
+| | Switzerland | Japan |
+|---|---:|---:|
+| units | 3,339 | 25,391 |
+| table size | 4.7 MB | 22.2 MB |
+| polygon vertices | 232,000 | 781,000 |
+| boundary node positions kept by `prune` | 0.83 million | 3.5 million |
+| `prune` + `import_osm.admin`, 4 cores | 14 s + 14 s | 48 s + 33 s |
+| lookup, mean / p99 | 0.96 / 2.0 µs | 0.89 / 2.8 µs |
+| polygon tests per lookup | 5.4 | 1.5 |
+| edges looked at per polygon test | 5.1 | 4.0 |
+
+At 0.8–1.4 KB per unit, the planet's 1 million or so units would take
+about 1–1.4 GB. A first version stored the polygons as WKB and kept the
+last 256 decoded ones per thread: it was slightly larger (5.0 and
+21.7 MB) and six to eight times slower (5.6 and 7.0 µs); without the
+cache, 26 µs. The cell budget trades table size for speed; with WKB,
+16 cells per unit were 10% smaller and 40% slower than 32, and 64
+cells 20% larger and 20% faster. For the planet's ATP features, at
+about 1 µs each, all lookups together should take well under a CPU
+minute.
+
+## File format
+
+`osm-admin-units.table`, memory-mapped by `conflate`. All numbers are
+little-endian; arrays start at multiples of 8 bytes.
+
+```text
+header (160 bytes): magic "admunit3", then 19 u64s: counts, the bit
+  set of the cell levels in use, the version of the name folding, and
+  the offsets of the arrays below
+units:  per unit, 48 bytes: OSM feature id (u64), polygon offset (u64),
+        polygon length (u32), kind (u16), match key count (u16),
+        first match key (u32), `name` (u32), `ref` (u32), first
+        single-language name (u32), their count (u32), reserved (u32)
+hashes: the FNV-1a hashes (u128) of the match keys; each unit's sorted
+outputs: per match key, the name that a match gives (u32 string
+        index), with its kind in the top two bits
+names:  pairs of string indices (u32): language and name, such as
+        `fr` and `Bienne`
+kinds:  string indices (u32) of the kinds, such as "admin_level=8"
+        or "place=suburb"
+cells:  row count cell ids (u64), sorted
+rows:   row count unit indices (u32), aligned with `cells`; the top
+        bit marks an interior cell
+starts: string count + 1 byte offsets (u64) into `chars`
+chars:  the UTF-8 bytes of all strings
+geoms:  the polygons, one after the other, each at a multiple of 8
+        bytes
+```
+
+Each polygon:
+
+```text
+header (32 bytes): bounding box as west, south, east, north (i32),
+  vertex count, band count, index width (2 or 4), reserved (u32)
+vertices:    longitude, latitude (i32) per vertex; the rings one after
+             another, each closed by repeating its first vertex
+band starts: band count + 1 indices into `edges`
+edges:       per band, the index of the first vertex of each edge that
+             reaches into the band; the edge runs to the next vertex
+```
+
+Indices are `u16` when they all fit, which on both extracts was every
+polygon, and `u32` otherwise. Horizontal edges are left out, since an
+eastward ray never crosses one.
+
+### Names
+
+For output, a unit keeps its `name`, its `ref` (see below), and its
+names in single languages (`name:fr=Bienne`), as OSM spells them.
+
+For matching, a unit keeps a *match key* for every name it has, of
+three kinds:
+
+| Kind | OSM keys |
+|---|---|
+| current | `name`, `name:<lang>`, `official_name`, `int_name`, and for units at `admin_level` 6 or lower `ref` and `ISO3166-2` |
+| alternative | `alt_name`, `short_name`, `loc_name`, `nat_name`, `reg_name` |
+| historic | `old_name` |
+
+Each of these may also come in a language (`old_name:fr`), and a value
+may list several names, separated by `;` (`alt_name=Bienne;Biel`).
+
+A match key is the name folded by `matchers::street::match_key`:
+lowercased, without accents, with Latin letters such as `ł` or `ø`
+written in ASCII, and with its words joined by single spaces.
+`ZÜRICH`, `Zürich` and `Zurich` all give `zurich`. A Turkish
+neighbourhood whose name ends in `Mahallesi`, `Mah.` or `Mh.` also gets
+a key without that word, since addresses often leave it out.
+
+The keys are folded when the table is built, so at query time only the
+query needs folding. The table stores only each key's 128-bit FNV-1a
+hash, sorted per unit, so a lookup is a binary search over a few
+integers, without touching any strings. 64 bits would almost do: with
+some 500 keys around a point and 10⁹ queries in a planet run, a false
+match would happen about once in 30 million runs. With 128 bits, it is
+about 10⁻²⁷ per run, for 8 more bytes per key.
+FNV-1a is fixed by its specification; Rust's `DefaultHasher` is not,
+and may change between releases. The header records the version of
+the folding, `MATCH_KEY_VERSION`, and the table is rebuilt when it
+changes.
+
+Each key also says which name a match on it should give: a name in one
+language gives itself (`Bienne`); other names give the `name` in their
+language, so `old_name:en` gives `name:en`; all else gives the unit's
+`name`. So an old name is written as the current one. A unit's code
+gives itself: `ref`, or else the `ISO3166-2` code without the country
+(`NSW` for `AU-NSW`), since in many countries `addr:state` is that
+code rather than the name.
+
+## What the next pipeline run should tell us
+
+`import_osm.admin` and `conflate` log these numbers, so that one run on
+the planet shows whether the assumptions above hold.
+
+| Assumption | Logged as |
+|---|---|
+| about 773,000 boundary relations, plus place areas | `built admin-unit table`: `units`, `units_by_kind` |
+| 180–340 million boundary nodes | `collected admin nodes`, `collected admin coordinates` |
+| polygons can be built for nearly all relations | `relations_without_geometry` |
+| every unit's longitudes fit in `i32` | `units_beyond_max_longitude` (should be 0), `units_around_pole` |
+| the table is about 1 GB | `bytes`, `geometry_bytes` |
+| the extra passes take about 10 minutes | `import_osm.admin` step timing |
+| a lookup takes about a microsecond, with binary search | `admin units: lookups`: `lookup_ns_mean`, `lookup_ns_p50`, `lookup_ns_p99`, `lookup_ns_max` (every 64th lookup is timed) |
+| a lookup needs a few polygon tests | `interior_hits`, `polygon_tests` |
+| a polygon test looks at a few edges | `edge_tests` per `polygon_tests` |
+| growing doesn't add many vertices | `vertices_after_simplify`, `vertices_after_grow` |
+| ATP's `addr:city` is the name of a unit, at a level that depends on the country | `admin units: addr:city`: `exact`, `current`, `alternative`, `historic`, `none`, `top_kinds_by_country` |
+| ATP's `addr:state` and `addr:province` are the name or `ref` of a unit | `admin units: addr:state`: same fields |
+
+`top_kinds_by_country` lists, for the 40 countries with the most ATP
+features that have `addr:city`, the three kinds of unit that carry that
+name most often. `CH:10500:admin_level=8:9120:place=suburb:310` would
+say: 10,500 Swiss features have `addr:city` and some unit around them;
+for 9,120 of them, a municipality has that name, and for 310 a
+suburb. Countries are separated by `;`. This is the per-country table
+that #1188 needs.
+
+## Not in this step
+
+- The `address` column doesn't change yet. Normalising `addr:city`,
+  filling `addr:province`, Turkish neighbourhoods by containment, and
+  recognising places in one-line addresses come next, guided by the
+  logs.
+- Streets that OSM maps as relations, such as squares
+  (`type=multipolygon` with `highway=pedestrian` or `place=square`,
+  about 58,000 on the planet), are still missing from the street-name
+  index. The unit relation pass could pick them up later.
+- The feature index's own relation assembly still ignores member
+  roles. It doesn't keep boundaries, so this hasn't mattered, but a
+  kept relation with a `subarea` member would get a hole.

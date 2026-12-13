@@ -1,4 +1,4 @@
-use super::{BlobReader, decode_feature_id, encode_feature_id, streets};
+use super::{BlobReader, admin, decode_feature_id, encode_feature_id, streets};
 use crate::{
     make_progress_bar,
     matchers::MatchMask,
@@ -29,6 +29,11 @@ pub struct Prunings<'a> {
     /// The positions of the nodes that the street-name index keeps; see
     /// [streets].
     pub street_coords: CoordTable<'a>,
+    /// The IDs of the member ways of admin-unit relations; see [admin].
+    pub admin_ways: U64Set,
+    /// The positions of the nodes of those ways, and of closed place
+    /// ways; see [admin].
+    pub admin_coords: CoordTable<'a>,
 }
 
 /// Output of [prune_relations], the first  step of pruning.
@@ -61,6 +66,11 @@ struct PruneRelationsOutput<'a> {
     /// [“super“](https://wiki.openstreetmap.org/wiki/Super-relation),
     /// relation.
     relation_graph: GraphTable<'a>,
+
+    /// The IDs of the ways that make up the border of an admin unit
+    /// ([admin::relation_kind]): the members with a role that
+    /// [admin::is_ring_member] accepts.
+    admin_ways: U64Set,
 
     /// The strings that appear the ways and relations we want to keep, and how
     /// often each string gets used. Later down the pipeline, we need these
@@ -103,6 +113,11 @@ struct PruneWaysOutput<'a> {
     /// this pass decompresses every way anyway.
     street_nodes: U64Set,
 
+    /// The IDs of the nodes of [PruneRelationsOutput::admin_ways] and of
+    /// closed place ways ([admin::place_way_kind]), for the admin-unit
+    /// table.
+    admin_nodes: U64Set,
+
     /// The strings that appear the ways and relations we want to keep, and how
     /// often each string gets used. Later down the pipeline, we need these
     /// counters to construct a string pool where more the most frequent strings
@@ -143,6 +158,10 @@ struct PruneNodesOutput<'a> {
     /// every node anyway.
     street_coords: CoordTable<'a>,
 
+    /// The positions of [PruneWaysOutput::admin_nodes], for the
+    /// admin-unit table.
+    admin_coords: CoordTable<'a>,
+
     /// The strings we want to keep, and how often each string gets used.
     /// Later down the pipeline, we need these counters to construct a string pool
     /// where more the most frequent strings get assigned lower numbers.
@@ -174,6 +193,8 @@ impl<'a> Prunings<'a> {
             relation_members: rels_output.relation_members,
             relation_graph: rels_output.relation_graph,
             street_coords: nodes_output.street_coords,
+            admin_ways: rels_output.admin_ways,
+            admin_coords: nodes_output.admin_coords,
         })
     }
 }
@@ -191,7 +212,8 @@ fn prune_relations<'a>(
         "blobs",
     );
 
-    let (relations, rel_graph) = prune_relations_pass_1(reader, &progress_bar, workdir)?;
+    let (relations, rel_graph, admin_ways) =
+        prune_relations_pass_1(reader, &progress_bar, workdir)?;
     let (rel_members, strings) =
         prune_relations_pass_2(reader, &relations, &rel_graph, &progress_bar, workdir)?;
 
@@ -207,6 +229,7 @@ fn prune_relations<'a>(
         keep_relations: relations,
         relation_members: rel_members,
         relation_graph: rel_graph,
+        admin_ways,
         strings,
     })
 }
@@ -216,25 +239,31 @@ fn prune_relations_pass_1<'a>(
     reader: &mut BlobReader<File>,
     progress_bar: &ProgressBar,
     workdir: &Path,
-) -> Result<(U64Set, GraphTable<'a>)> {
+) -> Result<(U64Set, GraphTable<'a>, U64Set)> {
     let keep_relations_path = workdir.join("osm-prune.keep-relations");
     let relation_graph_path = workdir.join("osm-prune.relation-graph");
+    let admin_ways_path = workdir.join("osm-prune.admin-ways");
     if keep_relations_path.exists()
         && relation_graph_path.exists()
-        && earliest_modified(&[&keep_relations_path, &relation_graph_path])? >= reader.modified()?
+        && admin_ways_path.exists()
+        && earliest_modified(&[&keep_relations_path, &relation_graph_path, &admin_ways_path])?
+            >= reader.modified()?
     {
         let keep_relations = U64Set::open(&keep_relations_path)?;
         let relations_graph = GraphTable::open(&relation_graph_path)?;
-        return Ok((keep_relations, relations_graph));
+        let admin_ways = U64Set::open(&admin_ways_path)?;
+        return Ok((keep_relations, relations_graph, admin_ways));
     }
 
     let mut relations_graph: Option<GraphTable<'_>> = None;
+    let mut admin_ways: Option<U64Set> = None;
     thread::scope(|s| {
         let progress_bar = &progress_bar;
         let num_workers = usize::from(thread::available_parallelism()?);
         let (blob_tx, blob_rx) = sync_channel::<Blob>(num_workers);
         let (keep_tx, keep_rx) = sync_channel::<u64>(1024);
         let (edge_tx, edge_rx) = sync_channel::<Edge>(1024);
+        let (admin_tx, admin_rx) = sync_channel::<u64>(64 * 1024);
         let blob_producer = s.spawn(|| reader.send_relation_blobs(blob_tx));
         let blob_consumer = s.spawn(move || {
             blob_rx.into_iter().par_bridge().try_for_each(|blob| {
@@ -249,6 +278,17 @@ fn prune_relations_pass_1<'a>(
                         }
                         if !mask.is_empty() {
                             keep_tx.send(rel.id)?;
+                        }
+
+                        // The border ways of admin units; see [admin].
+                        if admin::relation_kind(rel.tags()).is_some() {
+                            for (role, member_id, member_type) in rel.members() {
+                                if member_type == RelationMemberType::Way
+                                    && admin::is_ring_member(role)
+                                {
+                                    admin_tx.send(member_id)?;
+                                }
+                            }
                         }
 
                         // Build relations graph.
@@ -266,11 +306,20 @@ fn prune_relations_pass_1<'a>(
                 Ok(())
             })
         });
-        // keep_writer and graph_writer each run their own external sort
-        // concurrently in this scope -- split the chunk-size budget
-        // between the two so their combined peak memory stays within one
-        // EXTERNAL_SORT_CHUNK_BYTES, not double it.
-        const CONCURRENT_SORTS: usize = 2;
+        // keep_writer, graph_writer and admin_writer each run their own
+        // external sort concurrently in this scope -- split the
+        // chunk-size budget between them so their combined peak memory
+        // stays within one EXTERNAL_SORT_CHUNK_BYTES, not triple it.
+        const CONCURRENT_SORTS: usize = 3;
+        let admin_writer = s.spawn(|| {
+            admin_ways = Some(U64Set::create(
+                admin_rx.into_iter(),
+                workdir,
+                &admin_ways_path,
+                EXTERNAL_SORT_CHUNK_BYTES / CONCURRENT_SORTS,
+            )?);
+            Ok(())
+        });
         let keep_writer = s.spawn(|| {
             U64Set::create(
                 keep_rx.into_iter(),
@@ -290,13 +339,19 @@ fn prune_relations_pass_1<'a>(
         });
         keep_writer.join().expect("panic in keep_writer")?;
         graph_writer.join().expect("panic in graph_writer")?;
+        admin_writer.join().expect("panic in admin_writer")?;
         blob_consumer.join().expect("panic in consumer")?;
         blob_producer.join().expect("panic in producer")?;
         Ok(())
     })?;
 
     let keep_relations = U64Set::open(&keep_relations_path)?;
-    Ok((keep_relations, relations_graph.expect("graph")))
+    let admin_ways = admin_ways.expect("admin_ways");
+    log::info!(
+        admin_ways = admin_ways.len();
+        "collected the border ways of admin units"
+    );
+    Ok((keep_relations, relations_graph.expect("graph"), admin_ways))
 }
 
 /// Pipeline step `osm.prune.rels`, pass 2 of 2.
@@ -401,22 +456,27 @@ fn prune_ways<'a>(
     let keep_coords_path = PathBuf::from(workdir).join("osm-prune.keep-coords");
     let strings_path = PathBuf::from(workdir).join("osm-prune-ways.strings");
     let street_nodes_path = PathBuf::from(workdir).join("osm-prune.street-nodes");
-    let output_paths: [&Path; 4] = [
+    let admin_nodes_path = PathBuf::from(workdir).join("osm-prune.admin-nodes");
+    let admin_ways = &rels_output.admin_ways;
+    let output_paths: [&Path; 5] = [
         &keep_ways_path,
         &keep_coords_path,
         &strings_path,
         &street_nodes_path,
+        &admin_nodes_path,
     ];
     if output_paths.iter().all(|p| p.exists()) {
         let input_modified = reader
             .modified()?
             .max(relation_members.modified()?)
+            .max(admin_ways.modified()?)
             .max(rels_output.strings.modified()?);
         if earliest_modified(&output_paths)? >= input_modified {
             return Ok(PruneWaysOutput {
                 keep_ways: U64Set::open(&keep_ways_path)?,
                 keep_coords: U64Set::open(&keep_coords_path)?,
                 street_nodes: U64Set::open(&street_nodes_path)?,
+                admin_nodes: U64Set::open(&admin_nodes_path)?,
                 strings: StringCounts::open(&strings_path)?,
             });
         }
@@ -432,6 +492,7 @@ fn prune_ways<'a>(
     let mut keep_coords: Option<U64Set> = None;
     let mut keep_ways: Option<U64Set> = None;
     let mut street_nodes: Option<U64Set> = None;
+    let mut admin_nodes: Option<U64Set> = None;
     thread::scope(|s| {
         let progress_bar = &progress_bar;
         let num_workers = usize::from(thread::available_parallelism()?);
@@ -440,6 +501,7 @@ fn prune_ways<'a>(
         let (strings_tx, strings_rx) = sync_channel::<(String, u64)>(64 * 1024);
         let (ways_tx, ways_rx) = sync_channel::<u64>(64 * 1024);
         let (street_nodes_tx, street_nodes_rx) = sync_channel::<u64>(64 * 1024);
+        let (admin_nodes_tx, admin_nodes_rx) = sync_channel::<u64>(64 * 1024);
         let blob_producer = s.spawn(|| reader.send_way_blobs(blob_tx));
 
         let coords_tx_1 = coords_tx.clone(); // ownership moved into blob_consumer
@@ -474,6 +536,18 @@ fn prune_ways<'a>(
                                 street_nodes_tx.send(node_id)?;
                             }
                         }
+                        // The admin-unit table needs every node of the
+                        // border ways of units, and of closed place ways.
+                        if admin_ways.contains(way.id)
+                            || admin::place_way_kind(way.tags())
+                                .is_some_and(|_| admin::is_closed(&way.refs().collect::<Vec<_>>()))
+                        {
+                            for node_id in way.refs() {
+                                if node_id > 0 {
+                                    admin_nodes_tx.send(node_id as u64)?;
+                                }
+                            }
+                        }
                         // The neighbourhood-name index places a way at
                         // its first node.
                         if !streets::neighbourhood_names(way.tags()).is_empty()
@@ -497,12 +571,21 @@ fn prune_ways<'a>(
             }
             Ok(())
         });
-        // keep_ways_writer, keep_coords_writer, street_nodes_writer and
-        // strings_writer (below) each run their own external sort
-        // concurrently in this scope -- split the chunk-size budget four
-        // ways so their combined peak memory stays within one
-        // EXTERNAL_SORT_CHUNK_BYTES, not four times it.
-        const CONCURRENT_SORTS: usize = 4;
+        // keep_ways_writer, keep_coords_writer, street_nodes_writer,
+        // admin_nodes_writer and strings_writer (below) each run their
+        // own external sort concurrently in this scope -- split the
+        // chunk-size budget five ways so their combined peak memory
+        // stays within one EXTERNAL_SORT_CHUNK_BYTES, not five times it.
+        const CONCURRENT_SORTS: usize = 5;
+        let admin_nodes_writer = s.spawn(|| {
+            admin_nodes = Some(U64Set::create(
+                admin_nodes_rx.into_iter(),
+                workdir,
+                &admin_nodes_path,
+                EXTERNAL_SORT_CHUNK_BYTES / CONCURRENT_SORTS,
+            )?);
+            Ok(())
+        });
         let street_nodes_writer = s.spawn(|| {
             street_nodes = Some(U64Set::create(
                 street_nodes_rx.into_iter(),
@@ -558,6 +641,9 @@ fn prune_ways<'a>(
         street_nodes_writer
             .join()
             .expect("panic in street_nodes_writer")?;
+        admin_nodes_writer
+            .join()
+            .expect("panic in admin_nodes_writer")?;
         rel_strings_reader
             .join()
             .expect("panic in rel_strings_reader")?;
@@ -572,6 +658,7 @@ fn prune_ways<'a>(
     let keep_ways = keep_ways.expect("keep_ways");
     let keep_coords = keep_coords.expect("keep_coords");
     let street_nodes = street_nodes.expect("street_nodes");
+    let admin_nodes = admin_nodes.expect("admin_nodes");
     let strings = StringCounts::open(&strings_path)?;
     progress_bar.finish_with_message(format!(
         "blobs → {} ways, {} coords, {} street nodes, {} strings",
@@ -585,11 +672,17 @@ fn prune_ways<'a>(
         street_nodes_bytes = std::fs::metadata(&street_nodes_path)?.len();
         "collected street nodes"
     );
+    log::info!(
+        admin_nodes = admin_nodes.len(),
+        admin_nodes_bytes = std::fs::metadata(&admin_nodes_path)?.len();
+        "collected admin nodes"
+    );
 
     Ok(PruneWaysOutput {
         keep_ways,
         keep_coords,
         street_nodes,
+        admin_nodes,
         strings,
     })
 }
@@ -606,12 +699,15 @@ fn prune_nodes<'a>(
     let strings_path = PathBuf::from(workdir).join("osm-prune.strings");
     let street_nodes = &ways_output.street_nodes;
     let street_coords_path = PathBuf::from(workdir).join("osm-prune.street-coords");
+    let admin_nodes = &ways_output.admin_nodes;
+    let admin_coords_path = PathBuf::from(workdir).join("osm-prune.admin-coords");
     let neighbourhood_nodes_path = streets::neighbourhood_nodes_path(workdir);
-    let output_paths: [&Path; 5] = [
+    let output_paths: [&Path; 6] = [
         &keep_nodes_path,
         &coords_path,
         &strings_path,
         &street_coords_path,
+        &admin_coords_path,
         &neighbourhood_nodes_path,
     ];
     if output_paths.iter().all(|p| p.exists()) {
@@ -619,16 +715,19 @@ fn prune_nodes<'a>(
             .modified()?
             .max(keep_coords.modified()?)
             .max(street_nodes.modified()?)
+            .max(admin_nodes.modified()?)
             .max(ways_output.strings.modified()?);
         if earliest_modified(&output_paths)? >= input_modified {
             let keep_nodes = U64Set::open(&keep_nodes_path)?;
             let coords = CoordTable::open(&coords_path)?;
             let street_coords = CoordTable::open(&street_coords_path)?;
+            let admin_coords = CoordTable::open(&admin_coords_path)?;
             let strings = StringCounts::open(&strings_path)?;
             return Ok(PruneNodesOutput {
                 keep_nodes,
                 coords,
                 street_coords,
+                admin_coords,
                 strings,
             });
         }
@@ -649,6 +748,7 @@ fn prune_nodes<'a>(
         let (keep_tx, keep_rx) = sync_channel::<u64>(64 * 1024);
         let (coords_tx, coords_rx) = sync_channel::<(u64, Coord)>(64 * 1024);
         let (street_coords_tx, street_coords_rx) = sync_channel::<(u64, Coord)>(64 * 1024);
+        let (admin_coords_tx, admin_coords_rx) = sync_channel::<(u64, Coord)>(64 * 1024);
         let (strings_tx, strings_rx) = sync_channel::<(String, u64)>(64 * 1024);
         let (neighbourhood_tx, neighbourhood_rx) = sync_channel::<(u64, String)>(64 * 1024);
         let producer = s.spawn(|| reader.send_node_blobs(blob_tx));
@@ -670,6 +770,9 @@ fn prune_nodes<'a>(
                         }
                         if street_nodes.contains(node_id) {
                             street_coords_tx.send((node_id, coord))?;
+                        }
+                        if admin_nodes.contains(node_id) {
+                            admin_coords_tx.send((node_id, coord))?;
                         }
                         for name in streets::neighbourhood_names(node.tags.iter().copied()) {
                             let cell = streets::cell(node.lat, node.lon);
@@ -706,12 +809,20 @@ fn prune_nodes<'a>(
             Ok(())
         });
 
-        // strings_writer, coords_writer, street_coords_writer and
-        // keep_nodes_writer each run their own external sort concurrently
-        // in this scope -- split the chunk-size budget four ways so their
-        // combined peak memory stays within one EXTERNAL_SORT_CHUNK_BYTES,
-        // not four times it.
-        const CONCURRENT_SORTS: usize = 4;
+        // strings_writer, coords_writer, street_coords_writer,
+        // admin_coords_writer and keep_nodes_writer each run their own
+        // external sort concurrently in this scope -- split the
+        // chunk-size budget five ways so their combined peak memory
+        // stays within one EXTERNAL_SORT_CHUNK_BYTES, not five times it.
+        const CONCURRENT_SORTS: usize = 5;
+        let admin_coords_writer = s.spawn(|| {
+            CoordTable::create(
+                admin_coords_rx.into_iter(),
+                workdir,
+                &admin_coords_path,
+                EXTERNAL_SORT_CHUNK_BYTES / CONCURRENT_SORTS,
+            )
+        });
         let neighbourhood_writer = s.spawn(|| {
             use std::io::Write;
             let tmp = neighbourhood_nodes_path.with_extension("tmp");
@@ -771,6 +882,9 @@ fn prune_nodes<'a>(
         street_coords_writer
             .join()
             .expect("panic in street_coords_writer")?;
+        admin_coords_writer
+            .join()
+            .expect("panic in admin_coords_writer")?;
         neighbourhood_writer
             .join()
             .expect("panic in neighbourhood_writer")?;
@@ -789,6 +903,7 @@ fn prune_nodes<'a>(
     let keep_nodes = keep_nodes.expect("keep_nodes");
     let coords = CoordTable::open(&coords_path)?;
     let street_coords = CoordTable::open(&street_coords_path)?;
+    let admin_coords = CoordTable::open(&admin_coords_path)?;
     let strings = StringCounts::open(&strings_path)?;
     progress_bar.finish_with_message(format!(
         "blobs → {} nodes, {} coords, {} street coords, {} strings",
@@ -802,10 +917,16 @@ fn prune_nodes<'a>(
         street_coords_bytes = std::fs::metadata(&street_coords_path)?.len();
         "collected street coordinates"
     );
+    log::info!(
+        admin_coords = admin_coords.len(),
+        admin_coords_bytes = std::fs::metadata(&admin_coords_path)?.len();
+        "collected admin coordinates"
+    );
     Ok(PruneNodesOutput {
         keep_nodes,
         coords,
         street_coords,
+        admin_coords,
         strings,
     })
 }
@@ -849,7 +970,7 @@ mod tests {
             "blobs",
         );
 
-        let (keep_relations, _graph) =
+        let (keep_relations, _graph, _admin_ways) =
             prune_relations_pass_1(&mut reader, &progress_bar, workdir.path())?;
         let real_count = keep_relations.len();
 
@@ -859,7 +980,7 @@ mod tests {
         File::open(&keep_relations_path)?.set_modified(past)?;
         File::open(&pbf_path)?.set_modified(SystemTime::now())?;
 
-        let (keep_relations, _graph) =
+        let (keep_relations, _graph, _admin_ways) =
             prune_relations_pass_1(&mut reader, &progress_bar, workdir.path())?;
         assert_eq!(keep_relations.len(), real_count);
 
