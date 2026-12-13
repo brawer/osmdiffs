@@ -1114,6 +1114,62 @@ mod tests {
         check_against_geo(&geometry)
     }
 
+    /// Broken OSM data: a way that lists the same node twice in a row,
+    /// and two nodes so close that they round to the same polygon
+    /// coordinate (10⁻⁷°), or nearly so. The even–odd test never
+    /// divides, and the encoder drops repeated vertices, so neither may
+    /// make a difference.
+    #[test]
+    fn test_repeated_and_near_vertices() -> Result<()> {
+        let geometry = MultiPolygon::new(vec![Polygon::new(
+            LineString::from(vec![
+                (8.0, 47.0),
+                (8.0, 47.0),
+                (8.01, 47.0),
+                (8.01, 47.0 + 1e-9),
+                (8.01, 47.0 + 1.5e-7),
+                (8.01, 47.01),
+                (8.01, 47.01),
+                (8.005, 47.01),
+                (8.005 + 1e-12, 47.01 + 1e-12),
+                (8.0, 47.01),
+                (8.0, 47.0),
+            ]),
+            vec![],
+        )]);
+        let dir = TempDir::new()?;
+        let table = one_unit(&dir, &geometry)?;
+        let unit = table.unit(0);
+        let [_, vertices, ..] = unit.polygon_sizes();
+        // Six distinct vertices after rounding, and the first again.
+        assert_eq!(vertices, 7, "repeated vertices dropped");
+        assert!(unit.contains(47.005, 8.005));
+        assert!(unit.contains(47.0000001, 8.009));
+        assert!(!unit.contains(47.02, 8.005));
+        check_against_geo(&geometry)
+    }
+
+    /// Polygons without height or width, as a ring whose nodes all lie
+    /// on one parallel or one meridian: the band of a point would need
+    /// a division by the height.
+    #[test]
+    fn test_flat_polygons() -> Result<()> {
+        for coords in [
+            vec![(8.0, 47.0), (8.01, 47.0), (8.02, 47.0), (8.0, 47.0)],
+            vec![(8.0, 47.0), (8.0, 47.01), (8.0, 47.02), (8.0, 47.0)],
+            vec![(8.0, 47.0), (8.0, 47.0), (8.0, 47.0), (8.0, 47.0)],
+        ] {
+            let geometry = MultiPolygon::new(vec![Polygon::new(LineString::from(coords), vec![])]);
+            let dir = TempDir::new()?;
+            let table = one_unit(&dir, &geometry)?;
+            let unit = table.unit(0);
+            assert!(!unit.contains(47.0, 8.0));
+            assert!(!unit.contains(47.005, 8.0));
+            assert!(!unit.contains(47.0, 8.005));
+        }
+        Ok(())
+    }
+
     #[test]
     fn test_contains_long_edges() -> Result<()> {
         // A tall, thin comb: its long north–south edges reach into

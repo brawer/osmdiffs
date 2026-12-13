@@ -1721,6 +1721,33 @@ mod tests {
         Ok(())
     }
 
+    /// Broken OSM data going through the whole build: a way that lists
+    /// the same node twice in a row, and two nodes 1 mm apart.
+    #[test]
+    fn test_repeated_and_near_nodes() -> Result<()> {
+        let ways: &[&[(f64, f64)]] = &[
+            &[(8.0, 47.0), (8.0, 47.0), (8.01, 47.0), (8.01, 47.00000001)],
+            &[
+                (8.01, 47.00000001),
+                (8.01, 47.01),
+                (8.01, 47.01),
+                (8.0, 47.01),
+            ],
+            &[(8.0, 47.01), (8.0, 47.0)],
+        ];
+        let lines: Vec<Geometry> = ways
+            .iter()
+            .map(|w| build_line(w.iter().map(|(x, y)| coord! { x: *x, y: *y }).collect()))
+            .collect::<Option<_>>()
+            .expect("lines");
+        let (polygons, _) = assemble(&lines).expect("polygons");
+        let (_dir, table) = table_of(polygons)?;
+        assert!(found(&table, 47.005, 8.005));
+        assert!(found(&table, 47.00001, 8.00999));
+        assert!(!found(&table, 47.02, 8.005));
+        Ok(())
+    }
+
     /// Parts of a unit that overlap: the even–odd test would cancel
     /// them out where they overlap, so they must be merged first.
     #[test]

@@ -251,7 +251,7 @@ were timed on a grid of 160,000 points over the extract, one thread.
 | | Switzerland | Japan |
 |---|---:|---:|
 | units | 3,339 | 25,391 |
-| table size | 4.7 MB | 21.7 MB |
+| table size | 4.7 MB | 22.2 MB |
 | polygon vertices | 232,000 | 781,000 |
 | boundary node positions kept by `prune` | 0.83 million | 3.5 million |
 | `prune` + `import_osm.admin`, 4 cores | 14 s + 14 s | 48 s + 33 s |
