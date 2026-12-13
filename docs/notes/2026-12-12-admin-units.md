@@ -251,7 +251,7 @@ were timed on a grid of 160,000 points over the extract, one thread.
 | | Switzerland | Japan |
 |---|---:|---:|
 | units | 3,339 | 25,391 |
-| table size | 4.7 MB | 21.6 MB |
+| table size | 4.7 MB | 21.7 MB |
 | polygon vertices | 232,000 | 781,000 |
 | boundary node positions kept by `prune` | 0.83 million | 3.5 million |
 | `prune` + `import_osm.admin`, 4 cores | 14 s + 14 s | 48 s + 33 s |
@@ -275,14 +275,14 @@ minute.
 little-endian; arrays start at multiples of 8 bytes.
 
 ```text
-header (160 bytes): magic "admunit2", then 19 u64s: counts, the bit
+header (160 bytes): magic "admunit3", then 19 u64s: counts, the bit
   set of the cell levels in use, the version of the name folding, and
   the offsets of the arrays below
 units:  per unit, 48 bytes: OSM feature id (u64), polygon offset (u64),
         polygon length (u32), kind (u16), match key count (u16),
         first match key (u32), `name` (u32), `ref` (u32), first
         single-language name (u32), their count (u32), reserved (u32)
-hashes: the FNV-1a hashes (u64) of the match keys; each unit's sorted
+hashes: the FNV-1a hashes (u128) of the match keys; each unit's sorted
 outputs: per match key, the name that a match gives (u32 string
         index), with its kind in the top two bits
 names:  pairs of string indices (u32): language and name, such as
@@ -339,10 +339,12 @@ neighbourhood whose name ends in `Mahallesi`, `Mah.` or `Mh.` also gets
 a key without that word, since addresses often leave it out.
 
 The keys are folded when the table is built, so at query time only the
-query needs folding. The table stores only each key's 64-bit FNV-1a
+query needs folding. The table stores only each key's 128-bit FNV-1a
 hash, sorted per unit, so a lookup is a binary search over a few
-integers, without touching any strings. Among the few hundred keys of
-one unit, a false match is about as likely as one in 10¹⁶ queries.
+integers, without touching any strings. 64 bits would almost do: with
+some 500 keys around a point and 10⁹ queries in a planet run, a false
+match would happen about once in 30 million runs. With 128 bits, it is
+about 10⁻²⁷ per run, for 8 more bytes per key.
 FNV-1a is fixed by its specification; Rust's `DefaultHasher` is not,
 and may change between releases. The header records the version of
 the folding, `MATCH_KEY_VERSION`, and the table is rebuilt when it

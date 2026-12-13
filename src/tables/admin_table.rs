@@ -52,8 +52,9 @@
 //!         (u32), string index of its `ref` or u32::MAX (u32), index of
 //!         its first name in a single language in the names array
 //!         (u32), count of those names (u32), reserved (u32)
-//! hashes: `match key count` hashes (u64) of the units' match keys,
-//!         see [key_hash]; each unit's sorted
+//! hashes: `match key count` hashes (u128) of the units' match keys,
+//!         see [key_hash]; each unit's sorted. The units array is a
+//!         multiple of 16 bytes long, so this array starts at one
 //! outputs: `match key count` string indices (u32), aligned 1:1 with
 //!         the hashes, with the [NameKind] in the top two bits: the
 //!         name that a match on the key gives
@@ -127,7 +128,7 @@ const FULL_TURN: i64 = 3_600_000_000;
 const POLYGON_HEADER_SIZE: usize = 32;
 
 /// Magic bytes identifying an `AdminTable` file.
-const FILE_SIGNATURE: &[u8; 8] = b"admunit2";
+const FILE_SIGNATURE: &[u8; 8] = b"admunit3";
 
 /// Size of the file header, in bytes.
 const HEADER_SIZE: usize = 20 * 8;
@@ -214,7 +215,7 @@ pub struct AdminTableWriter {
     kind_index: HashMap<u32, u16>,
     rows: Vec<(u64, u32)>,
     key_version: u64,
-    hashes: Vec<u64>,
+    hashes: Vec<u128>,
     outputs: Vec<u32>,
 }
 
@@ -274,7 +275,7 @@ impl AdminTableWriter {
             None => NO_REF,
         };
         let first_key = u32::try_from(self.hashes.len()).context("too many admin unit keys")?;
-        let mut keys: Vec<(u64, NameKind, &str)> = unit
+        let mut keys: Vec<(u128, NameKind, &str)> = unit
             .keys
             .iter()
             .map(|(key, kind, output)| (key_hash(key), *kind, *output))
@@ -347,7 +348,7 @@ impl AdminTableWriter {
         let key_count = self.hashes.len() as u64;
         let units_offset = HEADER_SIZE as u64;
         let hashes_offset = units_offset + unit_count * UNIT_SIZE as u64;
-        let outputs_offset = hashes_offset + key_count * 8;
+        let outputs_offset = hashes_offset + key_count * 16;
         let names_offset = outputs_offset + key_count * 4;
         let kinds_offset = names_offset + name_count * 4;
         let cells_offset = align8(kinds_offset + kind_count * 4);
@@ -438,7 +439,7 @@ pub struct AdminTable<'a> {
     geoms: &'a [u8],
     levels: Vec<u64>,
     key_version: u64,
-    hashes: &'a [u64],
+    hashes: &'a [u128],
     outputs: &'a [u32],
 }
 
@@ -500,7 +501,7 @@ impl<'a> AdminTable<'a> {
         let levels = (0..=30).filter(|l| level_bits & (1 << l) != 0).collect();
         let key_version = header(16)? as u64;
         let key_count = header(17)?;
-        let hashes: &'a [u64] =
+        let hashes: &'a [u128] =
             slice(&mmap, header(18)?, key_count).with_context(|| bad("hashes"))?;
         let outputs: &'a [u32] =
             slice(&mmap, header(19)?, key_count).with_context(|| bad("outputs"))?;
@@ -691,11 +692,11 @@ impl<'a> AdminUnit<'a> {
     /// The hashes of the unit's match keys (see [key_hash]), sorted,
     /// with their kinds and outputs.
     #[allow(dead_code)] // for debugging and tests
-    pub fn match_keys(&self) -> impl Iterator<Item = (u64, NameKind, &'a str)> + 'a {
+    pub fn match_keys(&self) -> impl Iterator<Item = (u128, NameKind, &'a str)> + 'a {
         let unit = *self;
         self.key_range().map(move |i| {
             let (kind, output) = unit.output(i);
-            (u64::from_le(unit.table.hashes[i]), kind, output)
+            (u128::from_le(unit.table.hashes[i]), kind, output)
         })
     }
 
@@ -703,15 +704,14 @@ impl<'a> AdminUnit<'a> {
     /// kind, and the name that a match on it should give, as OSM spells
     /// it: `Bienne` for a French name, the current `name` for an old
     /// one. `key` must be folded the same way as the table's keys; see
-    /// [AdminTable::key_version]. Compares hashes only: with 64 bits and
-    /// at most a few hundred keys per unit, a false match is about as
-    /// likely as one in 10¹⁶ queries.
+    /// [AdminTable::key_version]. Compares hashes only; see [key_hash]
+    /// for why that is safe.
     pub fn match_key(&self, key: &str) -> Option<(NameKind, &'a str)> {
         let range = self.key_range();
         let hash = key_hash(key);
         let hashes = &self.table.hashes[range.clone()];
         let i = hashes
-            .binary_search_by(|h| u64::from_le(*h).cmp(&hash))
+            .binary_search_by(|h| u128::from_le(*h).cmp(&hash))
             .ok()?;
         Some(self.output(range.start + i))
     }
@@ -840,15 +840,20 @@ impl PartialEq for AdminTable<'_> {
 
 impl Eq for AdminTable<'_> {}
 
-/// The hash of a match key, as the table stores it: 64-bit FNV-1a,
+/// The hash of a match key, as the table stores it: 128-bit FNV-1a,
 /// which is fixed by its specification, so that tables written by one
 /// build can be read by another. (`std::hash::DefaultHasher` may change
 /// between Rust releases.) Changing it needs a new [FILE_SIGNATURE].
-pub fn key_hash(key: &str) -> u64 {
-    const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
-    const PRIME: u64 = 0x0000_0100_0000_01b3;
+///
+/// 64 bits would do: with some 500 keys around a point and 10⁹ queries
+/// in a planet run, a false match would happen about once in 30 million
+/// runs. 128 bits make that about 10⁻²⁷ per run, for 8 more bytes per
+/// key.
+pub fn key_hash(key: &str) -> u128 {
+    const OFFSET_BASIS: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
+    const PRIME: u128 = 0x0000_0000_0100_0000_0000_0000_0000_013b;
     key.bytes().fold(OFFSET_BASIS, |hash, byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(PRIME)
+        (hash ^ u128::from(byte)).wrapping_mul(PRIME)
     })
 }
 
@@ -1234,9 +1239,12 @@ mod tests {
     #[test]
     fn test_key_hash() {
         // Test vectors of the FNV-1a specification.
-        assert_eq!(key_hash(""), 0xcbf2_9ce4_8422_2325);
-        assert_eq!(key_hash("a"), 0xaf63_dc4c_8601_ec8c);
-        assert_eq!(key_hash("foobar"), 0x8594_4171_f739_67e8);
+        assert_eq!(key_hash(""), 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d);
+        assert_eq!(key_hash("a"), 0xd228_cb69_6f1a_8caf_7891_2b70_4e4a_8964);
+        assert_eq!(
+            key_hash("foobar"),
+            0x343e_1662_793c_64bf_6f0d_3597_ba44_6f18
+        );
     }
 
     #[test]
