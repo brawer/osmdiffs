@@ -5,7 +5,9 @@
 //! see `docs/notes/2026-12-12-admin-units.md`).
 //!
 //! Each unit has a kind (such as `admin_level=8` or `place=suburb`),
-//! its names, and a simplified polygon. The polygon is stored in a
+//! its `name` and `ref` as OSM spells them, for output, a sorted set
+//! of *match keys*, all its names folded by the caller, for matching,
+//! and a simplified polygon. The polygon is stored in a
 //! form that [AdminUnit::contains] can test in place, right on the
 //! memory-mapped file, without decoding it first: see *Polygons* below.
 //! To find the units around a
@@ -21,12 +23,12 @@
 //! 8 bytes.
 //!
 //! ```text
-//! byte 0..8:     magic "admunit0"
+//! byte 0..8:     magic "admunit1"
 //! byte 8..16:    unit count
 //! byte 16..24:   row count
 //! byte 24..32:   string count
 //! byte 32..40:   kind count
-//! byte 40..48:   name reference count
+//! byte 40..48:   length of the names array
 //! byte 48..56:   bit set of the S2 levels that the cells array uses
 //! byte 56..64:   offset of the units array
 //! byte 64..72:   offset of the names array
@@ -37,14 +39,26 @@
 //! byte 104..112: offset of the chars array
 //! byte 112..120: offset of the geometries
 //! byte 120..128: total size of the geometries, in bytes
+//! byte 128..136: version of the folding that made the match keys
+//! byte 136..144: match key count
+//! byte 144..152: offset of the hashes array
+//! byte 152..160: offset of the outputs array
 //!
-//! units:  `unit count` records of 32 bytes: OSM feature id (u64, as
-//!         encoded by `pipeline::osm::encode_feature_id`), geometry
-//!         offset (u64, relative to the geometries), geometry length
-//!         (u32), kind (u16), reserved (u16), index of the unit's first
-//!         name in the names array (u32), name count (u32)
-//! names:  `name reference count` string indices (u32); each unit's
-//!         names, its `name` first
+//! units:  `unit count` records of 48 bytes: OSM feature id (u64, as
+//!         encoded by `pipeline::osm::encode_feature_id`), polygon
+//!         offset (u64, relative to the geometries), polygon length
+//!         (u32), kind (u16), match key count (u16), index of the
+//!         unit's first match key (u32), string index of its `name`
+//!         (u32), string index of its `ref` or u32::MAX (u32), index of
+//!         its first name in a single language in the names array
+//!         (u32), count of those names (u32), reserved (u32)
+//! hashes: `match key count` hashes (u64) of the units' match keys,
+//!         see [key_hash]; each unit's sorted
+//! outputs: `match key count` string indices (u32), aligned 1:1 with
+//!         the hashes, with the [NameKind] in the top two bits: the
+//!         name that a match on the key gives
+//! names:  each unit's names in single languages, as pairs of string
+//!         indices (u32): the language, such as `fr`, and the name
 //! kinds:  `kind count` string indices (u32)
 //! cells:  `row count` S2 cell ids (u64), sorted ascending
 //! rows:   `row count` unit indices (u32), aligned 1:1 with the cells
@@ -113,16 +127,44 @@ const FULL_TURN: i64 = 3_600_000_000;
 const POLYGON_HEADER_SIZE: usize = 32;
 
 /// Magic bytes identifying an `AdminTable` file.
-const FILE_SIGNATURE: &[u8; 8] = b"admunit0";
+const FILE_SIGNATURE: &[u8; 8] = b"admunit2";
 
 /// Size of the file header, in bytes.
-const HEADER_SIZE: usize = 16 * 8;
+const HEADER_SIZE: usize = 20 * 8;
+
+/// The bits of a name reference that hold its [NameKind].
+const NAME_KIND_SHIFT: u32 = 30;
 
 /// Size of one record in the units array, in bytes.
-const UNIT_SIZE: usize = 32;
+const UNIT_SIZE: usize = 48;
+
+/// A unit's `ref` string when it has none.
+const NO_REF: u32 = u32::MAX;
 
 /// The bit of a row's unit index that marks an interior cell.
 const INTERIOR: u32 = 1 << 31;
+
+/// What kind of name a unit's name or match key is, from the OSM key
+/// it came from; see `pipeline::osm::admin::unit_names`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum NameKind {
+    /// `name`, `name:fr`, `official_name`, `int_name`, a `ref`.
+    Current = 0,
+    /// `alt_name`, `short_name`, `loc_name`, `nat_name`, `reg_name`.
+    Alternative = 1,
+    /// `old_name`: what the unit was called before.
+    Historic = 2,
+}
+
+impl NameKind {
+    fn from_bits(bits: u32) -> NameKind {
+        match bits {
+            0 => NameKind::Current,
+            1 => NameKind::Alternative,
+            _ => NameKind::Historic,
+        }
+    }
+}
 
 /// A unit to be written by [AdminTableWriter::add].
 pub struct NewAdminUnit<'n> {
@@ -131,8 +173,18 @@ pub struct NewAdminUnit<'n> {
     pub feature_id: u64,
     /// Such as `admin_level=8` or `place=suburb`.
     pub kind: &'n str,
-    /// The unit's names, its `name` first.
-    pub names: &'n [&'n str],
+    /// The unit's `name`, as OSM spells it.
+    pub name: &'n str,
+    /// The unit's code for addresses, such as `CA` or `ZH`, if any.
+    pub reference: Option<&'n str>,
+    /// The unit's names in single languages, such as `("fr",
+    /// "Bienne")`, for output.
+    pub localized: &'n [(&'n str, &'n str)],
+    /// All of the unit's names, folded by the caller for matching (see
+    /// [AdminUnit::match_key]), with their kinds and the name that a
+    /// match should give. A key from several names keeps the one of the
+    /// first kind.
+    pub keys: &'n [(&'n str, NameKind, &'n str)],
     /// The unit's polygons, simplified and grown; they must not
     /// overlap.
     pub geometry: &'n MultiPolygon,
@@ -161,10 +213,15 @@ pub struct AdminTableWriter {
     kinds: Vec<u32>,
     kind_index: HashMap<u32, u16>,
     rows: Vec<(u64, u32)>,
+    key_version: u64,
+    hashes: Vec<u64>,
+    outputs: Vec<u32>,
 }
 
 impl AdminTableWriter {
-    pub fn create(out: &Path) -> Result<AdminTableWriter> {
+    /// Starts writing a table at `out`, whose match keys come from
+    /// version `key_version` of the caller's folding.
+    pub fn create(out: &Path, key_version: u64) -> Result<AdminTableWriter> {
         let units_path = tmp_path(out, "units.tmp");
         let geoms_path = tmp_path(out, "geoms.tmp");
         Ok(AdminTableWriter {
@@ -181,6 +238,9 @@ impl AdminTableWriter {
             kinds: Vec::new(),
             kind_index: HashMap::new(),
             rows: Vec::new(),
+            key_version,
+            hashes: Vec::new(),
+            outputs: Vec::new(),
         })
     }
 
@@ -196,7 +256,7 @@ impl AdminTableWriter {
 
     /// Adds `unit`, and returns the number of bytes of its polygon.
     pub fn add(&mut self, unit: &NewAdminUnit) -> Result<usize> {
-        anyhow::ensure!(!unit.names.is_empty(), "admin unit without a name");
+        anyhow::ensure!(!unit.name.is_empty(), "admin unit without a name");
         anyhow::ensure!(self.unit_count < INTERIOR - 1, "too many admin units");
         let kind_string = self.intern(unit.kind);
         let kind = match self.kind_index.get(&kind_string) {
@@ -208,10 +268,32 @@ impl AdminTableWriter {
                 k
             }
         };
-        let first_name = u32::try_from(self.names.len()).context("too many admin unit names")?;
-        for name in unit.names {
-            let i = self.intern(name);
-            self.names.push(i);
+        let name = self.intern(unit.name);
+        let reference = match unit.reference {
+            Some(r) => self.intern(r),
+            None => NO_REF,
+        };
+        let first_key = u32::try_from(self.hashes.len()).context("too many admin unit keys")?;
+        let mut keys: Vec<(u64, NameKind, &str)> = unit
+            .keys
+            .iter()
+            .map(|(key, kind, output)| (key_hash(key), *kind, *output))
+            .collect();
+        keys.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+        keys.dedup_by(|a, b| a.0 == b.0);
+        let key_count = u16::try_from(keys.len()).context("too many admin unit match keys")?;
+        for (hash, kind, output) in keys {
+            let o = self.intern(output);
+            anyhow::ensure!(o < 1 << NAME_KIND_SHIFT, "too many admin unit strings");
+            self.hashes.push(hash);
+            self.outputs.push(o | (kind as u32) << NAME_KIND_SHIFT);
+        }
+        let first_localized = u32::try_from(self.names.len())?;
+        let localized_count = u32::try_from(unit.localized.len())?;
+        for (lang, value) in unit.localized {
+            let (l, v) = (self.intern(lang), self.intern(value));
+            self.names.push(l);
+            self.names.push(v);
         }
         let mut polygon = encode_polygon(unit.geometry);
         polygon.resize(align8(polygon.len() as u64) as usize, 0);
@@ -223,10 +305,17 @@ impl AdminTableWriter {
         self.units
             .write_all(&u32::try_from(polygon.len())?.to_le_bytes())?;
         self.units.write_all(&kind.to_le_bytes())?;
-        self.units.write_all(&0_u16.to_le_bytes())?;
-        self.units.write_all(&first_name.to_le_bytes())?;
-        self.units
-            .write_all(&(unit.names.len() as u32).to_le_bytes())?;
+        self.units.write_all(&key_count.to_le_bytes())?;
+        for value in [
+            first_key,
+            name,
+            reference,
+            first_localized,
+            localized_count,
+            0,
+        ] {
+            self.units.write_all(&value.to_le_bytes())?;
+        }
         self.geoms_len += polygon.len() as u64;
         self.unit_count += 1;
 
@@ -255,8 +344,11 @@ impl AdminTableWriter {
         let name_count = self.names.len() as u64;
         let chars_len: u64 = self.string_list.iter().map(|s| s.len() as u64).sum();
 
+        let key_count = self.hashes.len() as u64;
         let units_offset = HEADER_SIZE as u64;
-        let names_offset = units_offset + unit_count * UNIT_SIZE as u64;
+        let hashes_offset = units_offset + unit_count * UNIT_SIZE as u64;
+        let outputs_offset = hashes_offset + key_count * 8;
+        let names_offset = outputs_offset + key_count * 4;
         let kinds_offset = names_offset + name_count * 4;
         let cells_offset = align8(kinds_offset + kind_count * 4);
         let rows_offset = cells_offset + row_count * 8;
@@ -283,10 +375,20 @@ impl AdminTableWriter {
             chars_offset,
             geoms_offset,
             self.geoms_len,
+            self.key_version,
+            key_count,
+            hashes_offset,
+            outputs_offset,
         ] {
             w.write_all(&value.to_le_bytes())?;
         }
         std::io::copy(&mut File::open(&self.units_path)?, &mut w)?;
+        for h in &self.hashes {
+            w.write_all(&h.to_le_bytes())?;
+        }
+        for o in &self.outputs {
+            w.write_all(&o.to_le_bytes())?;
+        }
         for n in &self.names {
             w.write_all(&n.to_le_bytes())?;
         }
@@ -335,6 +437,9 @@ pub struct AdminTable<'a> {
     chars: &'a [u8],
     geoms: &'a [u8],
     levels: Vec<u64>,
+    key_version: u64,
+    hashes: &'a [u64],
+    outputs: &'a [u32],
 }
 
 /// One unit of an [AdminTable].
@@ -393,7 +498,16 @@ impl<'a> AdminTable<'a> {
         let geoms: &'a [u8] =
             slice(&mmap, header(14)?, header(15)?).with_context(|| bad("geometries"))?;
         let levels = (0..=30).filter(|l| level_bits & (1 << l) != 0).collect();
+        let key_version = header(16)? as u64;
+        let key_count = header(17)?;
+        let hashes: &'a [u64] =
+            slice(&mmap, header(18)?, key_count).with_context(|| bad("hashes"))?;
+        let outputs: &'a [u32] =
+            slice(&mmap, header(19)?, key_count).with_context(|| bad("outputs"))?;
         Ok(AdminTable {
+            key_version,
+            hashes,
+            outputs,
             _mmap: mmap,
             path: path.to_path_buf(),
             units,
@@ -406,6 +520,12 @@ impl<'a> AdminTable<'a> {
             geoms,
             levels,
         })
+    }
+
+    /// The version of the folding that made the match keys, as given
+    /// to [AdminTableWriter::create].
+    pub fn key_version(&self) -> u64 {
+        self.key_version
     }
 
     /// The number of units.
@@ -524,20 +644,76 @@ impl<'a> AdminUnit<'a> {
             .string(self.table.kinds[self.kind_index() as usize])
     }
 
-    /// The unit's `name`.
-    #[allow(dead_code)] // for the uses in #1188, #1185 and #1198
+    /// The unit's `name`, as OSM spells it.
     pub fn name(&self) -> &'a str {
-        self.names().next().unwrap_or_default()
+        self.table.string(self.u32_at(28).to_le())
     }
 
-    /// The unit's names, its `name` first: see `pipeline::osm::admin`.
-    pub fn names(&self) -> impl Iterator<Item = &'a str> + 'a {
+    /// The unit's code for addresses, such as `CA` for California or
+    /// `ZH` for the canton of Zürich, if it has one; see
+    /// `pipeline::osm::admin::unit_ref`.
+    #[allow(dead_code)] // for the uses in #1185
+    pub fn reference(&self) -> Option<&'a str> {
+        let r = self.u32_at(32);
+        (r != NO_REF).then(|| self.table.string(r.to_le()))
+    }
+
+    /// The range of the unit's match keys in the hashes and outputs.
+    fn key_range(&self) -> std::ops::Range<usize> {
         let first = self.u32_at(24) as usize;
-        let count = self.u32_at(28) as usize;
+        let count = u16::from_le_bytes(self.record()[22..24].try_into().expect("2 bytes")) as usize;
+        first..first + count
+    }
+
+    fn output(&self, i: usize) -> (NameKind, &'a str) {
+        let o = u32::from_le(self.table.outputs[i]);
+        let string = o & ((1 << NAME_KIND_SHIFT) - 1);
+        (
+            NameKind::from_bits(o >> NAME_KIND_SHIFT),
+            self.table.string(string.to_le()),
+        )
+    }
+
+    /// The unit's names in single languages, such as `("fr", "Bienne")`
+    /// for OSM's `name:fr=Bienne`.
+    #[allow(dead_code)] // for the uses in #1188
+    pub fn localized_names(&self) -> impl Iterator<Item = (&'a str, &'a str)> + 'a {
+        let start = self.u32_at(36) as usize;
+        let count = self.u32_at(40) as usize;
         let table = self.table;
-        table.names[first..first + count]
+        table.names[start..start + 2 * count]
+            .as_chunks::<2>()
+            .0
             .iter()
-            .map(move |n| table.string(*n))
+            .map(move |[lang, name]| (table.string(*lang), table.string(*name)))
+    }
+
+    /// The hashes of the unit's match keys (see [key_hash]), sorted,
+    /// with their kinds and outputs.
+    #[allow(dead_code)] // for debugging and tests
+    pub fn match_keys(&self) -> impl Iterator<Item = (u64, NameKind, &'a str)> + 'a {
+        let unit = *self;
+        self.key_range().map(move |i| {
+            let (kind, output) = unit.output(i);
+            (u64::from_le(unit.table.hashes[i]), kind, output)
+        })
+    }
+
+    /// If one of the unit's names has the match key `key`, that name's
+    /// kind, and the name that a match on it should give, as OSM spells
+    /// it: `Bienne` for a French name, the current `name` for an old
+    /// one. `key` must be folded the same way as the table's keys; see
+    /// [AdminTable::key_version]. Compares hashes only: with 64 bits and
+    /// at most a few hundred keys per unit, a false match is about as
+    /// likely as one in 10¹⁶ queries.
+    pub fn match_key(&self, key: &str) -> Option<(NameKind, &'a str)> {
+        let range = self.key_range();
+        let hash = key_hash(key);
+        let hashes = &self.table.hashes[range.clone()];
+        let i = hashes
+            .binary_search_by(|h| u64::from_le(*h).cmp(&hash))
+            .ok()?;
+        Some(self.output(range.start + i))
     }
 
     /// The bytes of the unit's polygon; see the module documentation.
@@ -663,6 +839,18 @@ impl PartialEq for AdminTable<'_> {
 }
 
 impl Eq for AdminTable<'_> {}
+
+/// The hash of a match key, as the table stores it: 64-bit FNV-1a,
+/// which is fixed by its specification, so that tables written by one
+/// build can be read by another. (`std::hash::DefaultHasher` may change
+/// between Rust releases.) Changing it needs a new [FILE_SIGNATURE].
+pub fn key_hash(key: &str) -> u64 {
+    const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+    key.bytes().fold(OFFSET_BASIS, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(PRIME)
+    })
+}
 
 /// `degrees` in polygon coordinates.
 fn fixed(degrees: f64) -> i32 {
@@ -836,14 +1024,17 @@ mod tests {
     /// A table with one unit of `geometry`, covered by the whole world.
     fn one_unit(dir: &TempDir, geometry: &MultiPolygon) -> Result<AdminTable<'static>> {
         let path = dir.path().join("one.table");
-        let mut writer = AdminTableWriter::create(&path)?;
+        let mut writer = AdminTableWriter::create(&path, 1)?;
         let covering: Vec<(CellID, bool)> = (0..6)
             .map(|face| (CellID::from_face(face), false))
             .collect();
         writer.add(&NewAdminUnit {
             feature_id: 1,
             kind: "admin_level=8",
-            names: &["Test"],
+            name: "Test",
+            reference: None,
+            localized: &[],
+            keys: &[],
             geometry,
             covering: &covering,
         })?;
@@ -951,7 +1142,7 @@ mod tests {
     fn test_write_and_look_up() -> Result<()> {
         let dir = TempDir::new()?;
         let path = dir.path().join("admin.table");
-        let mut writer = AdminTableWriter::create(&path)?;
+        let mut writer = AdminTableWriter::create(&path, 1)?;
         // A canton covering 8.0..9.0 E, 47.0..48.0 N, with one big
         // interior cell and one border cell, and a municipality in its
         // south-west corner, covered by one border cell.
@@ -959,7 +1150,16 @@ mod tests {
         writer.add(&NewAdminUnit {
             feature_id: 7,
             kind: "admin_level=4",
-            names: &["Zug", "Zoug", "ZG"],
+            name: "Zug",
+            reference: Some("ZG"),
+            localized: &[("fr", "Zoug"), ("de", "Zug")],
+            keys: &[
+                ("zug", NameKind::Current, "Zug"),
+                ("zoug", NameKind::Current, "Zoug"),
+                ("zg", NameKind::Current, "ZG"),
+                ("zug", NameKind::Historic, "Zug"),
+                ("kanton zug", NameKind::Alternative, "Zug"),
+            ],
             geometry: &canton,
             covering: &[(cell(47.5, 8.5, 9), true), (cell(47.05, 8.05, 6), false)],
         })?;
@@ -967,7 +1167,10 @@ mod tests {
         writer.add(&NewAdminUnit {
             feature_id: 9,
             kind: "admin_level=8",
-            names: &["Cham"],
+            name: "Cham",
+            reference: None,
+            localized: &[],
+            keys: &[],
             geometry: &town,
             covering: &[(cell(47.05, 8.05, 6), false)],
         })?;
@@ -988,7 +1191,31 @@ mod tests {
         let mut stats = AdminLookupStats::default();
         let units = table.units_at(47.5, 8.5, &mut stats);
         assert_eq!(units.len(), 1);
-        assert_eq!(units[0].names().collect::<Vec<_>>(), ["Zug", "Zoug", "ZG"]);
+        assert_eq!(units[0].name(), "Zug");
+        assert_eq!(units[0].reference(), Some("ZG"));
+        assert_eq!(
+            units[0].match_key("zoug"),
+            Some((NameKind::Current, "Zoug"))
+        );
+        assert_eq!(units[0].match_key("zug"), Some((NameKind::Current, "Zug")));
+        assert_eq!(
+            units[0].match_key("kanton zug"),
+            Some((NameKind::Alternative, "Zug"))
+        );
+        assert_eq!(units[0].match_key("zu"), None);
+        assert_eq!(units[0].match_key("zz"), None);
+        let mut expected = vec![
+            (key_hash("kanton zug"), NameKind::Alternative, "Zug"),
+            (key_hash("zg"), NameKind::Current, "ZG"),
+            (key_hash("zoug"), NameKind::Current, "Zoug"),
+            (key_hash("zug"), NameKind::Current, "Zug"),
+        ];
+        expected.sort();
+        assert_eq!(units[0].match_keys().collect::<Vec<_>>(), expected);
+        assert_eq!(
+            units[0].localized_names().collect::<Vec<_>>(),
+            [("fr", "Zoug"), ("de", "Zug")]
+        );
         assert_eq!(units[0].feature_id(), 7);
         assert!(units[0].contains(47.5, 8.5));
         assert_eq!((stats.interior_hits, stats.polygon_tests), (1, 0));
@@ -1005,10 +1232,18 @@ mod tests {
     }
 
     #[test]
+    fn test_key_hash() {
+        // Test vectors of the FNV-1a specification.
+        assert_eq!(key_hash(""), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(key_hash("a"), 0xaf63_dc4c_8601_ec8c);
+        assert_eq!(key_hash("foobar"), 0x8594_4171_f739_67e8);
+    }
+
+    #[test]
     fn test_empty() -> Result<()> {
         let dir = TempDir::new()?;
         let path = dir.path().join("admin.table");
-        let table = AdminTableWriter::create(&path)?.finish()?;
+        let table = AdminTableWriter::create(&path, 1)?.finish()?;
         assert_eq!(table.len(), 0);
         assert!(names_at(&table, 47.0, 8.0).is_empty());
         Ok(())
@@ -1018,13 +1253,16 @@ mod tests {
     fn test_antimeridian() -> Result<()> {
         let dir = TempDir::new()?;
         let path = dir.path().join("admin.table");
-        let mut writer = AdminTableWriter::create(&path)?;
+        let mut writer = AdminTableWriter::create(&path, 1)?;
         // An island group from 179° E to 181° E, i.e. 179° W.
         let fiji = square(179.0, -17.0, 2.0);
         writer.add(&NewAdminUnit {
             feature_id: 1,
             kind: "admin_level=2",
-            names: &["Fiji"],
+            name: "Fiji",
+            reference: None,
+            localized: &[],
+            keys: &[],
             geometry: &fiji,
             covering: &[
                 (cell(-16.5, -179.5, 5), false),

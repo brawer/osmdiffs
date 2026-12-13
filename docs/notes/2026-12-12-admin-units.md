@@ -251,7 +251,7 @@ were timed on a grid of 160,000 points over the extract, one thread.
 | | Switzerland | Japan |
 |---|---:|---:|
 | units | 3,339 | 25,391 |
-| table size | 4.5 MB | 20.3 MB |
+| table size | 4.7 MB | 21.6 MB |
 | polygon vertices | 232,000 | 781,000 |
 | boundary node positions kept by `prune` | 0.83 million | 3.5 million |
 | `prune` + `import_osm.admin`, 4 cores | 14 s + 14 s | 48 s + 33 s |
@@ -275,13 +275,18 @@ minute.
 little-endian; arrays start at multiples of 8 bytes.
 
 ```text
-header (128 bytes): magic "admunit0", then 15 u64s: unit count,
-  row count, string count, kind count, bit set of the cell levels
-  in use, and the offsets of the arrays below
-units:  per unit, 32 bytes: OSM feature id (u64), polygon offset (u64),
-        polygon length (u32), kind (u16), reserved (u16),
-        first name (u32), name count (u32)
-names:  string indices (u32): each unit's names, its `name` first
+header (160 bytes): magic "admunit2", then 19 u64s: counts, the bit
+  set of the cell levels in use, the version of the name folding, and
+  the offsets of the arrays below
+units:  per unit, 48 bytes: OSM feature id (u64), polygon offset (u64),
+        polygon length (u32), kind (u16), match key count (u16),
+        first match key (u32), `name` (u32), `ref` (u32), first
+        single-language name (u32), their count (u32), reserved (u32)
+hashes: the FNV-1a hashes (u64) of the match keys; each unit's sorted
+outputs: per match key, the name that a match gives (u32 string
+        index), with its kind in the top two bits
+names:  pairs of string indices (u32): language and name, such as
+        `fr` and `Bienne`
 kinds:  string indices (u32) of the kinds, such as "admin_level=8"
         or "place=suburb"
 cells:  row count cell ids (u64), sorted
@@ -309,10 +314,47 @@ Indices are `u16` when they all fit, which on both extracts was every
 polygon, and `u32` otherwise. Horizontal edges are left out, since an
 eastward ray never crosses one.
 
-A unit's names are its `name`, its names in single languages
-(`name:fr`, `name:sr-Latn`), `short_name`, `official_name`, and for
-units at `admin_level` 6 or lower, such as states and provinces, its
-`ref` (`SP`, `ZH`).
+### Names
+
+For output, a unit keeps its `name`, its `ref` (see below), and its
+names in single languages (`name:fr=Bienne`), as OSM spells them.
+
+For matching, a unit keeps a *match key* for every name it has, of
+three kinds:
+
+| Kind | OSM keys |
+|---|---|
+| current | `name`, `name:<lang>`, `official_name`, `int_name`, and for units at `admin_level` 6 or lower `ref` and `ISO3166-2` |
+| alternative | `alt_name`, `short_name`, `loc_name`, `nat_name`, `reg_name` |
+| historic | `old_name` |
+
+Each of these may also come in a language (`old_name:fr`), and a value
+may list several names, separated by `;` (`alt_name=Bienne;Biel`).
+
+A match key is the name folded by `matchers::street::match_key`:
+lowercased, without accents, with Latin letters such as `ł` or `ø`
+written in ASCII, and with its words joined by single spaces.
+`ZÜRICH`, `Zürich` and `Zurich` all give `zurich`. A Turkish
+neighbourhood whose name ends in `Mahallesi`, `Mah.` or `Mh.` also gets
+a key without that word, since addresses often leave it out.
+
+The keys are folded when the table is built, so at query time only the
+query needs folding. The table stores only each key's 64-bit FNV-1a
+hash, sorted per unit, so a lookup is a binary search over a few
+integers, without touching any strings. Among the few hundred keys of
+one unit, a false match is about as likely as one in 10¹⁶ queries.
+FNV-1a is fixed by its specification; Rust's `DefaultHasher` is not,
+and may change between releases. The header records the version of
+the folding, `MATCH_KEY_VERSION`, and the table is rebuilt when it
+changes.
+
+Each key also says which name a match on it should give: a name in one
+language gives itself (`Bienne`); other names give the `name` in their
+language, so `old_name:en` gives `name:en`; all else gives the unit's
+`name`. So an old name is written as the current one. A unit's code
+gives itself: `ref`, or else the `ISO3166-2` code without the country
+(`NSW` for `AU-NSW`), since in many countries `addr:state` is that
+code rather than the name.
 
 ## What the next pipeline run should tell us
 
@@ -331,7 +373,7 @@ the planet shows whether the assumptions above hold.
 | a lookup needs a few polygon tests | `interior_hits`, `polygon_tests` |
 | a polygon test looks at a few edges | `edge_tests` per `polygon_tests` |
 | growing doesn't add many vertices | `vertices_after_simplify`, `vertices_after_grow` |
-| ATP's `addr:city` is the name of a unit, at a level that depends on the country | `admin units: addr:city`: `exact`, `folded`, `none`, `top_kinds_by_country` |
+| ATP's `addr:city` is the name of a unit, at a level that depends on the country | `admin units: addr:city`: `exact`, `current`, `alternative`, `historic`, `none`, `top_kinds_by_country` |
 | ATP's `addr:state` and `addr:province` are the name or `ref` of a unit | `admin units: addr:state`: same fields |
 
 `top_kinds_by_country` lists, for the 40 countries with the most ATP

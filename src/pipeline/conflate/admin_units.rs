@@ -9,9 +9,9 @@
 //! and which kinds of unit carry the names that ATP gives as
 //! `addr:city` and `addr:state`, country by country.
 
-use crate::matchers::address::fold_tokens;
+use crate::matchers::street::match_key;
 use crate::places::Place;
-use crate::tables::{AdminLookupStats, AdminTable, AdminUnit};
+use crate::tables::{AdminLookupStats, AdminTable, AdminUnit, NameKind};
 use crate::utils::countries::country;
 use s2::cellid::CellID;
 use std::collections::HashMap;
@@ -35,17 +35,22 @@ const TOP_KINDS: usize = 3;
 struct TagCounts {
     /// Features with the tag, and with at least one unit found.
     with_tag: AtomicU64,
-    /// The value is a name of a unit, exactly.
+    /// The value is the `name` or `ref` of a unit, exactly.
     exact: AtomicU64,
-    /// The value is a name of a unit, ignoring case, accents and
-    /// punctuation.
-    folded: AtomicU64,
+    /// Otherwise, the value's match key is that of a current name of a
+    /// unit, such as `name:fr` or `official_name`, or of its `name`
+    /// spelled differently.
+    current: AtomicU64,
+    /// Otherwise, that of an alternative name, such as `alt_name`.
+    alternative: AtomicU64,
+    /// Otherwise, that of a historic name, `old_name`.
+    historic: AtomicU64,
     /// The value is no name of any unit found.
     none: AtomicU64,
     /// Features with the tag, but no unit found.
     no_units: AtomicU64,
     /// For each (country, kind index), the features whose value is a
-    /// name, exact or folded, of a unit of that kind.
+    /// name of a unit of that kind, by any way of matching.
     kinds: Mutex<HashMap<([u8; 2], u16), u64>>,
     /// For each country, the features with the tag and some unit.
     countries: Mutex<HashMap<[u8; 2], u64>>,
@@ -187,7 +192,9 @@ impl<'a> AdminUnits<'a> {
                 tag = name,
                 with_tag = get(&counts.with_tag),
                 exact = get(&counts.exact),
-                folded = get(&counts.folded),
+                current = get(&counts.current),
+                alternative = get(&counts.alternative),
+                historic = get(&counts.historic),
                 none = get(&counts.none),
                 no_units = get(&counts.no_units),
                 top_kinds_by_country = top_kinds_by_country(counts, &kinds).as_str();
@@ -212,21 +219,22 @@ fn count_tag(
     counts.with_tag.fetch_add(1, Ordering::Relaxed);
     let mut matching: Vec<u16> = units
         .iter()
-        .filter(|u| u.names().any(|n| n == value))
+        .filter(|u| u.name() == value || u.reference() == Some(value))
         .map(|u| u.kind_index())
         .collect();
     if matching.is_empty() {
-        let folded = fold_tokens(value);
-        matching = units
+        let key = match_key(value);
+        let found: Vec<(u16, NameKind)> = units
             .iter()
-            .filter(|u| u.names().any(|n| fold_tokens(n) == folded))
-            .map(|u| u.kind_index())
+            .filter_map(|u| u.match_key(&key).map(|(k, _)| (u.kind_index(), k)))
             .collect();
-        if matching.is_empty() {
-            counts.none.fetch_add(1, Ordering::Relaxed);
-        } else {
-            counts.folded.fetch_add(1, Ordering::Relaxed);
-        }
+        match found.iter().map(|(_, k)| *k).min() {
+            None => counts.none.fetch_add(1, Ordering::Relaxed),
+            Some(NameKind::Current) => counts.current.fetch_add(1, Ordering::Relaxed),
+            Some(NameKind::Alternative) => counts.alternative.fetch_add(1, Ordering::Relaxed),
+            Some(NameKind::Historic) => counts.historic.fetch_add(1, Ordering::Relaxed),
+        };
+        matching = found.into_iter().map(|(kind, _)| kind).collect();
     } else {
         counts.exact.fetch_add(1, Ordering::Relaxed);
     }
@@ -324,7 +332,7 @@ mod tests {
     fn test_observe() -> anyhow::Result<()> {
         let dir = TempDir::new()?;
         let path = dir.path().join("admin.table");
-        let mut writer = AdminTableWriter::create(&path)?;
+        let mut writer = AdminTableWriter::create(&path, 1)?;
         let cell = |lat: f64, lng: f64, level: u64| {
             CellID::from(s2::latlng::LatLng::from_degrees(lat, lng)).parent(level)
         };
@@ -333,14 +341,26 @@ mod tests {
         writer.add(&NewAdminUnit {
             feature_id: 1,
             kind: "admin_level=8",
-            names: &["Zürich"],
+            name: "Zürich",
+            reference: None,
+            localized: &[],
+            keys: &[
+                ("zurich", NameKind::Current, "Zürich"),
+                ("zuerich", NameKind::Historic, "Zürich"),
+            ],
             geometry: &square(8.4, 47.3, 0.2),
             covering: &covering,
         })?;
         writer.add(&NewAdminUnit {
             feature_id: 2,
             kind: "admin_level=4",
-            names: &["Zürich", "ZH"],
+            name: "Zürich",
+            reference: Some("ZH"),
+            localized: &[],
+            keys: &[
+                ("zurich", NameKind::Current, "Zürich"),
+                ("zh", NameKind::Current, "ZH"),
+            ],
             geometry: &square(8.3, 47.2, 0.5),
             covering: &covering,
         })?;
@@ -352,22 +372,24 @@ mod tests {
         ));
         units.observe(&place(47.37, 8.54, &[("addr:city", "ZURICH")]));
         units.observe(&place(47.37, 8.54, &[("addr:city", "Oerlikon")]));
+        units.observe(&place(47.37, 8.54, &[("addr:city", "Zuerich")]));
         units.observe(&place(10.0, 10.0, &[("addr:city", "Zürich")]));
         let get = |a: &AtomicU64| a.load(Ordering::Relaxed);
-        assert_eq!(get(&units.lookups), 4);
-        assert_eq!(get(&units.lookups_with_units), 3);
-        assert_eq!(get(&units.polygon_tests), 6);
+        assert_eq!(get(&units.lookups), 5);
+        assert_eq!(get(&units.lookups_with_units), 4);
+        assert_eq!(get(&units.polygon_tests), 8);
         assert_eq!(get(&units.timed_lookups), 1);
-        assert_eq!(get(&units.city.with_tag), 3);
+        assert_eq!(get(&units.city.with_tag), 4);
         assert_eq!(get(&units.city.exact), 1);
-        assert_eq!(get(&units.city.folded), 1);
+        assert_eq!(get(&units.city.current), 1);
+        assert_eq!(get(&units.city.historic), 1);
         assert_eq!(get(&units.city.none), 1);
         assert_eq!(get(&units.city.no_units), 1);
         assert_eq!(get(&units.state.exact), 1);
         let kinds: Vec<&str> = units.table.as_ref().expect("table").kinds().collect();
         assert_eq!(
             top_kinds_by_country(&units.city, &kinds),
-            "CH:3:admin_level=4:2:admin_level=8:2"
+            "CH:4:admin_level=8:3:admin_level=4:2"
         );
         assert_eq!(
             top_kinds_by_country(&units.state, &kinds),

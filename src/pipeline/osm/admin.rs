@@ -39,8 +39,9 @@ use super::streets::is_language_name_key;
 use super::{BlobReader, encode_feature_id};
 use crate::geometry::{GeometryBuilder, PolygonFill, build_line, build_ring};
 use crate::make_progress_bar;
+use crate::matchers::street::{MATCH_KEY_VERSION, match_key};
 use crate::pipeline::{EXTERNAL_SORT_CHUNK_BYTES, earliest_modified};
-use crate::tables::{AdminTable, AdminTableWriter, GeometryTable, NewAdminUnit};
+use crate::tables::{AdminTable, AdminTableWriter, GeometryTable, NameKind, NewAdminUnit};
 use anyhow::{Ok, Result};
 use geo::algorithm::buffer::{BufferStyle, LineJoin};
 use geo::{
@@ -177,39 +178,200 @@ pub(super) fn is_ring_member(role: &str) -> bool {
     matches!(role, "outer" | "inner" | "")
 }
 
-/// The names of a unit with `tags`, its `name` first: its names in
-/// single languages (`name:fr`), `short_name`, `official_name`, and,
-/// for units at `admin_level` 6 or lower (states, provinces,
-/// counties), its `ref`, such as `SP` or `ZH`.
+/// The kind of name that `key` holds, if a unit's name: `name`,
+/// `official_name`, `int_name` and, for units at `admin_level` 6 or
+/// lower (states, provinces, counties), `ref` and `ISO3166-2` (see
+/// [unit_ref]) are current; `alt_name`, `short_name`, `loc_name`, `nat_name` and
+/// `reg_name` are alternative; `old_name` is historic. Each may also
+/// come in a single language, such as `name:fr` or `old_name:de`.
+fn name_kind(key: &str, high: bool) -> Option<NameKind> {
+    let (base, lang) = key.split_once(':').unwrap_or((key, ""));
+    if !lang.is_empty() && !is_language_name_key(&format!("name:{lang}")) {
+        return None;
+    }
+    match base {
+        "name" | "official_name" | "int_name" => Some(NameKind::Current),
+        "ref" | "ISO3166-2" if high && lang.is_empty() => Some(NameKind::Current),
+        "alt_name" | "short_name" | "loc_name" | "nat_name" | "reg_name" => {
+            Some(NameKind::Alternative)
+        }
+        "old_name" => Some(NameKind::Historic),
+        _ => None,
+    }
+}
+
+/// A name of a unit, for matching: the name, its kind, and the name
+/// that a match on it should give, as OSM spells it; see [unit_names].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct UnitName<'t> {
+    pub value: &'t str,
+    pub kind: NameKind,
+    pub output: &'t str,
+}
+
+/// The names of a unit with `tags`, its `name` first, with their kinds
+/// (see [name_kind]) and outputs. A value with several names, separated
+/// by `;` as in `alt_name=Bienne;Biel`, gives each of them. A name that
+/// comes up again keeps its first kind and output. No names without a
+/// `name`.
+///
+/// The output of a name is what a match on it should be written as: a
+/// name in one language, such as `name:fr=Bienne`, gives itself; other
+/// names give the `name` in their language, so `old_name:fr` gives
+/// `name:fr` if there is one; all else gives the unit's `name`, so an
+/// old name is written as the current one. A [unit_ref] gives itself.
 pub(super) fn unit_names<'t>(
     kind: &str,
     tags: impl Iterator<Item = (&'t str, &'t str)> + Clone,
-) -> Vec<&'t str> {
-    let mut names: Vec<&str> = Vec::new();
-    let mut push = |value: &'t str| {
-        let value = value.trim();
-        if !value.is_empty() && !names.contains(&value) {
-            names.push(value);
+) -> Vec<UnitName<'t>> {
+    let mut names: Vec<UnitName<'t>> = Vec::new();
+    let mut push = |value: &'t str, kind: NameKind, output: &'t str| {
+        for value in value.split(';').map(str::trim) {
+            if !value.is_empty() && !names.iter().any(|n| n.value == value) {
+                names.push(UnitName {
+                    value,
+                    kind,
+                    output,
+                });
+            }
         }
     };
-    let Some(name) = tags.clone().find(|(k, _)| *k == "name").map(|(_, v)| v) else {
+    let find = |key: &str| tags.clone().find(|(k, _)| *k == key).map(|(_, v)| v.trim());
+    let Some(name) = find("name").filter(|n| !n.is_empty()) else {
         return Vec::new();
     };
-    push(name);
+    push(name, NameKind::Current, name);
     let high = kind
         .strip_prefix("admin_level=")
         .and_then(|l| l.parse::<u8>().ok())
         .is_some_and(|l| l <= 6);
-    for (key, value) in tags {
-        if is_language_name_key(key)
-            || key == "short_name"
-            || key == "official_name"
-            || (high && key == "ref")
-        {
-            push(value);
+    // Current names first, so that a name that is also an old name
+    // counts as current.
+    for wanted in [NameKind::Current, NameKind::Alternative, NameKind::Historic] {
+        for (key, value) in tags.clone() {
+            if key == "ref" || key == "ISO3166-2" || name_kind(key, high) != Some(wanted) {
+                continue; // codes: see below
+            }
+            let output = match key.split_once(':') {
+                Some(("name", _)) => value.trim(),
+                Some((_, lang)) => find(&format!("name:{lang}"))
+                    .filter(|n| !n.is_empty() && !n.contains(';'))
+                    .unwrap_or(name),
+                None => name,
+            };
+            push(value, wanted, output);
         }
     }
+    if let Some(code) = unit_ref(kind, tags.clone()) {
+        push(code, NameKind::Current, code);
+    }
     names
+}
+
+/// The unit's names in single languages, such as `("fr", "Bienne")`
+/// for `name:fr=Bienne`, for output.
+pub(super) fn localized_names<'t>(
+    tags: impl Iterator<Item = (&'t str, &'t str)>,
+) -> Vec<(&'t str, &'t str)> {
+    tags.filter(|(k, _)| is_language_name_key(k))
+        .filter_map(|(k, v)| {
+            let v = v.trim();
+            (!v.is_empty()).then(|| (&k["name:".len()..], v))
+        })
+        .collect()
+}
+
+/// The code that addresses use for a unit with `tags`, if it is at
+/// `admin_level` 6 or lower: its `ref`, such as `CA` for California or
+/// `ZH` for the canton of Zürich, or else the part of its `ISO3166-2`
+/// after the country, such as `NSW` for `AU-NSW`. In many countries,
+/// `addr:state` is this code rather than the name.
+pub(super) fn unit_ref<'t>(
+    kind: &str,
+    tags: impl Iterator<Item = (&'t str, &'t str)> + Clone,
+) -> Option<&'t str> {
+    let high = kind
+        .strip_prefix("admin_level=")
+        .and_then(|l| l.parse::<u8>().ok())
+        .is_some_and(|l| l <= 6);
+    if !high {
+        return None;
+    }
+    let find = |key: &str| {
+        tags.clone()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| v.trim())
+            .filter(|v| !v.is_empty() && !v.contains(';'))
+    };
+    find("ref").or_else(|| {
+        find("ISO3166-2")
+            .and_then(|iso| iso.split_once('-'))
+            .map(|(_, code)| code)
+            .filter(|c| !c.is_empty())
+    })
+}
+
+/// Folded words that end a Turkish neighbourhood's name, as in
+/// `Kiremitli Mahallesi`; see [match_keys].
+const MAHALLE_WORDS: &[&str] = &["mahallesi", "mahalle", "mah", "mh"];
+
+/// The match keys of a unit with `names`, with their kinds and outputs;
+/// see [match_key]. A name that ends in one of the [MAHALLE_WORDS] also
+/// gives a key without it, since addresses often leave it out.
+pub(super) fn match_keys(names: &[UnitName]) -> Vec<(String, NameKind, String)> {
+    let mut keys: Vec<(String, NameKind, String)> = Vec::new();
+    for n in names {
+        let key = match_key(n.value);
+        if key.is_empty() {
+            continue;
+        }
+        if let Some((base, last)) = key.rsplit_once(' ')
+            && MAHALLE_WORDS.contains(&last)
+        {
+            keys.push((base.to_string(), n.kind, n.output.to_string()));
+        }
+        keys.push((key, n.kind, n.output.to_string()));
+    }
+    keys
+}
+
+/// What a unit is called, ready for [make_unit].
+#[derive(Clone, Debug, Default)]
+pub(super) struct Names {
+    /// The unit's `name`.
+    name: String,
+    /// See [unit_ref].
+    reference: Option<String>,
+    /// See [localized_names].
+    localized: Vec<(String, String)>,
+    /// See [match_keys].
+    keys: Vec<(String, NameKind, String)>,
+}
+
+impl Names {
+    /// Just a `name`, for tests.
+    #[cfg(test)]
+    pub(super) fn simple(name: &str) -> Names {
+        Names::of("place=suburb", [("name", name)].into_iter()).expect("names")
+    }
+
+    /// The names of a unit of `kind` with `tags`, if it has a `name`.
+    pub(super) fn of<'t>(
+        kind: &str,
+        tags: impl Iterator<Item = (&'t str, &'t str)> + Clone,
+    ) -> Option<Names> {
+        let names = unit_names(kind, tags.clone());
+        let first = names.first()?;
+        Some(Names {
+            name: first.value.to_string(),
+            reference: unit_ref(kind, tags.clone()).map(String::from),
+            localized: localized_names(tags)
+                .into_iter()
+                .map(|(l, n)| (l.to_string(), n.to_string()))
+                .collect(),
+            keys: match_keys(&names),
+        })
+    }
 }
 
 /// `geometry` simplified with the Douglas–Peucker algorithm, with a
@@ -539,7 +701,7 @@ pub(super) fn covering(geometry: &MultiPolygon) -> Vec<(CellID, bool)> {
 struct Unit {
     feature_id: u64,
     kind: String,
-    names: Vec<String>,
+    names: Names,
     geometry: MultiPolygon,
     covering: Vec<(CellID, bool)>,
     /// Vertices before and after [simplify], and after [grow].
@@ -599,7 +761,7 @@ pub(super) fn fit_longitudes(geometry: &mut MultiPolygon) -> bool {
 
 /// Simplifies, grows and covers `polygons`; see [simplify], [grow] and
 /// [covering].
-fn make_unit(feature_id: u64, kind: String, names: Vec<String>, polygons: MultiPolygon) -> Unit {
+fn make_unit(feature_id: u64, kind: String, names: Names, polygons: MultiPolygon) -> Unit {
     let before = polygons.coords_count();
     let (simplified, tolerance) = simplify(&polygons);
     let after = simplified.coords_count();
@@ -678,17 +840,30 @@ fn write_unit(writer: &mut AdminTableWriter, counts: &mut Counts, unit: Unit) ->
             log::warn!(
                 feature_id = unit.feature_id,
                 kind = unit.kind.as_str(),
-                name = unit.names.first().map_or("", String::as_str);
+                name = unit.names.name.as_str();
                 "admin unit reaches beyond ±214° longitude, left out"
             );
         }
         return Ok(());
     }
-    let names: Vec<&str> = unit.names.iter().map(String::as_str).collect();
+    let n = &unit.names;
+    let keys: Vec<(&str, NameKind, &str)> = n
+        .keys
+        .iter()
+        .map(|(key, kind, out)| (key.as_str(), *kind, out.as_str()))
+        .collect();
+    let localized: Vec<(&str, &str)> = n
+        .localized
+        .iter()
+        .map(|(l, v)| (l.as_str(), v.as_str()))
+        .collect();
     let bytes = writer.add(&NewAdminUnit {
         feature_id: unit.feature_id,
         kind: &unit.kind,
-        names: &names,
+        name: &n.name,
+        reference: n.reference.as_deref(),
+        localized: &localized,
+        keys: &keys,
         geometry: &unit.geometry,
         covering: &unit.covering,
     })?;
@@ -708,6 +883,7 @@ pub(super) fn build<'a>(
     let coords = &prunings.admin_coords;
     let admin_ways = &prunings.admin_ways;
     if out.exists()
+        && AdminTable::open(&out).is_ok_and(|t| t.key_version() == MATCH_KEY_VERSION)
         && earliest_modified(&[&out])?
             >= reader
                 .modified()?
@@ -717,7 +893,7 @@ pub(super) fn build<'a>(
         return AdminTable::open(&out);
     }
 
-    let mut writer = AdminTableWriter::create(&out)?;
+    let mut writer = AdminTableWriter::create(&out, MATCH_KEY_VERSION)?;
     let mut counts = Counts::default();
 
     // Pass 1: member ways to lines, closed place ways to units.
@@ -767,8 +943,9 @@ pub(super) fn build<'a>(
                         && is_closed(&refs)
                         && let Some(polygons) = build_ring(points).and_then(polygons)
                     {
-                        let names = unit_names(&kind, way.tags());
-                        let names = names.into_iter().map(String::from).collect();
+                        let Some(names) = Names::of(&kind, way.tags()) else {
+                            continue;
+                        };
                         let id = encode_feature_id(RelationMemberType::Way, way.id);
                         place_ways.fetch_add(1, Ordering::Relaxed);
                         unit_tx.send(make_unit(id, kind, names, polygons))?;
@@ -868,8 +1045,9 @@ pub(super) fn build<'a>(
                     if planar {
                         stitched_planar.fetch_add(1, Ordering::Relaxed);
                     }
-                    let names = unit_names(&kind, relation.tags());
-                    let names = names.into_iter().map(String::from).collect();
+                    let Some(names) = Names::of(&kind, relation.tags()) else {
+                        continue;
+                    };
                     let id = encode_feature_id(RelationMemberType::Relation, relation.id);
                     unit_tx.send(make_unit(id, kind, names, polygons))?;
                 }
@@ -1015,6 +1193,14 @@ mod tests {
 
     #[test]
     fn test_unit_names() {
+        use NameKind::*;
+        let names =
+            |kind: &str, t: &[(&'static str, &'static str)]| -> Vec<(&str, NameKind, &str)> {
+                unit_names(kind, tags(t))
+                    .into_iter()
+                    .map(|n| (n.value, n.kind, n.output))
+                    .collect()
+            };
         let canton = [
             ("name", "Zug"),
             ("name:fr", "Zoug"),
@@ -1024,12 +1210,94 @@ mod tests {
             ("name:etymology", "x"),
         ];
         assert_eq!(
-            unit_names("admin_level=4", tags(&canton)),
-            ["Zug", "Zoug", "ZG", "Kanton Zug"]
+            names("admin_level=4", &canton),
+            [
+                ("Zug", Current, "Zug"),
+                ("Zoug", Current, "Zoug"),
+                ("Kanton Zug", Current, "Zug"),
+                ("ZG", Current, "ZG"),
+            ]
         );
         let town = [("name", "Cham"), ("ref", "1702")];
-        assert_eq!(unit_names("admin_level=8", tags(&town)), ["Cham"]);
-        assert!(unit_names("place=suburb", tags(&[("ref", "1")])).is_empty());
+        assert_eq!(names("admin_level=8", &town), [("Cham", Current, "Cham")]);
+        assert!(names("place=suburb", &[("ref", "1")]).is_empty());
+        // Alternative and historic names, also in single languages and
+        // as lists; a name that is also current stays current.
+        let biel = [
+            ("old_name", "Biel;Bienne"),
+            ("name", "Biel/Bienne"),
+            ("alt_name", "Bienne; Biel"),
+            ("name:de", "Biel"),
+            ("name:fr", "Bienne"),
+            ("old_name:fr", "Bienne"),
+            ("old_name:etymology", "x"),
+            ("loc_name", "Bielle"),
+            ("old_name:1950-2000", "y"),
+        ];
+        assert_eq!(
+            names("admin_level=8", &biel),
+            [
+                ("Biel/Bienne", Current, "Biel/Bienne"),
+                ("Biel", Current, "Biel"),
+                ("Bienne", Current, "Bienne"),
+                ("Bielle", Alternative, "Biel/Bienne"),
+            ]
+        );
+        // An old name in a language gives the current name in it.
+        let place = [
+            ("name", "Lisboa"),
+            ("name:en", "Lisbon"),
+            ("old_name:en", "Lisbone"),
+            ("old_name", "Olissipo"),
+        ];
+        assert_eq!(
+            names("place=city", &place),
+            [
+                ("Lisboa", Current, "Lisboa"),
+                ("Lisbon", Current, "Lisbon"),
+                ("Lisbone", Historic, "Lisbon"),
+                ("Olissipo", Historic, "Lisboa"),
+            ]
+        );
+        // A state's code from ISO 3166-2, without a `ref`.
+        let state = [("name", "New South Wales"), ("ISO3166-2", "AU-NSW")];
+        assert_eq!(unit_ref("admin_level=4", tags(&state)), Some("NSW"));
+        assert_eq!(unit_ref("admin_level=8", tags(&state)), None);
+        assert_eq!(
+            localized_names(tags(&biel)),
+            [("de", "Biel"), ("fr", "Bienne")]
+        );
+    }
+
+    #[test]
+    fn test_match_keys() {
+        use NameKind::*;
+        let names = [
+            UnitName {
+                value: "KİREMİTLİ MAH.",
+                kind: Current,
+                output: "Kiremitli",
+            },
+            UnitName {
+                value: "Saint-Étienne",
+                kind: Historic,
+                output: "Saint-Étienne-de-Tinée",
+            },
+            UnitName {
+                value: "--",
+                kind: Current,
+                output: "x",
+            },
+        ];
+        let s = |x: &str| x.to_string();
+        assert_eq!(
+            match_keys(&names),
+            [
+                (s("kiremitli"), Current, s("Kiremitli")),
+                (s("kiremitli mah"), Current, s("Kiremitli")),
+                (s("saint etienne"), Historic, s("Saint-Étienne-de-Tinée")),
+            ]
+        );
     }
 
     #[test]
@@ -1276,12 +1544,17 @@ mod tests {
         // again; starting from Guam; from Attu; and from Puerto Rico.
         for reference in [0.0, 144.75, 173.0, -66.1] {
             let usa = usa(reference)?;
-            let unit = make_unit(1, "admin_level=2".into(), vec!["United States".into()], usa);
+            let unit = make_unit(
+                1,
+                "admin_level=2".into(),
+                Names::simple("United States"),
+                usa,
+            );
             assert!(unit.fits, "reference {reference}");
             let bbox = unit.geometry.bounding_rect().expect("bbox");
             assert!(bbox.min().x >= -MAX_LONGITUDE && bbox.max().x <= MAX_LONGITUDE);
             let workdir = TempDir::new()?;
-            let mut writer = AdminTableWriter::create(&path(workdir.path()))?;
+            let mut writer = AdminTableWriter::create(&path(workdir.path()), MATCH_KEY_VERSION)?;
             write_unit(&mut writer, &mut Counts::default(), unit)?;
             let table = writer.finish()?;
             for (place, lat, lng) in inside {
@@ -1330,12 +1603,12 @@ mod tests {
         let unit = make_unit(
             1,
             "admin_level=2".into(),
-            vec!["Antarctica".into()],
+            Names::simple("Antarctica"),
             polygons,
         );
         assert!(unit.fits && unit.around_pole);
         let workdir = TempDir::new()?;
-        let mut writer = AdminTableWriter::create(&path(workdir.path()))?;
+        let mut writer = AdminTableWriter::create(&path(workdir.path()), MATCH_KEY_VERSION)?;
         write_unit(&mut writer, &mut Counts::default(), unit)?;
         let table = writer.finish()?;
         let inside = [
@@ -1371,11 +1644,11 @@ mod tests {
     /// A table with one unit made from `polygons` by [make_unit], so
     /// simplified, grown and covered as in a real build.
     fn table_of(polygons: MultiPolygon) -> Result<(TempDir, AdminTable<'static>)> {
-        let unit = make_unit(1, "admin_level=8".into(), vec!["Test".into()], polygons);
+        let unit = make_unit(1, "admin_level=8".into(), Names::simple("Test"), polygons);
         assert!(unit.fits);
         assert!(!unit.covering.is_empty());
         let workdir = TempDir::new()?;
-        let mut writer = AdminTableWriter::create(&path(workdir.path()))?;
+        let mut writer = AdminTableWriter::create(&path(workdir.path()), MATCH_KEY_VERSION)?;
         write_unit(&mut writer, &mut Counts::default(), unit)?;
         let table = writer.finish()?;
         Ok((workdir, table))
@@ -1492,7 +1765,7 @@ mod tests {
         let unit = make_unit(
             1,
             "admin_level=8".into(),
-            vec!["Pole".into()],
+            Names::simple("Pole"),
             MultiPolygon::new(vec![polygon.clone()]),
         );
         let bbox = unit.geometry.bounding_rect().expect("bbox");
@@ -1538,18 +1811,31 @@ mod tests {
         let table = build(&mut reader, &prunings, &progress, workdir.path())?;
         let mut units: Vec<String> = (0..table.len() as u32)
             .map(|i| table.unit(i))
-            .map(|u| format!("{} {}", u.kind(), u.names().collect::<Vec<_>>().join("|")))
+            .map(|u| format!("{} {} {:?}", u.kind(), u.name(), u.reference()))
             .collect();
         units.sort();
         assert_eq!(
             units,
             [
-                "admin_level=4 Musterkanton|MK",
-                "admin_level=8 Ostdorf",
-                "admin_level=8 Westdorf|Village-Ouest",
-                "place=neighbourhood Dorfmatt",
+                "admin_level=4 Musterkanton Some(\"MK\")",
+                "admin_level=8 Ostdorf None",
+                "admin_level=8 Westdorf None",
+                "place=neighbourhood Dorfmatt None",
             ]
         );
+        let westdorf = (0..table.len() as u32)
+            .map(|i| table.unit(i))
+            .find(|u| u.name() == "Westdorf")
+            .expect("Westdorf");
+        assert_eq!(
+            westdorf.match_key(&match_key("VILLAGE OUEST")),
+            Some((NameKind::Current, "Village-Ouest"))
+        );
+        assert_eq!(
+            westdorf.localized_names().collect::<Vec<_>>(),
+            [("fr", "Village-Ouest")]
+        );
+        assert_eq!(table.key_version(), MATCH_KEY_VERSION);
         assert_eq!(
             names_at(&table, 47.03, 8.03),
             [

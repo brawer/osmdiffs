@@ -30,7 +30,9 @@ mod features {
     include!(concat!(env!("OUT_DIR"), "/tables.features.rs"));
 }
 
-pub use admin_table::{AdminLookupStats, AdminTable, AdminTableWriter, AdminUnit, NewAdminUnit};
+pub use admin_table::{
+    AdminLookupStats, AdminTable, AdminTableWriter, AdminUnit, NameKind, NewAdminUnit,
+};
 pub use blob_table::BlobTable;
 pub use coord_table::CoordTable;
 #[allow(unused)]
