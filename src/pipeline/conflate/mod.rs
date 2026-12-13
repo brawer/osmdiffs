@@ -183,10 +183,17 @@ pub fn conflate(
             None
         })
     };
+    // Opened a second time, for the estates of Bulgarian block
+    // addresses; the table is memory-mapped, so this costs little.
     let streets = Streets::new(
         open_table(&streets_path)?,
         open_table(&neighbourhoods_path)?,
-    );
+    )
+    .with_admin(if admin_units_path.exists() {
+        Some(AdminTable::open(&admin_units_path)?)
+    } else {
+        None
+    });
     let admin_units = AdminUnits::new(if admin_units_path.exists() {
         Some(AdminTable::open(&admin_units_path)?)
     } else {
