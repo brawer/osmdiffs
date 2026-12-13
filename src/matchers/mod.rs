@@ -19,6 +19,7 @@ pub(crate) mod former_brands;
 pub(crate) mod host_service;
 mod infrastructure_matcher;
 pub(crate) mod official_id;
+mod parking_matcher;
 mod poi_matcher;
 pub(crate) mod post_partner;
 pub(crate) mod street;
@@ -669,6 +670,8 @@ pub fn create_matcher<'a>(
     } else if let Some(matcher) = official_id::OfficialIdMatcher::for_place(place) {
         Some(Box::new(matcher))
     } else if let Some(matcher) = infrastructure_matcher::InfrastructureMatcher::for_place(place) {
+        Some(Box::new(matcher))
+    } else if let Some(matcher) = parking_matcher::ParkingMatcher::for_place(place) {
         Some(Box::new(matcher))
     } else {
         // TODO: Implement matchers for trees (#954), street lamps, etc.
