@@ -45,7 +45,7 @@ use anyhow::{Ok, Result};
 use geo::algorithm::buffer::{BufferStyle, LineJoin};
 use geo::{
     BoundingRect, Buffer, ChamberlainDuquetteArea, Contains, CoordsIter, Geometry, Intersects,
-    MultiPolygon, Polygon, Rect, Simplify, coord,
+    MultiPolygon, Polygon, Rect, Simplify, Translate, coord,
 };
 use indicatif::MultiProgress;
 use osm_pbf_iter::{Blob, Primitive, PrimitiveBlock, RelationMemberType};
@@ -414,6 +414,57 @@ struct Unit {
     covering: Vec<(CellID, bool)>,
     /// Vertices before and after [simplify], and after [grow].
     vertices: (usize, usize, usize),
+    /// Whether the longitudes fit the table; see [fit_longitudes].
+    fits: bool,
+    /// Whether the unit spans all longitudes, as a ring around a pole
+    /// does.
+    around_pole: bool,
+}
+
+/// The largest longitude, east or west, that an [AdminTable] can store:
+/// it keeps degrees times 10⁷ as `i32`, up to 214.7°.
+const MAX_LONGITUDE: f64 = 214.0;
+
+/// Shifts `geometry` by 360° east or west where that brings its
+/// longitudes closer to zero, and returns whether they now fit an
+/// [AdminTable], i.e. lie within ±[MAX_LONGITUDE].
+///
+/// [GeometryBuilder] unwraps a polygon across the antimeridian, so that
+/// its longitudes run on beyond ±180° instead of jumping, and it lines
+/// up every part with the first member way it got. Fiji becomes 177° to
+/// 182°; but the United States, if its first way were in the Aleutians
+/// at 172° E, would reach 294° in the east. Shifting the whole unit
+/// helps that case. If the unit still doesn't fit, each of its polygons
+/// is shifted on its own; a lookup tries the point at its longitude and
+/// 360° east and west, so this is still correct.
+pub(super) fn fit_longitudes(geometry: &mut MultiPolygon) -> bool {
+    fn reach(rect: Option<Rect>, shift: f64) -> f64 {
+        rect.map_or(0.0, |r| {
+            (r.min().x + shift).abs().max((r.max().x + shift).abs())
+        })
+    }
+    fn best_shift(rect: Option<Rect>) -> f64 {
+        [0.0, 360.0, -360.0]
+            .into_iter()
+            .min_by(|a, b| reach(rect, *a).total_cmp(&reach(rect, *b)))
+            .unwrap_or(0.0)
+    }
+    let shift = best_shift(geometry.bounding_rect());
+    if shift != 0.0 {
+        geometry.translate_mut(shift, 0.0);
+    }
+    if reach(geometry.bounding_rect(), 0.0) <= MAX_LONGITUDE {
+        return true;
+    }
+    let mut fits = true;
+    for polygon in geometry.iter_mut() {
+        let shift = best_shift(polygon.bounding_rect());
+        if shift != 0.0 {
+            polygon.translate_mut(shift, 0.0);
+        }
+        fits &= reach(polygon.bounding_rect(), 0.0) <= MAX_LONGITUDE;
+    }
+    fits
 }
 
 /// Simplifies, grows and covers `polygons`; see [simplify], [grow] and
@@ -422,8 +473,14 @@ fn make_unit(feature_id: u64, kind: String, names: Vec<String>, polygons: MultiP
     let before = polygons.coords_count();
     let (simplified, tolerance) = simplify(&polygons);
     let after = simplified.coords_count();
-    let geometry = grow(&simplified, tolerance);
-    let covering = covering(&geometry);
+    let mut geometry = grow(&simplified, tolerance);
+    let around_pole = geometry.bounding_rect().is_some_and(|r| r.width() >= 359.0);
+    let fits = fit_longitudes(&mut geometry);
+    let covering = if fits {
+        covering(&geometry)
+    } else {
+        Vec::new()
+    };
     Unit {
         feature_id,
         kind,
@@ -431,6 +488,8 @@ fn make_unit(feature_id: u64, kind: String, names: Vec<String>, polygons: MultiP
         vertices: (before, after, geometry.coords_count()),
         geometry,
         covering,
+        fits,
+        around_pole,
     }
 }
 
@@ -445,6 +504,8 @@ struct Counts {
     vertices_after: u64,
     vertices_grown: u64,
     units_without_covering: u64,
+    units_beyond_max_longitude: u64,
+    units_around_pole: u64,
 }
 
 impl Counts {
@@ -475,8 +536,24 @@ impl Counts {
     }
 }
 
-/// Writes `unit` to `writer`, and counts it.
+/// Writes `unit` to `writer`, and counts it. A unit whose longitudes
+/// don't fit the table is left out; see [fit_longitudes].
 fn write_unit(writer: &mut AdminTableWriter, counts: &mut Counts, unit: Unit) -> Result<()> {
+    if unit.around_pole {
+        counts.units_around_pole += 1;
+    }
+    if !unit.fits {
+        counts.units_beyond_max_longitude += 1;
+        if counts.units_beyond_max_longitude <= 20 {
+            log::warn!(
+                feature_id = unit.feature_id,
+                kind = unit.kind.as_str(),
+                name = unit.names.first().map_or("", String::as_str);
+                "admin unit reaches beyond ±214° longitude, left out"
+            );
+        }
+        return Ok(());
+    }
     let names: Vec<&str> = unit.names.iter().map(String::as_str).collect();
     let bytes = writer.add(&NewAdminUnit {
         feature_id: unit.feature_id,
@@ -698,6 +775,8 @@ pub(super) fn build<'a>(
         rows = counts.rows,
         interior_rows = counts.interior_rows,
         units_without_covering = counts.units_without_covering,
+        units_beyond_max_longitude = counts.units_beyond_max_longitude,
+        units_around_pole = counts.units_around_pole,
         strings = table.string_count(),
         vertices_before_simplify = counts.vertices_before,
         vertices_after_simplify = counts.vertices_after,
@@ -909,6 +988,38 @@ mod tests {
     }
 
     #[test]
+    fn test_fit_longitudes() {
+        let rect = |x0: f64, x1: f64| {
+            Polygon::new(
+                LineString::from(vec![(x0, 0.0), (x1, 0.0), (x1, 1.0), (x0, 1.0), (x0, 0.0)]),
+                vec![],
+            )
+        };
+        let bbox = |g: &MultiPolygon| {
+            let r = g.bounding_rect().expect("bbox");
+            (r.min().x, r.max().x)
+        };
+        // Already fine: Fiji, unwrapped east of the antimeridian.
+        let mut fiji = MultiPolygon::new(vec![rect(177.0, 182.0)]);
+        assert!(fit_longitudes(&mut fiji));
+        assert_eq!(bbox(&fiji), (177.0, 182.0));
+        // The United States, lined up with a first way in the Aleutians.
+        let mut usa = MultiPolygon::new(vec![rect(172.0, 230.0), rect(235.0, 294.0)]);
+        assert!(fit_longitudes(&mut usa));
+        assert_eq!(bbox(&usa), (-188.0, -66.0));
+        // Too wide as a whole, but each part fits on its own.
+        let mut wide = MultiPolygon::new(vec![rect(-200.0, -150.0), rect(150.0, 200.0)]);
+        assert!(fit_longitudes(&mut wide));
+        assert_eq!(
+            bbox(&MultiPolygon::new(vec![wide.0[0].clone()])),
+            (-200.0, -150.0)
+        );
+        // A part that can't fit anywhere, such as a ring around a pole.
+        let mut pole = MultiPolygon::new(vec![rect(-180.0, 250.0)]);
+        assert!(!fit_longitudes(&mut pole));
+    }
+
+    #[test]
     fn test_covering_across_antimeridian() {
         let fiji = MultiPolygon::new(vec![polygon![
             (x: 179.0, y: -17.0),
@@ -936,6 +1047,81 @@ mod tests {
             .collect();
         names.sort();
         names
+    }
+
+    /// The United States, from `tests/test_data/usa-boundary.wkt`,
+    /// with each of its polygons lined up with `reference` longitude,
+    /// as [GeometryBuilder] lines them up with its first member way.
+    fn usa(reference: f64) -> Result<MultiPolygon> {
+        use wkt::TryFromWkt;
+        let text = std::fs::read_to_string("tests/test_data/usa-boundary.wkt")?;
+        let mut usa = MultiPolygon::<f64>::try_from_wkt_str(&text)
+            .map_err(|e| anyhow::anyhow!("bad WKT: {e}"))?;
+        for polygon in usa.iter_mut() {
+            let r = polygon.bounding_rect().expect("bbox");
+            let center = (r.min().x + r.max().x) / 2.0;
+            if center - reference > 180.0 {
+                polygon.translate_mut(-360.0, 0.0);
+            } else if reference - center > 180.0 {
+                polygon.translate_mut(360.0, 0.0);
+            }
+        }
+        Ok(usa)
+    }
+
+    /// The United States reach from Guam at 144° E across the
+    /// antimeridian to Puerto Rico at 65° W, and the islands around
+    /// Semisopochnoi lie on the antimeridian itself. Wherever the
+    /// geometry builder started, a lookup should find the country.
+    #[test]
+    fn test_usa() -> Result<()> {
+        let inside = [
+            ("Washington", 38.8977, -77.0365),
+            ("Anchorage", 61.2181, -149.9003),
+            ("Honolulu", 21.3069, -157.8583),
+            ("Hagåtña, Guam", 13.4757, 144.7489),
+            ("San Juan, Puerto Rico", 18.4655, -66.1057),
+            ("Pago Pago, American Samoa", -14.2756, -170.7020),
+            ("Attu Island", 52.88, 173.00),
+            ("Semisopochnoi Island", 51.96, 179.60),
+            ("Adak", 51.88, -176.65),
+        ];
+        let outside = [
+            ("Ottawa", 45.4215, -75.6972),
+            ("Mexico City", 19.4326, -99.1332),
+            ("Havana", 23.1136, -82.3666),
+            ("Tokyo", 35.6762, 139.6503),
+            ("Petropavlovsk-Kamchatsky", 53.0245, 158.6433),
+            ("North Pacific", 30.0, -150.0),
+            ("Bering Sea, west of the antimeridian", 56.0, 175.0),
+        ];
+        // As assembled by polygons.openstreetmap.fr and put together
+        // again; starting from Guam; from Attu; and from Puerto Rico.
+        for reference in [0.0, 144.75, 173.0, -66.1] {
+            let usa = usa(reference)?;
+            let unit = make_unit(1, "admin_level=2".into(), vec!["United States".into()], usa);
+            assert!(unit.fits, "reference {reference}");
+            let bbox = unit.geometry.bounding_rect().expect("bbox");
+            assert!(bbox.min().x >= -MAX_LONGITUDE && bbox.max().x <= MAX_LONGITUDE);
+            let workdir = TempDir::new()?;
+            let mut writer = AdminTableWriter::create(&path(workdir.path()))?;
+            write_unit(&mut writer, &mut Counts::default(), unit)?;
+            let table = writer.finish()?;
+            for (place, lat, lng) in inside {
+                assert_eq!(
+                    names_at(&table, lat, lng),
+                    ["admin_level=2 United States"],
+                    "{place}, reference {reference}"
+                );
+            }
+            for (place, lat, lng) in outside {
+                assert!(
+                    names_at(&table, lat, lng).is_empty(),
+                    "{place}, reference {reference}"
+                );
+            }
+        }
+        Ok(())
     }
 
     #[test]

@@ -194,6 +194,28 @@ about one per two edges, and each band lists the edges that reach into
 it. The point's band is found by one division; a test then looks at
 about 5 edges.
 
+### The antimeridian
+
+`GeometryBuilder` unwraps a polygon across the antimeridian, so that
+its longitudes run on beyond ±180° instead of jumping: Fiji comes out
+as 177° to 182°. The covering wraps the polygon's bounding box back
+into ±180° for the S2 coverer, and relates each cell to the polygon at
+its own longitude and 360° east and west. A lookup likewise tries the
+point at its longitude and 360° east and west.
+
+The builder lines up every part of a unit with the first member way it
+got, which can push longitudes far out: if the United States started
+in Guam at 144° E, Puerto Rico would end up at 294°. The table's
+`i32` coordinates only reach ±214.7°. So before writing, the unit is
+shifted by 360° where that brings it closer to zero, and if it still
+doesn't fit, each of its polygons is shifted on its own. A unit that
+still doesn't fit is left out and logged, never clamped. A test checks
+this on the country's actual OSM polygon
+(`tests/test_data/usa-boundary.wkt`), started from four places.
+
+Rings around a pole, as Antarctica's would be, are not handled; the
+build log counts them as `units_around_pole`.
+
 ## Trying it on two extracts
 
 Built from the Swiss and Japanese extracts of November 2026 with the
@@ -276,6 +298,7 @@ the planet shows whether the assumptions above hold.
 | about 773,000 boundary relations, plus place areas | `built admin-unit table`: `units`, `units_by_kind` |
 | 180–340 million boundary nodes | `collected admin nodes`, `collected admin coordinates` |
 | polygons can be built for nearly all relations | `relations_without_geometry` |
+| every unit's longitudes fit in `i32` | `units_beyond_max_longitude` (should be 0), `units_around_pole` |
 | the table is about 1 GB | `bytes`, `geometry_bytes` |
 | the extra passes take about 10 minutes | `import_osm.admin` step timing |
 | a lookup takes about a microsecond, with binary search | `admin units: lookups`: `lookup_ns_mean`, `lookup_ns_p50`, `lookup_ns_p99`, `lookup_ns_max` (every 64th lookup is timed) |
