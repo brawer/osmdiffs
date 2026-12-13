@@ -73,7 +73,8 @@ pub(super) const COUNTRIES: &[&str] = &[
 ];
 
 /// Words before a house number: `д. 87`, `дом 5`, `буд. 63 А`, `зд.
-/// 212`, `№ 14`. Lowercase, without a trailing dot.
+/// 212`, `№ 14`, and `No 43А`, as Bulgarian lines of `speedy_bg`
+/// write it. Lowercase, without a trailing dot.
 pub(super) const NUMBER_SIGNS: &[&str] = &[
     "буд",
     "будинок",
@@ -84,9 +85,51 @@ pub(super) const NUMBER_SIGNS: &[&str] = &[
     "дом",
     "зд",
     "здание",
+    "no",
     "соор",
     "сооружение",
     "№",
+];
+
+/// Street types that stand before the name, lowercase and without a
+/// trailing dot: `ул. Феникс`, `вул. Успенсько-Троїцька`, `бул.
+/// България`. A part that starts with a settlement and goes on with
+/// one of these, as in `гр. София ул. Феникс No 11` or `м.Конотоп
+/// вул. Успенсько-Троїцька`, has its street from there on.
+const STREET_TYPES: &[&str] = &[
+    "бул",
+    "булевард",
+    "бульв",
+    "бульвар",
+    "вул",
+    "вулиця",
+    "пер",
+    "переулок",
+    "пл",
+    "площа",
+    "площад",
+    "площадь",
+    "пр",
+    "пр-кт",
+    "пр-т",
+    "пров",
+    "провулок",
+    "просп",
+    "проспект",
+    "ул",
+    "улица",
+];
+
+/// Words of a building in a part of its own, as in `д. 8, корп. 2` or
+/// `д. 3, стр. 1`, with the letter that OSM writes for them in Russia
+/// (`8 к2`, `3 с1`). Lowercase, without a trailing dot.
+const BUILDING_WORDS: &[(&str, char)] = &[
+    ("к", 'к'),
+    ("корп", 'к'),
+    ("корпус", 'к'),
+    ("с", 'с'),
+    ("стр", 'с'),
+    ("строение", 'с'),
 ];
 
 /// Words that start something other than a street: an entrance, a
@@ -135,16 +178,26 @@ pub(super) fn is_cyrillic(line: &str) -> bool {
 /// Splits a Cyrillic one-line address into street and house number, or
 /// `None` if this rule doesn't apply, so the general rules may try.
 ///
-/// - Notes in brackets are dropped: `вул. Космічна, 119 (біля складу)`.
+/// - Notes in brackets are dropped: `вул. Космічна, 119 (біля складу)`,
+///   and so are postcodes in square brackets: `гр. Първомай [4270] ул.
+///   Цариградска No 43А`.
 /// - The line is cut at commas. Settlements and regions (`г. Москва`,
-///   `Динской р-н`) are skipped.
+///   `Динской р-н`) are skipped, also when the street follows in the
+///   same part (`гр. София ул. Феникс No 11`, `м.Конотоп вул.
+///   Успенсько-Троїцька`), and so is a district in capitals before the
+///   street (`ОРЛАНДОВЦИ Железопътна №43`).
 /// - A part that ends in a house number gives both (`Родниковая улица
 ///   5А`, `ул. Смърч №20`). Otherwise a part with letters is the street
 ///   if the next part is a house number alone (`Варшавское шоссе, д.
-///   87`, `пр. Академіка Глушкова, 13Б`).
+///   87`, `пр. Академіка Глушкова, 13Б`). After a number sign, a note
+///   may follow the number (`ул. Солун №31 до Била`); without one,
+///   only words in capitals (`Суходолска 195 ТРИАДА МАРКЕТ АД`).
 /// - A house number is digits, then optionally a letter (`5А`, `1 б`),
 ///   a second part after `/` or `-` (`38/1`, `28-В`), and a building
-///   (`17к2`, `54 к3`), as Russian addresses write them in OSM.
+///   (`17к2`, `54 к3`), as Russian addresses write them in OSM. A
+///   building in a part of its own, as in `д. 8, корп. 2`, goes with
+///   the house number: `8, корп. 2`, which `conflate` writes `8 к2`
+///   (see [osm_house_number]).
 pub(super) fn split_cyrillic(line: &str) -> Option<(&str, &str)> {
     if !is_cyrillic(line) {
         return None;
@@ -159,38 +212,135 @@ pub(super) fn split_cyrillic(line: &str) -> Option<(&str, &str)> {
         .filter(|s| !s.is_empty())
         .collect();
     for (i, seg) in segs.iter().enumerate() {
+        let seg = street_in_part(seg);
         if is_settlement(seg) {
             continue;
         }
-        if let Some(split) = street_and_number(seg) {
-            return Some(split);
+        if let Some((street, number)) = street_and_number(seg) {
+            return Some((street, with_building(line, number, segs.get(i + 1))));
         }
         if is_street(seg)
             && let Some(number) = segs.get(i + 1).and_then(|next| number_alone(next))
         {
-            return Some((seg, number));
+            return Some((seg, with_building(line, number, segs.get(i + 2))));
         }
     }
     None
 }
 
+/// The house number `number`, a slice of `line`, together with the
+/// building in `next` if that part is one, as in `д. 8, корп. 2` or
+/// `д. 3, стр. 1`: then the slice of `line` from the number to the
+/// end of the building, `8, корп. 2`.
+fn with_building<'a>(line: &'a str, number: &'a str, next: Option<&&'a str>) -> &'a str {
+    let Some(next) = next else {
+        return number;
+    };
+    let word = first_word(next);
+    let rest = next[next
+        .find(|c: char| c.is_ascii_digit())
+        .unwrap_or(next.len())..]
+        .trim_end();
+    let is_building = BUILDING_WORDS.iter().any(|(w, _)| *w == word)
+        && !rest.is_empty()
+        && house_number_len(rest) == rest.len()
+        && next[..next.len() - rest.len()]
+            .chars()
+            .all(|c| c.is_alphabetic() || c == '.' || c.is_whitespace());
+    let start = number.as_ptr() as usize - line.as_ptr() as usize;
+    let end = next.as_ptr() as usize - line.as_ptr() as usize + next.len();
+    if is_building && end > start && line.is_char_boundary(start) && line.is_char_boundary(end) {
+        &line[start..end]
+    } else {
+        number
+    }
+}
+
+/// `seg` from its street on, if it starts with a settlement or a
+/// district that the street follows without a comma: `ул. Феникс No
+/// 11` for `гр. София ул. Феникс No 11`, `вул. Успенсько-Троїцька` for
+/// `м.Конотоп вул. Успенсько-Троїцька`, and `Железопътна №43` for
+/// `ОРЛАНДОВЦИ Железопътна №43`, where the district is in capitals
+/// and the street isn't. Otherwise `seg` itself.
+fn street_in_part(seg: &str) -> &str {
+    let words: Vec<(usize, &str)> = words_at(seg).collect();
+    // `гр. София жк Борово ул. Подуево No 1Г`
+    // The type must be followed by a name: not `Рабочий пр-кт`, which
+    // starts with `рабочий` (посёлок).
+    let first = first_word(seg);
+    if SETTLEMENT_WORDS.contains(&first.as_str())
+        && !(first == "д" && sign_and_number(seg).is_some())
+        && let Some(at) = (1..words.len().saturating_sub(1))
+            .map(|i| words[i].0)
+            .find(|at| STREET_TYPES.contains(&first_word(&seg[*at..]).as_str()))
+    {
+        return &seg[at..];
+    }
+    // `ЖК ХРИСТО СМИРНЕНСКИ Иван Димитров-Куклата`, but not `ЖК Дзен-Кварталы`
+    // or `СТ Дарьял`, where the capitals are only a type.
+    let capitals = words.iter().take_while(|(_, w)| is_capitals(w)).count();
+    let letters: usize = words[..capitals]
+        .iter()
+        .map(|(_, w)| w.chars().filter(|c| c.is_alphabetic()).count())
+        .sum();
+    if capitals > 0
+        && letters >= 4
+        && let Some(&(at, word)) = words.get(capitals)
+        && is_capitalized(word)
+    {
+        return &seg[at..];
+    }
+    seg
+}
+
+/// Whether `word` is in Cyrillic capitals, two letters or more, as in
+/// `ОРЛАНДОВЦИ` or `ЖК`.
+fn is_capitals(word: &str) -> bool {
+    let letters = word.chars().filter(|c| c.is_alphabetic());
+    letters.clone().count() >= 2
+        && letters
+            .clone()
+            .all(|c| matches!(c, '\u{0400}'..='\u{04FF}'))
+        && letters.clone().all(char::is_uppercase)
+}
+
+/// Whether `word` starts with a capital and goes on in small letters,
+/// as in `Железопътна` or `Иван`.
+fn is_capitalized(word: &str) -> bool {
+    let mut chars = word.chars();
+    chars.next().is_some_and(char::is_uppercase) && chars.any(char::is_lowercase)
+}
+
 /// The parts of `line` between commas, except commas in brackets, as
-/// in `25А (Перехрестя з Соборною, біля кафе)`.
+/// in `25А (Перехрестя з Соборною, біля кафе)`. A postcode in square
+/// brackets, as in `гр. Първомай [4270] ул. Цариградска`, separates
+/// parts as well.
 fn segments(line: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let (mut depth, mut start) = (0usize, 0);
+    let mut square = false;
     for (i, c) in line.char_indices() {
         match c {
             '(' => depth += 1,
             ')' => depth = depth.saturating_sub(1),
-            ',' if depth == 0 => {
+            '[' if depth == 0 && !square => {
+                out.push(&line[start..i]);
+                square = true;
+            }
+            ']' if square => {
+                square = false;
+                start = i + 1;
+            }
+            ',' if depth == 0 && !square => {
                 out.push(&line[start..i]);
                 start = i + 1;
             }
             _ => {}
         }
     }
-    out.push(&line[start..]);
+    if !square {
+        out.push(&line[start..]);
+    }
     out
 }
 
@@ -218,7 +368,11 @@ fn is_settlement(seg: &str) -> bool {
     if REGION_WORDS.contains(&last.as_str()) || COUNTRIES.contains(&seg.to_lowercase().as_str()) {
         return true;
     }
-    if !SETTLEMENT_WORDS.contains(&first.as_str()) {
+    // `Рабочий пр-кт` is a street, though `рабочий` (посёлок) may
+    // start a settlement.
+    if !SETTLEMENT_WORDS.contains(&first.as_str())
+        || (seg.split_whitespace().count() > 1 && STREET_TYPES.contains(&last.as_str()))
+    {
         return false;
     }
     // `д. 87` is a house number, `д. Низино` a village.
@@ -226,8 +380,19 @@ fn is_settlement(seg: &str) -> bool {
 }
 
 /// Words of notes on where to find a place, such as `біля
-/// відділення` (near the branch). Lowercase.
-const NOTE_WORDS: &[&str] = &["біля", "возле", "около", "напротив", "срещу"];
+/// відділення` (near the branch) or `до Била` (next to Billa).
+/// Lowercase.
+const NOTE_WORDS: &[&str] = &[
+    "біля",
+    "возле",
+    "до",
+    "зад",
+    "около",
+    "напротив",
+    "пред",
+    "примерно",
+    "срещу",
+];
 
 /// Whether `seg` may be a street: it has letters, doesn't start with a
 /// word such as `під'їзд`, `пом.` or a number sign (`д. 141 к 1`), and
@@ -292,7 +457,11 @@ fn words_at(s: &str) -> impl Iterator<Item = (usize, &str)> {
 }
 
 /// The street and house number of one part that ends in a number:
-/// `Родниковая улица 5А`, `ул. Смърч №20`, `ул Сервантеса 1 к1`.
+/// `Родниковая улица 5А`, `ул. Смърч №20`, `ул Сервантеса 1 к1`. After
+/// a number sign, a note may follow the number, as in `ул. Солун №31
+/// до Била`, `ул. Феникс No 11 ПЛАТЕН ПАРКИНГ` or `ул. Изгрев
+/// №2/Детска градина/`; without a sign, only words in capitals, as in
+/// `Суходолска 195 ТРИАДА МАРКЕТ АД`.
 fn street_and_number(seg: &str) -> Option<(&str, &str)> {
     let starts = seg
         .char_indices()
@@ -303,23 +472,31 @@ fn street_and_number(seg: &str) -> Option<(&str, &str)> {
         })
         .map(|(i, _)| i);
     for at in starts {
-        let mut number_start = at;
         let mut street = seg[..at].trim_end();
-        // The sign before the number: `д. 5`, `№ 20`, `№20`.
+        // The sign before the number: `д. 5`, `№ 20`, `№20`, `No 11`.
         let before = street.trim_end_matches(|c: char| c == '.' || c.is_whitespace());
+        let mut signed = seg[at..].starts_with('№') || before.ends_with('№');
         if let Some(sign) = NUMBER_SIGNS.iter().find(|sign| {
             before.to_lowercase().ends_with(**sign)
                 && before[..before.len() - sign.len()]
                     .ends_with(|c: char| c.is_whitespace() || c == ',' || c == '"')
         }) {
             street = &before[..before.len() - sign.len()];
+            signed = true;
         }
-        let number = &seg[number_start..];
-        let number = number.trim_start_matches('№').trim_start();
-        number_start = seg.len() - number.len();
-        if house_number_len(number) != number.len() {
+        let number = seg[at..].trim_start_matches('№').trim_start();
+        let number_start = seg.len() - number.len();
+        let len = house_number_len(number);
+        // Without a sign, a note in capitals tells only if the street
+        // isn't in capitals too, as in `ГАЗИАНТЕП ЁЛУ УЗЕРИ 2 КМ.`.
+        let lowercase = street.chars().any(char::is_lowercase);
+        if len == 0
+            || (len != number.len()
+                && !((signed || lowercase) && is_note_after_number(&number[len..], signed)))
+        {
             continue;
         }
+        let number = number[..len].trim_end();
         let street = street.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, ',' | '"'));
         let last = street
             .split_whitespace()
@@ -330,20 +507,363 @@ fn street_and_number(seg: &str) -> Option<(&str, &str)> {
         let postcode = number.len() >= 5 && number.bytes().all(|b| b.is_ascii_digit());
         let km = street
             .split_whitespace()
-            .any(|w| w.trim_end_matches('.').eq_ignore_ascii_case("км"));
+            .any(|w| w.trim_end_matches('.').to_lowercase() == "км");
+        // `ул. 10 No 23` names its street by a number; without a sign,
+        // `ул. 40 Лет Победы 5` could be cut anywhere.
         if is_street(street)
             && !postcode
             && !km
             && !is_settlement(street)
             && !NUMBER_SIGNS.contains(&street.trim_end_matches('.').to_lowercase().as_str())
             && !NOT_STREET_WORDS.contains(&last.as_str())
-            && !street.ends_with(|c: char| c.is_ascii_digit())
+            && (signed
+                || !street
+                    .trim_end_matches('.')
+                    .ends_with(|c: char| c.is_ascii_digit()))
+            && !STREET_TYPES.contains(&street.trim_end_matches('.').to_lowercase().as_str())
         {
-            return Some((street, &seg[number_start..]));
+            return Some((street, &seg[number_start..number_start + number.len()]));
         }
         return None;
     }
     None
+}
+
+/// Whether `tail`, what follows a house number in the same part, is a
+/// note that may be cut off: after a number sign, a note in words (`
+/// до Била`, ` ПЛАТЕН ПАРКИНГ`, ` - Лидл`, `/Детска градина/`, ` ет.
+/// -2`); without one, only words in capitals (` ТРИАДА МАРКЕТ АД`).
+/// Never another number, as in `19/2-12` or `5 6`, or a kilometre.
+fn is_note_after_number(tail: &str, signed: bool) -> bool {
+    let words: Vec<&str> = tail.split_whitespace().collect();
+    let Some(first) = words.first() else {
+        return true;
+    };
+    if words
+        .iter()
+        .any(|w| w.trim_end_matches('.').to_lowercase() == "км")
+    {
+        return false;
+    }
+    if !signed {
+        return tail.starts_with(char::is_whitespace) && words.iter().all(|w| is_capitals(w));
+    }
+    match tail.chars().next() {
+        // `№2/Детска градина/`, but not `16/1` or `2/Б`.
+        Some('/') => tail[1..].chars().take_while(|c| c.is_alphabetic()).count() >= 2,
+        Some(c) if c.is_whitespace() => {
+            let first = first.trim_start_matches(['-', '–', '/', '(']);
+            first.is_empty() || first.starts_with(|c: char| c.is_alphabetic())
+        }
+        _ => false,
+    }
+}
+
+/// Words that start a housing estate in Bulgaria, lowercase: `ж.к.
+/// Люлин 4`, `жк Борово`, `кв. Обеля`, `к-с "Златен рог"`. Longer
+/// spellings come first.
+const ESTATE_PREFIXES: &[&str] = &[
+    "жилищен комплекс",
+    "комплекс",
+    "квартал",
+    "ж.к.",
+    "ж.к",
+    "жк.",
+    "жк",
+    "кв.",
+    "кв",
+    "к-с",
+];
+
+/// The folded first words of an estate's name that [estate_key] drops:
+/// the [ESTATE_PREFIXES] as [crate::matchers::street::match_key] folds
+/// them.
+const ESTATE_KEY_PREFIXES: &[&str] = &[
+    "жилищен комплекс ",
+    "комплекс ",
+    "квартал ",
+    "ж к ",
+    "жк ",
+    "кв ",
+    "к с ",
+];
+
+/// The match key `key` of an estate's name without the word that says
+/// it is an estate: `люлин 4` for `ж к люлин 4`, the key of `ж.к.
+/// Люлин 4`. `None` if `key` doesn't start with such a word.
+/// Addresses write the word in many ways, or leave it out, and so do
+/// OSM's names: `ж.к. Младост 1`, `жк. Люлин 4`, `Люлин 4`.
+pub(crate) fn estate_key(key: &str) -> Option<&str> {
+    ESTATE_KEY_PREFIXES
+        .iter()
+        .find_map(|p| key.strip_prefix(p))
+        .filter(|rest| !rest.is_empty())
+}
+
+/// Splits a line that names a block in a Bulgarian housing estate
+/// (*жилищен комплекс*), such as `ж.к. Люлин 4, бл. 417` or `гр. София
+/// жк Младост 4 бл. 488 вх. Б`, into the estate as written (`ж.к. Люлин
+/// 4`) and the block as written (`бл. 417`; see [block_number]). These addresses have no street:
+/// OSM puts the estate in `addr:place` and the block in
+/// `addr:housenumber`, as `бл. 417`.
+///
+/// The estate starts with one of the [ESTATE_PREFIXES], after any
+/// settlement, and the block follows it, in the same part or the next,
+/// after `бл.` or `блок`. Entrances, floors and notes after the block
+/// (`вх. Б`, `партер`) are left out. A line with a street between the
+/// estate and the block, as in `жк Левски ул. Могилите бл. 2Б`, gives
+/// `None`.
+pub(super) fn split_estate_block(line: &str) -> Option<(&str, &str)> {
+    if !is_cyrillic(line) {
+        return None;
+    }
+    let segs: Vec<&str> = segments(line)
+        .into_iter()
+        .map(|seg| {
+            let seg = seg.find('(').map_or(seg, |open| &seg[..open]);
+            seg.trim_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '„' | '“' | '”'))
+        })
+        .filter(|s| !s.is_empty())
+        .collect();
+    for (i, seg) in segs.iter().enumerate() {
+        let Some(start) = estate_start(seg) else {
+            continue;
+        };
+        let estate = &seg[start..];
+        // The block in the same part, as in `ж.к. Обеля 2 бл. 208 вх. А`.
+        if let Some((at, block)) = block_in(estate) {
+            let name = estate[..at].trim_end_matches(|c: char| {
+                c.is_whitespace() || matches!(c, ',' | '"' | '„' | '“' | '”')
+            });
+            return estate_name_ok(name).then_some((name, block));
+        }
+        let next = segs.get(i + 1)?;
+        let (at, block) = block_in(next)?;
+        return (at == 0 && estate_name_ok(estate)).then_some((estate, block));
+    }
+    None
+}
+
+/// The byte offset in `seg` where an estate starts: at its start, or
+/// after a settlement, as in `гр. София жк Борово`.
+fn estate_start(seg: &str) -> Option<usize> {
+    let words: Vec<(usize, &str)> = words_at(seg).collect();
+    for (n, &(at, _)) in words.iter().enumerate() {
+        let lower = seg[at..].to_lowercase();
+        let prefix = ESTATE_PREFIXES.iter().find(|p| {
+            lower.starts_with(**p)
+                && lower[p.len()..].chars().next().is_some_and(|c| {
+                    c.is_whitespace() || matches!(c, '"' | '„' | '“') || c.is_uppercase()
+                })
+        });
+        if prefix.is_some() {
+            return Some(at);
+        }
+        // Only a settlement may come before the estate.
+        if n == 0 && !SETTLEMENT_WORDS.contains(&first_word(seg).as_str()) {
+            return None;
+        }
+        if n > 2 {
+            return None;
+        }
+    }
+    None
+}
+
+/// Whether `name`, an estate with its prefix, names one: a word with a
+/// letter after the prefix, and no street type (`жк Левски ул.
+/// Могилите`), number sign or note (`жк. Чародейка Юг до бл.211`, next
+/// to block 211) in it. Nor a name in capitals that goes on in small
+/// letters, as in `ЖК ЗОНА Б-5 Александър Стамболийски`, where a street
+/// follows the estate.
+fn estate_name_ok(name: &str) -> bool {
+    let rest: Vec<&str> = name.split_whitespace().skip(1).collect();
+    let capitals = rest.iter().any(|w| is_capitals(w));
+    let small = rest.iter().any(|w| is_capitalized(w));
+    name.chars().filter(|c| c.is_alphabetic()).count() > 3
+        && !(capitals && small)
+        && !rest.iter().any(|w| {
+            let w = first_word(w);
+            STREET_TYPES.contains(&w.as_str())
+                || NUMBER_SIGNS.contains(&w.as_str())
+                || NOTE_WORDS.contains(&w.as_str())
+                || matches!(w.as_str(), "между" | "и")
+        })
+}
+
+/// The block in `s`, after `бл.`, `бл`, `блок` or `блок.`, maybe with
+/// `№`: the byte offset in `s` where the block word starts, and the
+/// block from that word to the end of its number, such as `бл. 417` or
+/// `бл.15А`.
+fn block_in(s: &str) -> Option<(usize, &str)> {
+    for (at, word) in words_at(s) {
+        let lower = word.to_lowercase();
+        let Some(rest) = ["блок", "бл"].iter().find_map(|w| lower.strip_prefix(w)) else {
+            continue;
+        };
+        // `блок.64`, `бл.129`, `бл. 15`, `бл. №16`
+        if !rest.is_empty()
+            && !rest.starts_with(['.', '№'])
+            && !rest.starts_with(|c: char| c.is_ascii_digit())
+        {
+            continue;
+        }
+        let word_len = word.len() - rest.len();
+        let after = s[at + word_len..]
+            .trim_start_matches(|c: char| c == '.' || c == '№' || c.is_whitespace());
+        let digits = after.bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 {
+            return None;
+        }
+        // `бл.15А`, `бл. 23 А`, `бл.1 В,`
+        let mut end = digits;
+        let rest = &after[digits..];
+        let spaced = rest.strip_prefix(' ').unwrap_or(rest);
+        let mut chars = spaced.chars();
+        if let Some(c) = chars.next()
+            && c.is_alphabetic()
+            && !chars.next().is_some_and(|n| n.is_alphabetic() || n == '.')
+        {
+            end += rest.len() - spaced.len() + c.len_utf8();
+        }
+        let tail = &after[end..];
+        // `бл. 15-17`, `бл. 2/3`: not one block.
+        if tail.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '-' | '/')) {
+            return None;
+        }
+        let end = s.len() - after.len() + end;
+        return Some((at, &s[at..end]));
+    }
+    None
+}
+
+/// The number of a block as [split_estate_block] gives it: `417` for
+/// `бл. 417`, `129` for `бл.129`, `16` for `бл. №16`.
+pub(crate) fn block_number(block: &str) -> &str {
+    block.trim_start_matches(|c: char| !c.is_ascii_digit())
+}
+
+/// Countries whose house numbers [osm_house_number] writes as OSM
+/// does there.
+const HOUSE_NUMBER_COUNTRIES: &[&str] = &["BG", "BY", "KZ", "RU", "UA"];
+
+/// `housenumber` as OSM mostly writes house numbers in `country`, or
+/// `None` if it isn't one we know how to write, or `country` isn't
+/// one of [HOUSE_NUMBER_COUNTRIES]. Of the house numbers of OSM
+/// features that matched an ATP feature in release 2026-12-09:
+///
+/// - A Cyrillic letter is a capital, written right after the number:
+///   `53Б`, not `53б` or `53 б` (3,157 against 28 and 3 in Russia).
+///   In Ukraine, a hyphen goes before it: `57-Г` (864 against 153).
+/// - A building is ` к` or ` с` and its number, after a space: `46
+///   к1`, `3 с1` (758 against 18 in Russia), also when the line wrote
+///   `корп.`, `корпус`, `стр.` or `строение`, or put the building in
+///   a part of its own: `8, корп. 2` becomes `8 к2`.
+///
+/// Numbers with a second part, such as `38/1` or `16-Г/1`, keep it as
+/// written.
+pub(crate) fn osm_house_number(housenumber: &str, country: &str) -> Option<String> {
+    if !HOUSE_NUMBER_COUNTRIES.contains(&country) {
+        return None;
+    }
+    let chars: Vec<char> = housenumber.trim().trim_end_matches('.').chars().collect();
+    let at = |i: usize| chars.get(i).copied();
+    let digits = |mut i: usize| {
+        while at(i).is_some_and(|c| c.is_ascii_digit()) {
+            i += 1;
+        }
+        i
+    };
+    let cyrillic = |c: char| matches!(c, '\u{0400}'..='\u{04FF}');
+    let mut out = String::new();
+    let mut i = digits(0);
+    if i == 0 {
+        return None;
+    }
+    out.extend(&chars[..i]);
+    // `38/1`, `16-Г/1`
+    let mut second = false;
+    if matches!(at(i), Some('/' | '-')) && digits(i + 1) > i + 1 {
+        let end = digits(i + 1);
+        out.extend(&chars[i..end]);
+        i = end;
+        second = true;
+    }
+    // The letter: `53б`, `53 б`, `57-г`.
+    let mut j = i;
+    if matches!(at(j), Some(' ' | '-')) {
+        j += 1;
+    }
+    // A building word with its number, as in `12с1` or `46 к1`, is no
+    // letter; `12 с` is.
+    let building_here = |j: usize| {
+        building_at(&chars, j).is_some_and(|(_, mut k)| {
+            while matches!(at(k), Some(' ' | '.')) {
+                k += 1;
+            }
+            at(k).is_some_and(|c| c.is_ascii_digit())
+        })
+    };
+    if let Some(letter) = at(j).filter(|&c| cyrillic(c) && c.is_alphabetic())
+        && (!at(j + 1).is_some_and(char::is_alphabetic) || building_here(j + 1))
+        && !building_here(j)
+    {
+        let separator = if country == "UA" && !second { "-" } else { "" };
+        out.push_str(separator);
+        out.extend(letter.to_uppercase());
+        i = j + 1;
+        // `16-Г/1`
+        if at(i) == Some('/') && digits(i + 1) > i + 1 {
+            let end = digits(i + 1);
+            out.extend(&chars[i..end]);
+            i = end;
+        }
+    } else if j == i + 1 && at(i) == Some('-') {
+        return None;
+    }
+    // Buildings: `к2`, ` корп. 2`, `, стр. 1`, ` к 1Б`.
+    while i < chars.len() {
+        while matches!(at(i), Some(' ' | ',' | '.')) {
+            i += 1;
+        }
+        let (kind, end) = building_at(&chars, i)?;
+        let mut k = end;
+        while matches!(at(k), Some(' ' | '.')) {
+            k += 1;
+        }
+        let number_end = digits(k);
+        if number_end == k {
+            return None;
+        }
+        out.push(' ');
+        out.push(kind);
+        out.extend(&chars[k..number_end]);
+        i = number_end;
+        // `к2А`, but not the `с` of `к5с2`.
+        if let Some(letter) = at(i).filter(|&c| cyrillic(c) && c.is_alphabetic())
+            && !at(i + 1).is_some_and(|c| c.is_alphabetic() || c.is_ascii_digit())
+        {
+            out.extend(letter.to_uppercase());
+            i += 1;
+        }
+        while matches!(at(i), Some(' ' | '.')) && i + 1 >= chars.len() {
+            i += 1;
+        }
+    }
+    Some(out)
+}
+
+/// The building word at `chars[i..]`, as [BUILDING_WORDS] has it, and
+/// the index after it; `None` if there is none, or it goes on with
+/// more letters (`корпусе`).
+fn building_at(chars: &[char], i: usize) -> Option<(char, usize)> {
+    let word: String = chars[i.min(chars.len())..]
+        .iter()
+        .take_while(|c| c.is_alphabetic())
+        .flat_map(|c| c.to_lowercase())
+        .collect();
+    let (w, kind) = BUILDING_WORDS.iter().find(|(w, _)| *w == word)?;
+    Some((*kind, i + w.chars().count()))
 }
 
 /// The length in bytes of the house number at the start of `s`, or 0:
@@ -368,11 +888,11 @@ fn house_number_len(s: &str) -> usize {
     let building = |i: usize| -> Option<usize> {
         let mut j = if at(i) == Some(' ') { i + 1 } else { i };
         let lower = |k: usize| at(k).map(|c| c.to_lowercase().next().unwrap_or(c));
-        match (lower(j), lower(j + 1), lower(j + 2)) {
-            (Some('с'), Some('т'), Some('р')) => j += 3,
-            (Some('к' | 'с'), _, _) => j += 1,
-            _ => return None,
-        }
+        let word: String = (j..j + 8).map_while(lower).collect();
+        let w = ["строение", "стр", "корпус", "корп", "к", "с"]
+            .iter()
+            .find(|w| word.starts_with(**w))?;
+        j += w.chars().count();
         if at(j) == Some('.') {
             j += 1;
         }
@@ -397,9 +917,13 @@ fn house_number_len(s: &str) -> usize {
         return 0;
     }
     if building(i).is_none() && at(i) == Some(' ') && letter(i + 1) {
-        // `1 б`, but not `105 з-п`.
+        // `1 б`, but not `105 з-п`, `56 и ул. Кирил и Методий` (56 and
+        // Kiril i Metodiy Street) or `19 с ул. Неофит Бозвели` (19 at
+        // the corner with …).
         return match at(i + 2) {
-            None | Some(' ') => byte(i + 2),
+            None => byte(i + 2),
+            Some(' ') if !matches!(at(i + 1), Some('и' | 'И' | 'с' | 'С')) => byte(i + 2),
+            Some(' ') => byte(i),
             _ => 0,
         };
     }
@@ -556,6 +1080,121 @@ mod tests {
         );
         assert_eq!(s("ж.к. \"Сердика\", бл. 15"), None);
         assert_eq!(s("с. Лозно"), None);
+        assert_eq!(s("ОРЛАНДОВЦИ Железопътна №43"), Some(("Железопътна", "43")));
+        assert_eq!(
+            s("ЖК ХРИСТО СМИРНЕНСКИ Иван Димитров-Куклата, № 116 Б"),
+            Some(("Иван Димитров-Куклата", "116 Б"))
+        );
+        assert_eq!(
+            s("гр. Първомай [4270] ул. Цариградска No 43А СУПЕРМАРКЕТ ОРЕХЧЕТО"),
+            Some(("ул. Цариградска", "43А"))
+        );
+        assert_eq!(
+            s("гр. София жк Борово ул. Подуево No 1Г"),
+            Some(("ул. Подуево", "1Г"))
+        );
+        assert_eq!(
+            s("гр. София бул. България No 69 ет. -2"),
+            Some(("бул. България", "69"))
+        );
+        assert_eq!(s("с. Ведраре [4364] ул. 10 No 23"), Some(("ул. 10", "23")));
+        assert_eq!(s("ул. Солун №31 до Била"), Some(("ул. Солун", "31")));
+        assert_eq!(s("Ул. Чипровци №32 - Лидл"), Some(("Ул. Чипровци", "32")));
+        assert_eq!(
+            s("ул. Изгрев №2/Детска градина/"),
+            Some(("ул. Изгрев", "2"))
+        );
+        assert_eq!(
+            s("Суходолска 195 ТРИАДА МАРКЕТ АД"),
+            Some(("Суходолска", "195"))
+        );
+        assert_eq!(s("ул. Константин Величков, срещу №71"), None);
+        assert_eq!(s("ул. Иван Соколов срещу №25"), None);
+        assert_eq!(s("ул. Гео Милев бл. №16"), None);
+        assert_eq!(s("ул. Никола Вапцаров 1 /Джобата/"), None);
+        assert_eq!(
+            s("ул. Бачо Киро №56 и ул. Кирил и Методий"),
+            Some(("ул. Бачо Киро", "56"))
+        );
+        assert_eq!(s("БОЯНА Александър С. Пушкин до 52 СОУ"), None);
+    }
+
+    #[test]
+    fn settlement_and_street_in_one_part() {
+        let s = split_cyrillic;
+        assert_eq!(
+            s("м.Конотоп вул. Успенсько-Троїцька, буд. 102"),
+            Some(("вул. Успенсько-Троїцька", "102"))
+        );
+        assert_eq!(
+            s("гр. София ул. Феникс No 11 ПЛАТЕН ПАРКИНГ"),
+            Some(("ул. Феникс", "11"))
+        );
+    }
+
+    #[test]
+    fn not_split_in_capitals() {
+        let s = split_cyrillic;
+        // Turkish addresses in Cyrillic, from `lukoil`.
+        assert_eq!(s("ГАЗИАНТЕП ЁЛУ УЗЕРИ 2 КМ."), None);
+        assert_eq!(
+            s("САРАДЖОГЛУ МАХАЛЛЕСИ АТАТЮРК ДЖАДДЕСИ НО.138 ГЁЛЬДЖУК"),
+            None
+        );
+        assert_eq!(
+            s("г. ВОРОНЕЖ УЛ. 9 ЯНВАРЯ, СТР. 223А/1"),
+            None,
+            "a street named after a date"
+        );
+        assert_eq!(s("Москва, ЖК Дзен-Кварталы 2.2"), None);
+        assert_eq!(s("СТ Дарьял, СТ Дарьял 165в"), None);
+        assert_eq!(
+            s("Одеська обл.с.Барабой а/д Одеса-Білгород-Дністровський-Монаші 30 КМ"),
+            None
+        );
+    }
+
+    #[test]
+    fn not_a_settlement() {
+        let s = split_cyrillic;
+        assert_eq!(
+            s("г Воронеж, Рабочий пр-кт, д 45"),
+            Some(("Рабочий пр-кт", "45"))
+        );
+        assert_eq!(
+            s("Карелино с., Г.Ашрафзянова ул., зд. 1а"),
+            Some(("Г.Ашрафзянова ул", "1а"))
+        );
+        assert_eq!(
+            s("г. Краснодар, ул. Ленина, д.82/ ул. Суворова, д. 105"),
+            None,
+            "a corner"
+        );
+    }
+
+    #[test]
+    fn building_in_own_part() {
+        let s = split_cyrillic;
+        assert_eq!(
+            s("г. Москва, ул. Ленина, д. 8, корп. 2"),
+            Some(("ул. Ленина", "8, корп. 2"))
+        );
+        assert_eq!(
+            s("г. Москва, ул. Ленина, д. 3, стр. 1"),
+            Some(("ул. Ленина", "3, стр. 1"))
+        );
+        assert_eq!(
+            s("г. Москва, ул. Ленина 12, корпус 3"),
+            Some(("ул. Ленина", "12, корпус 3"))
+        );
+        assert_eq!(
+            s("ул. Загорьевская д. 1 корп.1"),
+            Some(("ул. Загорьевская", "1 корп.1"))
+        );
+        assert_eq!(
+            s("г. Москва, ул. Ленина, д. 3, пом. 1"),
+            Some(("ул. Ленина", "3"))
+        );
     }
 
     #[test]
@@ -568,7 +1207,6 @@ mod tests {
         assert_eq!(s("г. Москва, д. 5"), None);
         assert_eq!(s("Пункт №52267 вул. Прощенка"), None);
         assert_eq!(s("Мытищи, ш Алтуфьевское 1 км вл 3 стр 1"), None);
-        assert_eq!(s("м.Конотоп вул. Успенсько-Троїцька, буд. 102"), None);
         assert_eq!(
             s("Россия, 392000, Тамбовская обл., г. Тамбов, ул. Пролетарская, 174"),
             Some(("ул. Пролетарская", "174"))
@@ -586,6 +1224,119 @@ mod tests {
             s("г Омск, ул Красный Путь, д 141 к 1"),
             Some(("ул Красный Путь", "141 к 1"))
         );
+    }
+
+    #[test]
+    fn estate_blocks() {
+        let s = split_estate_block;
+        assert_eq!(
+            s("ж.к. Люлин 4, бл. 417"),
+            Some(("ж.к. Люлин 4", "бл. 417"))
+        );
+        assert_eq!(
+            s("ж.к. \"Сердика\", бл. 15"),
+            Some(("ж.к. \"Сердика", "бл. 15"))
+        );
+        assert_eq!(
+            s("жк. Хиподрума, бл.129"),
+            Some(("жк. Хиподрума", "бл.129"))
+        );
+        assert_eq!(
+            s("ж.к. Обеля 2 бл. 208 вх. А"),
+            Some(("ж.к. Обеля 2", "бл. 208"))
+        );
+        assert_eq!(
+            s("гр. София жк Младост 4 бл. 488"),
+            Some(("жк Младост 4", "бл. 488"))
+        );
+        assert_eq!(
+            s("\"ж.к. \"\"Младост 2\"\", бл. 37\""),
+            Some(("ж.к. \"\"Младост 2", "бл. 37"))
+        );
+        assert_eq!(
+            s("София кв. Младост-4 блок.438 партер"),
+            None,
+            "`София` isn't known as a settlement word"
+        );
+        assert_eq!(
+            s("кв. Манастирски ливади Изток блок.64 вх.А офис 2"),
+            Some(("кв. Манастирски ливади Изток", "блок.64"))
+        );
+        assert_eq!(
+            s("ж.к. Люлин 4, бл. 417, между вх.В и вх.Г"),
+            Some(("ж.к. Люлин 4", "бл. 417"))
+        );
+        assert_eq!(
+            s("ж.к. Дружба 2, бл. 304, вх. Б"),
+            Some(("ж.к. Дружба 2", "бл. 304"))
+        );
+        assert_eq!(
+            s("ж.к. Младост 1, бл. 109Б"),
+            Some(("ж.к. Младост 1", "бл. 109Б"))
+        );
+        assert_eq!(s("гр. София жк Левски зона Г ул. Могилите бл. 2Б"), None);
+        assert_eq!(s("ж.к. Люлин 4"), None);
+        assert_eq!(s("ж.к. Люлин 4, до бл. 417"), None);
+        assert_eq!(s("ул. Гео Милев бл. №16"), None);
+        assert_eq!(s("ж.к. Изток, бл. 15-17"), None);
+        assert_eq!(s("Hauptstrasse 5"), None);
+        assert_eq!(s("жк. Чародейка Юг до бл.211"), None);
+        assert_eq!(s("жк. Добротица между бл.23 и магазин Пеловска"), None);
+        assert_eq!(s("ЖК ЗОНА Б-5 Александър Стамболийски бл.17"), None);
+        assert_eq!(
+            s("жк. Славейков, бл.1 В, бл.1 Б"),
+            Some(("жк. Славейков", "бл.1 В"))
+        );
+        assert_eq!(
+            s("ЖК СУХА РЕКА, бл. 23 А вх. Б"),
+            Some(("ЖК СУХА РЕКА", "бл. 23 А"))
+        );
+        assert_eq!(s("жк. Изгрев, бл. 5 вх. А"), Some(("жк. Изгрев", "бл. 5")));
+        assert_eq!(block_number("бл. 417"), "417");
+        assert_eq!(block_number("блок.64"), "64");
+        assert_eq!(block_number("бл. №16"), "16");
+    }
+
+    #[test]
+    fn estate_keys() {
+        assert_eq!(estate_key("ж к люлин 4"), Some("люлин 4"));
+        assert_eq!(estate_key("жк люлин 4"), Some("люлин 4"));
+        assert_eq!(estate_key("кв христо ботев"), Some("христо ботев"));
+        assert_eq!(estate_key("люлин 4"), None);
+        assert_eq!(estate_key("жк "), None);
+    }
+
+    #[test]
+    fn osm_house_numbers() {
+        let o = |h| osm_house_number(h, "RU");
+        assert_eq!(o("53б").as_deref(), Some("53Б"));
+        assert_eq!(o("53 б").as_deref(), Some("53Б"));
+        assert_eq!(o("46к1").as_deref(), Some("46 к1"));
+        assert_eq!(o("54 к3").as_deref(), Some("54 к3"));
+        assert_eq!(o("141 к 1").as_deref(), Some("141 к1"));
+        assert_eq!(o("8, корп. 2").as_deref(), Some("8 к2"));
+        assert_eq!(o("1 корп.1").as_deref(), Some("1 к1"));
+        assert_eq!(o("3, стр. 1").as_deref(), Some("3 с1"));
+        assert_eq!(o("13к5с2").as_deref(), Some("13 к5 с2"));
+        assert_eq!(o("11, к.2 стр.1").as_deref(), Some("11 к2 с1"));
+        assert_eq!(o("25Ак1").as_deref(), Some("25А к1"));
+        assert_eq!(o("18 корп 2А").as_deref(), Some("18 к2А"));
+        assert_eq!(o("38/1").as_deref(), Some("38/1"));
+        assert_eq!(o("2/1б").as_deref(), Some("2/1Б"));
+        assert_eq!(o("16-Г/1").as_deref(), Some("16Г/1"));
+        assert_eq!(o("8., с. 1").as_deref(), Some("8 с1"));
+        assert_eq!(o("87").as_deref(), Some("87"));
+        assert_eq!(o("12с1").as_deref(), Some("12 с1"));
+        assert_eq!(o("12 с").as_deref(), Some("12С"));
+        assert_eq!(o("101A"), None, "a Latin letter");
+        assert_eq!(o("5 6"), None);
+        assert_eq!(o("72ак2/1"), None);
+        let ua = |h| osm_house_number(h, "UA");
+        assert_eq!(ua("57г").as_deref(), Some("57-Г"));
+        assert_eq!(ua("30-А").as_deref(), Some("30-А"));
+        assert_eq!(ua("63 А").as_deref(), Some("63-А"));
+        assert_eq!(ua("2/2").as_deref(), Some("2/2"));
+        assert_eq!(osm_house_number("53б", "DE"), None);
     }
 
     #[test]
@@ -614,6 +1365,11 @@ mod tests {
             ("14/19с8", "14/19с8"),
             ("16-Г/1", "16-Г/1"),
             ("5 корпус", "5"),
+            ("1 корп.1", "1 корп.1"),
+            ("14 корп4", "14 корп4"),
+            ("3 строение 2", "3 строение 2"),
+            ("56 и ул", "56"),
+            ("19 с ул", "19"),
         ] {
             assert_eq!(&s[..house_number_len(s)], n, "{s}");
         }

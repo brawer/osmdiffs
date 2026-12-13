@@ -16,6 +16,12 @@
 //! that name nearby (the neighbourhood-name index of `import_osm`), the
 //! column also holds `addr:neighbourhood`, spelled as OSM spells it.
 //!
+//! A Bulgarian block address, as in `ж.к. Люлин 6, бл. 612`, has no
+//! street. If the feature lies in an estate of that name in the
+//! admin-unit table, or near a place node of that name, the column
+//! holds `addr:place`, as OSM spells the estate, and `addr:housenumber`
+//! as `бл. 612`; see [Streets::find_estate].
+//!
 //! Units in a one-line address, such as `Shop 22` or `Ste 100`, go to
 //! `addr:unit` ([units]), unless ATP gives `addr:unit` itself; then
 //! ATP's goes there, without its unit word ([osm_unit]).
@@ -25,13 +31,13 @@
 
 use super::evidence::house_number;
 use crate::matchers::address::{
-    Crossing, SplitAddress, floors, neighbourhood_base, neighbourhood_key, osm_unit, ref_key,
-    ref_keys, split_street_address, tidy_milestone, turkish_neighbourhood, turkish_title_case,
-    units, unparsed,
+    Crossing, SplitAddress, block_number, estate_key, floors, neighbourhood_base,
+    neighbourhood_key, osm_house_number, osm_unit, ref_key, ref_keys, split_street_address,
+    tidy_milestone, turkish_neighbourhood, turkish_title_case, units, unparsed,
 };
-use crate::matchers::street::{StreetWords, same_words, street_key};
+use crate::matchers::street::{StreetWords, match_key, same_words, street_key};
 use crate::places::Place;
-use crate::tables::StreetTable;
+use crate::tables::{AdminLookupStats, AdminTable, StreetTable};
 use s2::cellid::CellID;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -157,6 +163,10 @@ pub(super) struct Counts {
     osm_other_street: AtomicU64,
     /// ... where only OSM's `addr:housenumber` differs.
     osm_other_housenumber: AtomicU64,
+    /// Found a block in a housing estate, with `addr:place`.
+    block: AtomicU64,
+    /// A block in a housing estate whose estate wasn't found.
+    block_no_estate: AtomicU64,
     /// Found on a road and kilometre, with `addr:milestone`.
     milestone: AtomicU64,
     /// ... and the matched OSM feature has the same `addr:street`.
@@ -211,6 +221,9 @@ pub(super) struct Counts {
 pub(super) struct Streets<'a> {
     table: Option<StreetTable<'a>>,
     neighbourhoods: Option<StreetTable<'a>>,
+    /// The admin-unit table, for the housing estates of Bulgarian
+    /// block addresses; see [Streets::find_estate].
+    admin: Option<AdminTable<'a>>,
     counts: Counts,
 }
 
@@ -222,8 +235,16 @@ impl<'a> Streets<'a> {
         Streets {
             table,
             neighbourhoods,
+            admin: None,
             counts: Counts::default(),
         }
+    }
+
+    /// With `admin`, the admin-unit table, for finding the housing
+    /// estate of a block address.
+    pub(super) fn with_admin(mut self, admin: Option<AdminTable<'a>>) -> Self {
+        self.admin = admin;
+        self
     }
 
     /// The address of `atp`, spelled as OSM spells the street, and
@@ -471,6 +492,22 @@ impl<'a> Streets<'a> {
                 return self.lookup_milestone(atp, road, km, no_number);
             }
             Parts::Crossing(crossing) => return self.lookup_crossing(atp, crossing, used),
+            // `ж.к. Люлин 4, бл. 417`
+            Parts::Block(estate, block) => {
+                let Some(place) = self.find_estate(atp, estate) else {
+                    self.counts.block_no_estate.fetch_add(1, Ordering::Relaxed);
+                    return Lookup::NoStreet;
+                };
+                self.counts.block.fetch_add(1, Ordering::Relaxed);
+                used.extend([estate, block]);
+                return Lookup::Found(vec![
+                    (
+                        "addr:housenumber".to_string(),
+                        format!("бл. {}", block_number(block).replace(' ', "")),
+                    ),
+                    ("addr:place".to_string(), place),
+                ]);
+            }
             // `Calle Mayor S/N`
             Parts::NoNumber(street) => {
                 used.push(street);
@@ -488,7 +525,7 @@ impl<'a> Streets<'a> {
                             Ok(name) => Lookup::Found(vec![
                                 (
                                     "addr:housenumber".to_string(),
-                                    tidy_housenumber(housenumber),
+                                    osm_housenumber(atp, housenumber),
                                 ),
                                 ("addr:street".to_string(), name.to_string()),
                             ]),
@@ -505,12 +542,52 @@ impl<'a> Streets<'a> {
             Ok(name) => Lookup::Found(vec![
                 (
                     "addr:housenumber".to_string(),
-                    tidy_housenumber(housenumber),
+                    osm_housenumber(atp, housenumber),
                 ),
                 ("addr:street".to_string(), name.to_string()),
             ]),
             Err(lookup) => lookup,
         }
+    }
+
+    /// The OSM name of the housing estate `estate`, as written in a
+    /// Bulgarian block address (`ж.к. Люлин 4`, `жк. Люлин 4`), that
+    /// `atp` lies in or near; see [estate_key].
+    ///
+    /// First the areas of the admin-unit table that contain `atp`:
+    /// Sofia maps its estates as `admin_level=9` boundaries (`ж.к.
+    /// Младост 1`) or `place=quarter` areas (`ж.к. Люлин 6`). Then the
+    /// `place=suburb`, `quarter` and `neighbourhood` nodes of the
+    /// neighbourhood-name index, as Varna maps them (`кв. Христо
+    /// Ботев`), if just one name nearby fits. As OSM spells it, with
+    /// its `ж.к.` or `кв.`.
+    fn find_estate(&self, atp: &Place, estate: &str) -> Option<String> {
+        let key = match_key(estate);
+        let base = estate_key(&key).unwrap_or(&key).to_string();
+        if let Some(admin) = &self.admin {
+            let ll = s2::latlng::LatLng::from(CellID(atp.s2_cell_id));
+            let mut stats = AdminLookupStats::default();
+            let found = admin
+                .units_at(ll.lat.deg(), ll.lng.deg(), &mut stats)
+                .into_iter()
+                .find_map(|unit| unit.match_key(&base).or_else(|| unit.match_key(&key)));
+            if let Some((_, name)) = found {
+                return Some(name.to_string());
+            }
+        }
+        let table = self.neighbourhoods.as_ref()?;
+        let mut found: Option<&str> = None;
+        for candidate in table.near_cell(CellID(atp.s2_cell_id)) {
+            let k = match_key(candidate.match_name);
+            if estate_key(&k).unwrap_or(&k) != base || Some(candidate.name) == found {
+                continue;
+            }
+            if found.is_some() {
+                return None;
+            }
+            found = Some(candidate.name);
+        }
+        found.map(str::to_string)
     }
 
     /// The OSM name of the one street near `atp` that `street` names, or
@@ -648,7 +725,7 @@ impl<'a> Streets<'a> {
         match housenumber {
             Some(housenumber) => tags.push((
                 "addr:housenumber".to_string(),
-                tidy_housenumber(housenumber),
+                osm_housenumber(atp, housenumber),
             )),
             None if crossing.no_number => {
                 tags.push(("nohousenumber".to_string(), "yes".to_string()));
@@ -815,6 +892,8 @@ impl<'a> Streets<'a> {
             osm_same = get(&c.osm_same),
             osm_other_street = get(&c.osm_other_street),
             osm_other_housenumber = get(&c.osm_other_housenumber),
+            block = get(&c.block),
+            block_no_estate = get(&c.block_no_estate),
             milestone = get(&c.milestone),
             milestone_osm_same_street = get(&c.milestone_osm_same_street),
             milestone_osm_other_street = get(&c.milestone_osm_other_street),
@@ -835,6 +914,7 @@ impl<'a> Streets<'a> {
             osm_same_neighbourhood = get(&c.osm_same_neighbourhood),
             osm_other_neighbourhood = get(&c.osm_other_neighbourhood),
             street_index = self.table.is_some(),
+            admin_index = self.admin.is_some(),
             neighbourhood_index = self.neighbourhoods.is_some();
             "conflate.address: street lookups"
         );
@@ -852,6 +932,8 @@ enum Parts<'a> {
     Crossing(Crossing<'a>),
     /// A street, and no house number.
     NoNumber(&'a str),
+    /// A housing estate and a block in it.
+    Block(&'a str, &'a str),
 }
 
 /// The street and house number of `atp`: from `addr:street` and
@@ -896,6 +978,7 @@ fn split(atp: &Place) -> Result<(Parts<'_>, Option<&str>), Lookup> {
         } => Parts::Milestone(road, km, no_number),
         SplitAddress::Crossing(crossing) => Parts::Crossing(crossing),
         SplitAddress::NoNumber { street } => Parts::NoNumber(street),
+        SplitAddress::Block { estate, block } => Parts::Block(estate, block),
         SplitAddress::Corner => return Err(Lookup::Corner),
         SplitAddress::Unsplit => return Err(Lookup::Unsplit),
     };
@@ -985,6 +1068,18 @@ fn turkish_neighbourhood_line(atp: &Place) -> Option<&str> {
         .find(|v| turkish_neighbourhood(v).is_some())
 }
 
+/// `housenumber` as OSM writes it in the country of `atp`: in Russia,
+/// Ukraine, Belarus, Kazakhstan and Bulgaria by [osm_house_number]
+/// (`46 к1`, `53Б`, `57-Г`), elsewhere by [tidy_housenumber].
+fn osm_housenumber(atp: &Place, housenumber: &str) -> String {
+    let country = atp
+        .tags
+        .iter()
+        .find(|(k, _)| k == "addr:country")
+        .map_or("", |(_, v)| v.trim());
+    osm_house_number(housenumber, country).unwrap_or_else(|| tidy_housenumber(housenumber))
+}
+
 /// `housenumber` without spaces around `-` and `/`, as OSM writes
 /// ranges and fractions: `2 - 4` becomes `2-4`, `7 / 9` becomes `7/9`.
 /// Other spaces, as in `1 a`, and letter case are kept.
@@ -1051,6 +1146,7 @@ fn compare<'t>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::matchers::street::MATCH_KEY_VERSION;
     use crate::tables::STREET_CELL_LEVEL;
 
     fn place(lat: f64, lng: f64, tags: &[(&str, &str)]) -> Place {
@@ -1089,6 +1185,77 @@ mod tests {
             .collect();
         let out = dir.join(file);
         StreetTable::create(rows.into_iter(), dir, &out, 1 << 20).unwrap()
+    }
+
+    #[test]
+    fn test_estate_block() -> anyhow::Result<()> {
+        use crate::tables::{AdminTableWriter, NameKind, NewAdminUnit};
+        let dir = tempfile::tempdir()?;
+        // Люлин 6 in Sofia, mapped as an area, and кв. Христо Ботев in
+        // Varna, mapped as a node.
+        let (lat, lng) = (42.71, 23.25);
+        let path = dir.path().join("admin.table");
+        let mut writer = AdminTableWriter::create(&path, MATCH_KEY_VERSION)?;
+        let cell = CellID::from(s2::latlng::LatLng::from_degrees(lat, lng)).parent(10);
+        writer.add(&NewAdminUnit {
+            feature_id: 1,
+            kind: "place=quarter",
+            name: "ж.к. Люлин 6",
+            reference: None,
+            localized: &[],
+            keys: &[
+                ("люлин 6", NameKind::Current, "ж.к. Люлин 6"),
+                ("ж к люлин 6", NameKind::Current, "ж.к. Люлин 6"),
+            ],
+            geometry: &geo::MultiPolygon::new(vec![geo::Polygon::new(
+                geo::LineString::from(vec![
+                    (lng - 0.01, lat - 0.01),
+                    (lng + 0.01, lat - 0.01),
+                    (lng + 0.01, lat + 0.01),
+                    (lng - 0.01, lat + 0.01),
+                    (lng - 0.01, lat - 0.01),
+                ]),
+                vec![],
+            )]),
+            covering: &[(cell, false)],
+        })?;
+        let (vlat, vlng) = (43.22, 27.89);
+        let streets = Streets::new(
+            None,
+            Some(table_at(
+                dir.path(),
+                "neighbourhoods.table",
+                &[(vlat, vlng, "кв. Христо Ботев", "кв. Христо Ботев")],
+            )),
+        )
+        .with_admin(Some(writer.finish()?));
+        let block =
+            |lat, lng, line| streets.lookup(&place(lat, lng, &[("addr:street_address", line)]));
+        let found = |place: &str, number: &str| {
+            tags(&[("addr:housenumber", number), ("addr:place", place)])
+        };
+        assert_eq!(
+            block(lat, lng, "ж.к. Люлин 6, бл. 612"),
+            found("ж.к. Люлин 6", "бл. 612")
+        );
+        assert_eq!(
+            block(lat, lng, "жк. Люлин 6, бл.612А"),
+            found("ж.к. Люлин 6", "бл. 612А")
+        );
+        assert_eq!(block(lat, lng, "ж.к. Люлин 4, бл. 417"), Lookup::NoStreet);
+        assert_eq!(
+            block(vlat, vlng, "кв. Христо Ботев, бл. 3"),
+            found("кв. Христо Ботев", "бл. 3")
+        );
+        assert_eq!(
+            block(vlat, vlng, "жк Христо Ботев бл. 3 вх. А"),
+            found("кв. Христо Ботев", "бл. 3")
+        );
+        assert_eq!(
+            block(vlat + 1.0, vlng, "кв. Христо Ботев, бл. 3"),
+            Lookup::NoStreet
+        );
+        Ok(())
     }
 
     fn tags(found: &[(&str, &str)]) -> Lookup {

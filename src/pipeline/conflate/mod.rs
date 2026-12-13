@@ -71,6 +71,7 @@ mod local_coverage;
 mod located_in;
 mod s2_util;
 mod similar;
+mod state_conventions;
 mod writer;
 use address::Streets;
 use admin_units::AdminUnits;
@@ -183,15 +184,27 @@ pub fn conflate(
             None
         })
     };
+    // Opened a second time, for the estates of Bulgarian block
+    // addresses; the table is memory-mapped, so this costs little.
     let streets = Streets::new(
         open_table(&streets_path)?,
         open_table(&neighbourhoods_path)?,
-    );
-    let admin_units = AdminUnits::new(if admin_units_path.exists() {
+    )
+    .with_admin(if admin_units_path.exists() {
         Some(AdminTable::open(&admin_units_path)?)
     } else {
         None
     });
+    let mut admin_units = AdminUnits::new(if admin_units_path.exists() {
+        Some(AdminTable::open(&admin_units_path)?)
+    } else {
+        None
+    });
+    // For logging only, like the admin units themselves; see #1185.
+    if let Some(table) = admin_units.table() {
+        let conventions = state_conventions::StateConventions::learn(table, osm, progress)?;
+        admin_units.set_state_conventions(conventions);
+    }
     let atp_reader = PlaceReader::open(atp)?;
     let num_atp_features = atp_reader.total_rows() as u64;
     let producer_progress =

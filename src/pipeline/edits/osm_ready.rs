@@ -29,7 +29,8 @@ const REPLACED_ADDRESS_KEYS: [&str; 4] = [
 /// any: its `addr:street` (spelled as in OSM) and `addr:housenumber`
 /// then replace ATP's street, house number and one-line address, and
 /// its `addr:unit` and `addr:floor`, found in that line, are added
-/// unless ATP has its own. ATP's own `addr:unit` loses its unit word
+/// unless ATP has its own, and so is `addr:place`, the housing estate
+/// of a Bulgarian block address such as `ж.к. Люлин 6, бл. 612`. ATP's own `addr:unit` loses its unit word
 /// (`Suite 100` gives `100`), as in the `address` column.
 /// Other address parts, such as `addr:postcode`, stay. Values are trimmed,
 /// and empty ones dropped.
@@ -46,7 +47,7 @@ pub(crate) fn osm_ready_tags(atp: &Tags, address: Option<&Tags>) -> Tags {
                 .filter(|(k, v)| {
                     (k == "addr:street"
                         || k == "addr:housenumber"
-                        || ((k == "addr:unit" || k == "addr:floor")
+                        || ((k == "addr:unit" || k == "addr:floor" || k == "addr:place")
                             && !atp.iter().any(|(a, _)| a == k)))
                         && !v.trim().is_empty()
                 })
@@ -124,6 +125,26 @@ mod tests {
                 ("addr:street", "Müllerstraße"),
                 // Without a country code, the number doesn't parse.
                 ("phone", "030 4508 1234"),
+            ])
+        );
+    }
+
+    #[test]
+    fn estate_block() {
+        let atp = tags(&[
+            ("addr:street_address", "ж.к. Люлин 6, бл. 612"),
+            ("addr:city", "София"),
+        ]);
+        let address = tags(&[
+            ("addr:housenumber", "бл. 612"),
+            ("addr:place", "ж.к. Люлин 6"),
+        ]);
+        assert_eq!(
+            osm_ready_tags(&atp, Some(&address)),
+            tags(&[
+                ("addr:city", "София"),
+                ("addr:housenumber", "бл. 612"),
+                ("addr:place", "ж.к. Люлин 6"),
             ])
         );
     }

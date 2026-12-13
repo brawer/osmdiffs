@@ -361,20 +361,145 @@ Of the regional lines that split but found no street, most of a
 sample of 30 were split right, but named streets that OSM lacks
 nearby or spells otherwise.
 
+### Follow-up: Bulgaria and other leftovers (#1195)
+
+A second pass looked at the Cyrillic lines that still didn't split,
+from the `address` column of `conflated.parquet` of release
+2026-12-09. Of the 6,108 Bulgarian lines among them, 3,628 have no
+digit at all: most come from `ecopack_bg` and `ecobulpack_bg`, whose
+recycling containers are placed by a note such as `в двора на
+училището` (in the schoolyard), not by an address. Another 1,141 name
+a block in a housing estate. The rest were mostly these, which the
+rule now handles:
+
+- **The settlement and the street in one part**, without a comma, as
+  in `гр. София ул. Феникс No 11` (`speedy_bg`) or `м.Конотоп вул.
+  Успенсько-Троїцька, буд. 102`. If a part starts with a settlement
+  and goes on with a street type before the name (`ул.`, `вул.`,
+  `бул.`, `пр-т`, `пл.` and a few more), the street starts there.
+  A postcode in square brackets, as in `гр. Първомай [4270] ул.
+  Цариградска`, separates parts like a comma.
+- **A district in capitals before the street**, as `ecobulpack_bg`
+  writes it: `ОРЛАНДОВЦИ Железопътна №43`, `ЖК ХРИСТО СМИРНЕНСКИ Иван
+  Димитров-Куклата, № 116 Б`. Capitals of at least four letters
+  before a word in small letters are skipped. `ЖК Дзен-Кварталы` and
+  `СТ Дарьял`, where the capitals are only a type, keep theirs.
+- **`No` as a number sign**, as `speedy_bg` writes `№`.
+- **A note after a number sign**: `ул. Солун №31 до Била` (next to
+  Billa), `ул. Феникс No 11 ПЛАТЕН ПАРКИНГ`, `Ул. Чипровци №32 -
+  Лидл`, `ул. Изгрев №2/Детска градина/`. Without a sign, only words
+  in capitals may follow the number (`Суходолска 195 ТРИАДА МАРКЕТ
+  АД`), and only if the street isn't in capitals too. So the Turkish
+  lines in Cyrillic of `lukoil` (`ГАЗИАНТЕП ЁЛУ УЗЕРИ 2 КМ.`) still
+  don't split; they are better fixed in the spider. `56 и ул. Кирил и
+  Методий` (56 and …) and `19 с ул. …` (19 at the corner with …) are
+  not house numbers with a letter.
+- **A building in a part of its own**, as in `д. 8, корп. 2` or `д.
+  3, стр. 1`, or written out after the number (`д. 1 корп.1`, `дом 14
+  корп4`), now stays with the house number.
+
+House numbers are now written as OSM mostly writes them in Russia,
+Ukraine, Belarus, Kazakhstan and Bulgaria
+(`osm_house_number` in `src/matchers/address/cyrillic.rs`). Among the
+house numbers of OSM features that matched an ATP feature in release
+2026-12-09, Russia writes `53Б` 3,157 times against `53б` 28 times,
+and `46 к1` 758 times against `46к1` 18 times; Ukraine writes `57-Г`
+864 times against `57Г` 153 times. So a Cyrillic letter is a capital,
+right after the number (in Ukraine, after a hyphen), and a building
+is ` к` or ` с` with its number: `8, корп. 2` becomes `8 к2`, `13к5с2`
+becomes `13 к5 с2`. This also applies when ATP gives
+`addr:housenumber` itself.
+
+Results on the Cyrillic lines of release 2026-12-09 that needed
+splitting:
+
+| country | split before | split after | still unsplit |
+|---|---:|---:|---:|
+| Russia | 40,221 | 40,250 | 8,427 |
+| Ukraine | 32,166 | 32,190 | 769 |
+| Bulgaria | 5,371 | 5,887 | 5,592 |
+| Belarus | 953 | 954 | 133 |
+| Kazakhstan | 742 | 742 | 158 |
+
+The 67 lines that no longer split were all split wrongly before,
+such as `до` and `142-144` for `ул. Мих.Такев, до №142-144` (near
+number 142–144), or `Кавказский бульвар 51к2.` and `1` for
+`Кавказский бульвар 51к2.1`. Another 279 lines split differently,
+mostly because a building now stays with the house number (`ул.
+Наримановская, д.22, корп.1` gives `22, корп.1`, written `22 к1`).
+
+Where the matched OSM feature has a house number, ours is now the same
+more often:
+
+| | same as OSM before | same as OSM after | of |
+|---|---:|---:|---:|
+| Russia, split from a line | 6,837 | 8,297 | 9,995 |
+| Russia, ATP `addr:housenumber` | 566 | 575 | 871 |
+| Ukraine, split from a line | 1,755 | 2,115 | 2,666 |
+| Ukraine, ATP `addr:housenumber` | 528 | 581 | 747 |
+| Belarus, split from a line | 425 | 464 | 576 |
+| Kazakhstan, split from a line | 126 | 136 | 189 |
+| Bulgaria, split from a line | 682 | 690 | 798 |
+
+In Ukraine, 56 house numbers that agreed before now differ, mostly where OSM
+writes `16Б` and we now write `16-Б`; 469 that differed now agree.
+
+### Blocks in housing estates
+
+Bulgarian housing estates (*жилищен комплекс*) have numbered blocks
+and no streets: `ж.к. Люлин 4, бл. 417`. Bulgarian mappers tag the
+estate in `addr:place` and the block in `addr:housenumber`. Of the OSM
+features of release 2026-12-09 that matched an ATP feature in
+Bulgaria, 53 have `addr:place`, such as `addr:place=ж.к. Люлин 4`
+with `addr:housenumber=бл.417`. Another 30 have a house number that
+starts with `бл.` or `бл. `.
+
+OSM maps the estates in several ways. Sofia's `ж.к. Младост 1` and
+`ж.к. Дружба` are `boundary=administrative` relations at
+`admin_level=9`, and so are Plovdiv's districts. `ж.к. Люлин 6` is a
+`place=quarter` area, and Varna's `кв. Христо Ботев` is only a
+`place=suburb` node. We checked these few places with Nominatim, not
+all of Bulgaria.
+
+- `split_estate_block` in `src/matchers/address/cyrillic.rs` finds
+  the estate, which starts with `ж.к.`, `жк`, `кв.`, `к-с` or
+  `комплекс`, possibly after a settlement. It then finds the block,
+  after `бл.` or `блок`, in the same part or the next. It gives
+  `SplitAddress::Block`. A street type, number sign or note between
+  the estate and the block (`жк. Чародейка Юг до бл.211`, next to
+  block 211) gives nothing.
+- `conflate` first looks the estate up among the areas of the
+  admin-unit table that contain the feature. If none fits, it looks
+  among the `place=suburb`, `quarter` and `neighbourhood` nodes
+  nearby in the neighbourhood-name index, if just one name fits. The
+  address column then holds `addr:place`, as OSM spells the estate,
+  and `addr:housenumber` as `бл. 417`. That spelling follows
+  Bulgarian typography; OSM writes `бл. 417` and `бл.417` about
+  equally often.
+- So that `жк. Люлин 6` and `Люлин 6` find `ж.к. Люлин 6`, a unit
+  whose name starts with an estate word also gets a match key without
+  that word (`estate_key`), as Turkish neighbourhoods do without
+  `Mahallesi`.
+
+Of the Cyrillic lines of release 2026-12-09 that still didn't split,
+423 Bulgarian lines now split this way, mostly from `ecopack_bg`
+(293), `ecobulpack_bg` (43) and `bulgarian_posts_bg` (31). How many
+of them OSM knows the estate for shows only in a run, as `block` and
+`block_no_estate` in the `conflate.address: street lookups` log
+line.
+
 ### Not yet handled
 
-- Bulgarian lines without a street type or number sign
-  (`ОРЛАНДОВЦИ Железопътна №43`), and blocks in housing estates
-  (`ж.к. Люлин, бл. 15`), which are most of the 6,143 Bulgarian lines
-  that still don't split.
-- A settlement and street in one part, without a comma (`м.Конотоп
-  вул. Успенсько-Троїцька, буд. 102`).
+- Blocks on a street rather than in an estate, as in `бул. Тодор
+  Каблешков, бл.259, вх.А` (several hundred Bulgarian lines). OSM has
+  `addr:street` with `addr:housenumber=бл. 331А` for some of these,
+  but we haven't checked how common that is.
+- Bulgarian lines where the estate and the street run together
+  without a type, as in `кв. Илиянци Илиянско шосе № 8`, since it's
+  unclear where the estate ends.
 - Turkish addresses written in Cyrillic (`ШАХИН МАХ. САИТ ПОЛАТ
-  БУЛЬВАРЫ`), which `lukoil` gives for its Turkish stations.
-- `стр.` and `корп.` in a part of their own (`д. 8, корп. 2`), which
-  we drop, so the house number lacks its building.
-- House numbers in the local form of OSM: `46 к1` and `53Б` in
-  Russia, as above.
+  БУЛЬВАРЫ`), which `lukoil` gives for its Turkish stations; better
+  fixed in the spider.
 
 ## Roads and kilometres
 
