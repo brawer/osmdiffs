@@ -25,9 +25,9 @@
 
 use super::evidence::house_number;
 use crate::matchers::address::{
-    Crossing, SplitAddress, floors, neighbourhood_base, neighbourhood_key, osm_unit, ref_key,
-    ref_keys, split_street_address, tidy_milestone, turkish_neighbourhood, turkish_title_case,
-    units, unparsed,
+    Crossing, SplitAddress, floors, neighbourhood_base, neighbourhood_key, osm_house_number,
+    osm_unit, ref_key, ref_keys, split_street_address, tidy_milestone, turkish_neighbourhood,
+    turkish_title_case, units, unparsed,
 };
 use crate::matchers::street::{StreetWords, same_words, street_key};
 use crate::places::Place;
@@ -488,7 +488,7 @@ impl<'a> Streets<'a> {
                             Ok(name) => Lookup::Found(vec![
                                 (
                                     "addr:housenumber".to_string(),
-                                    tidy_housenumber(housenumber),
+                                    osm_housenumber(atp, housenumber),
                                 ),
                                 ("addr:street".to_string(), name.to_string()),
                             ]),
@@ -505,7 +505,7 @@ impl<'a> Streets<'a> {
             Ok(name) => Lookup::Found(vec![
                 (
                     "addr:housenumber".to_string(),
-                    tidy_housenumber(housenumber),
+                    osm_housenumber(atp, housenumber),
                 ),
                 ("addr:street".to_string(), name.to_string()),
             ]),
@@ -648,7 +648,7 @@ impl<'a> Streets<'a> {
         match housenumber {
             Some(housenumber) => tags.push((
                 "addr:housenumber".to_string(),
-                tidy_housenumber(housenumber),
+                osm_housenumber(atp, housenumber),
             )),
             None if crossing.no_number => {
                 tags.push(("nohousenumber".to_string(), "yes".to_string()));
@@ -983,6 +983,18 @@ fn turkish_neighbourhood_line(atp: &Place) -> Option<&str> {
         .filter_map(|key| atp.tags.iter().find(|(k, _)| k == key))
         .map(|(_, v)| v.as_str())
         .find(|v| turkish_neighbourhood(v).is_some())
+}
+
+/// `housenumber` as OSM writes it in the country of `atp`: in Russia,
+/// Ukraine, Belarus, Kazakhstan and Bulgaria by [osm_house_number]
+/// (`46 к1`, `53Б`, `57-Г`), elsewhere by [tidy_housenumber].
+fn osm_housenumber(atp: &Place, housenumber: &str) -> String {
+    let country = atp
+        .tags
+        .iter()
+        .find(|(k, _)| k == "addr:country")
+        .map_or("", |(_, v)| v.trim());
+    osm_house_number(housenumber, country).unwrap_or_else(|| tidy_housenumber(housenumber))
 }
 
 /// `housenumber` without spaces around `-` and `/`, as OSM writes
