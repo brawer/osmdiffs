@@ -559,6 +559,190 @@ fn is_note_after_number(tail: &str, signed: bool) -> bool {
     }
 }
 
+/// Words that start a housing estate in Bulgaria, lowercase: `ж.к.
+/// Люлин 4`, `жк Борово`, `кв. Обеля`, `к-с "Златен рог"`. Longer
+/// spellings come first.
+const ESTATE_PREFIXES: &[&str] = &[
+    "жилищен комплекс",
+    "комплекс",
+    "квартал",
+    "ж.к.",
+    "ж.к",
+    "жк.",
+    "жк",
+    "кв.",
+    "кв",
+    "к-с",
+];
+
+/// The folded first words of an estate's name that [estate_key] drops:
+/// the [ESTATE_PREFIXES] as [crate::matchers::street::match_key] folds
+/// them.
+const ESTATE_KEY_PREFIXES: &[&str] = &[
+    "жилищен комплекс ",
+    "комплекс ",
+    "квартал ",
+    "ж к ",
+    "жк ",
+    "кв ",
+    "к с ",
+];
+
+/// The match key `key` of an estate's name without the word that says
+/// it is an estate: `люлин 4` for `ж к люлин 4`, the key of `ж.к.
+/// Люлин 4`. `None` if `key` doesn't start with such a word.
+/// Addresses write the word in many ways, or leave it out, and so do
+/// OSM's names: `ж.к. Младост 1`, `жк. Люлин 4`, `Люлин 4`.
+pub(crate) fn estate_key(key: &str) -> Option<&str> {
+    ESTATE_KEY_PREFIXES
+        .iter()
+        .find_map(|p| key.strip_prefix(p))
+        .filter(|rest| !rest.is_empty())
+}
+
+/// Splits a line that names a block in a Bulgarian housing estate
+/// (*жилищен комплекс*), such as `ж.к. Люлин 4, бл. 417` or `гр. София
+/// жк Младост 4 бл. 488 вх. Б`, into the estate as written (`ж.к. Люлин
+/// 4`) and the block as written (`бл. 417`; see [block_number]). These addresses have no street:
+/// OSM puts the estate in `addr:place` and the block in
+/// `addr:housenumber`, as `бл. 417`.
+///
+/// The estate starts with one of the [ESTATE_PREFIXES], after any
+/// settlement, and the block follows it, in the same part or the next,
+/// after `бл.` or `блок`. Entrances, floors and notes after the block
+/// (`вх. Б`, `партер`) are left out. A line with a street between the
+/// estate and the block, as in `жк Левски ул. Могилите бл. 2Б`, gives
+/// `None`.
+pub(super) fn split_estate_block(line: &str) -> Option<(&str, &str)> {
+    if !is_cyrillic(line) {
+        return None;
+    }
+    let segs: Vec<&str> = segments(line)
+        .into_iter()
+        .map(|seg| {
+            let seg = seg.find('(').map_or(seg, |open| &seg[..open]);
+            seg.trim_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '„' | '“' | '”'))
+        })
+        .filter(|s| !s.is_empty())
+        .collect();
+    for (i, seg) in segs.iter().enumerate() {
+        let Some(start) = estate_start(seg) else {
+            continue;
+        };
+        let estate = &seg[start..];
+        // The block in the same part, as in `ж.к. Обеля 2 бл. 208 вх. А`.
+        if let Some((at, block)) = block_in(estate) {
+            let name = estate[..at].trim_end_matches(|c: char| {
+                c.is_whitespace() || matches!(c, ',' | '"' | '„' | '“' | '”')
+            });
+            return estate_name_ok(name).then_some((name, block));
+        }
+        let next = segs.get(i + 1)?;
+        let (at, block) = block_in(next)?;
+        return (at == 0 && estate_name_ok(estate)).then_some((estate, block));
+    }
+    None
+}
+
+/// The byte offset in `seg` where an estate starts: at its start, or
+/// after a settlement, as in `гр. София жк Борово`.
+fn estate_start(seg: &str) -> Option<usize> {
+    let words: Vec<(usize, &str)> = words_at(seg).collect();
+    for (n, &(at, _)) in words.iter().enumerate() {
+        let lower = seg[at..].to_lowercase();
+        let prefix = ESTATE_PREFIXES.iter().find(|p| {
+            lower.starts_with(**p)
+                && lower[p.len()..].chars().next().is_some_and(|c| {
+                    c.is_whitespace() || matches!(c, '"' | '„' | '“') || c.is_uppercase()
+                })
+        });
+        if prefix.is_some() {
+            return Some(at);
+        }
+        // Only a settlement may come before the estate.
+        if n == 0 && !SETTLEMENT_WORDS.contains(&first_word(seg).as_str()) {
+            return None;
+        }
+        if n > 2 {
+            return None;
+        }
+    }
+    None
+}
+
+/// Whether `name`, an estate with its prefix, names one: a word with a
+/// letter after the prefix, and no street type (`жк Левски ул.
+/// Могилите`), number sign or note (`жк. Чародейка Юг до бл.211`, next
+/// to block 211) in it. Nor a name in capitals that goes on in small
+/// letters, as in `ЖК ЗОНА Б-5 Александър Стамболийски`, where a street
+/// follows the estate.
+fn estate_name_ok(name: &str) -> bool {
+    let rest: Vec<&str> = name.split_whitespace().skip(1).collect();
+    let capitals = rest.iter().any(|w| is_capitals(w));
+    let small = rest.iter().any(|w| is_capitalized(w));
+    name.chars().filter(|c| c.is_alphabetic()).count() > 3
+        && !(capitals && small)
+        && !rest.iter().any(|w| {
+            let w = first_word(w);
+            STREET_TYPES.contains(&w.as_str())
+                || NUMBER_SIGNS.contains(&w.as_str())
+                || NOTE_WORDS.contains(&w.as_str())
+                || matches!(w.as_str(), "между" | "и")
+        })
+}
+
+/// The block in `s`, after `бл.`, `бл`, `блок` or `блок.`, maybe with
+/// `№`: the byte offset in `s` where the block word starts, and the
+/// block from that word to the end of its number, such as `бл. 417` or
+/// `бл.15А`.
+fn block_in(s: &str) -> Option<(usize, &str)> {
+    for (at, word) in words_at(s) {
+        let lower = word.to_lowercase();
+        let Some(rest) = ["блок", "бл"].iter().find_map(|w| lower.strip_prefix(w)) else {
+            continue;
+        };
+        // `блок.64`, `бл.129`, `бл. 15`, `бл. №16`
+        if !rest.is_empty()
+            && !rest.starts_with(['.', '№'])
+            && !rest.starts_with(|c: char| c.is_ascii_digit())
+        {
+            continue;
+        }
+        let word_len = word.len() - rest.len();
+        let after = s[at + word_len..]
+            .trim_start_matches(|c: char| c == '.' || c == '№' || c.is_whitespace());
+        let digits = after.bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 {
+            return None;
+        }
+        // `бл.15А`, `бл. 23 А`, `бл.1 В,`
+        let mut end = digits;
+        let rest = &after[digits..];
+        let spaced = rest.strip_prefix(' ').unwrap_or(rest);
+        let mut chars = spaced.chars();
+        if let Some(c) = chars.next()
+            && c.is_alphabetic()
+            && !chars.next().is_some_and(|n| n.is_alphabetic() || n == '.')
+        {
+            end += rest.len() - spaced.len() + c.len_utf8();
+        }
+        let tail = &after[end..];
+        // `бл. 15-17`, `бл. 2/3`: not one block.
+        if tail.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '-' | '/')) {
+            return None;
+        }
+        let end = s.len() - after.len() + end;
+        return Some((at, &s[at..end]));
+    }
+    None
+}
+
+/// The number of a block as [split_estate_block] gives it: `417` for
+/// `бл. 417`, `129` for `бл.129`, `16` for `бл. №16`.
+pub(crate) fn block_number(block: &str) -> &str {
+    block.trim_start_matches(|c: char| !c.is_ascii_digit())
+}
+
 /// Countries whose house numbers [osm_house_number] writes as OSM
 /// does there.
 const HOUSE_NUMBER_COUNTRIES: &[&str] = &["BG", "BY", "KZ", "RU", "UA"];
@@ -1040,6 +1224,86 @@ mod tests {
             s("г Омск, ул Красный Путь, д 141 к 1"),
             Some(("ул Красный Путь", "141 к 1"))
         );
+    }
+
+    #[test]
+    fn estate_blocks() {
+        let s = split_estate_block;
+        assert_eq!(
+            s("ж.к. Люлин 4, бл. 417"),
+            Some(("ж.к. Люлин 4", "бл. 417"))
+        );
+        assert_eq!(
+            s("ж.к. \"Сердика\", бл. 15"),
+            Some(("ж.к. \"Сердика", "бл. 15"))
+        );
+        assert_eq!(
+            s("жк. Хиподрума, бл.129"),
+            Some(("жк. Хиподрума", "бл.129"))
+        );
+        assert_eq!(
+            s("ж.к. Обеля 2 бл. 208 вх. А"),
+            Some(("ж.к. Обеля 2", "бл. 208"))
+        );
+        assert_eq!(
+            s("гр. София жк Младост 4 бл. 488"),
+            Some(("жк Младост 4", "бл. 488"))
+        );
+        assert_eq!(
+            s("\"ж.к. \"\"Младост 2\"\", бл. 37\""),
+            Some(("ж.к. \"\"Младост 2", "бл. 37"))
+        );
+        assert_eq!(
+            s("София кв. Младост-4 блок.438 партер"),
+            None,
+            "`София` isn't known as a settlement word"
+        );
+        assert_eq!(
+            s("кв. Манастирски ливади Изток блок.64 вх.А офис 2"),
+            Some(("кв. Манастирски ливади Изток", "блок.64"))
+        );
+        assert_eq!(
+            s("ж.к. Люлин 4, бл. 417, между вх.В и вх.Г"),
+            Some(("ж.к. Люлин 4", "бл. 417"))
+        );
+        assert_eq!(
+            s("ж.к. Дружба 2, бл. 304, вх. Б"),
+            Some(("ж.к. Дружба 2", "бл. 304"))
+        );
+        assert_eq!(
+            s("ж.к. Младост 1, бл. 109Б"),
+            Some(("ж.к. Младост 1", "бл. 109Б"))
+        );
+        assert_eq!(s("гр. София жк Левски зона Г ул. Могилите бл. 2Б"), None);
+        assert_eq!(s("ж.к. Люлин 4"), None);
+        assert_eq!(s("ж.к. Люлин 4, до бл. 417"), None);
+        assert_eq!(s("ул. Гео Милев бл. №16"), None);
+        assert_eq!(s("ж.к. Изток, бл. 15-17"), None);
+        assert_eq!(s("Hauptstrasse 5"), None);
+        assert_eq!(s("жк. Чародейка Юг до бл.211"), None);
+        assert_eq!(s("жк. Добротица между бл.23 и магазин Пеловска"), None);
+        assert_eq!(s("ЖК ЗОНА Б-5 Александър Стамболийски бл.17"), None);
+        assert_eq!(
+            s("жк. Славейков, бл.1 В, бл.1 Б"),
+            Some(("жк. Славейков", "бл.1 В"))
+        );
+        assert_eq!(
+            s("ЖК СУХА РЕКА, бл. 23 А вх. Б"),
+            Some(("ЖК СУХА РЕКА", "бл. 23 А"))
+        );
+        assert_eq!(s("жк. Изгрев, бл. 5 вх. А"), Some(("жк. Изгрев", "бл. 5")));
+        assert_eq!(block_number("бл. 417"), "417");
+        assert_eq!(block_number("блок.64"), "64");
+        assert_eq!(block_number("бл. №16"), "16");
+    }
+
+    #[test]
+    fn estate_keys() {
+        assert_eq!(estate_key("ж к люлин 4"), Some("люлин 4"));
+        assert_eq!(estate_key("жк люлин 4"), Some("люлин 4"));
+        assert_eq!(estate_key("кв христо ботев"), Some("христо ботев"));
+        assert_eq!(estate_key("люлин 4"), None);
+        assert_eq!(estate_key("жк "), None);
     }
 
     #[test]

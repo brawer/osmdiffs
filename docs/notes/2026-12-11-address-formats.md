@@ -444,18 +444,56 @@ more often:
 In Ukraine, 56 house numbers that agreed before now differ, mostly where OSM
 writes `16Б` and we now write `16-Б`; 469 that differed now agree.
 
+### Blocks in housing estates
+
+Bulgarian housing estates (*жилищен комплекс*) have numbered blocks
+and no streets: `ж.к. Люлин 4, бл. 417`. Bulgarian mappers tag the
+estate in `addr:place` and the block in `addr:housenumber`. Of the OSM
+features of release 2026-12-09 that matched an ATP feature in
+Bulgaria, 53 have `addr:place`, such as `addr:place=ж.к. Люлин 4`
+with `addr:housenumber=бл.417`. Another 30 have a house number that
+starts with `бл.` or `бл. `.
+
+OSM maps the estates in several ways. Sofia's `ж.к. Младост 1` and
+`ж.к. Дружба` are `boundary=administrative` relations at
+`admin_level=9`, and so are Plovdiv's districts. `ж.к. Люлин 6` is a
+`place=quarter` area, and Varna's `кв. Христо Ботев` is only a
+`place=suburb` node. We checked these few places with Nominatim, not
+all of Bulgaria.
+
+- `split_estate_block` in `src/matchers/address/cyrillic.rs` finds
+  the estate, which starts with `ж.к.`, `жк`, `кв.`, `к-с` or
+  `комплекс`, possibly after a settlement. It then finds the block,
+  after `бл.` or `блок`, in the same part or the next. It gives
+  `SplitAddress::Block`. A street type, number sign or note between
+  the estate and the block (`жк. Чародейка Юг до бл.211`, next to
+  block 211) gives nothing.
+- `conflate` first looks the estate up among the areas of the
+  admin-unit table that contain the feature. If none fits, it looks
+  among the `place=suburb`, `quarter` and `neighbourhood` nodes
+  nearby in the neighbourhood-name index, if just one name fits. The
+  address column then holds `addr:place`, as OSM spells the estate,
+  and `addr:housenumber` as `бл. 417`. That spelling follows
+  Bulgarian typography; OSM writes `бл. 417` and `бл.417` about
+  equally often.
+- So that `жк. Люлин 6` and `Люлин 6` find `ж.к. Люлин 6`, a unit
+  whose name starts with an estate word also gets a match key without
+  that word (`estate_key`), as Turkish neighbourhoods do without
+  `Mahallesi`.
+
+Of the Cyrillic lines of release 2026-12-09 that still didn't split,
+423 Bulgarian lines now split this way, mostly from `ecopack_bg`
+(293), `ecobulpack_bg` (43) and `bulgarian_posts_bg` (31). How many
+of them OSM knows the estate for shows only in a run, as `block` and
+`block_no_estate` in the `conflate.address: street lookups` log
+line.
+
 ### Not yet handled
 
-- **Blocks in housing estates** (*жилищен комплекс*), as in `ж.к.
-  Люлин 4, бл. 417`: 1,172 of the Bulgarian lines that still don't
-  split. These have no street. Bulgarian mappers tag the estate in
-  `addr:place` and the block in `addr:housenumber`: of the OSM
-  features of release 2026-12-09 that matched an ATP feature in
-  Bulgaria, 53 have `addr:place`, such as `addr:place=ж.к. Люлин 4`
-  with `addr:housenumber=бл.417`, and 30 have a house number starting
-  with `бл.` or `бл. `. To suggest these, `conflate` would need to
-  look up the estate among OSM's `addr:place` values and place names
-  nearby, as it does for Turkish neighbourhoods.
+- Blocks on a street rather than in an estate, as in `бул. Тодор
+  Каблешков, бл.259, вх.А` (several hundred Bulgarian lines). OSM has
+  `addr:street` with `addr:housenumber=бл. 331А` for some of these,
+  but we haven't checked how common that is.
 - Bulgarian lines where the estate and the street run together
   without a type, as in `кв. Илиянци Илиянско шосе № 8`, since it's
   unclear where the estate ends.

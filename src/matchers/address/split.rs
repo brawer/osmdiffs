@@ -30,6 +30,10 @@ pub(crate) enum SplitAddress<'a> {
     /// `Cnr Logan & Charles De Gaulle Crescent`, `NIEVES RAVELO 15 ESQ
     /// CUPIDO`, `YALE ST AND W 26TH ST`; see [super::corner].
     Crossing(Crossing<'a>),
+    /// The line names a block in a Bulgarian housing estate, which
+    /// has no street: `ж.к. Люлин 4, бл. 417` gives `ж.к. Люлин 4` and
+    /// `417`, as written; see [super::cyrillic::split_estate_block].
+    Block { estate: &'a str, block: &'a str },
     /// The line names a street and says it has no house number:
     /// `RUA MARECHAL DEODORO DA FONSECA, SN` gives `RUA MARECHAL
     /// DEODORO DA FONSECA`, as written; see [super::nonumber].
@@ -122,6 +126,10 @@ pub(crate) fn split_street_address(line: &str) -> SplitAddress<'_> {
             street,
             housenumber,
         };
+    }
+    // `ж.к. Люлин 4, бл. 417`; see [super::cyrillic].
+    if let Some((estate, block)) = super::cyrillic::split_estate_block(line) {
+        return SplitAddress::Block { estate, block };
     }
     let no_number = super::nonumber::says_no_number(line);
     if is_corner(line) {

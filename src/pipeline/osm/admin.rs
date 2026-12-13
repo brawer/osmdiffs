@@ -39,6 +39,7 @@ use super::streets::is_language_name_key;
 use super::{BlobReader, encode_feature_id};
 use crate::geometry::{GeometryBuilder, PolygonFill, build_line, build_ring};
 use crate::make_progress_bar;
+use crate::matchers::address::estate_key;
 use crate::matchers::street::{MATCH_KEY_VERSION, match_key};
 use crate::pipeline::{EXTERNAL_SORT_CHUNK_BYTES, earliest_modified};
 use crate::tables::{AdminTable, AdminTableWriter, GeometryTable, NameKind, NewAdminUnit};
@@ -317,7 +318,9 @@ const MAHALLE_WORDS: &[&str] = &["mahallesi", "mahalle", "mah", "mh"];
 
 /// The match keys of a unit with `names`, with their kinds and outputs;
 /// see [match_key]. A name that ends in one of the [MAHALLE_WORDS] also
-/// gives a key without it, since addresses often leave it out.
+/// gives a key without it, since addresses often leave it out. So does
+/// a Bulgarian housing estate whose name starts with `ж.к.`, `жк` or
+/// `кв.` ([estate_key]): `ж.к. Люлин 6` also gives `люлин 6`.
 pub(super) fn match_keys(names: &[UnitName]) -> Vec<(String, NameKind, String)> {
     let mut keys: Vec<(String, NameKind, String)> = Vec::new();
     for n in names {
@@ -328,6 +331,9 @@ pub(super) fn match_keys(names: &[UnitName]) -> Vec<(String, NameKind, String)> 
         if let Some((base, last)) = key.rsplit_once(' ')
             && MAHALLE_WORDS.contains(&last)
         {
+            keys.push((base.to_string(), n.kind, n.output.to_string()));
+        }
+        if let Some(base) = estate_key(&key) {
             keys.push((base.to_string(), n.kind, n.output.to_string()));
         }
         keys.push((key, n.kind, n.output.to_string()));
@@ -1288,6 +1294,11 @@ mod tests {
                 kind: Current,
                 output: "x",
             },
+            UnitName {
+                value: "ж.к. Люлин 6",
+                kind: Current,
+                output: "ж.к. Люлин 6",
+            },
         ];
         let s = |x: &str| x.to_string();
         assert_eq!(
@@ -1296,6 +1307,8 @@ mod tests {
                 (s("kiremitli"), Current, s("Kiremitli")),
                 (s("kiremitli mah"), Current, s("Kiremitli")),
                 (s("saint etienne"), Historic, s("Saint-Étienne-de-Tinée")),
+                (s("люлин 6"), Current, s("ж.к. Люлин 6")),
+                (s("ж к люлин 6"), Current, s("ж.к. Люлин 6")),
             ]
         );
     }
