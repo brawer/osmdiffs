@@ -227,6 +227,21 @@ Antarctica. The build log counts these units as
 so it isn't a unit; but claims or other areas there may be mapped the
 same way.)
 
+### Corner cases
+
+Even–odd counting needs no special cases for collinear or repeated
+vertices, vertical edges, or holes that touch their outer ring;
+horizontal edges are dropped, and the half-open test `(y0 > y) != (y1
+> y)` counts a vertex at the point's latitude exactly once. A point
+right on a border may count either way, which growing makes moot.
+
+Three cases need care, and each has a test. Douglas–Peucker doesn't
+preserve topology, so a hole can end up outside its outer ring, or a
+ring can cross itself; the buffer in the growing step resolves both.
+Overlapping parts of one unit would cancel out under even–odd, so they
+are merged, by the buffer or, if it fails, by a union. And a unit at a
+pole grows past ±90°, which the covering clamps.
+
 ## Trying it on two extracts
 
 Built from the Swiss and Japanese extracts of November 2026 with the

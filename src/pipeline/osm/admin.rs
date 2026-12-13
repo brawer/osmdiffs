@@ -45,7 +45,7 @@ use anyhow::{Ok, Result};
 use geo::algorithm::buffer::{BufferStyle, LineJoin};
 use geo::{
     Area, BoundingRect, Buffer, ChamberlainDuquetteArea, Contains, CoordsIter, Geometry,
-    Intersects, MultiPolygon, Polygon, Rect, Simplify, Translate, coord,
+    Intersects, MultiPolygon, Polygon, Rect, Simplify, Translate, Validation, coord,
 };
 use indicatif::MultiProgress;
 use osm_pbf_iter::{Blob, Primitive, PrimitiveBlock, RelationMemberType};
@@ -264,7 +264,7 @@ pub(super) fn grow(geometry: &MultiPolygon, tolerance: f64) -> MultiPolygon {
     let style = BufferStyle::new(distance).line_join(LineJoin::Miter(0.0));
     let grown = geometry.buffer_with_style(style);
     if grown.0.is_empty() {
-        return geometry.clone();
+        return merge_parts(geometry.clone());
     }
     let epsilon = REGROW_TOLERANCE_METERS / METERS_PER_DEGREE;
     MultiPolygon::new(
@@ -273,11 +273,22 @@ pub(super) fn grow(geometry: &MultiPolygon, tolerance: f64) -> MultiPolygon {
             .map(|polygon| {
                 let simplified = polygon.simplify(epsilon);
                 let ok = simplified.exterior().0.len() >= 4
-                    && simplified.interiors().iter().all(|r| r.0.len() >= 4);
+                    && simplified.interiors().iter().all(|r| r.0.len() >= 4)
+                    && simplified.is_valid();
                 if ok { simplified } else { polygon }
             })
             .collect(),
     )
+}
+
+/// `geometry` with overlapping parts merged, since the even–odd test of
+/// [AdminTable] would cancel them out where they overlap. The buffer in
+/// [grow] does this too.
+pub(super) fn merge_parts(geometry: MultiPolygon) -> MultiPolygon {
+    if geometry.0.len() < 2 {
+        return geometry;
+    }
+    geo::unary_union(geometry.0.iter())
 }
 
 /// The polygons of a unit relation whose ring members are `lines`, as
@@ -1354,6 +1365,141 @@ mod tests {
         for (place, lat, lng) in outside {
             assert!(names_at(&table, lat, lng).is_empty(), "{place}");
         }
+        Ok(())
+    }
+
+    /// A table with one unit made from `polygons` by [make_unit], so
+    /// simplified, grown and covered as in a real build.
+    fn table_of(polygons: MultiPolygon) -> Result<(TempDir, AdminTable<'static>)> {
+        let unit = make_unit(1, "admin_level=8".into(), vec!["Test".into()], polygons);
+        assert!(unit.fits);
+        assert!(!unit.covering.is_empty());
+        let workdir = TempDir::new()?;
+        let mut writer = AdminTableWriter::create(&path(workdir.path()))?;
+        write_unit(&mut writer, &mut Counts::default(), unit)?;
+        let table = writer.finish()?;
+        Ok((workdir, table))
+    }
+
+    fn found(table: &AdminTable, lat: f64, lng: f64) -> bool {
+        !names_at(table, lat, lng).is_empty()
+    }
+
+    /// Douglas–Peucker doesn't preserve topology: here, it straightens
+    /// a bump in the outer ring so that a hole near it ends up outside.
+    /// Every point of the original unit must still be found.
+    #[test]
+    fn test_simplify_moves_hole_outside() -> Result<()> {
+        // About 1.1 km wide, so the tolerance is about 9 m (8e-5°); the
+        // bump is 7.8 m deep, and the hole 2 m tall, inside the bump.
+        let polygon = Polygon::new(
+            LineString::from(vec![
+                (8.0, 47.0),
+                (8.005, 46.99993),
+                (8.01, 47.0),
+                (8.01, 47.01),
+                (8.0, 47.01),
+                (8.0, 47.0),
+            ]),
+            vec![LineString::from(vec![
+                (8.004, 46.99996),
+                (8.006, 46.99996),
+                (8.006, 46.99998),
+                (8.004, 46.99998),
+                (8.004, 46.99996),
+            ])],
+        );
+        let (simplified, _) = simplify(&MultiPolygon::new(vec![polygon.clone()]));
+        assert_eq!(simplified.0[0].exterior().0.len(), 5, "bump straightened");
+        let (_dir, table) = table_of(MultiPolygon::new(vec![polygon]))?;
+        assert!(found(&table, 47.005, 8.005));
+        assert!(
+            found(&table, 46.99994, 8.005),
+            "in the bump, below the hole"
+        );
+        assert!(
+            found(&table, 46.99999, 8.005),
+            "in the bump, above the hole"
+        );
+        assert!(found(&table, 47.0001, 8.0001));
+        assert!(!found(&table, 46.999, 8.005));
+        Ok(())
+    }
+
+    /// A ring that crosses itself, as broken OSM data or simplification
+    /// can make: a bow tie. Both of its lobes count.
+    #[test]
+    fn test_self_crossing_ring() -> Result<()> {
+        let bow_tie = Polygon::new(
+            LineString::from(vec![
+                (8.0, 47.0),
+                (8.01, 47.01),
+                (8.01, 47.0),
+                (8.0, 47.01),
+                (8.0, 47.0),
+            ]),
+            vec![],
+        );
+        let (_dir, table) = table_of(MultiPolygon::new(vec![bow_tie]))?;
+        assert!(found(&table, 47.005, 8.001), "left lobe");
+        assert!(found(&table, 47.005, 8.009), "right lobe");
+        assert!(!found(&table, 47.009, 8.005), "above the crossing");
+        assert!(!found(&table, 47.02, 8.005));
+        Ok(())
+    }
+
+    /// Parts of a unit that overlap: the even–odd test would cancel
+    /// them out where they overlap, so they must be merged first.
+    #[test]
+    fn test_overlapping_parts() -> Result<()> {
+        let square = |x: f64, y: f64| {
+            Polygon::new(
+                LineString::from(vec![
+                    (x, y),
+                    (x + 0.01, y),
+                    (x + 0.01, y + 0.01),
+                    (x, y + 0.01),
+                    (x, y),
+                ]),
+                vec![],
+            )
+        };
+        let parts = MultiPolygon::new(vec![square(8.0, 47.0), square(8.005, 47.005)]);
+        let (_dir, table) = table_of(parts.clone())?;
+        assert!(found(&table, 47.0075, 8.0075), "where both overlap");
+        assert!(found(&table, 47.002, 8.002));
+        assert!(found(&table, 47.013, 8.013));
+        assert!(!found(&table, 47.013, 8.002));
+        // Also when the parts don't get grown.
+        let merged = merge_parts(parts);
+        assert_eq!(merged.0.len(), 1);
+        Ok(())
+    }
+
+    /// A unit right at the South Pole grows beyond 90° S.
+    #[test]
+    fn test_grow_beyond_pole() -> Result<()> {
+        let polygon = Polygon::new(
+            LineString::from(vec![
+                (0.0, -89.99999),
+                (10.0, -89.99999),
+                (10.0, -89.99),
+                (0.0, -89.99),
+                (0.0, -89.99999),
+            ]),
+            vec![],
+        );
+        let unit = make_unit(
+            1,
+            "admin_level=8".into(),
+            vec!["Pole".into()],
+            MultiPolygon::new(vec![polygon.clone()]),
+        );
+        let bbox = unit.geometry.bounding_rect().expect("bbox");
+        assert!(bbox.min().y < -90.0, "{bbox:?}");
+        let (_dir, table) = table_of(MultiPolygon::new(vec![polygon]))?;
+        assert!(found(&table, -89.995, 5.0));
+        assert!(!found(&table, -89.95, 5.0));
         Ok(())
     }
 
