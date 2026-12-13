@@ -13,6 +13,7 @@ use rayon::prelude::*;
 use std::{
     fs::File,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
     sync::mpsc::sync_channel,
     thread,
 };
@@ -29,6 +30,9 @@ pub struct Prunings<'a> {
     /// The positions of the nodes that the street-name index keeps; see
     /// [streets].
     pub street_coords: CoordTable<'a>,
+    /// The names of the streets mapped as relations, by their outer
+    /// member ways; see [streets].
+    pub street_relations: streets::StreetRelations,
     /// The IDs of the member ways of admin-unit relations; see [admin].
     pub admin_ways: U64Set,
     /// The positions of the nodes of those ways, and of closed place
@@ -72,6 +76,10 @@ struct PruneRelationsOutput<'a> {
     /// [admin::is_ring_member] accepts.
     admin_ways: U64Set,
 
+    /// The names of the streets mapped as relations
+    /// ([streets::street_relation_name]), by their outer member ways.
+    street_relations: streets::StreetRelations,
+
     /// The strings that appear the ways and relations we want to keep, and how
     /// often each string gets used. Later down the pipeline, we need these
     /// counters to construct a string pool where more the most frequent strings
@@ -109,7 +117,8 @@ struct PruneWaysOutput<'a> {
 
     /// The IDs of the nodes that the street-name index keeps: the first,
     /// the last, and every few nodes in between of each named
-    /// `highway=*` way ([streets::kept_nodes]). Collected here because
+    /// `highway=*` way ([streets::kept_nodes]), and of each outer way of
+    /// a street mapped as a relation. Collected here because
     /// this pass decompresses every way anyway.
     street_nodes: U64Set,
 
@@ -193,6 +202,7 @@ impl<'a> Prunings<'a> {
             relation_members: rels_output.relation_members,
             relation_graph: rels_output.relation_graph,
             street_coords: nodes_output.street_coords,
+            street_relations: rels_output.street_relations,
             admin_ways: rels_output.admin_ways,
             admin_coords: nodes_output.admin_coords,
         })
@@ -212,7 +222,7 @@ fn prune_relations<'a>(
         "blobs",
     );
 
-    let (relations, rel_graph, admin_ways) =
+    let (relations, rel_graph, admin_ways, street_relations) =
         prune_relations_pass_1(reader, &progress_bar, workdir)?;
     let (rel_members, strings) =
         prune_relations_pass_2(reader, &relations, &rel_graph, &progress_bar, workdir)?;
@@ -230,6 +240,7 @@ fn prune_relations<'a>(
         relation_members: rel_members,
         relation_graph: rel_graph,
         admin_ways,
+        street_relations,
         strings,
     })
 }
@@ -239,24 +250,36 @@ fn prune_relations_pass_1<'a>(
     reader: &mut BlobReader<File>,
     progress_bar: &ProgressBar,
     workdir: &Path,
-) -> Result<(U64Set, GraphTable<'a>, U64Set)> {
+) -> Result<(U64Set, GraphTable<'a>, U64Set, streets::StreetRelations)> {
     let keep_relations_path = workdir.join("osm-prune.keep-relations");
     let relation_graph_path = workdir.join("osm-prune.relation-graph");
     let admin_ways_path = workdir.join("osm-prune.admin-ways");
-    if keep_relations_path.exists()
-        && relation_graph_path.exists()
-        && admin_ways_path.exists()
-        && earliest_modified(&[&keep_relations_path, &relation_graph_path, &admin_ways_path])?
-            >= reader.modified()?
+    let street_relations_path = streets::relations_path(workdir);
+    let output_paths: [&Path; 4] = [
+        &keep_relations_path,
+        &relation_graph_path,
+        &admin_ways_path,
+        &street_relations_path,
+    ];
+    if output_paths.iter().all(|p| p.exists())
+        && earliest_modified(&output_paths)? >= reader.modified()?
     {
         let keep_relations = U64Set::open(&keep_relations_path)?;
         let relations_graph = GraphTable::open(&relation_graph_path)?;
         let admin_ways = U64Set::open(&admin_ways_path)?;
-        return Ok((keep_relations, relations_graph, admin_ways));
+        let street_relations = streets::StreetRelations::open(&street_relations_path)?;
+        return Ok((
+            keep_relations,
+            relations_graph,
+            admin_ways,
+            street_relations,
+        ));
     }
 
     let mut relations_graph: Option<GraphTable<'_>> = None;
     let mut admin_ways: Option<U64Set> = None;
+    let mut street_relations: Option<streets::StreetRelations> = None;
+    let street_relation_count = AtomicU64::new(0);
     thread::scope(|s| {
         let progress_bar = &progress_bar;
         let num_workers = usize::from(thread::available_parallelism()?);
@@ -264,6 +287,8 @@ fn prune_relations_pass_1<'a>(
         let (keep_tx, keep_rx) = sync_channel::<u64>(1024);
         let (edge_tx, edge_rx) = sync_channel::<Edge>(1024);
         let (admin_tx, admin_rx) = sync_channel::<u64>(64 * 1024);
+        let (street_tx, street_rx) = sync_channel::<(u64, String, String)>(64 * 1024);
+        let street_relation_count = &street_relation_count;
         let blob_producer = s.spawn(|| reader.send_relation_blobs(blob_tx));
         let blob_consumer = s.spawn(move || {
             blob_rx.into_iter().par_bridge().try_for_each(|blob| {
@@ -291,6 +316,27 @@ fn prune_relations_pass_1<'a>(
                             }
                         }
 
+                        // Streets mapped as relations, such as squares;
+                        // see [streets].
+                        let tags: Vec<(&str, &str)> = rel.tags().collect();
+                        if let Some(name) = streets::street_relation_name(&tags) {
+                            street_relation_count.fetch_add(1, Ordering::Relaxed);
+                            let names = streets::index_names(name, &tags);
+                            for (role, member_id, member_type) in rel.members() {
+                                if member_type == RelationMemberType::Way
+                                    && streets::is_street_relation_way(role)
+                                {
+                                    for match_name in &names {
+                                        street_tx.send((
+                                            member_id,
+                                            name.to_string(),
+                                            match_name.to_string(),
+                                        ))?;
+                                    }
+                                }
+                            }
+                        }
+
                         // Build relations graph.
                         for (_, member_id, member_type) in rel.members() {
                             if member_type == RelationMemberType::Relation {
@@ -311,6 +357,17 @@ fn prune_relations_pass_1<'a>(
         // chunk-size budget between them so their combined peak memory
         // stays within one EXTERNAL_SORT_CHUNK_BYTES, not triple it.
         const CONCURRENT_SORTS: usize = 3;
+        let street_writer = s.spawn(|| {
+            // The channel closes once the consumer is done, so by then
+            // the count is final. The rows are few enough to hold.
+            let rows: Vec<_> = street_rx.into_iter().collect();
+            street_relations = Some(streets::StreetRelations::create(
+                rows.into_iter(),
+                street_relation_count.load(Ordering::Relaxed),
+                &street_relations_path,
+            )?);
+            Ok(())
+        });
         let admin_writer = s.spawn(|| {
             admin_ways = Some(U64Set::create(
                 admin_rx.into_iter(),
@@ -340,6 +397,7 @@ fn prune_relations_pass_1<'a>(
         keep_writer.join().expect("panic in keep_writer")?;
         graph_writer.join().expect("panic in graph_writer")?;
         admin_writer.join().expect("panic in admin_writer")?;
+        street_writer.join().expect("panic in street_writer")?;
         blob_consumer.join().expect("panic in consumer")?;
         blob_producer.join().expect("panic in producer")?;
         Ok(())
@@ -351,7 +409,18 @@ fn prune_relations_pass_1<'a>(
         admin_ways = admin_ways.len();
         "collected the border ways of admin units"
     );
-    Ok((keep_relations, relations_graph.expect("graph"), admin_ways))
+    let street_relations = street_relations.expect("street_relations");
+    log::info!(
+        street_relations = street_relations.relations(),
+        street_relation_ways = street_relations.way_count();
+        "collected the streets mapped as relations"
+    );
+    Ok((
+        keep_relations,
+        relations_graph.expect("graph"),
+        admin_ways,
+        street_relations,
+    ))
 }
 
 /// Pipeline step `osm.prune.rels`, pass 2 of 2.
@@ -458,6 +527,7 @@ fn prune_ways<'a>(
     let street_nodes_path = PathBuf::from(workdir).join("osm-prune.street-nodes");
     let admin_nodes_path = PathBuf::from(workdir).join("osm-prune.admin-nodes");
     let admin_ways = &rels_output.admin_ways;
+    let street_relations = &rels_output.street_relations;
     let output_paths: [&Path; 5] = [
         &keep_ways_path,
         &keep_coords_path,
@@ -470,6 +540,7 @@ fn prune_ways<'a>(
             .modified()?
             .max(relation_members.modified()?)
             .max(admin_ways.modified()?)
+            .max(street_relations.modified()?)
             .max(rels_output.strings.modified()?);
         if earliest_modified(&output_paths)? >= input_modified {
             return Ok(PruneWaysOutput {
@@ -530,7 +601,9 @@ fn prune_ways<'a>(
                                 strings_tx_1.send((String::from(tag_value), 1))?;
                             }
                         }
-                        if streets::street_name(way.tags()).is_some() {
+                        if streets::street_name(way.tags()).is_some()
+                            || street_relations.contains(way.id)
+                        {
                             let refs: Vec<i64> = way.refs().collect();
                             for node_id in streets::kept_nodes(&refs) {
                                 street_nodes_tx.send(node_id)?;
@@ -970,7 +1043,7 @@ mod tests {
             "blobs",
         );
 
-        let (keep_relations, _graph, _admin_ways) =
+        let (keep_relations, _graph, _admin_ways, _street_relations) =
             prune_relations_pass_1(&mut reader, &progress_bar, workdir.path())?;
         let real_count = keep_relations.len();
 
@@ -980,7 +1053,7 @@ mod tests {
         File::open(&keep_relations_path)?.set_modified(past)?;
         File::open(&pbf_path)?.set_modified(SystemTime::now())?;
 
-        let (keep_relations, _graph, _admin_ways) =
+        let (keep_relations, _graph, _admin_ways, _street_relations) =
             prune_relations_pass_1(&mut reader, &progress_bar, workdir.path())?;
         assert_eq!(keep_relations.len(), real_count);
 
