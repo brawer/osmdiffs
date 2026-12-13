@@ -483,7 +483,7 @@ pub(super) fn assemble(lines: &[Geometry]) -> Option<(MultiPolygon, bool)> {
 }
 
 /// Whether `geometry` has any lines.
-fn has_lines(geometry: &Geometry) -> bool {
+pub(super) fn has_lines(geometry: &Geometry) -> bool {
     match geometry {
         Geometry::LineString(_) | Geometry::MultiLineString(_) | Geometry::Line(_) => true,
         Geometry::GeometryCollection(gc) => gc.0.iter().any(has_lines),

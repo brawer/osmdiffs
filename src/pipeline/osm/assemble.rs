@@ -1,4 +1,4 @@
-use super::{BlobReader, Prunings, decode_feature_id, encode_feature_id, osm_type_str};
+use super::{BlobReader, Prunings, admin, decode_feature_id, encode_feature_id, osm_type_str};
 use crate::{
     geometry::{GeometryBuilder, PolygonFill, build_line, build_ring},
     make_progress_bar,
@@ -567,13 +567,14 @@ fn assemble_leaf_relations<'a>(
                             continue;
                         }
 
-                        let members = relation
+                        let members: Vec<(RelationMemberType, u64, &str)> = relation
                             .members()
-                            .map(|(_role, member_id, member_type)| (member_type, member_id));
+                            .map(|(role, member_id, member_type)| (member_type, member_id, role))
+                            .collect();
                         let relation_type = relation_type_tag(relation.tags());
                         let Some(geometry) = assemble_relation_geometry(
                             relation_type,
-                            members,
+                            &members,
                             coords,
                             &ways.ways_in_relations,
                             /* leaf_relations */ None,
@@ -770,14 +771,19 @@ fn assemble_super_relations(
                 let rel_geometry = {
                     let feature = fti.feature.as_ref().expect("feature");
                     let relation_type = relation_type_from_feature_tags(&feature.tags, strings);
-                    let rel_members = feature.relation_members.iter().map(|m| {
-                        decode_feature_id(m.id).unwrap_or_else(|| {
-                            panic!("unexpected osm_type for feature_id={}", m.id)
+                    let rel_members: Vec<(RelationMemberType, u64, &str)> = feature
+                        .relation_members
+                        .iter()
+                        .map(|m| {
+                            let (member_type, id) = decode_feature_id(m.id).unwrap_or_else(|| {
+                                panic!("unexpected osm_type for feature_id={}", m.id)
+                            });
+                            (member_type, id, strings.get(m.role as usize))
                         })
-                    });
+                        .collect();
                     assemble_relation_geometry(
                         relation_type,
-                        rel_members,
+                        &rel_members,
                         coords,
                         ways_geometry,
                         Some(leaf_relations_geometry),
@@ -1054,28 +1060,109 @@ fn polygon_fill_for_relation_type(relation_type: Option<&str>) -> PolygonFill {
     }
 }
 
+/// The geometry of a relation whose members are `(type, id, role)`.
+///
+/// For `type=multipolygon` and `type=boundary` relations, whose fill
+/// comes from nesting ([PolygonFill::Containment]), only the members
+/// that [admin::is_ring_member] accepts make up the area. A boundary's
+/// `subarea` members, such as a canton's municipalities, would
+/// otherwise become holes; its `admin_centre` and `label` members are
+/// not part of the border either. Should none of those border members
+/// give any geometry, as for a relation that only lists its subareas,
+/// all members are used, as for every other relation type. See
+/// <https://github.com/brawer/osmdiffs/issues/1214>.
 fn assemble_relation_geometry<'a>(
     relation_type: Option<&str>,
-    members: impl Iterator<Item = (RelationMemberType, u64)>,
+    members: &[(RelationMemberType, u64, &str)],
     coords: &CoordTable,
     ways: &GeometryTable<'a>,
     leaf_relations_geometry: Option<&GeometryTable<'a>>,
     super_relations_geometry: Option<&GeometryStore>,
 ) -> Result<Option<Geometry>> {
-    let mut geom_builder = GeometryBuilder::new(polygon_fill_for_relation_type(relation_type));
-    for (member_type, id) in members {
-        if let Some(g) = lookup_relation_member_geometry(
+    let lookup = |member_type: RelationMemberType, id: u64| {
+        lookup_relation_member_geometry(
             member_type,
             id,
             coords,
             ways,
             leaf_relations_geometry,
             super_relations_geometry,
-        )? {
+        )
+    };
+    let all = members.iter().map(|(t, id, _role)| (t.clone(), *id));
+    let fill = polygon_fill_for_relation_type(relation_type);
+    if !matches!(fill, PolygonFill::Containment) {
+        return build_relation_geometry(fill, all, lookup);
+    }
+
+    let border = members
+        .iter()
+        .filter(|(_t, _id, role)| admin::is_ring_member(role))
+        .map(|(t, id, _role)| (t.clone(), *id));
+    if let Some(built) = build_relation_geometry(PolygonFill::Containment, border.clone(), lookup)?
+    {
+        if !admin::has_lines(&built) {
+            return Ok(Some(built));
+        }
+        // Some lines could not be closed into rings. Perhaps OSM maps
+        // the area along the ±180° meridians, as for Antarctica, which
+        // GeometryBuilder tears apart by unwrapping; see [planar_rings].
+        let mut parts = Vec::new();
+        for (member_type, id) in border {
+            if let Some(g) = lookup(member_type, id)? {
+                parts.push(g);
+            }
+        }
+        return Ok(Some(planar_rings(&parts).unwrap_or(built)));
+    }
+    build_relation_geometry(PolygonFill::Containment, all, lookup)
+}
+
+/// The geometries of `members`, combined by a [GeometryBuilder] with
+/// `fill`.
+fn build_relation_geometry(
+    fill: PolygonFill,
+    members: impl Iterator<Item = (RelationMemberType, u64)>,
+    lookup: impl Fn(RelationMemberType, u64) -> Result<Option<Geometry>>,
+) -> Result<Option<Geometry>> {
+    let mut geom_builder = GeometryBuilder::new(fill);
+    for (member_type, id) in members {
+        if let Some(g) = lookup(member_type, id)? {
             geom_builder.add(&g);
         }
     }
     Ok(geom_builder.finish())
+}
+
+/// The area of a multipolygon or boundary relation whose border
+/// members have the geometries `parts`, stitched in plain longitude
+/// and latitude by [admin::stitch_planar], for rings that OSM maps
+/// along the ±180° meridians. Rings that are already closed, such as
+/// islands, take part as they are; their nesting decides what is a
+/// hole. None unless every part is a line or polygon, and every line
+/// ends up in a closed ring.
+fn planar_rings(parts: &[Geometry]) -> Option<Geometry> {
+    fn rings_of(polygon: &geo::Polygon, lines: &mut Vec<Geometry>) {
+        lines.push(Geometry::LineString(polygon.exterior().clone()));
+        for interior in polygon.interiors() {
+            lines.push(Geometry::LineString(interior.clone()));
+        }
+    }
+    let mut lines: Vec<Geometry> = Vec::with_capacity(parts.len());
+    for part in parts {
+        match part {
+            Geometry::LineString(_) | Geometry::MultiLineString(_) => lines.push(part.clone()),
+            Geometry::Polygon(p) => rings_of(p, &mut lines),
+            Geometry::MultiPolygon(mp) => mp.0.iter().for_each(|p| rings_of(p, &mut lines)),
+            _ => return None,
+        }
+    }
+    let mut polygons = admin::stitch_planar(&lines)?;
+    Some(if polygons.0.len() == 1 {
+        Geometry::Polygon(polygons.0.remove(0))
+    } else {
+        Geometry::MultiPolygon(polygons)
+    })
 }
 
 fn lookup_relation_member_geometry<'a>(
@@ -1256,6 +1343,151 @@ mod tests {
         }
 
         Ok(())
+    }
+
+    /// A made-up canton, like the one of `tests/test_data/admin-units.py`:
+    /// a square of six border ways, 8.0..8.2 E and 47.0..47.1 N, that
+    /// lists its two municipalities and a neighbourhood as `subarea`
+    /// members, and its town hall as `admin_centre`. None of them may
+    /// punch holes into the area, or end up as extra parts of it; see
+    /// <https://github.com/brawer/osmdiffs/issues/1214>.
+    #[test]
+    fn relation_geometry_uses_border_members_only() -> Result<()> {
+        use RelationMemberType::{Node, Relation, Way};
+        use geo::{Area, Contains, LineString, Point, Polygon};
+        let workdir = TempDir::new()?;
+        let dir = workdir.path();
+        let square = |x0: f64, y0: f64, x1: f64, y1: f64| {
+            Geometry::Polygon(Polygon::new(
+                LineString::from(vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]),
+                vec![],
+            ))
+        };
+        let line = |c: &[(f64, f64)]| Geometry::LineString(LineString::from(c.to_vec()));
+        let ways = vec![
+            (101, line(&[(8.0, 47.0), (8.1, 47.0)])),
+            (102, line(&[(8.1, 47.0), (8.2, 47.0)])),
+            (103, line(&[(8.2, 47.0), (8.2, 47.1)])),
+            (104, line(&[(8.2, 47.1), (8.1, 47.1)])),
+            (105, line(&[(8.1, 47.1), (8.0, 47.1)])),
+            (106, line(&[(8.0, 47.1), (8.0, 47.0)])),
+        ];
+        let ways = GeometryTable::create(ways.into_iter(), dir, &dir.join("ways"), 1 << 20)?;
+        let subareas = vec![
+            (301, square(8.0, 47.0, 8.1, 47.1)),
+            (302, square(8.1, 47.0, 8.2, 47.1)),
+            (303, square(8.02, 47.02, 8.04, 47.04)),
+        ];
+        let subareas =
+            GeometryTable::create(subareas.into_iter(), dir, &dir.join("rels"), 1 << 20)?;
+        let town_hall = geo::coord! { x: 8.05, y: 47.05 };
+        let coords = CoordTable::create(
+            std::iter::once((20, town_hall)),
+            dir,
+            &dir.join("coords"),
+            1 << 20,
+        )?;
+        let build = |relation_type, members: &[(RelationMemberType, u64, &str)]| {
+            assemble_relation_geometry(
+                relation_type,
+                members,
+                &coords,
+                &ways,
+                Some(&subareas),
+                None,
+            )
+        };
+
+        let mut canton: Vec<(RelationMemberType, u64, &str)> =
+            (101..=106).map(|id| (Way, id, "outer")).collect();
+        canton.extend([
+            (Relation, 301, "subarea"),
+            (Relation, 302, "subarea"),
+            (Relation, 303, "subarea"),
+            (Node, 20, "admin_centre"),
+        ]);
+        let geometry = build(Some("boundary"), &canton)?.expect("geometry");
+        let Geometry::Polygon(polygon) = &geometry else {
+            panic!("expected a polygon, got {geometry:?}");
+        };
+        assert!(polygon.interiors().is_empty(), "{polygon:?}");
+        assert!((polygon.unsigned_area() - 0.02).abs() < 1e-9);
+        assert!(polygon.contains(&Point::new(8.03, 47.03)));
+
+        // Before #1214, with every member, the neighbourhood would have
+        // become a hole, had the canton listed it as its only subarea.
+        let all = canton
+            .iter()
+            .filter(|(_t, id, _role)| *id != 301 && *id != 302)
+            .map(|(t, id, _role)| (t.clone(), *id));
+        let lookup =
+            |t, id| lookup_relation_member_geometry(t, id, &coords, &ways, Some(&subareas), None);
+        let unfiltered =
+            build_relation_geometry(PolygonFill::Containment, all, lookup)?.expect("geometry");
+        assert!(!unfiltered.contains(&Point::new(8.03, 47.03)));
+
+        // A relation of only subareas still gets the geometry of all
+        // its members.
+        let only_subareas = [(Relation, 301, "subarea"), (Relation, 302, "subarea")];
+        let geometry = build(Some("boundary"), &only_subareas)?.expect("geometry");
+        assert!((geometry.unsigned_area() - 0.02).abs() < 1e-9);
+
+        // Other relation types keep members of any role.
+        let route = [(Way, 101, "forward"), (Way, 102, "backward")];
+        let geometry = build(Some("route"), &route)?.expect("geometry");
+        assert!(matches!(geometry, Geometry::LineString(ref l) if l.0.len() == 3));
+        Ok(())
+    }
+
+    /// Antarctica as OSM maps it (relation 2186646), very coarsely: a
+    /// ring along 60° S from 180° to −180°, down the −180° meridian,
+    /// back along 85.05° S, and up the 180° meridian; with an island,
+    /// already closed. [GeometryBuilder] can't close the ring, so
+    /// [planar_rings] has to.
+    #[test]
+    fn planar_rings_closes_rings_along_the_antimeridian() {
+        use geo::{Area, LineString, Polygon};
+        let ways: &[&[(f64, f64)]] = &[
+            &[(180.0, -60.0), (90.0, -60.0), (0.0, -60.0)],
+            &[(0.0, -60.0), (-90.0, -60.0), (-180.0, -60.0)],
+            &[(-180.0, -60.0), (-180.0, -85.05)],
+            &[(-180.0, -85.05), (-90.0, -85.05), (0.0, -85.05)],
+            &[(0.0, -85.05), (90.0, -85.05), (180.0, -85.05)],
+            &[(180.0, -85.05), (180.0, -60.0)],
+        ];
+        let mut parts: Vec<Geometry> = ways
+            .iter()
+            .map(|w| Geometry::LineString(LineString::from(w.to_vec())))
+            .collect();
+        let island = Polygon::new(
+            LineString::from(vec![
+                (10.0, -55.0),
+                (11.0, -55.0),
+                (11.0, -54.0),
+                (10.0, -55.0),
+            ]),
+            vec![],
+        );
+        parts.push(Geometry::Polygon(island));
+
+        let mut builder = GeometryBuilder::new(PolygonFill::Containment);
+        for part in &parts {
+            builder.add(part);
+        }
+        let built = builder.finish().expect("geometry");
+        assert!(admin::has_lines(&built), "test needs an unclosed ring");
+
+        let Some(Geometry::MultiPolygon(stitched)) = planar_rings(&parts) else {
+            panic!("expected a multipolygon");
+        };
+        assert_eq!(stitched.0.len(), 2);
+        let area = stitched.unsigned_area();
+        assert!((area - (360.0 * 25.05 + 0.5)).abs() < 1e-6, "{area}");
+
+        // A ring that stays open, and a point, are not stitched.
+        assert_eq!(planar_rings(&parts[1..]), None);
+        let point = Geometry::Point(geo::Point::new(0.0, -70.0));
+        assert_eq!(planar_rings(&[parts.clone(), vec![point]].concat()), None);
     }
 
     #[test]
