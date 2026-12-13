@@ -44,8 +44,8 @@ use crate::tables::{AdminTable, AdminTableWriter, GeometryTable, NewAdminUnit};
 use anyhow::{Ok, Result};
 use geo::algorithm::buffer::{BufferStyle, LineJoin};
 use geo::{
-    BoundingRect, Buffer, ChamberlainDuquetteArea, Contains, CoordsIter, Geometry, Intersects,
-    MultiPolygon, Polygon, Rect, Simplify, Translate, coord,
+    Area, BoundingRect, Buffer, ChamberlainDuquetteArea, Contains, CoordsIter, Geometry,
+    Intersects, MultiPolygon, Polygon, Rect, Simplify, Translate, coord,
 };
 use indicatif::MultiProgress;
 use osm_pbf_iter::{Blob, Primitive, PrimitiveBlock, RelationMemberType};
@@ -278,6 +278,125 @@ pub(super) fn grow(geometry: &MultiPolygon, tolerance: f64) -> MultiPolygon {
             })
             .collect(),
     )
+}
+
+/// The polygons of a unit relation whose ring members are `lines`, as
+/// built by [build_line], and whether they had to be stitched by
+/// [stitch_planar].
+///
+/// [GeometryBuilder] unwraps lines across the antimeridian, which is
+/// what most relations there need. But OSM maps some areas as rings in
+/// plain longitude and latitude, with edges along the ±180° meridians:
+/// Antarctica runs along 60° S from 180° to −180°, down the −180°
+/// meridian, back along 85.05° S, and up the 180° meridian. Unwrapping
+/// tears such a ring apart. So when the builder leaves lines that it
+/// couldn't close, the lines are stitched again as they are; if that
+/// closes them all, its result is used instead.
+pub(super) fn assemble(lines: &[Geometry]) -> Option<(MultiPolygon, bool)> {
+    let mut builder = GeometryBuilder::new(PolygonFill::Containment);
+    for line in lines {
+        builder.add(line);
+    }
+    let built = builder.finish()?;
+    let open = has_lines(&built);
+    let polygons = polygons(built);
+    if !open {
+        return polygons.map(|p| (p, false));
+    }
+    match stitch_planar(lines) {
+        Some(stitched) => Some((stitched, true)),
+        None => polygons.map(|p| (p, false)),
+    }
+}
+
+/// Whether `geometry` has any lines.
+fn has_lines(geometry: &Geometry) -> bool {
+    match geometry {
+        Geometry::LineString(_) | Geometry::MultiLineString(_) | Geometry::Line(_) => true,
+        Geometry::GeometryCollection(gc) => gc.0.iter().any(has_lines),
+        _ => false,
+    }
+}
+
+/// `lines` joined into rings at shared end points, without moving any
+/// line by 360°, and the rings nested into polygons: a ring inside an
+/// odd number of others is a hole. None unless every line ends up in a
+/// closed ring.
+pub(super) fn stitch_planar(lines: &[Geometry]) -> Option<MultiPolygon> {
+    let mut parts: Vec<Vec<geo::Coord>> = Vec::new();
+    for line in lines {
+        match line {
+            Geometry::LineString(l) => parts.push(l.0.clone()),
+            Geometry::MultiLineString(m) => parts.extend(m.0.iter().map(|l| l.0.clone())),
+            _ => return None,
+        }
+    }
+    let key = |c: &geo::Coord| (c.x.to_bits(), c.y.to_bits());
+    let mut ends: HashMap<(u64, u64), Vec<usize>> = HashMap::new();
+    for (i, part) in parts.iter().enumerate() {
+        if part.len() < 2 {
+            return None;
+        }
+        ends.entry(key(&part[0])).or_default().push(i);
+        ends.entry(key(&part[part.len() - 1])).or_default().push(i);
+    }
+    let mut used = vec![false; parts.len()];
+    let mut rings: Vec<geo::LineString> = Vec::new();
+    for start in 0..parts.len() {
+        if used[start] {
+            continue;
+        }
+        used[start] = true;
+        let mut ring = parts[start].clone();
+        while ring.first() != ring.last() {
+            let end = *ring.last().expect("not empty");
+            let next = ends.get(&key(&end))?.iter().copied().find(|i| !used[*i])?;
+            used[next] = true;
+            let mut part = parts[next].clone();
+            if part[0] != end {
+                part.reverse();
+            }
+            ring.extend_from_slice(&part[1..]);
+        }
+        if ring.len() >= 4 {
+            rings.push(geo::LineString::new(ring));
+        }
+    }
+    let polygons: Vec<Polygon> = rings.into_iter().map(|r| Polygon::new(r, vec![])).collect();
+    let depth = |i: usize| {
+        let point = geo::InteriorPoint::interior_point(&polygons[i]);
+        polygons
+            .iter()
+            .enumerate()
+            .filter(|(j, p)| *j != i && point.is_some_and(|q| p.contains(&q)))
+            .count()
+    };
+    let depths: Vec<usize> = (0..polygons.len()).map(depth).collect();
+    let mut outers: Vec<Polygon> = Vec::new();
+    let mut outer_index: HashMap<usize, usize> = HashMap::new();
+    for (i, polygon) in polygons.iter().enumerate() {
+        if depths[i].is_multiple_of(2) {
+            outer_index.insert(i, outers.len());
+            outers.push(polygon.clone());
+        }
+    }
+    for (i, polygon) in polygons.iter().enumerate() {
+        if depths[i].is_multiple_of(2) {
+            continue;
+        }
+        // The hole belongs to the smallest outer ring around it.
+        let point = geo::InteriorPoint::interior_point(polygon)?;
+        let owner = (0..polygons.len())
+            .filter(|j| depths[*j] + 1 == depths[i] && polygons[*j].contains(&point))
+            .min_by(|a, b| {
+                polygons[*a]
+                    .unsigned_area()
+                    .total_cmp(&polygons[*b].unsigned_area())
+            })?;
+        let ring = polygon.exterior().clone();
+        outers[outer_index[&owner]].interiors_push(ring);
+    }
+    (!outers.is_empty()).then(|| MultiPolygon::new(outers))
 }
 
 /// The polygons in `geometry`, the result of a [GeometryBuilder]: its
@@ -686,12 +805,17 @@ pub(super) fn build<'a>(
     );
     let relations = AtomicU64::new(0);
     let without_geometry = AtomicU64::new(0);
+    let stitched_planar = AtomicU64::new(0);
     let missing_ways = AtomicU64::new(0);
     thread::scope(|s| {
         let progress_bar = &progress_bar;
         let way_lines = &way_lines;
-        let (relations, without_geometry, missing_ways) =
-            (&relations, &without_geometry, &missing_ways);
+        let (relations, without_geometry, missing_ways, stitched_planar) = (
+            &relations,
+            &without_geometry,
+            &missing_ways,
+            &stitched_planar,
+        );
         let num_workers = usize::from(thread::available_parallelism()?);
         let (blob_tx, blob_rx) = sync_channel::<Blob>(num_workers);
         let (unit_tx, unit_rx) = sync_channel::<Unit>(1024);
@@ -708,19 +832,19 @@ pub(super) fn build<'a>(
                         continue;
                     };
                     relations.fetch_add(1, Ordering::Relaxed);
-                    let mut builder = GeometryBuilder::new(PolygonFill::Containment);
+                    let mut lines: Vec<Geometry> = Vec::new();
                     for (role, id, member_type) in relation.members() {
                         if member_type != RelationMemberType::Way || !is_ring_member(role) {
                             continue;
                         }
                         match way_lines.lookup(id) {
-                            Some(line) => builder.add(&line),
+                            Some(line) => lines.push(line),
                             None => {
                                 missing_ways.fetch_add(1, Ordering::Relaxed);
                             }
                         }
                     }
-                    let Some(polygons) = builder.finish().and_then(polygons) else {
+                    let Some((polygons, planar)) = assemble(&lines) else {
                         let n = without_geometry.fetch_add(1, Ordering::Relaxed);
                         if n < 20 {
                             log::warn!(
@@ -730,6 +854,9 @@ pub(super) fn build<'a>(
                         }
                         continue;
                     };
+                    if planar {
+                        stitched_planar.fetch_add(1, Ordering::Relaxed);
+                    }
                     let names = unit_names(&kind, relation.tags());
                     let names = names.into_iter().map(String::from).collect();
                     let id = encode_feature_id(RelationMemberType::Relation, relation.id);
@@ -768,6 +895,7 @@ pub(super) fn build<'a>(
         units_by_kind = counts.by_kind().as_str(),
         unit_relations = relations.load(Ordering::Relaxed),
         relations_without_geometry = without_geometry.load(Ordering::Relaxed),
+        relations_stitched_planar = stitched_planar.load(Ordering::Relaxed),
         place_ways = place_ways.load(Ordering::Relaxed),
         missing_member_ways = missing_ways.load(Ordering::Relaxed),
         missing_nodes = missing_nodes.load(Ordering::Relaxed),
@@ -1160,6 +1288,91 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    /// Antarctica as OSM maps it (relation 2186646), very coarsely: a
+    /// ring in plain longitude and latitude, along 60° S from 180° to
+    /// −180°, down the −180° meridian, back along 85.05° S, and up the
+    /// 180° meridian, in member ways running the same way as OSM's.
+    /// The geometry builder can't close this ring, so [assemble] has to
+    /// fall back to [stitch_planar].
+    #[test]
+    fn test_antarctica() -> Result<()> {
+        let ways: &[&[(f64, f64)]] = &[
+            &[(180.0, -60.0), (90.0, -60.0), (0.0, -60.0)],
+            &[(0.0, -60.0), (-90.0, -60.0), (-180.0, -60.0)],
+            &[(-180.0, -60.0), (-180.0, -77.7)],
+            &[(-180.0, -77.7), (-180.0, -85.05)],
+            &[(-180.0, -85.05), (-90.0, -85.05), (0.0, -85.05)],
+            &[(0.0, -85.05), (90.0, -85.05), (180.0, -85.05)],
+            &[(180.0, -85.05), (180.0, -77.7)],
+            &[(180.0, -77.7), (180.0, -60.0)],
+        ];
+        let lines: Vec<Geometry> = ways
+            .iter()
+            .map(|w| build_line(w.iter().map(|(x, y)| coord! { x: *x, y: *y }).collect()))
+            .collect::<Option<_>>()
+            .expect("lines");
+        let (polygons, planar) = assemble(&lines).expect("polygons");
+        assert!(planar);
+        assert_eq!(polygons.0.len(), 1);
+        let unit = make_unit(
+            1,
+            "admin_level=2".into(),
+            vec!["Antarctica".into()],
+            polygons,
+        );
+        assert!(unit.fits && unit.around_pole);
+        let workdir = TempDir::new()?;
+        let mut writer = AdminTableWriter::create(&path(workdir.path()))?;
+        write_unit(&mut writer, &mut Counts::default(), unit)?;
+        let table = writer.finish()?;
+        let inside = [
+            ("McMurdo Station", -77.85, 166.67),
+            ("Vostok Station", -78.46, 106.84),
+            ("Palmer Station", -64.77, -64.05),
+            ("Dumont d'Urville Station", -66.66, 140.0),
+            ("just east of the antimeridian", -70.0, -179.99),
+            ("just west of the antimeridian", -70.0, 179.99),
+        ];
+        for (place, lat, lng) in inside {
+            assert_eq!(
+                names_at(&table, lat, lng),
+                ["admin_level=2 Antarctica"],
+                "{place}"
+            );
+        }
+        // OSM's ring stops at 85.05° S, the edge of the Web Mercator
+        // map, so the South Pole itself is not in it.
+        let outside = [
+            ("Ushuaia", -54.8, -68.3),
+            ("Hobart", -42.88, 147.33),
+            ("Cape Town", -33.92, 18.42),
+            ("South Georgia", -54.28, -36.5),
+            ("South Pole", -89.99, 0.0),
+        ];
+        for (place, lat, lng) in outside {
+            assert!(names_at(&table, lat, lng).is_empty(), "{place}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn test_stitch_planar() {
+        let line = |c: &[(f64, f64)]| Geometry::LineString(LineString::from(c.to_vec()));
+        // A square with a square hole, each ring in two halves, one of
+        // them reversed.
+        let lines = [
+            line(&[(0.0, 0.0), (4.0, 0.0), (4.0, 4.0)]),
+            line(&[(0.0, 0.0), (0.0, 4.0), (4.0, 4.0)]),
+            line(&[(1.0, 1.0), (2.0, 1.0), (2.0, 2.0)]),
+            line(&[(2.0, 2.0), (1.0, 2.0), (1.0, 1.0)]),
+        ];
+        let stitched = stitch_planar(&lines).expect("polygons");
+        assert_eq!(stitched.0.len(), 1);
+        assert_eq!(stitched.0[0].interiors().len(), 1);
+        // A ring that doesn't close.
+        assert_eq!(stitch_planar(&lines[..3]), None);
     }
 
     #[test]

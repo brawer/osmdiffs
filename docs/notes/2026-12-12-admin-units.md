@@ -213,8 +213,19 @@ still doesn't fit is left out and logged, never clamped. A test checks
 this on a very coarse copy of the country's OSM polygon, started from
 four places.
 
-Rings around a pole, as Antarctica's would be, are not handled; the
-build log counts them as `units_around_pole`.
+OSM maps some areas differently: as rings in plain longitude and
+latitude, with edges along the ±180° meridians. Antarctica
+(relation 2186646) runs along 60° S from 180° to −180°, down the −180°
+meridian, back along 85.05° S, and up the 180° meridian. Unwrapping
+tears such a ring apart, and the builder leaves open lines. So when
+that happens, the member lines are stitched again as they are, at
+shared end points without any shifting; if that closes every line,
+its result is used instead. A test checks this on a coarse copy of
+Antarctica. The build log counts these units as
+`relations_stitched_planar`, and units that span all longitudes as
+`units_around_pole`. (Antarctica itself is tagged `boundary=continent`,
+so it isn't a unit; but claims or other areas there may be mapped the
+same way.)
 
 ## Trying it on two extracts
 
