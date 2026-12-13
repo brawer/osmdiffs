@@ -210,8 +210,8 @@ in Guam at 144° E, Puerto Rico would end up at 294°. The table's
 shifted by 360° where that brings it closer to zero, and if it still
 doesn't fit, each of its polygons is shifted on its own. A unit that
 still doesn't fit is left out and logged, never clamped. A test checks
-this on the country's actual OSM polygon
-(`tests/test_data/usa-boundary.wkt`), started from four places.
+this on a very coarse copy of the country's OSM polygon, started from
+four places.
 
 Rings around a pole, as Antarctica's would be, are not handled; the
 build log counts them as `units_around_pole`.
