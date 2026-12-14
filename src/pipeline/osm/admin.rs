@@ -37,7 +37,7 @@
 use super::prune::Prunings;
 use super::streets::is_language_name_key;
 use super::{BlobReader, encode_feature_id};
-use crate::geometry::{GeometryBuilder, PolygonFill, build_line, build_ring};
+use crate::geometry::{GeometryBuilder, PolygonFill, build_line, build_ring, is_valid_polygon};
 use crate::make_progress_bar;
 use crate::matchers::address::estate_key;
 use crate::matchers::street::{MATCH_KEY_VERSION, match_key};
@@ -47,7 +47,7 @@ use anyhow::{Ok, Result};
 use geo::algorithm::buffer::{BufferStyle, LineJoin};
 use geo::{
     Area, BoundingRect, Buffer, ChamberlainDuquetteArea, Contains, CoordsIter, Geometry,
-    Intersects, MultiPolygon, Polygon, Rect, Simplify, Translate, Validation, coord,
+    Intersects, MultiPolygon, Polygon, Rect, Simplify, Translate, coord,
 };
 use indicatif::MultiProgress;
 use osm_pbf_iter::{Blob, Primitive, PrimitiveBlock, RelationMemberType};
@@ -442,7 +442,7 @@ pub(super) fn grow(geometry: &MultiPolygon, tolerance: f64) -> MultiPolygon {
                 let simplified = polygon.simplify(epsilon);
                 let ok = simplified.exterior().0.len() >= 4
                     && simplified.interiors().iter().all(|r| r.0.len() >= 4)
-                    && simplified.is_valid();
+                    && is_valid_polygon(&simplified);
                 if ok { simplified } else { polygon }
             })
             .collect(),
