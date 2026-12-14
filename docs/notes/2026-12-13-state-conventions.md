@@ -86,6 +86,91 @@ OSM itself is inconsistent. There, it may be better to leave ATP's value
 as it is and to ask the local mapping community to settle on one
 convention.
 
+## Measured on the planet (v0.9.9, December 2026)
+
+The v0.9.9 run of 2026-12-14 (planet 2026-12-07, ATP run
+`2026-12-05-13-32-33`) logged the following.
+
+**The extra pass** took 5.9 minutes (`elapsed_ms` 356,203) over
+175.8 million indexed features, of which 1.99 million have
+`addr:state` or `addr:province` (1.49 million and 0.51 million
+values). 1,941,713 values (97%) name a unit around the feature,
+59,903 don't, and 25 features have no unit at all. 1,097 of the
+1,939 units that OSM values name have at least 10 features and so a
+convention of their own.
+
+**By country or by unit.** Over the 60 countries, weighted by
+values, a rule by country predicts 95.5% of OSM's values and a rule
+by unit 97.5%. Without the United States, which is 62% of all values
+and nearly uniform, it is 88.4% against 93.7%. The rule by unit helps
+most where countries are federal or mixed: Italy (0.59 → 0.90),
+Thailand (0.65 → 0.97), Iraq (0.44 → 0.85), China (0.76 → 0.93),
+Chile (0.66 → 0.94), Brazil (0.81 → 0.93). It reaches 0.95 or more in
+24 of the 60 countries, among them the US, Japan, Korea, Australia,
+India, Peru, the Philippines and South Africa. It stays below 0.8 in
+Canada (0.68), Mexico (0.80), Argentina (0.78), Vietnam (0.72),
+Poland (0.74) and a few small samples. 167 units with at least 20
+features have no convention that covers 90% of them, for example
+Ontario, Québec, Alberta, São Paulo, Minas Gerais, Ciudad de México,
+Buenos Aires, Delhi, Maharashtra, 北京市 and 上海市.
+
+**ATP against OSM.** Of 2,976,064 ATP values, 1,904,825 (64%)
+already agree with the convention, 125,795 are in another form,
+362,017 use the other key, 236,399 both, 304,204 name no unit and
+41,655 are in units and countries without a convention. 475,561 were
+compared with their country's convention because their unit had too
+few OSM features. By country:
+
+- **US**: 1,464,387 of 1,468,836 agree.
+- **Japan**: 90,531 agree; 32,635 use `addr:state` where OSM uses
+  `addr:province` (`addr:state=東京都` 3,685 times).
+- **Canada**: 4 of 114,243 agree, since ATP always writes
+  `addr:state`. The convention then differs by province:
+  `addr:state=ON→addr:province=Ontario` (42,879), but `QC`, `BC`, `AB`
+  and `SK` stay codes.
+- **Australia**: 69,681 agree; 6,490 full names would become codes
+  (`Victoria→VIC`).
+- **Brazil**: 27,333 agree; 18,054 are in the other form, in both
+  directions (`MG→Minas Gerais`, `São Paulo→SP`), as OSM itself is
+  mixed by state.
+- **India**: 53,241 agree; most of the 11,771 others are in capitals
+  (`GUJARAT→Gujarat`).
+
+**What the `top_rewrites` show is wrong.** Rewriting as logged
+would do harm in these cases:
+
+1. *Values that name the country.* `addr:state=Thailand→addr:province=ประเทศไทย`
+   (1,418), `UK→United Kingdom` (736), `Česká republika→Česko`,
+   `ID→Indonesia`, `TW→臺灣`. Mexico has 3,269 OSM values that name an
+   `admin_level=2` unit. These should be dropped, not rewritten; a
+   country is never a unit for this.
+2. *Conventions learned from a handful of values.* France, Great
+   Britain and Germany have hardly any `addr:state` in the feature
+   index (Great Britain 111 values, Germany 98), but the country
+   convention applies anyway, so all of France's regions would move to
+   `addr:province` (`Ile-de-France→addr:province=Île-de-France`,
+   10,992), and `Scotland` would become `Alba / Scotland`. A country
+   convention needs a minimum count, like the unit's 10. Below it, the
+   question is rather whether to drop the value.
+3. *Changing the key also changes the level.* `addr:state=Lombardia→addr:province=Lombardia`
+   (1,976) keeps the region but moves it to the key that Italy uses
+   for the *provincia*; `addr:state=Stockholm→addr:province=Stockholms kommun`
+   picks a municipality. A rewrite should only change the key if the
+   unit is at the level that the convention's units are at.
+4. *The log shows a form where it should show a value*:
+   `addr:state=mazowieckie→addr:province=alternative` (4,796),
+   `Ciudad de México→addr:state=alternative`, and in the US
+   `addr:state=MI→addr:state=?` (29). Only the log is affected, but a
+   rewrite would need the value.
+
+So, for the decisions in the plan on
+[#1185](https://github.com/brawer/osmdiffs/issues/1185): rewriting
+by unit looks safe for the US, Japan, Korea, Australia, South Africa,
+the Philippines and India (case only), once country-level units and
+thin country conventions are left out. Canada, Mexico, Argentina,
+Brazil, Poland and Vietnam are mixed in OSM itself, so their ATP
+values are better left as they are.
+
 ## Not in this step
 
 - Rewriting ATP's `addr:state` in the `address` column.

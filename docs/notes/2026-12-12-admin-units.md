@@ -386,6 +386,40 @@ for 9,120 of them, a municipality has that name, and for 310 a
 suburb. Countries are separated by `;`. This is the per-country table
 that #1188 needs.
 
+## Measured on the planet (v0.9.9, December 2026)
+
+The v0.9.9 run of 2026-12-14 (planet 2026-12-07, ATP run
+`2026-12-05-13-32-33`) logged:
+
+| Assumption | Expected | Measured |
+|---|---|---|
+| units | about 773,000 boundary relations, plus place areas | 1,044,733 units from 819,167 relations and 227,762 closed `place` ways; `admin_level` 8 / 9 / 10: 252,390 / 181,473 / 229,048 |
+| boundary nodes | 180–340 million | 159.4 million |
+| node IDs and positions kept by `prune` | 3–5.5 GB for positions | 1.3 GB of IDs, 2.6 GB of positions; member lines 2.6 GB |
+| polygons for nearly all relations | | 2,196 relations without geometry (0.27%); 20 logged as "could not build a polygon" |
+| longitudes fit in `i32` | 0 beyond | 0 beyond; 13 units around a pole; 198 relations stitched along the antimeridian |
+| table size | about 1 GB | 1.22 GB, of which 0.76 GB geometry |
+| growing adds few vertices | | 262.7 million vertices before simplifying, 53.77 million after, 53.94 million after growing (+0.3%) |
+| the workdir's peak grows by less than 10 GB | | by 5.9 GB, from 192.2 to 198.1 GB |
+| the extra passes take about 10 minutes | | `import_osm.admin` took **84 minutes**, and `import_osm.prune` 18 minutes more than in v0.9.8 (50 against 32) |
+| a lookup takes about a microsecond | | mean 25 µs, p50 16 µs, p99 0.5 ms, max 26 ms; 5.7 million lookups, so about 2.5 CPU minutes in all |
+| a lookup needs a few polygon tests | | 8.6 polygon tests per lookup, 5.2 edges per test, 5.4 units found per lookup |
+
+So the table and the disk are as planned, but the time is not.
+`import_osm.admin` is eight times slower than expected, and lookups
+25 times slower than on the Swiss and Japanese extracts. The step
+logs no progress between its start and the finished table, so the
+next thing to measure is which part of it (way pass, stitching,
+simplifying and growing, covering) takes the time.
+
+For `addr:city`, 2,331,769 ATP values are the exact name of a unit
+around the feature, 980,822 its current name in another form, 56,456
+an alternative and 1,416 a historic name, and 915,163 name no unit.
+For `addr:state` and `addr:province` together: 2,407,311 exact,
+205,833 current, 53,732 alternative, 2,638 historic and 304,198 none.
+The conventions that OSM uses for `addr:state` are in
+[`2026-12-13-state-conventions.md`](2026-12-13-state-conventions.md).
+
 ## Not in this step
 
 - The `address` column doesn't change yet. Normalising `addr:city`,
@@ -393,9 +427,26 @@ that #1188 needs.
   recognising places in one-line addresses come next, guided by the
   logs.
 - Streets that OSM maps as relations, such as squares
-  (`type=multipolygon` with `highway=pedestrian` or `place=square`,
-  about 58,000 on the planet), are still missing from the street-name
-  index. The unit relation pass could pick them up later.
-- The feature index's own relation assembly still ignores member
-  roles. It doesn't keep boundaries, so this hasn't mattered, but a
-  kept relation with a `subarea` member would get a hole.
+  (`type=multipolygon` with `highway=pedestrian` or `place=square`),
+  were missing from the street-name index. This was fixed in
+  [#1215](https://github.com/brawer/osmdiffs/pull/1215), through
+  `prune`'s relation pass rather than the unit relation pass. The
+  v0.9.9 planet run indexed 15,404 such relations with 34,865 member
+  ways, not the 58,000 estimated here: only named ones count.
+  Comparing v0.9.9's `conflated.parquet` with v0.9.8's (same ATP
+  run), 345 ATP addresses with a structured `addr:street` found their
+  street for the first time, nearly all of them squares
+  (`Elämänaukio`, `Place de la Mairie`, `Sechseläutenplatz`,
+  `Lindenplatz`, `Marktplatz`), most in France, Germany, Switzerland
+  and Finland. More squares were found from one-line addresses, but
+  those can't be told apart from the effect of the new splitting
+  rules.
+- The feature index's own relation assembly ignored member roles. It
+  doesn't keep boundaries, but a kept relation with a `subarea` member
+  would get a hole. [#1216](https://github.com/brawer/osmdiffs/pull/1216)
+  fixed this. On the planet it matters little: of the 20,648
+  relations in both the v0.9.8 and v0.9.9 `conflated.parquet` with
+  the same version, 53 changed geometry, and only 9 of these have a
+  member that isn't `outer`, `inner` or role-less (mostly `label` and
+  `entrance / exit`). The others most likely changed because their
+  member ways were edited.
