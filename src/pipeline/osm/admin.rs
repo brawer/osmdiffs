@@ -54,6 +54,7 @@ use osm_pbf_iter::{Blob, Primitive, PrimitiveBlock, RelationMemberType};
 use rayon::prelude::*;
 use s2::cell::Cell;
 use s2::cellid::CellID;
+use s2::cellunion::CellUnion;
 use s2::region::RegionCoverer;
 use std::collections::HashMap;
 use std::fs::File;
@@ -82,8 +83,18 @@ pub(super) const PLACE_KINDS: &[&str] = &[
     "neighbourhood",
 ];
 
-/// At most this many S2 cells cover a unit.
+/// At most this many S2 cells cover a unit of one polygon; see
+/// [covering_budget].
 const MAX_COVERING_CELLS: usize = 32;
+
+/// How many more cells a unit may have for each polygon beyond its
+/// first, so that a far-away island gets cells of its own instead of
+/// one coarse cell that also spans the ocean and other countries.
+const COVERING_CELLS_PER_EXTRA_POLYGON: usize = 4;
+
+/// At most this many S2 cells cover any unit, however many polygons it
+/// has.
+const MAX_MULTIPOLYGON_COVERING_CELLS: usize = 256;
 
 /// The finest S2 level of a covering cell, about 150 m across. A finer
 /// border cell would save few polygon tests.
@@ -608,43 +619,73 @@ enum Relation {
     Border,
 }
 
-fn relate(cell: CellID, geometry: &MultiPolygon) -> Relation {
+/// A unit's polygons, with the bounding box of each, so that [relate]
+/// can skip the polygons far from a cell.
+struct Prepared<'a> {
+    geometry: &'a MultiPolygon,
+    boxes: Vec<Option<Rect>>,
+}
+
+impl<'a> Prepared<'a> {
+    fn new(geometry: &'a MultiPolygon) -> Self {
+        let boxes = geometry.iter().map(|p| p.bounding_rect()).collect();
+        Prepared { geometry, boxes }
+    }
+
+    /// Whether any edge of the polygons touches `rect`, boundary included.
+    fn edge_touches(&self, rect: &Rect) -> bool {
+        self.geometry
+            .iter()
+            .zip(&self.boxes)
+            .any(|(polygon, bbox)| {
+                bbox.is_some_and(|b| b.intersects(rect))
+                    && std::iter::once(polygon.exterior())
+                        .chain(polygon.interiors())
+                        .any(|ring| ring.lines().any(|line| line.intersects(rect)))
+            })
+    }
+}
+
+/// How the cell `cell` relates to `geometry`, judged by the cell's
+/// bounding rectangle. If no edge of the polygons touches the rectangle,
+/// it lies wholly inside or wholly outside them, and its center tells
+/// which. This takes one pass over the edges, which is much cheaper than
+/// `geo`'s general `contains` between two polygons.
+fn relate(cell: CellID, geometry: &Prepared) -> Relation {
     let bound = Cell::from(cell).rect_bound();
     let (lng_lo, lng_hi) = (bound.lng_lo().deg(), bound.lng_hi().deg());
     let (lat_lo, lat_hi) = (bound.lat_lo().deg(), bound.lat_hi().deg());
     if lng_lo > lng_hi {
         return Relation::Border; // across the antimeridian
     }
-    let mut touches = false;
+    let mut inside = false;
     // A polygon across the antimeridian may have longitudes beyond ±180°.
     for dx in [0.0, 360.0, -360.0] {
         let rect = Rect::new(
             coord! { x: lng_lo + dx, y: lat_lo },
             coord! { x: lng_hi + dx, y: lat_hi },
-        )
-        .to_polygon();
-        if !geometry.intersects(&rect) {
-            continue;
+        );
+        if geometry.edge_touches(&rect) {
+            return Relation::Border;
         }
-        if geometry.contains(&rect) {
-            return Relation::Inside;
-        }
-        touches = true;
+        inside |= geometry.geometry.contains(&rect.center());
     }
-    if touches {
-        Relation::Border
+    if inside {
+        Relation::Inside
     } else {
         Relation::Outside
     }
 }
 
-/// The S2 cells covering `geometry`, at most [MAX_COVERING_CELLS], and
-/// for each whether it is interior, i.e. inside the polygon. Starts
-/// from the covering of the bounding box, which the `s2` crate can
-/// compute, drops the cells outside the polygon, and splits the largest
-/// border cells while the budget allows.
-pub(super) fn covering(geometry: &MultiPolygon) -> Vec<(CellID, bool)> {
-    let Some(bbox) = geometry.bounding_rect() else {
+/// How many cells may cover a unit of `polygons` polygons.
+fn covering_budget(polygons: usize) -> usize {
+    let extra = polygons.saturating_sub(1) * COVERING_CELLS_PER_EXTRA_POLYGON;
+    (MAX_COVERING_CELLS + extra).min(MAX_MULTIPOLYGON_COVERING_CELLS)
+}
+
+/// The S2 cells covering the bounding box of `polygon`, a few of them.
+fn cover_bounding_box(polygon: &Polygon) -> Vec<CellID> {
+    let Some(bbox) = polygon.bounding_rect() else {
         return Vec::new();
     };
     let wrap = |x: f64| (x + 180.0).rem_euclid(360.0) - 180.0;
@@ -665,19 +706,62 @@ pub(super) fn covering(geometry: &MultiPolygon) -> Vec<(CellID, bool)> {
         min_level: 0,
         max_level: MAX_COVERING_LEVEL as u8,
         level_mod: 1,
-        max_cells: MAX_COVERING_CELLS / 2,
+        max_cells: 4,
     };
+    coverer.covering(&rect).0
+}
+
+/// `cells` normalized, and then coarsened until there are at most
+/// `max_cells`: each round replaces the finest cells by their parents.
+fn coarsen(cells: Vec<CellID>, max_cells: usize) -> Vec<CellID> {
+    let mut union = CellUnion(cells);
+    union.normalize();
+    while union.0.len() > max_cells {
+        let Some(finest) = union.0.iter().map(|c| c.level()).max() else {
+            break;
+        };
+        if finest == 0 {
+            break;
+        }
+        for cell in union.0.iter_mut() {
+            if cell.level() == finest {
+                *cell = cell.parent(finest - 1);
+            }
+        }
+        union.normalize();
+    }
+    union.0
+}
+
+/// The S2 cells covering `geometry`, at most [covering_budget], and for
+/// each whether it is interior, i.e. inside the polygon.
+///
+/// Starts from the cells covering the bounding box of each polygon on
+/// its own, merged with S2's cell-union normalization and coarsened to
+/// half the budget. Covering the bounding box of the whole unit instead
+/// gave the United States and France, whose islands span the globe,
+/// about 30 cells of level 2 or 3, none of them interior: a lookup in
+/// Mexico or the Philippines had to test the polygon edges of both
+/// (#1229). Then it drops the cells outside the polygons, and splits the
+/// largest border cells while the budget allows.
+pub(super) fn covering(geometry: &MultiPolygon) -> Vec<(CellID, bool)> {
+    let budget = covering_budget(geometry.0.len());
+    let start = coarsen(
+        geometry.iter().flat_map(cover_bounding_box).collect(),
+        budget / 2,
+    );
+    let prepared = Prepared::new(geometry);
     let mut inside: Vec<CellID> = Vec::new();
     let mut border: Vec<CellID> = Vec::new();
-    for cell in coverer.covering(&rect).0 {
-        match relate(cell, geometry) {
+    for cell in start {
+        match relate(cell, &prepared) {
             Relation::Outside => {}
             Relation::Inside => inside.push(cell),
             Relation::Border => border.push(cell),
         }
     }
     // Split the largest border cell while its children fit the budget.
-    while inside.len() + border.len() + 3 <= MAX_COVERING_CELLS
+    while inside.len() + border.len() + 3 <= budget
         && let Some((i, cell)) = border
             .iter()
             .enumerate()
@@ -687,7 +771,7 @@ pub(super) fn covering(geometry: &MultiPolygon) -> Vec<(CellID, bool)> {
     {
         border.swap_remove(i);
         for child in cell.children() {
-            match relate(child, geometry) {
+            match relate(child, &prepared) {
                 Relation::Outside => {}
                 Relation::Inside => inside.push(child),
                 Relation::Border => border.push(child),
@@ -1437,6 +1521,51 @@ mod tests {
         // A part that can't fit anywhere, such as a ring around a pole.
         let mut pole = MultiPolygon::new(vec![rect(-180.0, 250.0)]);
         assert!(!fit_longitudes(&mut pole));
+    }
+
+    #[test]
+    fn test_covering_far_apart_polygons() {
+        // Squares of about 0.2° around Paris, Tahiti and Réunion. The
+        // bounding box of all three spans most of the globe.
+        let square = |lng: f64, lat: f64| {
+            polygon![
+                (x: lng - 0.1, y: lat - 0.1),
+                (x: lng + 0.1, y: lat - 0.1),
+                (x: lng + 0.1, y: lat + 0.1),
+                (x: lng - 0.1, y: lat + 0.1),
+                (x: lng - 0.1, y: lat - 0.1),
+            ]
+        };
+        let places = [(2.35, 48.86), (-149.43, -17.65), (55.53, -21.11)];
+        let unit = MultiPolygon::new(places.iter().map(|(x, y)| square(*x, *y)).collect());
+        let cells = covering(&unit);
+        assert!(cells.len() <= covering_budget(3));
+        for (lng, lat) in places {
+            let leaf = CellID::from(s2::latlng::LatLng::from_degrees(lat, lng));
+            assert!(
+                cells.iter().any(|(c, _)| c.contains(&leaf)),
+                "{lat},{lng} not covered"
+            );
+        }
+        // Mexico City, Manila and the middle of the Atlantic are far from
+        // every square, so no cell may reach them.
+        for (lat, lng) in [(19.43, -99.13), (14.6, 120.98), (20.0, -40.0)] {
+            let leaf = CellID::from(s2::latlng::LatLng::from_degrees(lat, lng));
+            assert!(
+                !cells.iter().any(|(c, _)| c.contains(&leaf)),
+                "{lat},{lng} covered"
+            );
+        }
+        // Each square is covered by cells about its own size.
+        assert!(cells.iter().all(|(c, _)| c.level() >= 7), "{cells:?}");
+    }
+
+    #[test]
+    fn test_covering_budget() {
+        assert_eq!(covering_budget(0), MAX_COVERING_CELLS);
+        assert_eq!(covering_budget(1), MAX_COVERING_CELLS);
+        assert_eq!(covering_budget(3), MAX_COVERING_CELLS + 8);
+        assert_eq!(covering_budget(10_000), MAX_MULTIPOLYGON_COVERING_CELLS);
     }
 
     #[test]
