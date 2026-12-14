@@ -19,7 +19,7 @@ mod unparsed;
 pub(crate) use corner::Crossing;
 pub(crate) use cyrillic::{block_number, estate_key, osm_house_number};
 pub(crate) use floor::floors;
-pub(crate) use milestone::{ref_key, ref_keys, tidy_milestone};
+pub(crate) use milestone::{ref_key, ref_keys, road_names, tidy_milestone};
 pub(crate) use split::{SplitAddress, split_street_address};
 pub(crate) use turkish::{
     neighbourhood_base, neighbourhood_key, turkish_neighbourhood, turkish_title_case,

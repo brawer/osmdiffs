@@ -3,7 +3,11 @@
 //! SN KM 12`, `KM 14.5 CARRETERA AL PACIFICO`. OSM tags them with the
 //! road in `addr:street` and the distance in `addr:milestone`, as the
 //! [proposal](https://wiki.openstreetmap.org/wiki/Proposal:Addr:milestone)
-//! describes. See `docs/notes/2026-12-11-address-formats.md`.
+//! describes. Lines in Cyrillic (`М2 (70 км, слева)`, `20км
+//! Ялуторовского тракта`) have a rule of their own,
+//! [split_cyrillic_milestone]; in Russia, Ukraine, Belarus and
+//! Kazakhstan, OSM puts their kilometre into `addr:street`. See
+//! `docs/notes/2026-12-11-address-formats.md`.
 
 use super::nonumber::NO_NUMBER_WORDS;
 
@@ -21,6 +25,9 @@ pub(super) const KM_WORDS: &[&str] = &[
 /// with both as written in `line`: `SS 16` and `309+314`. `None` if
 /// the line names no kilometre, or no road with letters next to it.
 pub(super) fn split_milestone(line: &str) -> Option<(&str, &str)> {
+    if super::cyrillic::is_cyrillic(line) {
+        return split_cyrillic_milestone(line);
+    }
     split_road_km(line)
 }
 
@@ -229,12 +236,611 @@ fn find_km(line: &str) -> Option<(usize, usize, usize)> {
     None
 }
 
+/// The house number after the road and kilometre of a Cyrillic line,
+/// as `split_milestone` gave them: `1` in `МКАД, 106-й километр, 1`.
+/// `None` for lines in other scripts, whose kilometre is their number.
+pub(super) fn milestone_house_number<'a>(line: &'a str, road: &str, km: &str) -> Option<&'a str> {
+    if !super::cyrillic::is_cyrillic(line) {
+        return None;
+    }
+    let end = |s: &str| s.as_ptr() as usize - line.as_ptr() as usize + s.len();
+    let from = end(km).max(end(road));
+    super::cyrillic::house_number_from(line, from, SIDE_WORDS)
+}
+
+/// Words for a kilometre in Russian, Ukrainian and Belarusian,
+/// lowercase. The long ones may be inflected: `километре`, `кілометрі`.
+pub(super) const CYRILLIC_KM_WORDS: &[&str] = &["км", "километр", "кілометр", "кіламетр"];
+
+/// Words before a road that say what it is, lowercase, without a
+/// trailing dot: `а/д Москва-Челябинск`, `трасса М-4 "Дон"`, `тер.
+/// автодороги Выборгское шоссе`, `автошлях Київ-Одеса`, `вдоль а/д`.
+pub(super) const CYRILLIC_ROAD_WORDS: &[&str] = &[
+    "а.д",
+    "а/д",
+    "а/м",
+    "автодорога",
+    "автодороги",
+    "автомагистраль",
+    "автомагистрали",
+    "автомобильная",
+    "автомобильной",
+    "автотраса",
+    "автотрасса",
+    "автотрассы",
+    "автошлях",
+    "автошляху",
+    "вдоль",
+    "вздовж",
+    "дорога",
+    "дороги",
+    "магистраль",
+    "магистрали",
+    "на",
+    "тер",
+    "территория",
+    "тр",
+    "траса",
+    "траси",
+    "трасса",
+    "трассы",
+    "фад",
+    "федеральная",
+    "федеральной",
+];
+
+/// Words for the side of the road, lowercase: `(70 км, слева)`,
+/// `(ліворуч)`, `(16 км внутренняя сторона)`.
+const SIDE_WORDS: &[&str] = &[
+    "внешняя",
+    "внутренняя",
+    "зліва",
+    "левая",
+    "ліворуч",
+    "правая",
+    "праворуч",
+    "слева",
+    "справа",
+    "сторона",
+];
+
+/// Street types before a kilometre that make it part of a street's
+/// name, as in `ул. 117 км КАД` or `вул. 6-й км Овідіопольської
+/// дороги, 10/2`, lowercase.
+const STREET_WORDS: &[&str] = &["вул", "вулиця", "пер", "провулок", "ул", "улица"];
+
+/// Words that start a building, a plot or a village rather than a
+/// road, lowercase: `д.Гурлёво`, `зд.1`, `соор.60`, `з/у 1`, `вл20с1`.
+const BUILDING_WORDS: &[&str] = &[
+    "вл",
+    "д",
+    "дом",
+    "з/у",
+    "зд",
+    "здание",
+    "к",
+    "корп",
+    "лит",
+    "с",
+    "соор",
+    "сооружение",
+    "стр",
+    "строение",
+    "уч",
+];
+
+/// The road and the kilometre of a Cyrillic line, both as written:
+/// `М2` and `70 км` for `М2 (70 км, слева)`, `Ялуторовского тракта`
+/// and `20км` for `20км Ялуторовского тракта`, `автошлях Київ-Харків`
+/// and `45км+20м` for `автошлях Київ-Харків 45км+20м (ліворуч)`.
+///
+/// The kilometre is a number before `км` (`70 км`, `448-й км`, `7км+300м`)
+/// or after it (`км 20-й`, `км32+900`). The road is the rest of its
+/// part of the line, cut at commas and brackets: first what comes
+/// before the kilometre, then what comes after it, then the text
+/// before the bracket that the kilometre is in (`М2 (70 км)`) or the
+/// part before it (`Автошлях Київ-Одеса, 226км+310м`). Words such as
+/// `а/д` and `трасса` (see [CYRILLIC_ROAD_WORDS]) and the side of the
+/// road are dropped. A distance from a place (`2 км от с.
+/// Новопичугово`) is no kilometre, and a kilometre after a street
+/// type (`ул. 117 км КАД`) is part of a street's name, so neither
+/// gives a road.
+fn split_cyrillic_milestone(line: &str) -> Option<(&str, &str)> {
+    let (start, end) = find_cyrillic_km(line)?;
+    let km = &line[start..end];
+    let head = &line[..start];
+    let open = unclosed_bracket(head);
+    let clause_start = head
+        .rfind([',', ';'])
+        .map(|i| i + 1)
+        .into_iter()
+        .chain(open.map(|i| i + 1))
+        .max()
+        .unwrap_or(0);
+    let rest = &line[end..];
+    let after_end = end
+        + rest
+            .find(|c: char| matches!(c, ',' | ';') || (open.is_some() && c == ')'))
+            .unwrap_or(rest.len());
+    let before = &line[clause_start..start];
+    if before
+        .split_whitespace()
+        .next()
+        .is_some_and(|w| STREET_WORDS.contains(&w.trim_end_matches('.').to_lowercase().as_str()))
+    {
+        return None;
+    }
+    // `на 247 км ФАД "Москва-Уфа"`: the road comes after.
+    let before = if last_word(before.trim_end()).eq_ignore_ascii_case("на")
+        || last_word(before.trim_end()) == "НА"
+    {
+        ""
+    } else {
+        before
+    };
+    // The part before, `Автошлях Київ-Одеса` in `Автошлях Київ-Одеса,
+    // 226км+310м`, and the text before the bracket, `М2` in `М2 (70 км,
+    // слева)` and `М-2 (слева, 151-й км)`.
+    let part_before = |head: &'_ str| -> &str {
+        let from = top_level_comma(head)
+            .into_iter()
+            .chain(unclosed_bracket(head))
+            .max()
+            .map_or(0, |i| i + 1);
+        &line[from..head.len()]
+    };
+    // `а/д М-4 Дон, справа, 1074 км` skips `справа`.
+    let mut previous = (clause_start > 0 && open.is_none_or(|open| clause_start > open + 1))
+        .then(|| part_before(&line[..clause_start - 1]));
+    while let Some(part) = previous
+        && tidy_cyrillic_road(part).is_empty()
+        && part.as_ptr() as usize > line.as_ptr() as usize
+    {
+        let at = part.as_ptr() as usize - line.as_ptr() as usize;
+        previous = line[..at]
+            .ends_with([',', ';'])
+            .then(|| part_before(&line[..at - 1]));
+    }
+    let outer = [previous, open.map(|open| part_before(&line[..open]))];
+    let road = [Some(before), Some(&line[end..after_end])]
+        .into_iter()
+        .chain(outer)
+        .flatten()
+        .map(tidy_cyrillic_road)
+        .find(|r| is_cyrillic_road(r))?;
+    // `ул. Придорожная 1а, (М5 Урал 647км справа)` has a street and
+    // house number besides: these win, and the road is a note.
+    let span = |s: &str| {
+        let at = s.as_ptr() as usize - line.as_ptr() as usize;
+        at..at + s.len()
+    };
+    if let Some((street, _)) = super::cyrillic::split_cyrillic(line) {
+        let (street_at, km_at, road_at) = (span(street), span(km), span(road));
+        let apart = |a: &std::ops::Range<usize>, b: &std::ops::Range<usize>| {
+            a.end <= b.start || b.end <= a.start
+        };
+        if apart(&street_at, &km_at)
+            && apart(&street_at, &road_at)
+            && !word_in(first_word(street), BUILDING_WORDS)
+        {
+            return None;
+        }
+    }
+    Some((road, km))
+}
+
+/// Where the kilometre of a Cyrillic line starts and ends, with its
+/// number, ordinal ending, word and metres: `70 км`, `448-й км`,
+/// `7км+300м`, `297 км + 250`, `км. 305-й`, `км 997+008 м`.
+fn find_cyrillic_km(line: &str) -> Option<(usize, usize)> {
+    // Lowercase, char by char where that keeps the byte offsets.
+    let lower: String = line
+        .chars()
+        .map(|c| match c.to_lowercase().collect::<Vec<_>>()[..] {
+            [l] if l.len_utf8() == c.len_utf8() => l,
+            _ => c,
+        })
+        .collect();
+    for (start, _) in line.char_indices() {
+        if line[..start].ends_with(char::is_alphabetic) {
+            continue;
+        }
+        let Some(word) = CYRILLIC_KM_WORDS
+            .iter()
+            .filter(|w| lower[start..].starts_with(**w))
+            .max_by_key(|w| w.len())
+        else {
+            continue;
+        };
+        let mut word_end = start + word.len();
+        if *word == "км" {
+            if line[word_end..].starts_with(char::is_alphabetic) {
+                continue;
+            }
+        } else {
+            // `километре`, `кілометрі`
+            word_end += line[word_end..]
+                .chars()
+                .take_while(|c| c.is_alphabetic())
+                .map(char::len_utf8)
+                .sum::<usize>();
+        }
+        let span = match number_before(line, start) {
+            Some(number_start) => Some((number_start, metres_after(line, word_end))),
+            None => number_after(line, word_end).map(|end| (start, metres_after(line, end))),
+        };
+        let Some((from, to)) = span else {
+            continue;
+        };
+        if is_distance(&lower[to..]) {
+            continue;
+        }
+        return Some((from, to));
+    }
+    None
+}
+
+/// Where the number before a kilometre word at `word_start` starts:
+/// `70` in `70 км`, `448-й` in `448-й км`, `167,6` in `167,6 км`.
+fn number_before(line: &str, word_start: usize) -> Option<usize> {
+    let head = line[..word_start].trim_end_matches(' ');
+    // An ordinal ending of up to three letters: `448-й`, `40й`, `183-м`.
+    let letters = head.len() - head.trim_end_matches(char::is_alphabetic).len();
+    let head = if letters > 0 {
+        let ending = &head[head.len() - letters..];
+        if ending.chars().count() > 3 {
+            return None;
+        }
+        head[..head.len() - letters]
+            .trim_end_matches(' ')
+            .trim_end_matches('-')
+            .trim_end_matches(' ')
+    } else {
+        head
+    };
+    let digits = |s: &str| s.len() - s.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+    let n = digits(head);
+    if n == 0 {
+        return None;
+    }
+    let mut start = head.len() - n;
+    // `167,6`
+    if letters == 0
+        && n <= 3
+        && let Some(whole) = head[..start].strip_suffix([',', '.'])
+        && digits(whole) > 0
+    {
+        start = whole.len() - digits(whole);
+    }
+    // `111+050 км`
+    if letters == 0
+        && let Some(whole) = head[..start].trim_end().strip_suffix('+')
+        && digits(whole.trim_end()) > 0
+    {
+        let whole = whole.trim_end();
+        start = whole.len() - digits(whole);
+    }
+    let prev = line[..start].chars().next_back();
+    if prev.is_some_and(|c| c.is_alphanumeric() || matches!(c, '+' | '-' | '/' | '.' | ',')) {
+        return None;
+    }
+    Some(start)
+}
+
+/// Where the number after a kilometre word ending at `word_end` ends:
+/// `км 20-й`, `км. 305`, `км32`. `None` if there is none.
+fn number_after(line: &str, word_end: usize) -> Option<usize> {
+    let rest = &line[word_end..];
+    let skipped = rest.len() - rest.trim_start_matches(['.', ' ', ':']).len();
+    let at = word_end + skipped;
+    let n = line[at..].bytes().take_while(u8::is_ascii_digit).count();
+    if n == 0 {
+        return None;
+    }
+    let mut end = at + n;
+    // `20-й`, `305-й`
+    let rest = &line[end..];
+    let ending = rest.trim_start_matches('-');
+    let letters: usize = ending
+        .chars()
+        .take_while(|c| c.is_alphabetic())
+        .map(char::len_utf8)
+        .sum();
+    if (1..=6).contains(&letters) {
+        end += rest.len() - ending.len() + letters;
+    } else if letters > 0 {
+        return None;
+    }
+    Some(end)
+}
+
+/// The end of the metres after a kilometre that ends at `end`, if any:
+/// `+300м` in `7км+300м`, ` + 250` in `297 км + 250`, `+008 м` in `км
+/// 997+008 м`. `end` if there are none.
+fn metres_after(line: &str, end: usize) -> usize {
+    let rest = &line[end..];
+    let Some(plus) = rest.trim_start_matches(['.', ' ']).strip_prefix('+') else {
+        return end;
+    };
+    let digits_at = plus.trim_start_matches(' ');
+    let n = digits_at.bytes().take_while(u8::is_ascii_digit).count();
+    if n == 0 || n > 3 {
+        return end;
+    }
+    let mut at = line.len() - digits_at.len() + n;
+    let unit = line[at..].trim_start_matches(' ');
+    // `м`, `м.`, `метров`
+    let after = unit
+        .strip_prefix("метр")
+        .map(|a| a.trim_start_matches(char::is_alphabetic))
+        .or_else(|| unit.strip_prefix('м'));
+    if let Some(after) = after
+        && !after.starts_with(char::is_alphabetic)
+    {
+        at = line.len() - after.len();
+        if line[at..].starts_with('.') {
+            at += 1;
+        }
+    }
+    at
+}
+
+/// Whether `rest`, in lowercase, after a number of kilometres makes it
+/// a distance from a place: `от с. Новопичугово`, `к северу`, `на
+/// Юго-Восток`. But `в сторону Воронежа` is the direction of travel.
+fn is_distance(rest: &str) -> bool {
+    let mut words = rest
+        .split(|c: char| !c.is_alphabetic() && c != '-')
+        .filter(|w| !w.is_empty());
+    match words.next() {
+        Some("от" | "до" | "к" | "від") => true,
+        Some("на") => words.next().is_some_and(|w| {
+            [
+                "север",
+                "юг",
+                "восток",
+                "запад",
+                "північ",
+                "південь",
+                "схід",
+                "захід",
+            ]
+            .iter()
+            .any(|d| w.starts_with(d))
+        }),
+        _ => false,
+    }
+}
+
+/// The byte offset of the last `,` or `;` in `s` outside brackets.
+fn top_level_comma(s: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut found = None;
+    for (i, c) in s.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            ',' | ';' if depth == 0 => found = Some(i),
+            _ => {}
+        }
+    }
+    found
+}
+
+/// The byte offset of the last `(` in `s` that isn't closed in `s`.
+fn unclosed_bracket(s: &str) -> Option<usize> {
+    let mut open = Vec::new();
+    for (i, c) in s.char_indices() {
+        match c {
+            '(' => open.push(i),
+            ')' => {
+                open.pop();
+            }
+            _ => {}
+        }
+    }
+    open.pop()
+}
+
+/// The last word of `s`: its trailing letters, dots and slashes.
+fn last_word(s: &str) -> &str {
+    let word = s.trim_end_matches(|c: char| c.is_alphabetic() || matches!(c, '.' | '/'));
+    &s[word.len()..]
+}
+
+/// The first word of `s`: its leading letters, dots and slashes, as in
+/// `а/д` before `"Кола"`. Empty if a digit or a dash follows them, as
+/// in the road numbers `М2` and `М-4`.
+fn first_word(s: &str) -> &str {
+    let rest = s.trim_start_matches(|c: char| c.is_alphabetic() || matches!(c, '.' | '/'));
+    if rest.starts_with(|c: char| c.is_ascii_digit() || c == '-') {
+        return "";
+    }
+    &s[..s.len() - rest.len()]
+}
+
+fn word_in(word: &str, list: &[&str]) -> bool {
+    !word.is_empty() && list.contains(&word.trim_end_matches('.').to_lowercase().as_str())
+}
+
+/// `road` without the words around it that aren't its name: `а/д`,
+/// `трасса` and the like (see [CYRILLIC_ROAD_WORDS]), the side of the
+/// road, a trailing `территория`, notes in brackets without a digit
+/// (`(в сторону Санкт-Петербурга)`, but not `(М-8)`), and punctuation.
+fn tidy_cyrillic_road(road: &str) -> &str {
+    let mut road = trim(road);
+    loop {
+        let before = road;
+        if road.ends_with(')')
+            && let Some(open) = road.rfind('(')
+            && !road[open..].contains(|c: char| c.is_ascii_digit())
+        {
+            road = trim(&road[..open]);
+        }
+        let mut first = first_word(road);
+        // `тер.автодорога М5 Урал`
+        if let Some(dot) = first.find('.')
+            && dot + 1 < first.len()
+            && word_in(&first[..dot], CYRILLIC_ROAD_WORDS)
+        {
+            first = &first[..dot + 1];
+        }
+        if (word_in(first, CYRILLIC_ROAD_WORDS) || word_in(first, SIDE_WORDS))
+            && (first.ends_with('.')
+                || !road[first.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '-'))
+        {
+            road = trim(&road[first.len()..]);
+        }
+        let last = last_word(road);
+        let head = &road[..road.len() - last.len()];
+        if (word_in(last, SIDE_WORDS) || word_in(last, &["тер", "территория"]))
+            && (head.is_empty() || head.ends_with(char::is_whitespace))
+        {
+            road = trim(head);
+        }
+        if road == before {
+            return road;
+        }
+    }
+}
+
+/// Whether `road` may name a road: it has a letter, and isn't a
+/// building or plot such as `д. 5`, `соор.60` or `4а`, a settlement
+/// such as `с. Пичугино` or a district such as `Сальский р-н`.
+fn is_cyrillic_road(road: &str) -> bool {
+    use super::cyrillic::{REGION_WORDS, SETTLEMENT_WORDS};
+    let first = first_word(road);
+    let last = road.split_whitespace().next_back().unwrap_or_default();
+    road.chars().any(char::is_alphabetic)
+        && !road.starts_with(|c: char| c.is_ascii_digit())
+        && !word_in(first, BUILDING_WORDS)
+        && !word_in(first, SIDE_WORDS)
+        && !word_in(first, SETTLEMENT_WORDS)
+        && !word_in(last, REGION_WORDS)
+}
+
+/// The names under which to look up `road`, a road of a Cyrillic line:
+/// `road` itself, its name in the nominative if the line gives it in
+/// the genitive (`Ялуторовский тракт` for `Ялуторовского тракта`,
+/// `Житомирське шосе` for `Житомирського шосе`), and `Каширское шоссе`
+/// for `Каширское`, as the stations along Moscow's radial roads give it.
+pub(crate) fn road_names(road: &str) -> Vec<String> {
+    let mut names = vec![road.to_string()];
+    if let Some(nominative) = nominative(road) {
+        names.push(nominative);
+    }
+    let lower = road.to_lowercase();
+    if !road.contains(char::is_whitespace)
+        && road.chars().all(|c| matches!(c, '\u{0400}'..='\u{04FF}'))
+        && (lower.ends_with("кое") || lower.ends_with("ное") || lower.ends_with("вое"))
+    {
+        names.push(format!("{road} шоссе"));
+    }
+    names
+}
+
+/// `road` in the nominative, if it ends in a road type in the genitive
+/// (`тракта`, `шоссе`, `дороги`, `трассы`, `кольца`, `шосе`, `шляху`),
+/// with the adjectives before it: `Старый Тобольский тракт` for `Старого
+/// Тобольского тракта`.
+fn nominative(road: &str) -> Option<String> {
+    use Gender::*;
+    // The genitive, the ending it has, the ending of the nominative,
+    // the gender, and whether the word is Ukrainian.
+    const NOUNS: &[(&str, &str, &str, Gender, bool)] = &[
+        ("тракта", "а", "", Masculine, false),
+        ("шоссе", "", "", Neuter, false),
+        ("дороги", "и", "а", Feminine, false),
+        ("трассы", "ы", "а", Feminine, false),
+        ("кольца", "а", "о", Neuter, false),
+        ("шосе", "", "", Neuter, true),
+        ("шляху", "у", "", Masculine, true),
+    ];
+    let words: Vec<&str> = road.split_whitespace().collect();
+    let (last, before) = words.split_last()?;
+    let (_, genitive, ending, gender, ukrainian) = *NOUNS
+        .iter()
+        .find(|(noun, ..)| last.to_lowercase() == *noun)?;
+    // The adjectives right before the noun.
+    let mut first_adjective = before.len();
+    while first_adjective > 0
+        && adjective_nominative(before[first_adjective - 1], gender, ukrainian).is_some()
+    {
+        first_adjective -= 1;
+    }
+    if first_adjective == before.len() && genitive.is_empty() {
+        return None;
+    }
+    let mut out: Vec<String> = before[..first_adjective]
+        .iter()
+        .map(|w| w.to_string())
+        .collect();
+    out.extend(
+        before[first_adjective..]
+            .iter()
+            .filter_map(|w| adjective_nominative(w, gender, ukrainian)),
+    );
+    out.push(format!("{}{ending}", &last[..last.len() - genitive.len()]));
+    Some(out.join(" "))
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Gender {
+    Masculine,
+    Neuter,
+    Feminine,
+}
+
+/// The nominative of the genitive adjective `word`, for a noun of
+/// `gender`: `Ялуторовский` for `Ялуторовского` (masculine), `Киевское`
+/// for `Киевского` (neuter), `Минская` for `Минской` (feminine), and in
+/// Ukrainian `Житомирське` for `Житомирського` (neuter). `None` if
+/// `word` doesn't end as a genitive adjective.
+fn adjective_nominative(word: &str, gender: Gender, ukrainian: bool) -> Option<String> {
+    use Gender::*;
+    let ends = |e: &str| word.ends_with(e) && word.chars().count() > e.chars().count() + 1;
+    let (genitive, nominative) = match (gender, ukrainian) {
+        (Masculine, false) if ends("его") => ("его", "ий"),
+        (Masculine, false) if ends("ого") => {
+            let stem = word.strip_suffix("ого")?;
+            // `Тобольского` gives `Тобольский`, `Старого` gives `Старый`.
+            let hard = !stem.ends_with(['к', 'г', 'х', 'ж', 'ш', 'ч', 'щ']);
+            ("ого", if hard { "ый" } else { "ий" })
+        }
+        (Masculine, true) if ends("ого") => ("ого", "ий"),
+        (Neuter, false) if ends("ого") => ("ого", "ое"),
+        (Neuter, false) if ends("его") => ("его", "ее"),
+        (Neuter, true) if ends("ого") => ("ого", "е"),
+        (Feminine, _) if ends("ої") => ("ої", "а"),
+        (Feminine, false) if ends("ой") => ("ой", "ая"),
+        (Feminine, false) if ends("ей") => ("ей", "яя"),
+        _ => return None,
+    };
+    Some(format!(
+        "{}{nominative}",
+        &word[..word.len() - genitive.len()]
+    ))
+}
+
 /// The kilometre as `addr:milestone` gives it: a number in kilometres,
 /// with a dot before any fraction, and without trailing zeros. `309+314`
 /// (309 km and 314 m) gives `309.314`, `63.500` and `63, 5` give
-/// `63.5`, `9+5` gives `9.005`. `None` if `km` isn't such a number.
+/// `63.5`, `9+5` gives `9.005`. A kilometre written in Cyrillic loses
+/// its words and ordinal endings: `7км+300м` gives `7.3`, `448-й км`
+/// gives `448`. `None` if `km` isn't such a number.
 pub(crate) fn tidy_milestone(km: &str) -> Option<String> {
-    let km = km.trim();
+    let cyrillic;
+    let km = if km.contains(|c: char| matches!(c, '\u{0400}'..='\u{04FF}')) {
+        // `376км.+700м` is `376+700`.
+        let plus = km.contains('+');
+        cyrillic = km
+            .chars()
+            .filter(|c| !c.is_alphabetic() && *c != '-' && !(plus && *c == '.'))
+            .collect::<String>();
+        cyrillic.trim_matches(|c: char| c.is_whitespace() || matches!(c, '.' | ','))
+    } else {
+        km.trim()
+    };
     let (whole, frac, metres) = match km.find(['.', ',', '+']) {
         Some(at) => (
             km[..at].trim(),
@@ -283,14 +889,14 @@ pub(crate) fn ref_keys(road: &str) -> Vec<String> {
             i += 1;
         }
         let digits: String = chars[start..i].iter().collect();
+        // `М-06` in Ukraine is `М-6` elsewhere.
+        let digits = match digits.trim_start_matches('0') {
+            "" => "0",
+            d => d,
+        };
         // An optional letter after the digits, as in `N-4A`.
-        let suffix = match chars.get(i) {
-            Some(c)
-                if c.is_ascii_alphabetic()
-                    && !chars.get(i + 1).is_some_and(|n| n.is_alphanumeric()) =>
-            {
-                c.to_ascii_lowercase().to_string()
-            }
+        let suffix = match chars.get(i).copied().and_then(ref_letter) {
+            Some(c) if !chars.get(i + 1).is_some_and(|n| n.is_alphanumeric()) => c.to_string(),
             _ => String::new(),
         };
         // The letters before, over dots, spaces and a dash: `S.S. `,
@@ -300,10 +906,10 @@ pub(crate) fn ref_keys(road: &str) -> Vec<String> {
             j -= 1;
         }
         let mut letters = String::new();
-        while j > 0 && (chars[j - 1].is_ascii_alphabetic() || chars[j - 1] == '.') {
+        while j > 0 && (ref_letter(chars[j - 1]).is_some() || chars[j - 1] == '.') {
             j -= 1;
-            if chars[j] != '.' {
-                letters.insert(0, chars[j].to_ascii_lowercase());
+            if let Some(letter) = ref_letter(chars[j]) {
+                letters.insert(0, letter);
             }
         }
         if (1..=4).contains(&letters.len()) && (j == 0 || !chars[j - 1].is_alphanumeric()) {
@@ -388,14 +994,50 @@ fn roman(s: &str) -> Option<u32> {
     u32::try_from(total).ok().filter(|t| *t > 0)
 }
 
-/// `osm_ref`, an OSM `ref` such as `SS16`, `N-340` or `A 4`, as a
-/// compact key like [ref_keys] makes.
+/// `osm_ref`, an OSM `ref` such as `SS16`, `N-340`, `A 4` or `М-06`,
+/// as a compact key like [ref_keys] makes.
 pub(crate) fn ref_key(osm_ref: &str) -> String {
-    national_roads(osm_ref)
+    let mut key = String::with_capacity(osm_ref.len());
+    let chars: Vec<char> = national_roads(osm_ref)
         .chars()
-        .filter(char::is_ascii_alphanumeric)
-        .map(|c| c.to_ascii_lowercase())
-        .collect()
+        .filter_map(|c| ref_letter(c).or(c.is_ascii_digit().then_some(c)))
+        .collect();
+    for (i, &c) in chars.iter().enumerate() {
+        // A leading zero: `М-06` is `m6`.
+        let after_letter = i > 0 && !chars[i - 1].is_ascii_digit();
+        if c == '0' && after_letter && chars.get(i + 1).is_some_and(char::is_ascii_digit) {
+            continue;
+        }
+        key.push(c);
+    }
+    key
+}
+
+/// `c` as a letter of a road number, in lowercase: Latin letters as
+/// they are, and Cyrillic ones as the Latin letters they look like, so
+/// that `М-2` and `Р-254` in Cyrillic, as Russia writes its refs, match
+/// `M2` and `P254` typed in Latin. `None` for other characters.
+fn ref_letter(c: char) -> Option<char> {
+    if c.is_ascii_alphabetic() {
+        return Some(c.to_ascii_lowercase());
+    }
+    let latin = match c.to_lowercase().next()? {
+        'а' => 'a',
+        'в' => 'b',
+        'е' => 'e',
+        'і' => 'i',
+        'к' => 'k',
+        'м' => 'm',
+        'н' => 'h',
+        'о' => 'o',
+        'р' => 'p',
+        'с' => 'c',
+        'т' => 't',
+        'у' => 'y',
+        'х' => 'x',
+        _ => return None,
+    };
+    Some(latin)
 }
 
 #[cfg(test)]
@@ -484,6 +1126,140 @@ mod tests {
     }
 
     #[test]
+    fn cyrillic_milestones() {
+        let s = split_milestone;
+        // The lines of brawer/osmdiffs#1223.
+        assert_eq!(s("М2 (70 км, слева)"), Some(("М2", "70 км")));
+        assert_eq!(
+            s("М8 Москва-Холмогоры (226 км, слева)"),
+            Some(("М8 Москва-Холмогоры", "226 км"))
+        );
+        assert_eq!(
+            s("1109 км автомагистрали \"Дон\""),
+            Some(("\"Дон\"", "1109 км"))
+        );
+        assert_eq!(
+            s("вдоль а/д Отрадно-Ольгинское-Новокубанск-Армавир км32+900, слева"),
+            Some(("Отрадно-Ольгинское-Новокубанск-Армавир", "км32+900"))
+        );
+        assert_eq!(
+            s("автошлях Київ-Харків 45км+20м (ліворуч)"),
+            Some(("Київ-Харків", "45км+20м"))
+        );
+        assert_eq!(
+            s("20км Ялуторовского тракта"),
+            Some(("Ялуторовского тракта", "20км"))
+        );
+        // Ordinals, the word after the number, and metres.
+        assert_eq!(
+            s("тер. Магистраль М-4 Дон, 448-й км (в сторону Воронежа)"),
+            Some(("М-4 Дон", "448-й км"))
+        );
+        assert_eq!(
+            s("тер. автодорога Москва-Самара, км. 305-й, зд.1"),
+            Some(("Москва-Самара", "км. 305-й"))
+        );
+        assert_eq!(
+            s("а/д «Байкал» 297 км + 250 справа, с. Пичугино"),
+            Some(("«Байкал»", "297 км + 250"))
+        );
+        assert_eq!(
+            s("Новопокровский (а/д Р-254 «Иртыш» км 997+008 м)"),
+            Some(("Р-254 «Иртыш»", "км 997+008 м"))
+        );
+        assert_eq!(
+            s("Челябинский тракт (слева, 18-й км)"),
+            Some(("Челябинский тракт", "18-й км"))
+        );
+        assert_eq!(s("М-2 (слева, 151-й км)"), Some(("М-2", "151-й км")));
+        assert_eq!(
+            s("78-й км МКАД (внешняя сторона)"),
+            Some(("МКАД", "78-й км"))
+        );
+        assert_eq!(
+            s("Ростовская обл., р-н Аксайский, а/д М-4 Дон, справа, 1074 км"),
+            Some(("М-4 Дон", "1074 км"))
+        );
+        assert_eq!(
+            s("Москва, Калужское Шоссе, 45-Й Километр 4а"),
+            Some(("Калужское Шоссе", "45-Й Километр"))
+        );
+        assert_eq!(
+            s("д.Сенинские Дворики на 247 км ФАД \"Москва-Уфа\""),
+            Some(("\"Москва-Уфа\"", "247 км"))
+        );
+        assert_eq!(
+            s("Московская область, г.о.Коломна, д.Санино, тер.автодорога М5 Урал, 94-й км., зд.2"),
+            Some(("М5 Урал", "94-й км"))
+        );
+        // A distance from a place is no kilometre.
+        assert_eq!(s("Р380 (2 км от с.Новопичугово на запад, справа)"), None);
+        assert_eq!(s("Шанда (5км. на Юго-Восток)"), None);
+        // A street named after a kilometre, or a street and house
+        // number besides the road, go to the other rules.
+        assert_eq!(
+            s("деревня Порошкино, ул. 117 км КАД (внешнее кольцо)"),
+            None
+        );
+        assert_eq!(
+            s("Пензенская обл., с. Трофимовка, ул. Придорожная 1а, (М5 Урал 647км справа)"),
+            None
+        );
+        assert_eq!(s("МКАД, 4 (16 км внутренняя сторона)"), None);
+        assert_eq!(s("Ярославское, 1 (40й км)"), None);
+        // `КМ` for котеджне містечко, without a number.
+        assert_eq!(s("вул. Озерна, 17 (біля заїзду на територію КМ)"), None);
+        assert_eq!(s("г. Москва, Варшавское шоссе, д. 87"), None);
+    }
+
+    #[test]
+    fn cyrillic_house_numbers() {
+        let h = |line| {
+            let (road, km) = split_milestone(line).unwrap();
+            milestone_house_number(line, road, km)
+        };
+        assert_eq!(h("Москва, МКАД, 106-й километр, 1"), Some("1"));
+        assert_eq!(h("Р-217 Кавказ, 344-й километр, 1, с.1"), Some("1, с.1"));
+        assert_eq!(
+            h("тер. автодорога Москва-Самара, км. 305-й, зд.1"),
+            Some("1")
+        );
+        assert_eq!(h("Москва, Калужское Шоссе, 45-Й Километр 4а"), Some("4а"));
+        assert_eq!(h("Краснодар-Кропоткин (4 км), 14"), Some("14"));
+        assert_eq!(h("М2 (70 км, слева)"), None);
+        assert_eq!(h("М8 (106 км, з/у №1)"), None);
+        assert_eq!(h("SS 16 KM 309+314 SNC"), None);
+    }
+
+    #[test]
+    fn cyrillic_road_names() {
+        assert_eq!(
+            road_names("Ялуторовского тракта"),
+            ["Ялуторовского тракта", "Ялуторовский тракт"]
+        );
+        assert_eq!(
+            road_names("Старого Тобольского тракта"),
+            ["Старого Тобольского тракта", "Старый Тобольский тракт"]
+        );
+        assert_eq!(
+            road_names("Киевского шоссе"),
+            ["Киевского шоссе", "Киевское шоссе"]
+        );
+        assert_eq!(
+            road_names("Житомирського шосе"),
+            ["Житомирського шосе", "Житомирське шосе"]
+        );
+        assert_eq!(
+            road_names("Минской трассы"),
+            ["Минской трассы", "Минская трасса"]
+        );
+        assert_eq!(road_names("Каширское"), ["Каширское", "Каширское шоссе"]);
+        assert_eq!(road_names("Каширское шоссе"), ["Каширское шоссе"]);
+        assert_eq!(road_names("М-4 Дон"), ["М-4 Дон"]);
+        assert_eq!(road_names("N-630"), ["N-630"]);
+    }
+
+    #[test]
     fn tidy() {
         let t = |s| tidy_milestone(s);
         assert_eq!(t("309+314").as_deref(), Some("309.314"));
@@ -495,6 +1271,14 @@ mod tests {
         assert_eq!(t("012").as_deref(), Some("12"));
         assert_eq!(t("0.8").as_deref(), Some("0.8"));
         assert_eq!(t("12a"), None);
+        assert_eq!(t("70 км").as_deref(), Some("70"));
+        assert_eq!(t("448-й км").as_deref(), Some("448"));
+        assert_eq!(t("км. 305-й").as_deref(), Some("305"));
+        assert_eq!(t("7км+300м").as_deref(), Some("7.3"));
+        assert_eq!(t("297 км + 250").as_deref(), Some("297.25"));
+        assert_eq!(t("км 997+008 м").as_deref(), Some("997.008"));
+        assert_eq!(t("376км.+700м").as_deref(), Some("376.7"));
+        assert_eq!(t("167,6 км").as_deref(), Some("167.6"));
     }
 
     #[test]
@@ -520,5 +1304,16 @@ mod tests {
         assert_eq!(ref_key("SS16"), "ss16");
         assert_eq!(ref_key("N-340"), "n340");
         assert_eq!(ref_key("A 4"), "a4");
+        // Cyrillic refs, as Russia and Ukraine write them, match refs
+        // in Latin letters.
+        assert_eq!(ref_keys("М2"), ["m2"]);
+        assert_eq!(ref_keys("ФАД М-11"), ["m11"]);
+        assert_eq!(ref_keys("а/д Р297(б.М58) 'Амур'"), ["p297"]);
+        assert_eq!(ref_key("М-2"), "m2");
+        assert_eq!(ref_key("M2"), "m2");
+        assert_eq!(ref_key("Р-254"), "p254");
+        assert_eq!(ref_key("М-06"), "m6");
+        assert_eq!(ref_keys("М6"), ["m6"]);
+        assert!(ref_keys("Дон-1").is_empty());
     }
 }
