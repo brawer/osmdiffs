@@ -741,9 +741,12 @@ register (ФИАС) does, and hardly uses `addr:milestone`:
 
 So in Russia, Ukraine, Belarus and Kazakhstan (by `addr:country`),
 the address gets `addr:street` in the most common form, `<road>,
-<N>-й километр` (`кілометр` in Ukraine), and no `addr:milestone`.
-Elsewhere, as in Bulgaria, the kilometre goes to `addr:milestone` as
-before.
+<N>-й километр` (`кілометр` in Ukraine). The `address` column keeps
+`addr:milestone` too, with the metres (`7.3`), for those who read
+the column, but it doesn't go to OSM: the OSM-ready tags
+(`edits::osm_ready`) take only `addr:street` and `addr:housenumber`
+from the column, as they did before for every country. Elsewhere, as
+in Bulgaria, `addr:street` is the road alone, as before.
 
 #### The rule
 
@@ -790,7 +793,7 @@ road signs give it. A road found by its number whose name nearby is
 a town's street (`Трактовая улица` for the `Р-402` through
 Ялуторовск) goes by its number instead. The kilometre is a whole
 number, so `7км+300м` gives `7-й километр`: the official form has no
-metres.
+metres. `addr:milestone` keeps them.
 
 #### How we measured
 

@@ -130,6 +130,25 @@ mod tests {
     }
 
     #[test]
+    fn milestone_stays_in_the_address_column() {
+        let atp = tags(&[
+            ("addr:street_address", "М2 (70 км, слева)"),
+            ("addr:country", "RU"),
+        ]);
+        let address = tags(&[
+            ("addr:milestone", "70"),
+            ("addr:street", "М-2 «Крым», 70-й километр"),
+        ]);
+        assert_eq!(
+            osm_ready_tags(&atp, Some(&address)),
+            tags(&[
+                ("addr:country", "RU"),
+                ("addr:street", "М-2 «Крым», 70-й километр"),
+            ])
+        );
+    }
+
+    #[test]
     fn estate_block() {
         let atp = tags(&[
             ("addr:street_address", "ж.к. Люлин 6, бл. 612"),
