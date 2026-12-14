@@ -428,6 +428,10 @@ fn is_street(seg: &str) -> bool {
             .any(|w| NOTE_WORDS.contains(&w.to_lowercase().as_str()))
 }
 
+/// Number signs that may be written without a space before the
+/// number, as in `№14` or `вл41`.
+const GLUED_SIGNS: &[&str] = &["№", "вл", "влд"];
+
 /// `seg` without a number sign at its start, if one is there and a
 /// digit follows: `87` for `д. 87`, `14` for `№14`.
 fn sign_and_number(seg: &str) -> Option<&str> {
@@ -445,8 +449,10 @@ fn sign_and_number(seg: &str) -> Option<&str> {
     let rest = seg.get(sign.len()..)?;
     let rest = rest.trim_start_matches(|c: char| c == '.' || c.is_whitespace());
     // A sign is a word of its own: `дом 5`, but not `домостроителей 5`.
+    // `№` and `вл` (владение, holding) may touch the number: `№14`,
+    // `вл41`.
     let gap = &seg[sign.len()..seg.len() - rest.len()];
-    (*sign == "№" || !gap.is_empty()).then_some(rest)
+    (GLUED_SIGNS.contains(sign) || !gap.is_empty()).then_some(rest)
 }
 
 /// `seg` as a house number alone, optionally after a number sign: `д.
@@ -489,7 +495,8 @@ fn street_and_number(seg: &str) -> Option<(&str, &str)> {
         .filter(|&(i, c)| {
             i > 0
                 && (c.is_ascii_digit() || c == '№')
-                && seg[..i].ends_with(|p: char| p.is_whitespace() || p == '.' || p == '№')
+                && (seg[..i].ends_with(|p: char| p.is_whitespace() || p == '.' || p == '№')
+                    || glued_sign_before(&seg[..i]))
         })
         .map(|(i, _)| i);
     for at in starts {
@@ -548,6 +555,18 @@ fn street_and_number(seg: &str) -> Option<(&str, &str)> {
         return None;
     }
     None
+}
+
+/// Whether `before` ends with a number sign that may touch its number,
+/// as `вл` does in `Осташковское Шоссе вл22с1/1`, written as a word of
+/// its own.
+fn glued_sign_before(before: &str) -> bool {
+    let lower = before.to_lowercase();
+    GLUED_SIGNS.iter().any(|sign| {
+        *sign != "№"
+            && lower.ends_with(sign)
+            && lower[..lower.len() - sign.len()].ends_with(|c: char| c.is_whitespace() || c == ',')
+    })
 }
 
 /// Whether `tail`, what follows a house number in the same part, is a
@@ -802,11 +821,12 @@ pub(crate) fn osm_house_number(housenumber: &str, country: &str) -> Option<Strin
         return None;
     }
     out.extend(&chars[..i]);
-    // `38/1`, `16-Г/1`
+    // `38/1`, `16-Г/1`; `5\5` is a mistyped `5/5`.
+    let slash = |c: char| if c == '\\' { '/' } else { c };
     let mut second = false;
-    if matches!(at(i), Some('/' | '-')) && digits(i + 1) > i + 1 {
+    if matches!(at(i), Some('/' | '\\' | '-')) && digits(i + 1) > i + 1 {
         let end = digits(i + 1);
-        out.extend(&chars[i..end]);
+        out.extend(chars[i..end].iter().copied().map(slash));
         i = end;
         second = true;
     }
@@ -834,9 +854,9 @@ pub(crate) fn osm_house_number(housenumber: &str, country: &str) -> Option<Strin
         out.extend(letter.to_uppercase());
         i = j + 1;
         // `16-Г/1`
-        if at(i) == Some('/') && digits(i + 1) > i + 1 {
+        if matches!(at(i), Some('/' | '\\')) && digits(i + 1) > i + 1 {
             let end = digits(i + 1);
-            out.extend(&chars[i..end]);
+            out.extend(chars[i..end].iter().copied().map(slash));
             i = end;
         }
     } else if j == i + 1 && at(i) == Some('-') {
@@ -890,7 +910,7 @@ fn building_at(chars: &[char], i: usize) -> Option<(char, usize)> {
 /// The length in bytes of the house number at the start of `s`, or 0:
 /// digits, then optionally a letter, written with or without a space
 /// (`5А`, `1 б`), then optionally `/` or `-` and digits or a letter
-/// (`38/1`, `28-В`, `2/1Б`, `16-Г/1`), then up to two buildings after
+/// (`38/1`, `28-В`, `2/1Б`, `16-Г/1`; `5\5` for `5/5`), then up to two buildings after
 /// `к`, `с` or `стр` (`17к2`, `54 к3`, `25Ак1`, `13к5с2`, `д 3 стр
 /// 1`), as Russian addresses write them in OSM. `6-я` is an ordinal, as
 /// in `линия 6-я`, not a house number.
@@ -951,7 +971,7 @@ fn house_number_len(s: &str) -> usize {
     if building(i).is_none() && letter(i) {
         i += 1;
     }
-    if matches!(at(i), Some('/' | '-')) {
+    if matches!(at(i), Some('/' | '\\' | '-')) {
         let j = digits(i + 1);
         if j > i + 1 {
             i = j;
@@ -960,7 +980,7 @@ fn house_number_len(s: &str) -> usize {
             }
         } else if letter(i + 1) {
             i += 2;
-            if at(i) == Some('/') && digits(i + 1) > i + 1 {
+            if matches!(at(i), Some('/' | '\\')) && digits(i + 1) > i + 1 {
                 i = digits(i + 1);
             }
         }
@@ -971,7 +991,7 @@ fn house_number_len(s: &str) -> usize {
         }
     }
     // `72ак2/1`
-    if at(i) == Some('/') && digits(i + 1) > i + 1 {
+    if matches!(at(i), Some('/' | '\\')) && digits(i + 1) > i + 1 {
         i = digits(i + 1);
     }
     byte(i)
@@ -1067,7 +1087,30 @@ mod tests {
             s("\"вул. Покровська, 40 (біля магазину \"\"Делві\"\")\""),
             Some(("вул. Покровська", "40"))
         );
-        assert_eq!(s("вул. Панаса Мирного, 16\\1, під'їзд №1"), None);
+        assert_eq!(
+            s("вул. Панаса Мирного, 16\\1, під'їзд №1"),
+            Some(("вул. Панаса Мирного", "16\\1"))
+        );
+        assert_eq!(
+            s("вул. Кармелюка, 5\\5, під'їзд №1 (ТІЛЬКИ ДЛЯ МЕШКАНЦІВ)"),
+            Some(("вул. Кармелюка", "5\\5"))
+        );
+        assert_eq!(
+            s("Москва, Шипиловская улица, вл41"),
+            Some(("Шипиловская улица", "41"))
+        );
+        assert_eq!(
+            s("Осташковское Шоссе вл22с1/1"),
+            Some(("Осташковское Шоссе", "22с1/1"))
+        );
+        assert_eq!(
+            s("Варшавское ш., вл206Ас1"),
+            Some(("Варшавское ш", "206Ас1"))
+        );
+        assert_eq!(
+            s("Москва, ул. Народного Ополчения, влд. 20с1"),
+            Some(("ул. Народного Ополчения", "20с1"))
+        );
         assert_eq!(
             s("вул. Грушевського, 2/2 біля відділення №4"),
             Some(("вул. Грушевського", "2/2"))
@@ -1345,6 +1388,9 @@ mod tests {
         assert_eq!(o("38/1").as_deref(), Some("38/1"));
         assert_eq!(o("2/1б").as_deref(), Some("2/1Б"));
         assert_eq!(o("16-Г/1").as_deref(), Some("16Г/1"));
+        assert_eq!(o("5\\5").as_deref(), Some("5/5"));
+        assert_eq!(o("16-Г\\1").as_deref(), Some("16Г/1"));
+        assert_eq!(o("206Ас1").as_deref(), Some("206А с1"));
         assert_eq!(o("8., с. 1").as_deref(), Some("8 с1"));
         assert_eq!(o("87").as_deref(), Some("87"));
         assert_eq!(o("12с1").as_deref(), Some("12 с1"));
@@ -1357,6 +1403,7 @@ mod tests {
         assert_eq!(ua("30-А").as_deref(), Some("30-А"));
         assert_eq!(ua("63 А").as_deref(), Some("63-А"));
         assert_eq!(ua("2/2").as_deref(), Some("2/2"));
+        assert_eq!(ua("16\\1").as_deref(), Some("16/1"));
         assert_eq!(osm_house_number("53б", "DE"), None);
     }
 
@@ -1373,7 +1420,8 @@ mod tests {
             ("54 к3", "54 к3"),
             ("12с1", "12с1"),
             ("5 этаж", "5"),
-            ("16\\1", "16"),
+            ("16\\1", "16\\1"),
+            ("5\\5", "5\\5"),
             ("ул", ""),
             ("6-я", ""),
             ("141 к 1", "141 к 1"),

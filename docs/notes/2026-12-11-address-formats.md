@@ -241,7 +241,13 @@ these rules missed most of their lines:
   …`.
 - A sign may stand before the house number: `д.` or `дом` (house),
   `буд.` (Ukrainian), `зд.` (building), `соор.`, `вл.`, and `№` in
-  Bulgaria.
+  Bulgaria. `вл` (владение, holding) is often glued to the number:
+  `Москва, ул. Перерва, вл65с1`. We write the number without it
+  (`65 с1`), as OSM mappers mostly do: of 127 ATP features with a
+  `вл` address whose OSM match had a house number, 78 wrote the
+  plain number and 33 kept `вл` (#1225).
+- Some lines, mostly from Nova Poshta, write a backslash for the
+  slash: `вул. Кармелюка, 5\5`. We read it as `5/5`.
 - The house number has a Cyrillic letter (`5А`, `121А`, `1 б`) and
   often a building number after `к` or `с`, written as OSM writes it
   in Russia: `17к2`, `54 к3`, `13к5с2`, `д 3 стр 1`.
