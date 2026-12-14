@@ -228,6 +228,27 @@ pub(super) fn split_cyrillic(line: &str) -> Option<(&str, &str)> {
     None
 }
 
+/// The house number at the start of `line[from..]`, as after a road and
+/// kilometre: `1` in `МКАД, 106-й километр, 1`, `1, с.1` in `Р-217
+/// Кавказ, 344-й километр, 1, с.1`, `1` in `км. 305-й, зд.1`, `4а` in
+/// `45-Й Километр 4а`. Parts that are empty or one of `skip`, such as
+/// the side of the road (`справа`), come first. `None` if the next
+/// other part isn't a house number.
+pub(super) fn house_number_from<'a>(line: &'a str, from: usize, skip: &[&str]) -> Option<&'a str> {
+    let segs: Vec<&str> = segments(&line[from..])
+        .into_iter()
+        .map(|seg| {
+            seg.trim_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '(' | ')' | '.'))
+        })
+        .filter(|seg| {
+            let word = seg.trim_end_matches('.').to_lowercase();
+            !seg.is_empty() && !skip.contains(&word.as_str())
+        })
+        .collect();
+    let number = number_alone(segs.first()?)?;
+    Some(with_building(line, number, segs.get(1)))
+}
+
 /// The house number `number`, a slice of `line`, together with the
 /// building in `next` if that part is one, as in `д. 8, корп. 2` or
 /// `д. 3, стр. 1`: then the slice of `line` from the number to the

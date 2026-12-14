@@ -674,6 +674,176 @@ it gives the road alone.
 - Lines with a road and a house number, such as Brazil's `ROD RJ
   140, N 500, KM 05`, which keep going to the general rules.
 
+### Roads and kilometres in Cyrillic (#1223)
+
+Fuel stations in Russia, Ukraine, Belarus and Kazakhstan give a road
+and a kilometre in Cyrillic, mostly from `gazpromneft_ru`, `lukoil`,
+`rosneft_ru`, `tatneft_ru`, `teboil_ru`, `upg_ua` and `okko_ua`:
+
+```text
+М2 (70 км, слева)
+1109 км автомагистрали "Дон"
+тер. Магистраль М-4 Дон, 448-й км (в сторону Воронежа)
+вдоль а/д Отрадно-Ольгинское-Новокубанск-Армавир км32+900, слева
+автошлях Київ-Харків 45км+20м (ліворуч)
+20км Ялуторовского тракта
+Москва, МКАД, 106-й километр, 1
+```
+
+- The kilometre is `км` or `километр` (Ukrainian `кілометр`), before
+  or after the number. The number may have an ordinal ending
+  (`448-й`, `40й`, `7-ой`, `183-м`) and metres after a plus (`7км+300м`,
+  `297 км + 250`, `км 997+008 м`).
+- The road comes before the kilometre, after it (`1109 км
+  автомагистрали "Дон"`, in the genitive), or before a bracket that
+  holds the kilometre and the side of the road (`М2 (70 км, слева)`,
+  where `слева` means on the left). It goes by its number (`М2`,
+  `Р-254`, `А310`, in Cyrillic letters), by its name in quotes
+  (`«Байкал»`), by the towns it joins (`Москва-Челябинск`), or as a
+  street (`Каширское шоссе`, which `gazpromneft_ru` shortens to
+  `Каширское`). Words such as `а/д` (road), `трасса` and `тер.`
+  (territory) stand before it.
+- A house number may follow: `МКАД, 106-й километр, 1`, `км. 305-й,
+  зд.1`.
+
+#### How OSM tags them
+
+Unlike the countries above, OSM in these countries puts the
+kilometre into `addr:street` (or `addr:place`), as the Russian address
+register (ФИАС) does, and hardly uses `addr:milestone`:
+
+- The Ukrainian wiki page
+  [Uk:Адреси](https://wiki.openstreetmap.org/wiki/Uk:Адреси) asks for
+  it: a fuel station outside a settlement gets `addr:street=дорога
+  Дніпро — Царичанка — Кобиляки — Решетилівка, 43 кілометр`. The
+  Russian [RU:Адреса](https://wiki.openstreetmap.org/wiki/RU:Адреса)
+  says nothing about it.
+- In the extracts of openstreetmap.fr (2026-12-13), 645 features in
+  Moscow oblast have the kilometre in `addr:street` and 261 in
+  `addr:place`; 325 and 42 in Tyumen oblast; 64 and 32 in Leningrad
+  oblast. One feature in these three has `addr:milestone`. Kyiv oblast
+  has 14 in `addr:street`, and 5 more in `addr:housenumber`
+  (`Столичне шосе`, `28 км`).
+- The forms vary. In Moscow oblast, 405 of the 906 values are `МКАД,
+  78-й километр` or `Каширское шоссе, 23-й километр`, the road, a
+  comma and the ordinal; 309 put the kilometre first (`25-й километр
+  Новорязанского шоссе`, `52 км автодороги М-7 Волга`), and 61 put
+  `км` after the road (`Велижанский тракт 7км`), which is the most
+  common form in Tyumen. On the planet, taginfo counts 501 values of
+  `addr:street` with `километр` and 6 with `кілометр` (`дорога
+  Київ—Чоп, 499-й кілометр`). In Kazakhstan, the few that taginfo
+  shows put `км` after the road (`тр. Алматы-Талдыкорган 70 км`).
+- Russian roads carry their number in Cyrillic (`ref=М-4`, `Р-402`,
+  `А-108`) and often a name in quotes (`name=«Дон»`); near Moscow,
+  their names are the radial roads (`Каширское шоссе`). Ukraine
+  writes its roads with a leading zero (`ref=М-06`) and rarely names
+  them outside towns.
+
+So in Russia, Ukraine, Belarus and Kazakhstan (by `addr:country`),
+the address gets `addr:street` in the most common form, `<road>,
+<N>-й километр` (`кілометр` in Ukraine), and no `addr:milestone`.
+Elsewhere, as in Bulgaria, the kilometre goes to `addr:milestone` as
+before.
+
+#### The rule
+
+`split_cyrillic_milestone` in `src/matchers/address/milestone.rs`
+runs for lines that are mostly Cyrillic, before the other rules, as
+the Latin rule does.
+
+- It looks for `км` or `километр`/`кілометр` next to a number, with
+  an ordinal ending and metres as above. A distance from a place is
+  no kilometre: `2 км от с. Новопичугово`, `5км. на Юго-Восток`.
+- The road is the text before the kilometre in its part of the line
+  (cut at commas and brackets), else the text after it, else the
+  part before (skipping a part with only `справа`) or the text before
+  the bracket. `а/д`, `трасса`, `тер.` and the like, the side of the
+  road and notes in brackets without a digit are dropped. A
+  settlement (`с. Пичугино`), a district (`Сальский р-н`) or a
+  building (`д. 5`, `соор.60`) is no road.
+- A kilometre after a street type (`ул. 117 км КАД`, `вул. 6-й км
+  Овідіопольської дороги, 10/2`) is part of a street's name, so the
+  line goes to the other rules. So does a line with a street and
+  house number apart from the road, where the road is a note:
+  `ул. Придорожная 1а, (М5 Урал 647км справа)`.
+- A house number in the next part (`1`, `д. 2`, `зд.1`, `1, с.1`) or
+  right after the kilometre (`45-Й Километр 4а`) goes to
+  `addr:housenumber`, written as OSM does in Russia (`osm_house_number`).
+
+The road is looked up as before, by name and by number, with three
+additions:
+
+- **Cyrillic numbers.** A road number's Cyrillic letters count as the
+  Latin letters they look like, so `М2` finds `ref=М-2` and `ref=M2`,
+  and `Р402` finds `Р-402`. Leading zeros are dropped, so `М6` finds
+  Ukraine's `М-06`.
+- **Genitive names.** `Ялуторовского тракта` is also looked up as
+  `Ялуторовский тракт`, and `Житомирського шосе` as `Житомирське
+  шосе`, for `тракт`, `шоссе`, `шосе`, `дорога`, `трасса`, `кольцо`
+  and `шлях` and the adjectives before them.
+- **Bare adjectives.** `Каширское` is also looked up as `Каширское
+  шоссе`.
+
+The road's OSM name goes first in `addr:street`. A name in quotes
+gets the road's number before it (`М-4 «Дон», 448-й километр`), as
+road signs give it. A road found by its number whose name nearby is
+a town's street (`Трактовая улица` for the `Р-402` through
+Ялуторовск) goes by its number instead. The kilometre is a whole
+number, so `7км+300м` gives `7-й километр`: the official form has no
+metres.
+
+#### How we measured
+
+- **Lines.** The 96,407 Cyrillic lines that release 2026-12-09 left
+  unsplit, run through `split_street_address` of `main` (commit
+  `b509eab`) and of this change.
+- **Lookups.** The 2,566 ATP features of the published
+  `conflated.parquet` (release 2026-12-09) whose line is Cyrillic
+  and has `км`, looked up in a street index built from the highways
+  of the Moscow, Leningrad, Tyumen and Kyiv oblast extracts of
+  openstreetmap.fr (2026-12-13), with `main` and with this change.
+  The index was built in Python the way `pipeline::osm::streets`
+  builds it (every 8th node, names, `name:*` and refs), so it
+  approximates the planet index.
+
+#### Results
+
+896 lines now split into a road and kilometre: 778 in Russia, 68 in
+Ukraine, 21 in Bulgaria, 7 in Belarus and 4 in Kazakhstan, and 10
+Turkish lines that `lukoil` writes in Cyrillic (`Измир Йолу Узери 32
+км`), whose road isn't found. 766 of them split into nothing before.
+128 split into a street and house number, mostly with the kilometre
+as the street (`106-й километр` and `1` for `Москва, МКАД, 106-й
+километр, 1`); 113 of the new splits keep the house number. No line
+that split as a road and kilometre before changed.
+
+In the lookup test, 334 features found their road, against 46
+before; none that was found before was lost. The unsplit fell from
+712 to 82. Most of the rest have no road nearby because they lie
+outside the four extracts. Where the matched OSM feature has an
+address, ours agrees in spelling, or nearly:
+
+| ATP line | our `addr:street` | OSM |
+|---|---|---|
+| `Московская область, городской округ Домодедово, А-105, 38-й километр, 4` | `А-105, 38-й километр` | `А-105, 38-й километр` |
+| `140163, …, тер. Автодорога Егорьевское шоссе, км 13-й, стр. 2` | `Егорьевское шоссе, 13-й километр` | `Егорьевское шоссе, 13-й километр` |
+| `Старый Тобольский тракт (2 км, строение 2)` | `Старый Тобольский тракт, 2-й километр` | `Старый Тобольский тракт, 2-й километр` |
+| `Люберецкий р-н, г. Котельники, ш. Новорязанское, 19 км, вл.1А` | `Новорязанское шоссе, 19-й километр` | `19-й км Новорязанского шоссе` |
+| `М-11, 63 км.` | `М-11 «Нева», 63-й километр` | `addr:place=М-11, 63-й километр` |
+| `Р402 (166 км, слева)` | `Р-402, 166-й километр` | `addr:place=166-й километр автодороги Р-402` |
+
+#### Not yet handled
+
+- A building alone after the kilometre (`километр 52-й, строение 1`,
+  `стр. 13`), which OSM writes as `addr:housenumber=с1`; and `з/у`
+  (plot) and `вл` (holding) numbers.
+- `addr:place` instead of `addr:street`, which a quarter of the OSM
+  values in Moscow oblast use. We can't tell from the line which one
+  a mapper would pick.
+- Roads named by the towns they join (`Москва-Челябинск`,
+  `Київ-Одеса`), which OSM names by number or not at all.
+- Turkish lines in Cyrillic, which `lukoil` should write in Latin.
+
 ## Street corners
 
 ### The format

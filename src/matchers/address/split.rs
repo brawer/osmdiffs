@@ -25,6 +25,9 @@ pub(crate) enum SplitAddress<'a> {
         road: &'a str,
         km: &'a str,
         no_number: bool,
+        /// The house number after the kilometre, as Russian lines
+        /// give it: `1` in `МКАД, 106-й километр, 1`.
+        housenumber: Option<&'a str>,
     },
     /// The line names a street corner, with or without a house number:
     /// `Cnr Logan & Charles De Gaulle Crescent`, `NIEVES RAVELO 15 ESQ
@@ -84,8 +87,8 @@ pub(crate) enum SplitAddress<'a> {
 /// A street without a house number (`Calle Mayor S/N`) gives
 /// [SplitAddress::NoNumber].
 ///
-/// A road and kilometre (`SS 16 KM 309+314`) gives
-/// [SplitAddress::Milestone]. Turkish lines (`Kiremitli Mah. Atatürk
+/// A road and kilometre (`SS 16 KM 309+314`, `М2 (70 км, слева)`)
+/// gives [SplitAddress::Milestone]. Turkish lines (`Kiremitli Mah. Atatürk
 /// Cad. No:12`) and lines in
 /// Cyrillic script (`г. Москва, Варшавское шоссе, д. 87`) have rules of
 /// their own, in [super::turkish] and [super::cyrillic].
@@ -111,6 +114,7 @@ pub(crate) fn split_street_address(line: &str) -> SplitAddress<'_> {
             road,
             km,
             no_number: super::nonumber::says_no_number(line),
+            housenumber: super::milestone::milestone_house_number(line, road, km),
         };
     }
     // `Kiremitli Mah. Atatürk Cad. No:12-D`; see [super::turkish].

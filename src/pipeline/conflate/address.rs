@@ -32,8 +32,9 @@
 use super::evidence::house_number;
 use crate::matchers::address::{
     Crossing, SplitAddress, block_number, estate_key, floors, neighbourhood_base,
-    neighbourhood_key, osm_house_number, osm_unit, ref_key, ref_keys, split_street_address,
-    tidy_milestone, turkish_neighbourhood, turkish_title_case, units, unparsed,
+    neighbourhood_key, osm_house_number, osm_unit, ref_key, ref_keys, road_names,
+    split_street_address, tidy_milestone, turkish_neighbourhood, turkish_title_case, units,
+    unparsed,
 };
 use crate::matchers::street::{StreetWords, match_key, same_words, street_key};
 use crate::places::Place;
@@ -167,7 +168,9 @@ pub(super) struct Counts {
     block: AtomicU64,
     /// A block in a housing estate whose estate wasn't found.
     block_no_estate: AtomicU64,
-    /// Found on a road and kilometre, with `addr:milestone`.
+    /// Found on a road and kilometre, with `addr:milestone` or, in
+    /// Russia, Ukraine, Belarus and Kazakhstan, the kilometre in
+    /// `addr:street`.
     milestone: AtomicU64,
     /// ... and the matched OSM feature has the same `addr:street`.
     milestone_osm_same_street: AtomicU64,
@@ -270,7 +273,7 @@ impl<'a> Streets<'a> {
         let Lookup::Found(mut tags) = lookup else {
             return None;
         };
-        if tags.iter().any(|(k, _)| k == "addr:milestone") {
+        if is_milestone(&tags) {
             c.milestone.fetch_add(1, Ordering::Relaxed);
         }
         if tags.iter().any(|(k, _)| k == "addr:street:corner") {
@@ -400,7 +403,7 @@ impl<'a> Streets<'a> {
                 && !has("addr:housenumber")
             {
                 let same = street == osm_street;
-                let counter = match (has("addr:milestone"), has("addr:street:corner"), same) {
+                let counter = match (is_milestone(&tags), has("addr:street:corner"), same) {
                     (true, _, true) => &c.milestone_osm_same_street,
                     (true, _, false) => &c.milestone_osm_other_street,
                     (false, true, true) => &c.cross_street_osm_same_street,
@@ -487,9 +490,10 @@ impl<'a> Streets<'a> {
     fn lookup_parts<'p>(&self, atp: &Place, parts: Parts<'p>, used: &mut Vec<&'p str>) -> Lookup {
         let (street, housenumber) = match parts {
             Parts::Street(street, housenumber) => (street, housenumber),
-            Parts::Milestone(road, km, no_number) => {
+            Parts::Milestone(road, km, no_number, housenumber) => {
                 used.extend([road, km]);
-                return self.lookup_milestone(atp, road, km, no_number);
+                used.extend(housenumber);
+                return self.lookup_milestone(atp, road, km, no_number, housenumber);
             }
             Parts::Crossing(crossing) => return self.lookup_crossing(atp, crossing, used),
             // `ж.к. Люлин 4, бл. 417`
@@ -746,14 +750,26 @@ impl<'a> Streets<'a> {
     /// have `addr:street:ref` with the `ref` as OSM spells it. If the
     /// line says it has no house number (`SNC`, `S/N`), the tags also
     /// have `nohousenumber=yes`.
-    fn lookup_milestone(&self, atp: &Place, road: &str, km: &str, no_number: bool) -> Lookup {
+    ///
+    /// In Russia, Ukraine, Belarus and Kazakhstan, OSM puts the
+    /// kilometre into `addr:street` instead ([km_street]): `addr:street=М-4
+    /// «Дон», 448-й километр`.
+    fn lookup_milestone(
+        &self,
+        atp: &Place,
+        road: &str,
+        km: &str,
+        no_number: bool,
+        housenumber: Option<&str>,
+    ) -> Lookup {
         let Some(km) = tidy_milestone(km) else {
             return Lookup::Unsplit;
         };
         let Some(table) = &self.table else {
             return Lookup::NoStreet;
         };
-        let wanted = street_key(road);
+        // `Ялуторовского тракта` is `Ялуторовский тракт`.
+        let wanted: Vec<StreetWords> = road_names(road).iter().map(|r| street_key(r)).collect();
         let wanted_refs = ref_keys(road);
         let mut by_name: Option<&str> = None;
         let mut by_ref: HashMap<&str, usize> = HashMap::new();
@@ -770,9 +786,10 @@ impl<'a> Streets<'a> {
                     .or_default() += 1;
                 continue;
             }
-            if Some(candidate.name) == by_name
-                || !same_words(&wanted, &Self::key(candidate.match_name))
-            {
+            if Some(candidate.name) == by_name || {
+                let key = Self::key(candidate.match_name);
+                !wanted.iter().any(|w| same_words(w, &key))
+            } {
                 continue;
             }
             if by_name.is_some() {
@@ -789,10 +806,6 @@ impl<'a> Streets<'a> {
         });
         match road {
             Some(name) => {
-                let mut tags = vec![
-                    ("addr:milestone".to_string(), km),
-                    ("addr:street".to_string(), name.to_string()),
-                ];
                 // `Carretera de Cádiz` also gets `addr:street:ref=N-340`,
                 // but a road that only has a ref doesn't repeat it.
                 let street_ref = refs
@@ -800,12 +813,30 @@ impl<'a> Streets<'a> {
                     .filter(|((street, osm_ref), _)| *street == name && *osm_ref != name)
                     .max_by(|((_, a), m), ((_, b), n)| (m, b).cmp(&(n, a)))
                     .map(|((_, osm_ref), _)| osm_ref);
-                if let Some(street_ref) = street_ref {
-                    tags.push(("addr:street:ref".to_string(), street_ref.to_string()));
+                let mut tags = match km_street(atp, name, street_ref, &km) {
+                    Some(street) => vec![("addr:street".to_string(), street)],
+                    None => {
+                        let mut tags = vec![
+                            ("addr:milestone".to_string(), km),
+                            ("addr:street".to_string(), name.to_string()),
+                        ];
+                        if let Some(street_ref) = street_ref {
+                            tags.push(("addr:street:ref".to_string(), street_ref.to_string()));
+                        }
+                        tags
+                    }
+                };
+                match housenumber {
+                    Some(housenumber) => tags.push((
+                        "addr:housenumber".to_string(),
+                        osm_housenumber(atp, housenumber),
+                    )),
+                    None if no_number => {
+                        tags.push(("nohousenumber".to_string(), "yes".to_string()));
+                    }
+                    None => {}
                 }
-                if no_number {
-                    tags.push(("nohousenumber".to_string(), "yes".to_string()));
-                }
+                tags.sort();
                 Lookup::Found(tags)
             }
             None => Lookup::NoStreet,
@@ -927,7 +958,7 @@ enum Parts<'a> {
     /// A street and house number.
     Street(&'a str, &'a str),
     /// A road and a kilometre along it.
-    Milestone(&'a str, &'a str, bool),
+    Milestone(&'a str, &'a str, bool, Option<&'a str>),
     /// A street corner.
     Crossing(Crossing<'a>),
     /// A street, and no house number.
@@ -975,7 +1006,8 @@ fn split(atp: &Place) -> Result<(Parts<'_>, Option<&str>), Lookup> {
             road,
             km,
             no_number,
-        } => Parts::Milestone(road, km, no_number),
+            housenumber,
+        } => Parts::Milestone(road, km, no_number, housenumber),
         SplitAddress::Crossing(crossing) => Parts::Crossing(crossing),
         SplitAddress::NoNumber { street } => Parts::NoNumber(street),
         SplitAddress::Block { estate, block } => Parts::Block(estate, block),
@@ -1066,6 +1098,79 @@ fn turkish_neighbourhood_line(atp: &Place) -> Option<&str> {
         .filter_map(|key| atp.tags.iter().find(|(k, _)| k == key))
         .map(|(_, v)| v.as_str())
         .find(|v| turkish_neighbourhood(v).is_some())
+}
+
+/// The words for a kilometre that end `addr:street` in [km_street].
+const KM_STREET_WORDS: &[&str] = &["километр", "кілометр", "кіламетр"];
+
+/// The `addr:street` of an address on the road `name` at kilometre
+/// `km` (as [tidy_milestone] gives it), if OSM writes such addresses
+/// that way in the country of `atp`: `М-4 «Дон», 448-й километр`,
+/// `Каширское шоссе, 85-й километр`. `None` elsewhere, where the
+/// kilometre goes to `addr:milestone`.
+///
+/// Russia, Ukraine, Belarus and Kazakhstan put the road and the
+/// kilometre into `addr:street` (or `addr:place`), as their address
+/// registers do, and hardly use `addr:milestone`; see "Roads and
+/// kilometres in Cyrillic" in `docs/notes/2026-12-11-address-formats.md`.
+/// The most common form is the road, a comma and the ordinal, as in
+/// `МКАД, 78-й километр`, and the Ukrainian wiki asks for it too.
+/// A road whose name is in quotes, such as `«Дон»`, gets its `ref`
+/// first, as Russia's road signs give it. A road found by its `ref`
+/// whose name near `atp` is a town's street, as `Трактовая улица` for
+/// the `Р-402` through Ялуторовск, goes by the `ref`. The kilometre is
+/// a whole number: `7.3` gives `7-й километр`. Kilometre 0 gets no
+/// such street.
+fn km_street(atp: &Place, name: &str, street_ref: Option<&str>, km: &str) -> Option<String> {
+    const TOWN_STREET_WORDS: &[&str] = &[
+        "бульвар",
+        "вулиця",
+        "переулок",
+        "провулок",
+        "проспект",
+        "улица",
+    ];
+    let country = atp
+        .tags
+        .iter()
+        .find(|(k, _)| k == "addr:country")
+        .map_or("", |(_, v)| v.trim());
+    let word = match country {
+        "RU" | "KZ" => "километр",
+        "UA" => "кілометр",
+        // Belarus names its roads in Belarusian or Russian.
+        "BY" if name.contains(['і', 'ў']) => "кіламетр",
+        "BY" => "километр",
+        _ => return None,
+    };
+    let whole = km.split('.').next().filter(|w| *w != "0")?;
+    let town_street = name
+        .split_whitespace()
+        .any(|w| TOWN_STREET_WORDS.contains(&w.to_lowercase().as_str()));
+    let road = match street_ref {
+        Some(street_ref) if town_street => street_ref.to_string(),
+        // `«Дон»`, but not `«М-4 Дон»`
+        Some(street_ref)
+            if name.starts_with(['«', '"', '\'', '“'])
+                && !ref_keys(name).contains(&ref_key(street_ref)) =>
+        {
+            format!("{street_ref} {name}")
+        }
+        _ => name.to_string(),
+    };
+    Some(format!("{road}, {whole}-й {word}"))
+}
+
+/// Whether `tags` give an address on a road and kilometre: with
+/// `addr:milestone`, or with the kilometre in `addr:street` ([km_street]).
+fn is_milestone(tags: &[(String, String)]) -> bool {
+    tags.iter().any(|(k, v)| {
+        k == "addr:milestone"
+            || (k == "addr:street"
+                && KM_STREET_WORDS
+                    .iter()
+                    .any(|w| v.ends_with(&format!("-й {w}"))))
+    })
 }
 
 /// `housenumber` as OSM writes it in the country of `atp`: in Russia,
@@ -1953,5 +2058,103 @@ mod tests {
         let c = &streets.counts;
         assert_eq!(c.milestone.load(Ordering::Relaxed), 1);
         assert_eq!(c.milestone_osm_other_street.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn test_cyrillic_milestone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (lat, lng) = (55.3, 37.9);
+        let streets = Streets::new(
+            Some(table(
+                dir.path(),
+                &[
+                    (lat, lng, "«Дон»", "«Дон»"),
+                    (lat, lng, "«Дон»", "М-4"),
+                    (lat, lng, "А-105", "А-105"),
+                    (lat, lng, "Каширское шоссе", "Каширское шоссе"),
+                    (lat, lng, "Каширское шоссе", "А-105"),
+                    (lat + 0.01, lng, "Каширское шоссе", "А-105"),
+                    (lat, lng, "Ялуторовский тракт", "Ялуторовский тракт"),
+                    (lat, lng, "Трактовая улица", "Трактовая улица"),
+                    (lat, lng, "Трактовая улица", "Р-402"),
+                    (lat, lng, "М-06", "М-06"),
+                ],
+            )),
+            None,
+        );
+        let lookup = |country: &str, line: &str| {
+            streets.lookup(&place(
+                lat,
+                lng,
+                &[("addr:country", country), ("addr:street_address", line)],
+            ))
+        };
+        let street = |street: &str| tags(&[("addr:street", street)]);
+        assert_eq!(
+            lookup(
+                "RU",
+                "тер. Магистраль М-4 Дон, 448-й км (в сторону Воронежа)"
+            ),
+            street("М-4 «Дон», 448-й километр")
+        );
+        assert_eq!(
+            lookup("RU", "М4 (127км., справа)"),
+            street("М-4 «Дон», 127-й километр")
+        );
+        assert_eq!(
+            lookup("RU", "Каширское (85 км, слева)"),
+            street("Каширское шоссе, 85-й километр")
+        );
+        assert_eq!(
+            lookup(
+                "RU",
+                "Московская область, городской округ Домодедово, А-105, 38-й километр, 4"
+            ),
+            tags(&[
+                ("addr:housenumber", "4"),
+                ("addr:street", "Каширское шоссе, 38-й километр"),
+            ])
+        );
+        assert_eq!(
+            lookup("RU", "20км Ялуторовского тракта"),
+            street("Ялуторовский тракт, 20-й километр")
+        );
+        assert_eq!(
+            lookup("RU", "а/д Р297(б.М58) 'Амур', 7км+300м"),
+            Lookup::NoStreet
+        );
+        assert_eq!(
+            lookup("RU", "Р402 (36 км, справа)"),
+            street("Р-402, 36-й километр")
+        );
+        assert_eq!(
+            lookup("UA", "автошлях М6, 45км+20м (ліворуч)"),
+            street("М-06, 45-й кілометр")
+        );
+        // Elsewhere, as in Bulgaria, the kilometre goes to
+        // `addr:milestone`.
+        assert_eq!(
+            lookup("BG", "М-4, 448 км"),
+            tags(&[
+                ("addr:milestone", "448"),
+                ("addr:street", "«Дон»"),
+                ("addr:street:ref", "М-4"),
+            ])
+        );
+        let p = place(
+            lat,
+            lng,
+            &[
+                ("addr:country", "RU"),
+                ("addr:street_address", "М4 (127 км)"),
+            ],
+        );
+        streets.address(
+            &p,
+            Some([("addr:street", "М-4 «Дон», 127-й километр")].into_iter()),
+        );
+        let c = &streets.counts;
+        assert_eq!(c.milestone.load(Ordering::Relaxed), 1);
+        assert_eq!(c.milestone_osm_same_street.load(Ordering::Relaxed), 1);
     }
 }
