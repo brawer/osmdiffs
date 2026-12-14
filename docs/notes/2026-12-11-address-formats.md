@@ -34,6 +34,11 @@ and house number as written: Japan needs its own approach (see
 house number. The script, the counts and the unsplit lines are in
 the project files, under `address-splitting/unsplit/`.
 
+The v0.9.9 run of 2026-12-14 used the same ATP run as v0.9.8 (with
+the planet of 2026-12-07). Its `conflate.address: street lookups`
+line counts 1,393,261 unsplit lines, against 1,551,279 in v0.9.8,
+and 2,929,700 addresses with a street found, against 2,765,329.
+
 ## Turkey
 
 ### The format
@@ -493,6 +498,37 @@ Of the Cyrillic lines of release 2026-12-09 that still didn't split,
 of them OSM knows the estate for shows only in a run, as `block` and
 `block_no_estate` in the `conflate.address: street lookups` log
 line.
+
+In the v0.9.9 planet run (2026-12-14), `conflate` found the estate
+for 417 blocks (`block`) and not for 358 (`block_no_estate`), so for
+54%. In its `conflated.parquet`, 352 Bulgarian ATP features have
+`addr:place`, 190 of them from `ecopack_bg`, 37 from `ecobulpack_bg`
+and 33 from `speedy_bg`. One came out wrong: `жк. Орфей, бл.38 и 39`
+gives `addr:housenumber=бл. 38и`, with the `и` (and) read as the
+letter of a block.
+
+### Measured on the planet (v0.9.9)
+
+The v0.9.9 run used the same ATP run as v0.9.8, so the two
+`conflated.parquet` files compare ATP features one to one. ATP
+features with a street (or, in Bulgaria, `addr:place`) found, in
+v0.9.8 and v0.9.9:
+
+| country | v0.9.8 | v0.9.9 |
+|---|---:|---:|
+| Russia | 46,419 | 93,042 |
+| Ukraine | 9,661 | 43,514 |
+| Bulgaria | 1,418 | 2,946 |
+| Belarus | 1,836 | 2,878 |
+| Kazakhstan | 779 | 1,128 |
+
+This counts every change in v0.9.9, but in these countries nearly all
+of it is the Cyrillic rule and its follow-ups. 184 lines with `вл`
+and 82 Ukrainian lines with a backslash in the house number now give
+a street and house number; no house number from a line keeps the
+backslash. ATP's own `addr:housenumber` isn't rewritten, though:
+`vkusno_i_tochka_ru` gives `вл 29` and such 23 times, and these keep
+the `вл`.
 
 ### Not yet handled
 

@@ -62,20 +62,22 @@ see below.
 Since v0.9.8 the pipeline logs the disk use of the workdir's filesystem
 with every step (`disk_used_bytes`), and samples it every 5 seconds for
 the peak (`disk_used_peak_bytes`). The v0.9.8 run of 2026-12-10
-(planet 2026-11-30, AllThePlaces 2026-12-05) measured, in GB of
-10⁹ bytes:
+(planet 2026-11-30, AllThePlaces 2026-12-05) and the v0.9.9 run of
+2026-12-14 (planet 2026-12-07, the same AllThePlaces run) measured,
+in GB of 10⁹ bytes:
 
-| Point in the run | Disk used |
-|---|---|
-| after `fetch_inputs` (planet, AllThePlaces, QRank, OSMviews) | 104.5 |
-| peak inside `import_osm.prune` | 133.0 |
-| after `import_osm.assemble` | 138.2 |
-| **peak inside `import_osm.index`** (its external sort) | **192.2** |
-| after `import_osm` | 160.4 |
-| after `conflate` | 161.7 |
-| after the conflated tiles (`join_conflated_tiles`) | 173.8 |
-| after the edits tiles (`join_edits_tiles`) | 182.9 |
-| at the end of the run | 183.1 |
+| Point in the run | v0.9.8 | v0.9.9 |
+|---|---|---|
+| after `fetch_inputs` (planet, AllThePlaces, QRank, OSMviews) | 104.5 | 104.6 |
+| peak inside `import_osm.prune` | 133.0 | 139.5 |
+| after `import_osm.admin` (new in v0.9.9) | – | 125.7 |
+| after `import_osm.assemble` | 138.2 | 144.1 |
+| **peak inside `import_osm.index`** (its external sort) | **192.2** | **198.1** |
+| after `import_osm` | 160.4 | 166.4 |
+| after `conflate` | 161.7 | 167.7 |
+| after the conflated tiles (`join_conflated_tiles`) | 173.8 | 179.8 |
+| after the edits tiles (`join_edits_tiles`) | 182.9 | 189.0 |
+| at the end of the run | 183.1 | 189.2 |
 
 The peak is **192GB** (179GiB), 20GB above the ~172GB measured
 above, and still inside `import_osm`. Nothing after it comes close:
@@ -89,11 +91,22 @@ Australian address spiders fell back to 3.2GB of older data, which
 `import_atp` then drops entirely, since their license doesn't allow
 use in OSM.
 
+In v0.9.9, the admin-unit table
+([#1211](https://github.com/brawer/osmdiffs/pull/1211)) and the
+streets mapped as relations
+([#1215](https://github.com/brawer/osmdiffs/pull/1215)) added about 6GB to every point from `import_osm`
+on, so the peak is now **198GB** (184GiB). The admin-unit table
+itself is 1.2GB; most of the rest is what `import_osm.prune` keeps
+for it, the IDs and positions of 159 million boundary nodes
+(`admin_nodes_bytes` 1.3GB, `admin_coords_bytes` 2.6GB). Its design
+note expected less than 10GB.
+
 **Size the scratch volume at 250–300GiB.** Production uses 300GiB
-(316GB usable after formatting), which leaves about 120GB free at
-the peak. 250GiB would still leave about 70GB, but the margin over
-the measured peak is what shrinks as the planet grows, so check
-`disk_used_peak_bytes` against `disk_total_bytes` in the weekly log.
+(316GB usable after formatting), which leaves about 118GB free at
+the peak. 250GiB would still leave about 70GB (v0.9.8) or 64GB
+(v0.9.9), but the margin over the measured peak is what shrinks as
+the planet grows, so check `disk_used_peak_bytes` against
+`disk_total_bytes` in the weekly log.
 
 ## Container invocation
 
@@ -424,25 +437,27 @@ Since v0.9.0, the weekly run also writes `edits.parquet`, and since
 v0.9.3 also `edits.pmtiles` and `edits-by-key.zip`. All runs below
 used the same UpCloud setup as above (6 CPUs, `--memory=8g`), with a
 250GiB scratch volume until v0.9.6 and 300GiB from v0.9.7 on. v0.9.2
-and v0.9.3 used the planet of 2026-11-23, the later ones that of
-2026-11-30. Per step, in minutes:
+and v0.9.3 used the planet of 2026-11-23, v0.9.5 to v0.9.8 that of
+2026-11-30, and v0.9.9 that of 2026-12-07. Per step, in minutes:
 
-| Step | v0.9.2 (11-28) | v0.9.3 (12-02) | v0.9.5 (12-05) | v0.9.6 (12-06) | v0.9.7 (12-08) | v0.9.8 (12-10) |
-|---|---|---|---|---|---|---|
-| `fetch_inputs` | 16 | 16 | 16 | 16 | 16 | 16 |
-| `import_osm` (`.prune` / `.assemble` / `.index`) | 73 | 68 (29 / 22 / 17) | 84 (38 / 29 / 18) | 86 (38 / 31 / 18) | 92 (38 / 28 / 17) | 81 (32 / 23 / 19) |
-| `import_atp` | 10 | 10 | 11 | 12 | 10 | 13 |
-| `conflate` | 74 | 68 | 135 | 147 | 118 | 119 |
-| `render_conflated_overview` / `_detail` | 25 / 34 | 24 / 42 | 44 / 61 | 41 / 50 | 29 / 45 | 35 / 61 |
-| `join_conflated_tiles` | 38 | 30 | 48 | 45 | 42 | 37 |
-| `make_edits` | 35 | 36 | 30 | 29 | 29 | 42 |
-| edits tiles (`extract_`, `render_`, `join_edits_tiles`) | – | 48 | 89 | 85 | 95 | 86 |
-| `build_edits_by_key` | – | 2 | 8 | 7 | 13 | 14 |
-| **Total** | **5h25m** | **6h02m** | **9h29m** | **9h18m** | **8h43m** | **9h08m** |
+| Step | v0.9.2 (11-28) | v0.9.3 (12-02) | v0.9.5 (12-05) | v0.9.6 (12-06) | v0.9.7 (12-08) | v0.9.8 (12-10) | v0.9.9 (12-14) |
+|---|---|---|---|---|---|---|---|
+| `fetch_inputs` | 16 | 16 | 16 | 16 | 16 | 16 | 16 |
+| `import_osm` (`.prune` / `.assemble` / `.index`) | 73 | 68 (29 / 22 / 17) | 84 (38 / 29 / 18) | 86 (38 / 31 / 18) | 92 (38 / 28 / 17) | 81 (32 / 23 / 19) | 189 (50 / 25 / 17) |
+| `import_atp` | 10 | 10 | 11 | 12 | 10 | 13 | 11 |
+| `conflate` | 74 | 68 | 135 | 147 | 118 | 119 | 140 |
+| `render_conflated_overview` / `_detail` | 25 / 34 | 24 / 42 | 44 / 61 | 41 / 50 | 29 / 45 | 35 / 61 | 38 / 42 |
+| `join_conflated_tiles` | 38 | 30 | 48 | 45 | 42 | 37 | 44 |
+| `make_edits` | 35 | 36 | 30 | 29 | 29 | 42 | 39 |
+| edits tiles (`extract_`, `render_`, `join_edits_tiles`) | – | 48 | 89 | 85 | 95 | 86 | 83 |
+| `build_edits_by_key` | – | 2 | 8 | 7 | 13 | 14 | 16 |
+| **Total** | **5h25m** | **6h02m** | **9h29m** | **9h18m** | **8h43m** | **9h08m** | **10h56m** |
 
 From v0.9.7 on, `import_osm` also builds the street-name index
-(`.streets`, 8–9 minutes). The edits tiles include the per-cell edit
-counts from v0.9.7 on (`render_edit_count_cells`, 7 minutes).
+(`.streets`, 8–9 minutes; 14 in v0.9.9), and from v0.9.9 on the
+admin-unit table (`.admin`, 84 minutes). The edits tiles include the
+per-cell edit counts from v0.9.7 on (`render_edit_count_cells`, 7
+minutes).
 
 `conflate` took about 70 minutes in v0.9.2 and v0.9.3, against 24 in
 the v0.8.12 run above, since it matches many more kinds. The edits map
@@ -461,6 +476,34 @@ and `render_conflated_overview` from 24 to 44. That points at slower
 download, which doesn't depend on the CPU, stayed at 16 minutes. This
 is unconfirmed: the logs don't say which machine a run got.
 
+**v0.9.9 took 10h56m, 1h48m longer than v0.9.8.** Almost all of it
+is `import_osm`, which went from 81 to 189 minutes:
+
+- `import_osm.admin`, new, took **84 minutes**. Its design note
+  ([`2026-12-12-admin-units.md`](notes/2026-12-12-admin-units.md))
+  expected about 10. The step logs nothing between its start and
+  the finished table, except for the relations it can't build, which
+  it reports in its first 25 minutes; so it's not yet clear which part
+  is slow.
+- `import_osm.prune` went from 32 to 50 minutes. It now also keeps the
+  159 million boundary nodes of the admin units, and the streets
+  mapped as relations ([#1215](https://github.com/brawer/osmdiffs/pull/1215)).
+- `import_osm.streets` went from 8 to 14 minutes, with 10% more
+  street nodes and 21% more index rows.
+- `conflate` took 20 minutes longer: 6 for learning the `addr:state`
+  conventions (`elapsed_ms` 356,203), the rest in `conflate.match`
+  (116 minutes, against 104), which now also matches car parks and
+  looks up admin units.
+
+The run also used the same AllThePlaces run as v0.9.8, because the
+one of 2026-12-12 hadn't finished yet. Since the release version comes
+from the newer of the two input dates, it was again `2026-12-09`. So
+`spider-stats.parquet` names no predecessor, the weekly comparisons
+(`spider_churn`, `spider_hours_contacts`, the jumps in
+`spider_creates`) didn't run, and `make_edits` logged "not checking
+spider health": the 40 spiders that v0.9.8 left out as unhealthy are
+in this release's edits.
+
 **Memory:** the cgroup sits at its 8GiB limit with page cache in every
 run. The largest `rss_anon_bytes`, seen in `conflate.match`'s progress
 records rather than at step boundaries, was 1.1–1.2GiB from v0.9.3 to
@@ -469,7 +512,11 @@ run had twice as many coverage radii (161k, against 80k) and a third
 more name countries, which may explain it. It's not the Australian
 address spiders of the disk section above: their CC-BY-4.0 data is
 `not_for_osm`, so `import_atp` drops all of it. It's well below the
-limit, but each GiB of heap is a GiB less page cache.
+limit, but each GiB of heap is a GiB less page cache. In v0.9.9,
+after the street-name cache shrank
+([#1184](https://github.com/brawer/osmdiffs/pull/1184)), the largest
+was 1.4GiB, again in `conflate.deletion_candidates`, and the heap
+at the end of `conflate` was 0.4GiB, against 1.5GiB in v0.9.8.
 
 ## Serving the outputs (CDN)
 

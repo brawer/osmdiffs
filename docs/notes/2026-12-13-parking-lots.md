@@ -96,6 +96,52 @@ brand (`Repark`, `リパーク`, `三井のリパーク 南田中３丁目駐車
   a residential garage, and are barely closer to OSM car parks than chance. Nor do the parking meters of
   `city_of_sydney_parking_spaces_au` and `brisbane_city_council_parking_spaces_au`.
 
+## Measured on the planet (v0.9.9, December 2026)
+
+The v0.9.9 run of 2026-12-14 used the same ATP run as above. 44,379
+of the 88,871 car parks reached `conflate`, from 27 spiders. Besides
+the four spiders without a matcher, `import_atp` drops
+`statens_vegvesen_parking_no` (10,915), `helsinki_servicemap_fi` and
+the two Australian meter spiders because their licenses don't allow
+use in OSM (`not_for_osm`), and holds back `the_parking_spot_us`.
+`interparking`, `effia` and `ncp_gb` came in from older ATP runs.
+
+**14,779 car parks matched (33%)**: 4,363 by `brand` and 10,416 by
+`position`. The rest are `missing_in_osm`.
+
+| spider | car parks | matched | by brand | by position | chance |
+|---|---:|---:|---:|---:|---:|
+| `repark_jp` | 14,830 | 5,494 | 2,310 | 3,184 | 7 of 95 |
+| `apcoa` | 7,814 | 3,195 | 365 | 2,830 | 2 of 92 |
+| `navipark_jp` | 3,803 | 1,145 | 380 | 765 | 7 of 95 |
+| `indigo` | 3,396 | 812 | 90 | 722 | 2 of 114 |
+| `sp_plus_parking` | 2,338 | 582 | 39 | 543 | 5 of 97 |
+| `space24_jp` | 1,495 | 418 | 47 | 371 | 3 of 107 |
+| `impark` | 1,356 | 389 | 154 | 235 | 4 of 82 |
+| `q_park` | 1,138 | 504 | 308 | 196 | 2 of 89 |
+| `diamond_parking_ca_us` | 1,042 | 330 | 99 | 231 | 6 of 90 |
+| `wilson_parking_au_nz` | 854 | 308 | 119 | 189 | 2 of 103 |
+| `as_24` | 681 | 8 | 0 | 8 | 1 of 104 |
+| `effia` | 500 | 40 | 0 | 40 | 0 of 99 |
+
+"Chance" is `chance_matched` of `chance_sampled` in
+`spider-stats.parquet`: the ATP points moved away, as in the
+Overpass test above. By country, Japan has 7,368 matches of 21,442
+(2,810 by brand), the US 1,547 of 5,844, Great Britain 1,016 of 2,691
+and Poland 1,280 of 1,899.
+
+In Japan, about 7% of Repark and Navi Park points moved away still
+match, against 37% and 30% of the real ones, so roughly one match in
+five there may be chance, most of them by position. Only 25 OSM car
+parks matched two spiders' car parks, 13 of them in Japan
+(`navipark_jp` and `repark_jp` 9 times). `as_24` (truck stops) and
+`effia` match less than 10%.
+
+The "ATP features without a matcher" line went from 1,014,164
+features of 105 spiders in v0.9.8 to 969,785 of 81 spiders; the car
+parks left in it are `justpark_gb` (22,741) and `yespark` (7,727), as
+intended.
+
 ## Left for later
 
 - **Deletion candidates.** `ParkingMatcher` doesn't count for coverage, so no OSM car park becomes a deletion
@@ -105,5 +151,5 @@ brand (`Repark`, `リパーク`, `三井のリパーク 南田中３丁目駐車
   Wikidata IDs. Nothing yet adds `brand`, `capacity` or `fee`.
 - **Creates.** Car parks never become creates (`excluded_kind` in `pipeline::edits::create`), so ATP car parks that
   OSM lacks only show up as `missing_in_osm` rows.
-- **Production numbers.** The numbers here come from Overpass and the ATP GeoJSON, not from a pipeline run. The first
-  production run will say how many car parks match on the planet, by rule and spider.
+- **Production numbers.** The numbers in "How close OSM is" come from Overpass and the ATP GeoJSON. Those of the
+  planet are in the section above.
