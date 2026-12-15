@@ -501,6 +501,12 @@ units](../notes/2026-12-12-admin-units.md).
 {"tags": {"addr:city": "Berlin", "addr:housenumber": "5", "addr:street": "Karl-Marx-Straße"}}
 ```
 
+If AllThePlaces gives no `addr:city`, but a one-line address with
+more than a street, `address` has the city that the line names, if
+it is a unit that OpenStreetMap's addresses use as their city, or
+else a city or town node: `Spitalgasse 2, 8001 Zuerich, Schweiz`
+gives `Zürich`, `Kaiserdamm 1, Charlottenburg` gives `Berlin`.
+
 `line` is the AllThePlaces tag that `tags` were split from:
 `addr:street`, `addr:street_address` or `addr:full`, the first of
 these that the feature has. It is null if AllThePlaces gave

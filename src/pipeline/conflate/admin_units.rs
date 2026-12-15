@@ -120,6 +120,15 @@ struct AtpCityCounts {
     rewrites: HashMap<String, u64>,
 }
 
+/// Where a city comes from; see [AdminUnits::normalize_city].
+#[derive(Clone, Copy)]
+enum CitySource<'v> {
+    /// ATP's `addr:city`.
+    Tag(&'v str),
+    /// A one-line address, for a feature without `addr:city`.
+    Line(&'v str),
+}
+
 /// The admin-unit table, and counts of what [AdminUnits::observe]
 /// found in it.
 pub(super) struct AdminUnits<'a> {
@@ -149,6 +158,9 @@ pub(super) struct AdminUnits<'a> {
     /// place nodes.
     places: Option<StreetTable<'a>>,
     atp_cities: Mutex<HashMap<[u8; 2], AtpCityCounts>>,
+    /// The same for cities found in one-line addresses, for features
+    /// without `addr:city`.
+    line_cities: Mutex<HashMap<[u8; 2], AtpCityCounts>>,
     /// Swiss `addr:city` values that name a canton, which the feature
     /// lies in, and so gave `addr:state`; see [AdminUnits::swiss_canton].
     canton_state: AtomicU64,
@@ -180,6 +192,7 @@ impl<'a> AdminUnits<'a> {
             cities: None,
             places: None,
             atp_cities: Mutex::new(HashMap::new()),
+            line_cities: Mutex::new(HashMap::new()),
             canton_state: AtomicU64::new(0),
             canton_elsewhere: AtomicU64::new(0),
         }
@@ -263,18 +276,29 @@ impl<'a> AdminUnits<'a> {
         let mut out = Vec::new();
         if let Some(city) = tag("addr:city") {
             count_tag(&self.city, city, &units, country);
-            if let Some(cities) = &self.cities {
-                let country = country();
-                if let Some(normalized) =
-                    self.normalize_city(cities, atp, city, &units, country, osm_tags)
+        }
+        let source = match tag("addr:city") {
+            Some(city) => Some(CitySource::Tag(city)),
+            // A one-line address with more than a street.
+            None => tag("addr:street")
+                .or_else(|| tag("addr:street_address"))
+                .or_else(|| tag("addr:full"))
+                .filter(|line| line.contains([',', ';']))
+                .map(CitySource::Line),
+        };
+        if let Some(cities) = &self.cities
+            && let Some(source) = source
+        {
+            let country = country();
+            if let Some((normalized, named_by)) =
+                self.normalize_city(cities, atp, source, &units, country, osm_tags)
+            {
+                out.push(("addr:city".to_string(), normalized));
+                if &country == b"CH"
+                    && tag("addr:state").is_none()
+                    && let Some(canton) = self.swiss_canton(named_by, &units)
                 {
-                    out.push(("addr:city".to_string(), normalized));
-                    if &country == b"CH"
-                        && tag("addr:state").is_none()
-                        && let Some(canton) = self.swiss_canton(city, &units)
-                    {
-                        out.push(("addr:state".to_string(), canton.to_string()));
-                    }
+                    out.push(("addr:state".to_string(), canton.to_string()));
                 }
             }
         }
@@ -309,21 +333,37 @@ impl<'a> AdminUnits<'a> {
         inside.then_some(canton)
     }
 
-    /// `value`, ATP's `addr:city`, as OSM would spell it, and in
-    /// Switzerland without the canton; counts how it went.
-    fn normalize_city(
+    /// ATP's `addr:city` as OSM would spell it, or for a feature
+    /// without one, the city that its one-line address names, and in
+    /// Switzerland without the canton; counts how it went. Also gives
+    /// the text that named the city: ATP's `addr:city`, or the piece of
+    /// the line, such as `9500 Wil SG`.
+    fn normalize_city<'v>(
         &self,
         cities: &CityNames,
         atp: &Place,
-        value: &str,
+        source: CitySource<'v>,
         units: &[AdminUnit],
         country: [u8; 2],
         osm_tags: Option<&[(&str, &str)]>,
-    ) -> Option<String> {
-        let (normalized, mut how) = cities.normalize(value, units, |v| match &self.places {
-            Some(places) => place_nodes(places, CellID(atp.s2_cell_id), &match_key(v)),
-            None => Vec::new(),
-        });
+    ) -> Option<(String, &'v str)> {
+        let cell = CellID(atp.s2_cell_id);
+        let places = |towns_only: bool| {
+            move |v: &str| match &self.places {
+                Some(places) => place_nodes(places, cell, &match_key(v), towns_only),
+                None => Vec::new(),
+            }
+        };
+        let (value, named_by, normalized, mut how) = match source {
+            CitySource::Tag(value) => {
+                let (n, how) = cities.normalize(value, units, places(false));
+                (Some(value), value, n, how)
+            }
+            CitySource::Line(line) => match cities.city_in_line(line, units, places(true)) {
+                Some((city, how, piece)) => (None, piece, Some(city), how),
+                None => (None, line, None, How::Unknown),
+            },
+        };
         // In Switzerland, without the canton: `Stalden` for `Stalden VS`.
         let normalized = normalized.map(|n| {
             if &country == b"CH" {
@@ -332,19 +372,23 @@ impl<'a> AdminUnits<'a> {
                 n
             }
         });
-        if how == How::Same && normalized.as_deref() != Some(value) {
+        if value.is_some() && how == How::Same && normalized.as_deref() != value {
             how = How::Respelled;
         }
-        let mut all = self.atp_cities.lock().expect("atp_cities lock");
+        let all = match source {
+            CitySource::Tag(_) => &self.atp_cities,
+            CitySource::Line(_) => &self.line_cities,
+        };
+        let mut all = all.lock().expect("city counts lock");
         let counts = all.entry(country).or_default();
         counts.values += 1;
         counts.how[how as usize] += 1;
         if let Some(n) = &normalized
-            && n != value
+            && Some(n.as_str()) != value
         {
             *counts
                 .rewrites
-                .entry(format!("{}:{value}→{n}", how.label()))
+                .entry(format!("{}:{}→{n}", how.label(), value.unwrap_or(named_by)))
                 .or_default() += 1;
         }
         let osm_city = osm_tags
@@ -352,14 +396,14 @@ impl<'a> AdminUnits<'a> {
             .map(|(_, v)| v.trim());
         if let Some(osm_city) = osm_city {
             counts.osm += 1;
-            if osm_city == value {
+            if Some(osm_city) == value {
                 counts.osm_same_before += 1;
             }
-            if osm_city == normalized.as_deref().unwrap_or(value) {
+            if Some(osm_city) == normalized.as_deref().or(value) {
                 counts.osm_same_after += 1;
             }
         }
-        normalized
+        normalized.map(|n| (n, named_by))
     }
 
     /// Counts how `value`, ATP's `key`, compares to the convention of
@@ -482,7 +526,14 @@ impl<'a> AdminUnits<'a> {
         if self.cities.is_none() {
             return;
         }
-        let all = self.atp_cities.lock().expect("atp_cities lock");
+        self.log_cities(&self.atp_cities, "ATP addr:city");
+        self.log_cities(&self.line_cities, "city from one-line address");
+    }
+
+    /// Logs `counts`, in all as `admin units: {what} normalized` and
+    /// for the countries with the most values.
+    fn log_cities(&self, counts: &Mutex<HashMap<[u8; 2], AtpCityCounts>>, what: &str) {
+        let all = counts.lock().expect("city counts lock");
         let sum = |f: &dyn Fn(&AtpCityCounts) -> u64| all.values().map(f).sum::<u64>();
         let hows = |how: &dyn Fn(How) -> u64| {
             How::ALL
@@ -499,7 +550,7 @@ impl<'a> AdminUnits<'a> {
             osm_same_after = sum(&|c| c.osm_same_after),
             canton_state = self.canton_state.load(Ordering::Relaxed),
             canton_elsewhere = self.canton_elsewhere.load(Ordering::Relaxed);
-            "admin units: ATP addr:city normalized"
+            "admin units: {what} normalized"
         );
         let mut countries: Vec<(&[u8; 2], &AtpCityCounts)> = all.iter().collect();
         countries.sort_by(|a, b| b.1.values.cmp(&a.1.values).then(a.0.cmp(b.0)));
@@ -517,7 +568,7 @@ impl<'a> AdminUnits<'a> {
                     TOP_REWRITES
                 )
                 .as_str();
-                "admin units: ATP addr:city in {code}"
+                "admin units: {what} in {code}"
             );
         }
     }
@@ -879,6 +930,29 @@ mod tests {
             vec![("addr:city".to_string(), "Stalden".to_string())]
         );
         assert_eq!(units.canton_state.load(Ordering::Relaxed), 2);
+
+        // From a one-line address, once OSM's features say that the
+        // municipality is what `addr:city` names.
+        let mut learned = CityNames::default();
+        {
+            let table = units.table().expect("table");
+            let found = table.units_at(46.23, 7.87, &mut AdminLookupStats::default());
+            for _ in 0..12 {
+                learned.add(*b"CH", "Stalden (VS)", &found);
+            }
+        }
+        units.set_city_names(learned);
+        let line = |l: &str| units.observe(&place(46.23, 7.87, &[("addr:street", l)]), None);
+        assert_eq!(
+            line("Bahnhofstrasse 1, 3922 Stalden VS"),
+            city_state("Stalden", "VS")
+        );
+        // As for `addr:city=Stalden`: no unit has that name.
+        assert_eq!(
+            line("Bahnhofstrasse 1, 3922 Stalden"),
+            Vec::<(String, String)>::new()
+        );
+        assert_eq!(line("Bahnhofstrasse 1"), Vec::<(String, String)>::new());
         Ok(())
     }
 

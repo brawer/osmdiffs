@@ -363,7 +363,11 @@ impl CityNames {
         match respelled.as_slice() {
             [name] if *name == value => (Some(value.to_string()), How::Same),
             [name] => (Some(name.to_string()), How::PlaceNode),
-            [] if !names.is_empty() => (Some(value.to_string()), How::Same),
+            // `GENEVA` for the node `Genève`: confirmed, but there is
+            // no spelling to take, and capitals are not one.
+            [] if !names.is_empty() && value.chars().any(char::is_lowercase) => {
+                (Some(value.to_string()), How::Same)
+            }
             _ => (None, how),
         }
     }
@@ -467,16 +471,23 @@ fn respellable(value: &str, name: &str) -> bool {
 /// The distinct names of the place nodes in `places` that `key`, a
 /// match key, names, around the cell `cell`: cities and towns within
 /// about 18 km, other places within about 2 km.
+/// With `towns_only`, only cities and towns.
 pub(super) fn place_nodes<'t>(
     places: &'t StreetTable<'t>,
     cell: CellID,
     key: &str,
+    towns_only: bool,
 ) -> Vec<&'t str> {
     let mut names: Vec<&str> = Vec::new();
     if key.is_empty() {
         return names;
     }
-    for level in [PLACE_COARSE_LEVEL, PLACE_FINE_LEVEL] {
+    let levels: &[u64] = if towns_only {
+        &[PLACE_COARSE_LEVEL]
+    } else {
+        &[PLACE_COARSE_LEVEL, PLACE_FINE_LEVEL]
+    };
+    for &level in levels {
         let at = cell.parent(level);
         let mut cells = at.all_neighbors(level);
         cells.push(at);
@@ -525,6 +536,106 @@ pub(super) fn split_canton(name: &str) -> (&str, Option<&str>) {
     match CANTONS.iter().find(|c| **c == code) {
         Some(canton) if !rest.is_empty() => (rest, Some(canton)),
         _ => (name, None),
+    }
+}
+
+/// [line_city_pieces] without the pieces.
+#[cfg(test)]
+fn line_city_candidates(line: &str) -> Vec<String> {
+    line_city_pieces(line)
+        .into_iter()
+        .map(|(candidate, _)| candidate)
+        .collect()
+}
+
+/// The parts of the one-line address `line` that may name its city,
+/// most likely first: the comma-separated parts from the last to the
+/// second (the first is the street), each also cut at ` - ` and `/`,
+/// without words that hold digits (postcodes, `CH-8001`), and then
+/// also without a trailing state or canton code (`Boston MA`, `Wil
+/// SG`). For
+/// `Spitalgasse 2, 8001 Zürich, Schweiz`, that is `Schweiz`, then
+/// `Zürich`. Each comes with the piece of the line it came from,
+/// such as `9500 Wil SG` for `Wil`.
+fn line_city_pieces(line: &str) -> Vec<(String, &str)> {
+    let segments: Vec<&str> = line.split([',', ';', '\n']).collect();
+    let mut out: Vec<(String, &str)> = Vec::new();
+    for segment in segments.iter().skip(1).rev() {
+        let mut pieces: Vec<&str> = segment.split(" - ").flat_map(|p| p.split('/')).collect();
+        pieces.reverse();
+        for piece in pieces {
+            let mut words: Vec<&str> = piece
+                .split_whitespace()
+                .filter(|w| !w.chars().any(|c| c.is_ascii_digit()))
+                .collect();
+            let mut candidates = vec![words.join(" ")];
+            // `Stalden VS` may be a unit's name, `Boston MA` not.
+            if words.len() >= 2
+                && let Some(last) = words.last()
+                && last.len() == 2
+                && last.chars().all(|c| c.is_ascii_uppercase())
+            {
+                words.pop();
+                candidates.push(words.join(" "));
+            }
+            for candidate in candidates {
+                if candidate.chars().any(char::is_alphabetic)
+                    && !out.iter().any(|(c, _)| *c == candidate)
+                {
+                    out.push((candidate, piece.trim()));
+                }
+            }
+        }
+    }
+    out
+}
+
+impl CityNames {
+    /// The city that the one-line address `line` names, as OSM would
+    /// spell it, for a feature in `units` whose ATP data has no
+    /// `addr:city`. First, the first of [line_city_pieces] that
+    /// names a unit which OSM uses for `addr:city` (a share of at least
+    /// [CITY_SHARE]), or a unit inside one, which gives the larger
+    /// unit's name. Only then a city or town node: `Reading, Boston,
+    /// Massachusetts` is in Reading, which is a unit, and not in Boston,
+    /// which is a city node 18 km away. A line names many places that
+    /// aren't its city, such as malls, neighbourhoods (`Jardim
+    /// Sulacap`) and states, so a unit without a share, a place area
+    /// that OSM doesn't use, or a smaller place node never counts.
+    /// `places` is as for [CityNames::normalize], but should give only
+    /// cities and towns.
+    /// Also gives the piece of the line that named the city, such as
+    /// `9500 Wil SG`.
+    pub(super) fn city_in_line<'l, 'n>(
+        &self,
+        line: &'l str,
+        units: &[AdminUnit],
+        mut places: impl FnMut(&str) -> Vec<&'n str>,
+    ) -> Option<(String, How, &'l str)> {
+        let candidates = line_city_pieces(line);
+        for (candidate, piece) in &candidates {
+            let Some((i, _)) = named_unit(candidate, units) else {
+                continue;
+            };
+            let share = self.unit(units[i].feature_id()).and_then(CityUnit::share);
+            let (city, how) = self.normalize(candidate, units, |_| Vec::new());
+            let city_like = share.is_some_and(|s| s >= CITY_SHARE);
+            if let Some(city) = city
+                && (how == How::LargerUnit
+                    || (city_like && matches!(how, How::Same | How::Respelled)))
+            {
+                return Some((city, how, piece));
+            }
+        }
+        for (candidate, piece) in &candidates {
+            if named_unit(candidate, units).is_some() {
+                continue;
+            }
+            if let (Some(city), how) = self.normalize(candidate, units, &mut places) {
+                return Some((city, how, piece));
+            }
+        }
+        None
     }
 }
 
@@ -673,6 +784,30 @@ mod tests {
     }
 
     #[test]
+    fn test_line_city_candidates() {
+        assert_eq!(
+            line_city_candidates("Spitalgasse 2, 8001 Zuerich, Schweiz"),
+            vec!["Schweiz", "Zuerich"]
+        );
+        assert_eq!(
+            line_city_candidates("Av Alberto Torres 610 - Alto, Teresopolis - RJ, 25964007"),
+            vec!["RJ", "Teresopolis"]
+        );
+        assert_eq!(
+            line_city_candidates("1230 Commonwealth Avenue, Allston, MA, 02134"),
+            vec!["MA", "Allston"]
+        );
+        assert_eq!(
+            line_city_candidates("Aziziye Cad. No:26 Karatay/KONYA, x"),
+            vec!["x"]
+        );
+        assert_eq!(
+            line_city_candidates("Hauptstrasse 5 8001 Zürich"),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
     fn test_respellable() {
         assert!(respellable("ZÜRICH", "Zürich"));
         assert!(respellable("Geneve", "Genève"));
@@ -784,6 +919,38 @@ mod tests {
             fresh.normalize("Zürich-Oerlikon", &zh, no_places),
             (None, How::Unknown)
         );
+        // From a one-line address: Germany is rare, Berlin is not.
+        assert_eq!(
+            cities.city_in_line(
+                "Kaiserdamm 1, 14057 BERLIN, Germany",
+                &charlottenburg,
+                no_places
+            ),
+            Some(("Berlin".to_string(), How::Respelled, "14057 BERLIN"))
+        );
+        assert_eq!(
+            cities.city_in_line("Kaiserdamm 1, Germany", &charlottenburg, no_places),
+            None
+        );
+        assert_eq!(
+            cities.city_in_line("Kaiserdamm 1, Charlottenburg", &charlottenburg, no_places),
+            Some(("Berlin".to_string(), How::LargerUnit, "Charlottenburg"))
+        );
+        // Units first, then town nodes.
+        assert_eq!(
+            cities.city_in_line(
+                "Kaiserdamm 1, Charlottenburg, Westend",
+                &charlottenburg,
+                |_| vec!["Westend"]
+            ),
+            Some(("Berlin".to_string(), How::LargerUnit, "Charlottenburg"))
+        );
+        assert_eq!(
+            cities.city_in_line("Kaiserdamm 1, Westend", &charlottenburg, |_| vec![
+                "Westend"
+            ]),
+            Some(("Westend".to_string(), How::Same, "Westend"))
+        );
         // A place node, if just one name fits, for case and accents.
         let nodes = |_: &str| vec!["Westend", "Haute Nendaz"];
         assert_eq!(
@@ -797,6 +964,10 @@ mod tests {
         assert_eq!(
             cities.normalize("Haute-Nendaz", &charlottenburg, nodes),
             some("Haute-Nendaz", How::Same)
+        );
+        assert_eq!(
+            cities.normalize("HAUTE-NENDAZ", &charlottenburg, nodes),
+            (None, How::Unknown)
         );
         Ok(())
     }

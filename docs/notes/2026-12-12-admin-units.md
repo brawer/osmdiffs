@@ -608,16 +608,59 @@ for `bei`. Where only we fix, the value names a district (`Camden`,
 `Berne`, `Berlino`): libpostal doesn't know that these are London,
 Berlin, İstanbul, Genève and Bern.
 
-libpostal's parser can also find a city in a one-line address, which
-we don't try yet. Where ATP has a line but no `addr:city`, it found
-one that matches OSM's (ignoring case and accents) in 1,752 of 2,430
-lines in London, 167 of 207 in Berlin, 147 of 246 in Brazil and 60 of
-91 in Switzerland, but only 29 of 394 in Turkey. Its wrong ones are
-districts (`Walthamstow`, `Wilmersdorf` for `London`, `Berlin`),
-shop words (`LOJA`), or several parts run together (`selçuklu /
-konya`). Recognising the city among the places that #1198 already
-finds in a line, and checking it against the units around the
-feature, would be the next step.
+### The city of a one-line address
+
+For a feature without `addr:city`, the city now comes from its
+one-line address (`addr:street`, `addr:street_address` or `addr:full`,
+as for the street), if the line has a comma or semicolon
+(`CityNames::city_in_line`). The candidates are the parts after the
+first comma, last first, each also cut at ` - ` and `/`, without
+words that hold digits (postcodes), and then also without a trailing
+two-letter code (`Boston MA`). So `Spitalgasse 2, 8001 Zuerich,
+Schweiz` gives `Schweiz`, then `Zuerich`. A line names many places
+that aren't its city, such as malls, neighbourhoods (`Jardim
+Sulacap`), states and countries, so the rules are stricter than for
+`addr:city`:
+
+1. First, the first candidate that names a unit with a share of at
+   least 50%, spelled as for `addr:city`, or a unit that OSM rarely
+   uses inside such a unit, which gives the larger one (`Charlottenburg`
+   gives `Berlin`). A unit without enough OSM features for a share
+   never counts.
+2. Only then a city or town node (not a suburb or village). `676 Main
+   Street, Reading, Boston, Massachusetts` is in the unit Reading,
+   not in Boston, which is a city node 18 km away.
+3. A value in capitals that only a place node confirms, but that the
+   node spells differently (`GENEVA` for `Genève`), gives no city.
+   This also applies to `addr:city`, which before kept `GENEVA`.
+
+In Switzerland, the canton of the piece that named the city goes to
+`addr:state`, as for `addr:city`: `9500 Wil SG` gives `Wil` and `SG`.
+
+Measured on the same regional runs, for lines with a comma and no
+`addr:city` in ATP, whose matched OSM feature has `addr:city`, and
+ignoring case, accents and Swiss cantons. libpostal is its parser's
+`city`, on the same lines:
+
+| region | lines | with a city | right | libpostal: with a city | right |
+|---|---:|---:|---:|---:|---:|
+| Switzerland | 1,429 | 1,100 | 67 of 69 (97%) | 1,353 | 65 of 83 (78%) |
+| Berlin | 991 | 983 | 166 of 166 (100%) | 990 | 167 of 168 (99%) |
+| Greater London | 16,729 | 15,624 | 1,770 of 1,860 (95%) | 16,115 | 1,750 of 1,972 (89%) |
+| Massachusetts | 342 | 308 | 57 of 60 (95%) | 335 | 55 of 63 (87%) |
+| Brazil Sudeste | 2,353 | 1,010 | 138 of 138 (100%) | 1,725 | 147 of 170 (86%) |
+| Turkey | 273 | 156 | 23 of 23 (100%) | 139 | 11 of 22 (50%) |
+
+So the rules find a city for fewer lines than libpostal, but are
+right more often. Our wrong ones are mostly Boston neighbourhoods
+(`Allston` where OSM says `Boston`, and the other way round), and in
+London post towns that are only place nodes, such as `Orpington,
+Greater London`, which gives `London` because Greater London is a
+unit. libpostal's wrong ones are districts (`Walthamstow` for
+`London`), shop words (`LOJA`, `street`), counties (`Essex`), and
+several parts run together (`çerkezköy/tekirdağ`). The log has
+`admin units: city from one-line address normalized` and `... in XX`,
+like the lines for `addr:city`.
 
 ## Not in this step
 
