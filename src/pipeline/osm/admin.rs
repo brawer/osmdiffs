@@ -509,6 +509,14 @@ pub(super) fn merge_parts(geometry: MultiPolygon) -> MultiPolygon {
 /// built by [build_line], and whether they had to be stitched by
 /// [stitch_planar].
 ///
+/// The [GeometryBuilder] keeps every coordinate. By default it would
+/// simplify anything beyond 2,000 coordinates with Visvalingam–Whyatt,
+/// which bounds no distance, so [grow] couldn't make up for it: in the
+/// Swiss extract, units missed points of their own border by up to
+/// 550 m, and France lost 9 of its 91 polygons (#1229). Since
+/// [simplify_way] has already thinned the member ways, keeping every
+/// coordinate is also faster than simplifying them again.
+///
 /// [GeometryBuilder] unwraps lines across the antimeridian, which is
 /// what most relations there need. But OSM maps some areas as rings in
 /// plain longitude and latitude, with edges along the ±180° meridians:
@@ -518,7 +526,7 @@ pub(super) fn merge_parts(geometry: MultiPolygon) -> MultiPolygon {
 /// couldn't close, the lines are stitched again as they are; if that
 /// closes them all, its result is used instead.
 pub(super) fn assemble(lines: &[Geometry]) -> Option<(MultiPolygon, bool)> {
-    let mut builder = GeometryBuilder::new(PolygonFill::Containment);
+    let mut builder = GeometryBuilder::with_max_coordinates(PolygonFill::Containment, usize::MAX);
     for line in lines {
         builder.add(line);
     }
@@ -1483,6 +1491,25 @@ mod tests {
                 coord! { x: x - side * amplitude * dy / len, y: y + side * amplitude * dx / len }
             })
             .collect()
+    }
+
+    /// [assemble] keeps every coordinate, also beyond the 2,000 that
+    /// [GeometryBuilder] keeps by default.
+    #[test]
+    fn test_assemble_keeps_every_coordinate() {
+        // A circle of about 11 km across, in two ways of 2,500 points.
+        let n = 5000;
+        let point = |i: usize| {
+            let a = std::f64::consts::TAU * (i % n) as f64 / n as f64;
+            coord! { x: 8.0 + 0.05 * a.cos(), y: 47.0 + 0.05 * a.sin() }
+        };
+        let lines: Vec<Geometry> = [(0, n / 2), (n / 2, n)]
+            .iter()
+            .map(|(a, b)| build_line((*a..=*b).map(point).collect()).expect("line"))
+            .collect();
+        let (polygons, _) = assemble(&lines).expect("polygons");
+        assert_eq!(polygons.0.len(), 1);
+        assert_eq!(polygons.coords_count(), n + 1);
     }
 
     #[test]

@@ -129,6 +129,28 @@ impl GeometryBuilder {
         }
     }
 
+    /// Like [`new`](Self::new), but its lines and polygons each keep up
+    /// to `max_coordinates` coordinates before they get simplified, not
+    /// the default of 2,000. `usize::MAX` keeps every coordinate, for a
+    /// caller that simplifies the result with a bound of its own.
+    pub fn with_max_coordinates(fill: PolygonFill, max_coordinates: usize) -> Self {
+        let polygons = match fill {
+            PolygonFill::Containment => PolygonAccumulator::Containment(
+                PolygonAssembler::with_max_coordinates(max_coordinates),
+            ),
+            PolygonFill::Union => {
+                PolygonAccumulator::Union(PolygonUnion::with_max_coordinates(max_coordinates))
+            }
+        };
+        Self {
+            lines: LineStitcher::with_max_coordinates(max_coordinates),
+            polygons,
+            points: Vec::new(),
+            has_lines: false,
+            has_polygons: false,
+        }
+    }
+
     /// Add one geometry of any kind, routing it to the matching
     /// accumulator (see struct docs). A `GeometryCollection` is flattened
     /// by adding each of its members individually.
