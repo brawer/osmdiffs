@@ -493,6 +493,36 @@ pub(super) fn place_nodes<'t>(
     names
 }
 
+/// The codes of the Swiss cantons.
+const CANTONS: [&str; 26] = [
+    "AG", "AI", "AR", "BE", "BL", "BS", "FR", "GE", "GL", "GR", "JU", "LU", "NE", "NW", "OW", "SG",
+    "SH", "SO", "SZ", "TG", "TI", "UR", "VD", "VS", "ZG", "ZH",
+];
+
+/// A Swiss place name without the canton that tells it apart from
+/// others of the same name: `Stalden` for `Stalden VS`, `Stalden (VS)`
+/// or `Stalden/VS`, `Pfäffikon` for `Pfäffikon (SZ)`. Other names stay
+/// as they are.
+pub(super) fn strip_canton(name: &str) -> &str {
+    let trimmed = name.trim_end();
+    let (rest, code) = match trimmed.strip_suffix(')') {
+        Some(inner) => match inner.rsplit_once('(') {
+            Some((rest, code)) => (rest, code.trim()),
+            None => return name,
+        },
+        None => match trimmed.rfind([' ', '/']) {
+            Some(i) => (&trimmed[..i], &trimmed[i + 1..]),
+            None => return name,
+        },
+    };
+    let rest = rest.trim_end_matches([' ', '/']);
+    if CANTONS.contains(&code) && !rest.is_empty() {
+        rest
+    } else {
+        name
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -618,6 +648,20 @@ mod tests {
         assert_eq!(named("Bern"), None);
         assert_eq!(named("--"), None);
         Ok(())
+    }
+
+    #[test]
+    fn test_strip_canton() {
+        assert_eq!(strip_canton("Stalden VS"), "Stalden");
+        assert_eq!(strip_canton("Stalden (VS)"), "Stalden");
+        assert_eq!(strip_canton("Pfäffikon (SZ)"), "Pfäffikon");
+        assert_eq!(strip_canton("Abtwil/SG"), "Abtwil");
+        assert_eq!(strip_canton("Wil SG "), "Wil");
+        assert_eq!(strip_canton("Zürich"), "Zürich");
+        assert_eq!(strip_canton("VS"), "VS");
+        assert_eq!(strip_canton("Biel/Bienne"), "Biel/Bienne");
+        assert_eq!(strip_canton("Muri (bei Bern)"), "Muri (bei Bern)");
+        assert_eq!(strip_canton("Le Mont XY"), "Le Mont XY");
     }
 
     #[test]

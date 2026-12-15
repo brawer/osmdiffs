@@ -499,6 +499,16 @@ names, the same way, and then:
 5. Otherwise the column has no `addr:city`, and ATP's own value stays
    in the tiles and edits.
 
+In Switzerland, the result loses the canton that tells places of the
+same name apart: `Stalden VS` and `Stalden (VS)` give `Stalden`,
+`Pfäffikon (SZ)` gives `Pfäffikon`. The codes are those of the 26
+cantons, after a space or `/` or in brackets at the end. On the Swiss
+extract, this changes 1,636 of the 38,227 cities in the column
+(`Reinach BL`, `Wetzikon ZH`, `Carouge GE`). OSM's own addresses
+often keep the canton: 382 of the 6,246 matched OSM features with a
+city have one, so exact agreement with them falls from 93.6% to
+90.2%, while ignoring the canton on both sides it rises to 96.1%.
+
 A value written without umlauts, such as `ZUERICH` or `Duedingen`, is
 also tried with `ue`, `oe` and `ae` read as `ü`, `ö` and `ä`, if it
 names nothing otherwise.

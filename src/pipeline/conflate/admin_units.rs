@@ -14,7 +14,7 @@
 //! [StateConventions] learned from OSM, it also logs how ATP's
 //! `addr:state` and `addr:province` compare to them (#1185).
 
-use super::city_names::{CityNames, How, place_nodes};
+use super::city_names::{CityNames, How, place_nodes, strip_canton};
 use super::state_conventions::{
     Form, SLOTS, StateConventions, StateKey, classify, slot, slot_parts, slots_string, top_string,
 };
@@ -265,8 +265,8 @@ impl<'a> AdminUnits<'a> {
         normalized
     }
 
-    /// `value`, ATP's `addr:city`, as OSM would spell it; counts how
-    /// it went.
+    /// `value`, ATP's `addr:city`, as OSM would spell it, and in
+    /// Switzerland without the canton; counts how it went.
     fn normalize_city(
         &self,
         cities: &CityNames,
@@ -276,10 +276,21 @@ impl<'a> AdminUnits<'a> {
         country: [u8; 2],
         osm_tags: Option<&[(&str, &str)]>,
     ) -> Option<String> {
-        let (normalized, how) = cities.normalize(value, units, |v| match &self.places {
+        let (normalized, mut how) = cities.normalize(value, units, |v| match &self.places {
             Some(places) => place_nodes(places, CellID(atp.s2_cell_id), &match_key(v)),
             None => Vec::new(),
         });
+        // In Switzerland, without the canton: `Stalden` for `Stalden VS`.
+        let normalized = normalized.map(|n| {
+            if &country == b"CH" {
+                strip_canton(&n).to_string()
+            } else {
+                n
+            }
+        });
+        if how == How::Same && normalized.as_deref() != Some(value) {
+            how = How::Respelled;
+        }
         let mut all = self.atp_cities.lock().expect("atp_cities lock");
         let counts = all.entry(country).or_default();
         counts.values += 1;
