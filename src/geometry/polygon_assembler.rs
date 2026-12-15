@@ -267,11 +267,13 @@ fn extract_rings(geom: &Geometry<f64>) -> Vec<LineString<f64>> {
 /// Canonicalizes a closed ring's coordinates so that two rings tracing
 /// the identical boundary produce the same key, regardless of which point
 /// they start at or which direction they're wound in -- e.g. `(A,B,C,D)`,
-/// `(C,D,A,B)`, and `(D,C,B,A)` all key the same. Tries every rotation of
-/// both the ring's own point order and its reverse, and keeps the
-/// lexicographically smallest -- O(n²) in the ring's point count, fine
-/// given `PolygonAssembler`'s own coordinate budget bounds how large a
-/// stored ring ever gets.
+/// `(C,D,A,B)`, and `(D,C,B,A)` all key the same. Keeps the
+/// lexicographically smallest reading among the rotations of both the
+/// ring's own point order and its reverse. The smallest reading has to
+/// start at the ring's smallest point, so only the rotations starting
+/// there are built: usually one point, so two readings and O(n) work,
+/// instead of all 2n readings and O(n²) work, which took 30% of
+/// building the admin-unit table (#1229).
 fn ring_key(ls: &LineString<f64>) -> Vec<(u64, u64)> {
     let all = &ls.0;
     let n = if all.len() > 1 && all.first() == all.last() {
@@ -288,8 +290,17 @@ fn ring_key(ls: &LineString<f64>) -> Vec<(u64, u64)> {
     // trace the same boundary -- whichever point they start at, whichever
     // way they're wound -- share exactly one of these `2n` readings, so
     // the smallest one is a canonical key for the ring's shape.
+    let bits = |c: &Coord<f64>| (c.x.to_bits(), c.y.to_bits());
+    let Some(smallest) = all[..n].iter().map(bits).min() else {
+        return Vec::new();
+    };
     (0..n)
-        .flat_map(|start| [true, false].map(|forward| rotation_key(all, n, start, forward)))
+        .filter(|i| bits(&all[*i]) == smallest)
+        .flat_map(|i| {
+            // A backward reading from `start` begins at `all[n - 1 - start]`.
+            [(i, true), (n - 1 - i, false)]
+                .map(|(start, forward)| rotation_key(all, n, start, forward))
+        })
         .min()
         .unwrap_or_default()
 }
@@ -412,6 +423,49 @@ mod tests {
         match a.finish() {
             Some(Geometry::Polygon(p)) => assert_eq!(p.interiors().len(), 0),
             other => panic!("expected the rotated duplicate to be deduped, got {other:?}"),
+        }
+    }
+
+    /// [ring_key] only builds the readings that start at the smallest
+    /// point; it must still pick the smallest of all `2n` readings, also
+    /// when the smallest point occurs more than once and in negative
+    /// coordinates, whose bits order differently from their values.
+    #[test]
+    fn ring_key_is_smallest_of_all_readings() {
+        let all_readings = |ls: &LineString<f64>| {
+            let n = ls.0.len() - 1;
+            (0..n)
+                .flat_map(|s| [true, false].map(|f| rotation_key(&ls.0, n, s, f)))
+                .min()
+                .unwrap()
+        };
+        let rings: &[&[(f64, f64)]] = &[
+            &[(0.0, 0.0), (4.0, 0.0), (4.0, 4.0), (0.0, 4.0)],
+            &[(4.0, 4.0), (4.0, 0.0), (0.0, 0.0), (0.0, 4.0)],
+            &[(-1.0, -2.0), (3.0, -5.0), (2.0, 1.0), (-4.0, 0.5)],
+            // A figure eight through (0, 0) twice.
+            &[
+                (0.0, 0.0),
+                (1.0, 1.0),
+                (1.0, -1.0),
+                (0.0, 0.0),
+                (-1.0, 1.0),
+                (-1.0, -1.0),
+            ],
+            &[
+                (0.0, 0.0),
+                (-1.0, -1.0),
+                (-1.0, 1.0),
+                (0.0, 0.0),
+                (1.0, -1.0),
+                (1.0, 1.0),
+            ],
+        ];
+        for pts in rings {
+            let Geometry::LineString(ls) = ring(pts) else {
+                unreachable!()
+            };
+            assert_eq!(ring_key(&ls), all_readings(&ls), "{pts:?}");
         }
     }
 

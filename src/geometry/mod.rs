@@ -218,7 +218,7 @@ pub fn build_ring(coords: Vec<Coord<f64>>) -> Option<Geometry<f64>> {
 
     let polygon = Polygon::new(LineString::new(coords), vec![]);
 
-    if polygon.is_valid() {
+    if is_valid_polygon(&polygon) {
         return Some(Geometry::from(polygon.orient(Direction::Default)));
     }
 
@@ -234,6 +234,88 @@ pub fn build_ring(coords: Vec<Coord<f64>>) -> Option<Geometry<f64>> {
     } else {
         None
     }
+}
+
+/// Whether `polygon` is valid, with the same answer as `geo`'s
+/// [`Validation::is_valid`], but in O(n log n) time.
+///
+/// `geo` 0.33 looks for self-intersections in each ring by testing every
+/// pair of its segments, so a ring of 2,000 points takes 4 million segment
+/// tests. That check took two thirds of building the admin-unit table
+/// (<https://github.com/brawer/osmdiffs/issues/1229>). This finds the
+/// same pairs with a sweep ([`Intersections`]), and applies the same rule
+/// to them: two segments that touch or overlap make a self-intersection
+/// unless one ends where the other starts. The checks between rings are
+/// left to `geo`, which already uses prepared geometries for them.
+pub fn is_valid_polygon(polygon: &Polygon<f64>) -> bool {
+    let rings = || std::iter::once(polygon.exterior()).chain(polygon.interiors());
+    for ring in rings() {
+        if ring.0.is_empty() {
+            continue;
+        }
+        if ring.0.iter().any(|c| !c.x.is_finite() || !c.y.is_finite()) {
+            return false;
+        }
+        let mut distinct = ring.0.clone();
+        distinct.dedup();
+        if distinct.len() < 4 {
+            return false;
+        }
+        if ring_has_self_intersection(ring) {
+            return false;
+        }
+    }
+    if polygon.interiors().iter().all(|r| r.0.is_empty()) {
+        return true;
+    }
+    polygon_rings_are_valid(polygon)
+}
+
+/// Whether two segments of `ring` touch or overlap, other than where one
+/// ends and the other starts; see [`is_valid_polygon`].
+fn ring_has_self_intersection(ring: &LineString<f64>) -> bool {
+    let segments: Vec<IndexedLine> = ring
+        .lines()
+        .enumerate()
+        .map(|(idx, line)| IndexedLine { idx, line })
+        .collect();
+    Intersections::from_iter(segments.iter().copied())
+        .any(|(a, b, _)| a.idx != b.idx && a.line.start != b.line.end && a.line.end != b.line.start)
+}
+
+/// The checks between the rings of `polygon`, as `geo` makes them: each
+/// hole inside the exterior, and no two rings sharing a line or a hole
+/// overlapping another.
+fn polygon_rings_are_valid(polygon: &Polygon<f64>) -> bool {
+    use geo::coordinate_position::CoordPos;
+    use geo::dimensions::Dimensions;
+    use geo::{PreparedGeometry, Relate};
+    let exterior = Polygon::new(polygon.exterior().clone(), vec![]);
+    let exterior = PreparedGeometry::from(&exterior);
+    let holes: Vec<Polygon<f64>> = polygon
+        .interiors()
+        .iter()
+        .filter(|r| !r.0.is_empty())
+        .map(|r| Polygon::new(r.clone(), vec![]))
+        .collect();
+    for (i, hole) in holes.iter().enumerate() {
+        let prepared = PreparedGeometry::from(hole);
+        let m = exterior.relate(&prepared);
+        if !m.is_contains()
+            || m.get(CoordPos::OnBoundary, CoordPos::OnBoundary) == Dimensions::OneDimensional
+        {
+            return false;
+        }
+        for other in &holes[i + 1..] {
+            let m = prepared.relate(other);
+            if m.get(CoordPos::Inside, CoordPos::Inside) == Dimensions::TwoDimensional
+                || m.get(CoordPos::OnBoundary, CoordPos::OnBoundary) == Dimensions::OneDimensional
+            {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 // =======================================================================
@@ -463,6 +545,48 @@ mod tests {
 
     fn c(x: f64, y: f64) -> Coord<f64> {
         coord! { x: x, y: y }
+    }
+
+    /// [is_valid_polygon] must agree with `geo`'s own check. Random rings
+    /// on a small grid of whole numbers touch, overlap, double back and
+    /// repeat points much more often than real data, which is what makes
+    /// the two checks likely to differ if they ever do.
+    #[test]
+    fn is_valid_polygon_agrees_with_geo() {
+        let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next = |n: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % n
+        };
+        let ring = |next: &mut dyn FnMut(u64) -> u64, x0: f64, size: u64| {
+            let len = 3 + next(8);
+            let mut pts: Vec<Coord<f64>> = (0..len)
+                .map(|_| c(x0 + next(size) as f64, next(size) as f64))
+                .collect();
+            pts.push(pts[0]);
+            LineString::new(pts)
+        };
+        let (mut valid, mut invalid) = (0, 0);
+        for i in 0..20_000 {
+            let size = [3, 5, 12][i % 3];
+            let exterior = ring(&mut next, 0.0, size);
+            let holes = (0..next(3)).map(|_| ring(&mut next, 0.0, size)).collect();
+            let polygon = Polygon::new(exterior, holes);
+            let expected = polygon.is_valid();
+            assert_eq!(is_valid_polygon(&polygon), expected, "{polygon:?}");
+            if expected {
+                valid += 1;
+            } else {
+                invalid += 1;
+            }
+        }
+        // Make sure both answers came up often enough to mean something.
+        assert!(
+            valid > 500 && invalid > 500,
+            "{valid} valid, {invalid} invalid"
+        );
     }
 
     #[test]
