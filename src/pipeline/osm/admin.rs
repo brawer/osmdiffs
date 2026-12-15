@@ -400,8 +400,11 @@ impl Names {
 /// tolerance of 1% of the square root of its area, but at least
 /// [MIN_TOLERANCE_METERS] and at most [MAX_TOLERANCE_METERS]: about 7 m
 /// for a neighbourhood of 0.5 km², 45 m for a municipality of 20 km²,
-/// and 200 m for a canton. A ring that would collapse stays as it was.
-/// Returns the simplified polygons and the tolerance, in degrees.
+/// and 200 m for a canton. A polygon that would collapse, or become
+/// invalid, stays as it was: Douglas–Peucker can make a small ring cross
+/// itself, and [grow]'s buffer then drops it, as it did with an exclave
+/// of Oberegg (#1238). Returns the simplified polygons and the
+/// tolerance, in degrees.
 ///
 /// Why Douglas–Peucker and not Visvalingam–Whyatt, which cartographers
 /// tend to prefer: Douglas–Peucker bounds how far the border can move,
@@ -421,7 +424,8 @@ pub(super) fn simplify(geometry: &MultiPolygon) -> (MultiPolygon, f64) {
             .map(|polygon| {
                 let simplified = polygon.simplify(epsilon);
                 let ok = simplified.exterior().0.len() >= 4
-                    && simplified.interiors().iter().all(|r| r.0.len() >= 4);
+                    && simplified.interiors().iter().all(|r| r.0.len() >= 4)
+                    && simplified.is_valid();
                 if ok { simplified } else { polygon.clone() }
             })
             .collect(),
@@ -1937,9 +1941,53 @@ mod tests {
         !names_at(table, lat, lng).is_empty()
     }
 
-    /// Douglas–Peucker doesn't preserve topology: here, it straightens
-    /// a bump in the outer ring so that a hole near it ends up outside.
-    /// Every point of the original unit must still be found.
+    /// Oberegg (relation 1683915) has an exclave about 90 m across.
+    /// With the 38 m tolerance of the whole municipality, Douglas–Peucker
+    /// turned it into a ring that crosses itself, and the buffer in
+    /// [grow] then dropped it (#1238). Every point of the exclave must
+    /// still be found. The exclave is the closed member way of relation
+    /// 1683915 as of December 2026; the square stands in for the rest of
+    /// the municipality.
+    /// Data © OpenStreetMap contributors, ODbL 1.0.
+    #[test]
+    fn test_simplify_keeps_small_exclave() -> Result<()> {
+        // As assembled, after the way pass simplified it by 5 m.
+        let exclave = polygon![
+            (x: 9.6122365, y: 47.4435004),
+            (x: 9.6121009, y: 47.4433832),
+            (x: 9.6122154, y: 47.4432829),
+            (x: 9.6129801, y: 47.4431656),
+            (x: 9.6130426, y: 47.4433713),
+            (x: 9.6132776, y: 47.4434349),
+            (x: 9.6131129, y: 47.4436904),
+            (x: 9.6126247, y: 47.4435831),
+            (x: 9.6123495, y: 47.4434344),
+            (x: 9.6122365, y: 47.4435004),
+        ];
+        let main = polygon![
+            (x: 9.51, y: 47.39),
+            (x: 9.562, y: 47.39),
+            (x: 9.562, y: 47.423),
+            (x: 9.51, y: 47.423),
+            (x: 9.51, y: 47.39),
+        ];
+        let unit = MultiPolygon::new(vec![main, exclave.clone()]);
+        let (simplified, tolerance) = simplify(&unit);
+        assert!((tolerance * METERS_PER_DEGREE - 38.0).abs() < 2.0);
+        assert!(simplified.is_valid());
+        assert_eq!(grow(&simplified, tolerance).0.len(), 2);
+        let (_workdir, table) = table_of(unit)?;
+        for c in exclave.exterior().coords() {
+            assert!(found(&table, c.y, c.x), "{c:?}");
+        }
+        Ok(())
+    }
+
+    /// Douglas–Peucker doesn't preserve topology: here, it would
+    /// straighten a bump in the outer ring so that a hole near it ends up
+    /// outside. That polygon would be invalid, so [simplify] keeps the
+    /// original one (#1238). Every point of the original unit must still
+    /// be found.
     #[test]
     fn test_simplify_moves_hole_outside() -> Result<()> {
         // About 1.1 km wide, so the tolerance is about 9 m (8e-5°); the
@@ -1962,7 +2010,7 @@ mod tests {
             ])],
         );
         let (simplified, _) = simplify(&MultiPolygon::new(vec![polygon.clone()]));
-        assert_eq!(simplified.0[0].exterior().0.len(), 5, "bump straightened");
+        assert_eq!(simplified.0[0], polygon, "kept as it was");
         let (_dir, table) = table_of(MultiPolygon::new(vec![polygon]))?;
         assert!(found(&table, 47.005, 8.005));
         assert!(
