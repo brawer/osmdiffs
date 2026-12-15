@@ -250,8 +250,10 @@ the tiles change.
   [`address`](CONFLATED_PARQUET.md#address), its `addr:street` (the
   street's name in OpenStreetMap) and `addr:housenumber` replace
   AllThePlaces' `addr:street`, `addr:housenumber`,
-  `addr:street_address` and `addr:full`. `addr:postcode`,
-  `addr:city`, `addr:country` and the other parts stay as they are.
+  `addr:street_address` and `addr:full`, and its `addr:city` (as
+  OpenStreetMap spells the city around the feature) replaces
+  AllThePlaces' `addr:city`. `addr:postcode`, `addr:country` and the
+  other parts stay as they are.
   Where there is no `address` (no unique street nearby, a street
   corner, no house number), the address stays as AllThePlaces gives it.
 - **`addr:unit`** without its unit word, as the `address` column

@@ -430,10 +430,179 @@ For `addr:state` and `addr:province` together: 2,407,311 exact,
 The conventions that OSM uses for `addr:state` are in
 [`2026-12-13-state-conventions.md`](2026-12-13-state-conventions.md).
 
+## Normalizing `addr:city`
+
+*December 2026, [#1188](https://github.com/brawer/osmdiffs/issues/1188).*
+
+The `address` column now carries `addr:city`, spelled as OSM's own
+addresses spell the city around the feature, whenever ATP gives
+`addr:city` and the column is filled. The edits and the tiles take it
+in place of ATP's value (`osm_ready_tags`).
+
+### Which unit is the city
+
+The planet run showed that the kind of unit that ATP's city names
+depends on the country, and the issue proposed a table by country.
+But the convention also differs within countries: Berlin is a state
+(`admin_level=4`) where the rest of Germany uses municipalities
+(`8`); Turkey uses the province (`4`) and puts the district into
+`addr:district`; in Greater London, OSM's `addr:city` is the post town
+`London`, which names Greater London (`5`), and
+the boroughs (`8`) are rarely used. A table by country would get
+these wrong. So, as for the state conventions (#1185), `conflate`
+learns from OSM's own features, in the same pass over the feature
+index (`osm_addresses::learn`). For every OSM feature with `addr:city`,
+it looks up the units at its centroid and counts, unit by unit:
+
+- `inside`: features with `addr:city` that lie in the unit;
+- `named`: those whose `addr:city` names the unit, by exact name,
+  `ref` or `name:<lang>`, or by match key. If a value names several
+  units (the city and the canton of Zürich), the most local boundary
+  wins, then any boundary over a place area;
+- the spellings of those values, with counts.
+
+A unit's *share* is `named / inside`, once at least 10 features lie in
+it. Berlin's is close to 1; Charlottenburg's, Germany's or a London
+borough's is close to 0.
+
+### The rules
+
+For ATP's `addr:city`, `CityNames::normalize` finds the unit that it
+names, the same way, and then:
+
+1. If OSM rarely uses that unit (share below 5%), as for a Berlin
+   district or a London borough, the most local *larger* unit around
+   the feature with a share of at least 50% gives the name: `Berlin`
+   for `Berlin-Neukölln`, `London` for `Ealing`, `İstanbul` for
+   `FATİH`. Most local, because polygons are grown by up to 200 m,
+   so a village just outside Berlin is found in Berlin too. A city for
+   a value that names its state is never taken: ATP's value may then be
+   a postal town.
+2. Otherwise, ATP's value stays if at least 3 OSM features, and at
+   least 10% of those that name the unit, spell it that way: both
+   `Zurich` and `Zürich` are in use in Zürich, and in a bilingual city
+   both languages would be. Else the spelling that most of them use is
+   taken, if at least 3 do: `SAO PAULO` and `Sao Paulo` become `São
+   Paulo`, `Geneva` becomes `Genève`.
+3. Without such OSM features, a historic name gives the current one,
+   and other case or accents give the unit's name (`OERLIKON` gives
+   `Oerlikon`). Other differences stay as written, since without
+   evidence we can't tell: `Stalden VS` (the Swiss postal name) is not
+   turned into `Stalden (VS)`, the municipality's `name`.
+4. If no unit is named, the place nodes of `osm-places.table` are
+   tried, cities and towns within about 18 km, other places within
+   about 2 km. They fix only case and accents (`BASEL` gives `Basel`);
+   a node that has the value as another name confirms it as written.
+   The first version also took the node's `name` for any of its names,
+   which turned `Barnet` into `Chipping Barnet` and `Le Châble VS`
+   into `Le Châble`, where OSM's addresses agree with ATP.
+5. Otherwise the column has no `addr:city`, and ATP's own value stays
+   in the tiles and edits.
+
+A value written without umlauts, such as `ZUERICH` or `Duedingen`, is
+also tried with `ue`, `oe` and `ae` read as `ü`, `ö` and `ä`, if it
+names nothing otherwise.
+
+### What gets logged
+
+- `admin units: learned addr:city from OSM`: values, matched, units
+  with a share of at least 50% (`units_city`) and below 5%
+  (`units_rare`), and `elapsed_ms` of the shared pass; then `admin
+  units: OSM addr:city in XX` with the kinds of unit named, for 40
+  countries.
+- `admin units: ATP addr:city normalized`, and `... in XX` for 40
+  countries: the outcome (`how`: `same`, `respelled`, `larger_unit`,
+  `place_node`, `rare_unit`, `unknown`, `no_units`), agreement with
+  the matched OSM feature before and after (`osm_same_before`,
+  `osm_same_after`, over all ATP features with `addr:city`, not only
+  those with an `address`), and the most common rewrites.
+
+### Evaluation
+
+Seven regional runs with the ATP run of 2026-12-05. The measure is
+agreement with the `addr:city` of the matched OSM feature, for rows
+whose `address` has a city and whose OSM feature has one. "Fixed" are
+values that the rules changed to OSM's; "worse" are values where ATP
+agreed with OSM and the rules changed it.
+
+| region | rows | agree before | after | fixed | worse |
+|---|---:|---:|---:|---:|---:|
+| Switzerland | 6,246 | 5,526 (88.5%) | 5,846 (93.6%) | 321 | 1 |
+| Berlin | 2,690 | 2,535 (94.2%) | 2,682 (99.7%) | 147 | 0 |
+| Greater London | 4,679 | 3,439 (73.5%) | 3,838 (82.0%) | 399 | 0 |
+| Massachusetts | 5,907 | 5,092 (86.2%) | 5,638 (95.4%) | 546 | 0 |
+| Brazil Sudeste | 1,330 | 416 (31.3%) | 1,301 (97.8%) | 885 | 0 |
+| Turkey | 1,591 | 324 (20.4%) | 1,373 (86.3%) | 1,050 | 1 |
+| Japan | 0 | | | | |
+
+Japan has no `address` column, since Japanese ATP addresses rarely
+name a street. Over all its ATP features, the log line `admin units:
+ATP addr:city in JP` counts agreement with the matched OSM feature
+going from 3,963 to 4,114 of 6,347: `Osaka` becomes `大阪市`, `Kyoto`
+`京都市`, through the units' English names and the spelling OSM's
+features use. Switzerland is with the umlaut reading; the other
+regions ran before it was added, which should matter only in Berlin.
+
+The single worse case in Switzerland is `Holderbank` → `Holderbank AG`,
+which most OSM features there use; in Turkey `Istanbul` → `İstanbul`,
+where one OSM feature lacks the dotted İ. Where the rules change a
+value and still disagree with OSM, the ATP feature is mostly in
+another town than its matched OSM feature claims (`Zurich` for a shop
+that OSM puts in `Wallisellen`), or OSM's value is itself unusual
+(`Keçiören/Ankara`, `São paulo`).
+
+What changes, by region: in Massachusetts, Brazil and Turkey, mostly
+letter case and accents (`BOSTON`, `SAO PAULO`, `İSTANBUL`); in
+London, case plus boroughs and districts to `London`; in Berlin,
+`BERLIN` and districts such as `Berlin-Neukölln` to `Berlin`; in
+Turkey, 3,584 districts (`FATİH`, `Nilüfer`) to their province. In the
+Berlin extract, `Gosen` (in Brandenburg) also went to `Berlin`,
+because the extract cuts off the boundary of its municipality
+`Gosen-Neu Zittau`; on the planet, that more local unit would win.
+
+### Compared with libpostal
+
+On the same rows, libpostal (its `expand_address` with the toponym
+component) was asked whether ATP's and OSM's values are the same
+place:
+
+| region | ATP ≠ OSM | we fix | libpostal: same | both | only we | only libpostal |
+|---|---:|---:|---:|---:|---:|---:|
+| Switzerland | 1,010 | 321 | 341 | 283 | 38 | 58 |
+| Berlin | 633 | 147 | 134 | 132 | 15 | 2 |
+| Greater London | 1,585 | 399 | 360 | 353 | 46 | 7 |
+| Massachusetts | 845 | 546 | 565 | 546 | 0 | 19 |
+| Brazil Sudeste | 931 | 885 | 903 | 885 | 0 | 18 |
+| Turkey | 1,396 | 1,050 | 818 | 788 | 262 | 30 |
+
+libpostal only says whether two strings may mean the same; its
+output is lower-case and transliterated (`sao paulo`), so it can't
+give OSM's spelling, which is what the column needs. Where it says
+"same" and we change nothing, most cases are ATP values in capitals
+outside the extract (`NASHUA`, `RICKMANSWORTH`), where we find no
+unit; German values without umlauts (`ZUERICH`, `DUEDINGEN`), which
+the umlaut reading now handles; and Swiss abbreviations such as `b.`
+for `bei`. Where only we fix, the value names a district (`Camden`,
+`Berlin-Neukölln`, `KAĞITHANE`) or another language (`Geneva`,
+`Berne`, `Berlino`): libpostal doesn't know that these are London,
+Berlin, İstanbul, Genève and Bern.
+
+libpostal's parser can also find a city in a one-line address, which
+we don't try yet. Where ATP has a line but no `addr:city`, it found
+one that matches OSM's (ignoring case and accents) in 1,752 of 2,430
+lines in London, 167 of 207 in Berlin, 147 of 246 in Brazil and 60 of
+91 in Switzerland, but only 29 of 394 in Turkey. Its wrong ones are
+districts (`Walthamstow`, `Wilmersdorf` for `London`, `Berlin`),
+shop words (`LOJA`), or several parts run together (`selçuklu /
+konya`). Recognising the city among the places that #1198 already
+finds in a line, and checking it against the units around the
+feature, would be the next step.
+
 ## Not in this step
 
-- The `address` column doesn't change yet. Normalising `addr:city`,
-  filling `addr:province`, Turkish neighbourhoods by containment, and
+- The `address` column doesn't change yet. Normalising `addr:city`
+  has since been done: see "Normalizing `addr:city`" above. Filling
+  `addr:province`, Turkish neighbourhoods by containment, and
   recognising places in one-line addresses come next, guided by the
   logs. Recognising places has since been done (#1198): see "Postcodes
   and places" in
