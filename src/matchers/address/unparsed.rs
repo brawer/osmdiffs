@@ -27,7 +27,23 @@ pub struct Unparsed<'a> {
 /// without accents.
 fn is_syntax_word(word: &str) -> bool {
     static WORDS: LazyLock<HashSet<String>> = LazyLock::new(|| {
-        const OTHER: &[&str] = &["#", "-", "sin", "sem", "numero", "kms", "mahallesi"];
+        const OTHER: &[&str] = &[
+            "#",
+            "-",
+            "sin",
+            "sem",
+            "numero",
+            "kms",
+            "mahallesi",
+            // Before a postcode: `CEP 20765-000`, `C.P. 06600`.
+            "cep",
+            "cp",
+            "c.p",
+            // Before a barangay, in the Philippines: `Brgy. Poblacion`.
+            "barangay",
+            "bgy",
+            "brgy",
+        ];
         let lists: &[&[&str]] = &[
             super::nonumber::NO_NUMBER_WORDS,
             super::milestone::KM_WORDS,
@@ -227,8 +243,15 @@ fn is_edge_punctuation(c: char) -> bool {
 /// slices of `line`; others are ignored) and outside any occurrence of
 /// `known`, such as the feature's `addr:city` or `addr:postcode`.
 /// Parts are split at commas, semicolons and brackets, and dropped if
-/// [is_understood].
-pub(crate) fn unparsed<'a>(line: &'a str, used: &[&str], known: &[&str]) -> Vec<Unparsed<'a>> {
+/// [is_understood]. `is_place` says whether some words of a part are
+/// the name of a place around the feature, such as `Vereeniging`,
+/// `Gauteng` or `SP`.
+pub(crate) fn unparsed<'a>(
+    line: &'a str,
+    used: &[&str],
+    known: &[&str],
+    is_place: &mut dyn FnMut(&str) -> bool,
+) -> Vec<Unparsed<'a>> {
     let mut masked = vec![false; line.len()];
     let base = line.as_ptr() as usize;
     for part in used {
@@ -262,7 +285,7 @@ pub(crate) fn unparsed<'a>(line: &'a str, used: &[&str], known: &[&str]) -> Vec<
         if !trimmed.chars().any(char::is_alphanumeric) {
             continue;
         }
-        if is_understood(trimmed, known) {
+        if is_understood(trimmed, known, is_place) {
             continue;
         }
         let from = s + (run.len() - rest.len());
@@ -277,11 +300,33 @@ pub(crate) fn unparsed<'a>(line: &'a str, used: &[&str], known: &[&str]) -> Vec<
     out
 }
 
-/// Whether `part` has nothing but punctuation, [is_syntax_word]s and
-/// values of `known`, or is the name of a country. `Evaton Mall` is
-/// not understood with `addr:city=Evaton`, but `8001 Zürich` is with
-/// `addr:postcode=8001` and `addr:city=Zürich`.
-fn is_understood(part: &str, known: &[&str]) -> bool {
+/// The most words that [is_understood] tries as one place name:
+/// `Santa Cruz de la Sierra`, `Ростов-на-Дону` is one word.
+const MAX_PLACE_WORDS: usize = 6;
+
+/// Abbreviated words that end the name of a place, and the word that
+/// OSM spells out: `Московская обл` is `Московская область`.
+const PLACE_WORDS: &[(&str, &str)] = &[("обл", "область"), ("р-н", "район")];
+
+/// Abbreviated words that start the name of a place, and the word that
+/// OSM spells out: Brazilian neighbourhoods (*bairros*) such as `Jd
+/// Atlântico` for `Jardim Atlântico` or `Pq Paulistano`.
+const PLACE_PREFIXES: &[(&str, &str)] = &[
+    ("conj", "conjunto"),
+    ("jd", "jardim"),
+    ("jdm", "jardim"),
+    ("pq", "parque"),
+    ("res", "residencial"),
+    ("vl", "vila"),
+];
+
+/// Whether `part` has nothing but punctuation, [is_syntax_word]s,
+/// values of `known` and places that `is_place` knows, or is the name
+/// of a country. `Evaton Mall` is not understood with
+/// `addr:city=Evaton`, but `8001 Zürich` is with `addr:postcode=8001`
+/// and `addr:city=Zürich`. Places are tried from the longest run of
+/// words: `Rio de Janeiro RJ` is `Rio de Janeiro` and `RJ`.
+fn is_understood(part: &str, known: &[&str], is_place: &mut dyn FnMut(&str) -> bool) -> bool {
     if is_syntax_word(part) || is_country(part) {
         return true;
     }
@@ -294,10 +339,58 @@ fn is_understood(part: &str, known: &[&str]) -> bool {
         .iter()
         .map(|&(i, c)| if masked[i] { ' ' } else { c })
         .collect();
-    rest.split_whitespace()
+    // `São Paulo/SP` is `São`, `Paulo` and `SP`, but `S/N` stays.
+    let words: Vec<&str> = rest
+        .split_whitespace()
         .map(|w| w.trim_matches(|c: char| c == ',' || c == ':'))
+        .flat_map(|w| {
+            if is_syntax_word(w) {
+                vec![w]
+            } else {
+                w.split('/').collect()
+            }
+        })
         .filter(|w| w.chars().any(char::is_alphanumeric))
-        .all(is_syntax_word)
+        .collect();
+    let mut i = 0;
+    'words: while i < words.len() {
+        for j in (i + 1..=words.len().min(i + MAX_PLACE_WORDS)).rev() {
+            let span = words[i..j].join(" ");
+            if is_place(&span) {
+                i = j;
+                continue 'words;
+            }
+            if let Some((_, full)) = PLACE_PREFIXES
+                .iter()
+                .find(|(short, _)| *short == fold(words[i]).trim_end_matches('.'))
+                && is_place(&format!("{full} {}", words[i + 1..j].join(" ")))
+            {
+                i = j;
+                continue 'words;
+            }
+            // `Makati City`, `Davao City` for OSM's `Makati`, `Davao`.
+            if j > i + 1 && fold(words[j - 1]) == "city" && is_place(&words[i..j - 1].join(" ")) {
+                i = j;
+                continue 'words;
+            }
+            let abbreviated = words.get(j).map(|w| fold(w)).and_then(|w| {
+                let w = w.trim_end_matches('.');
+                PLACE_WORDS.iter().find(|(short, _)| *short == w)
+            });
+            if let Some((_, full)) = abbreviated
+                && is_place(&format!("{span} {full}"))
+            {
+                i = j + 1;
+                continue 'words;
+            }
+        }
+        if is_syntax_word(words[i]) {
+            i += 1;
+            continue;
+        }
+        return false;
+    }
+    true
 }
 
 /// Masks the bytes of each occurrence of `value` in the line of
@@ -335,7 +428,7 @@ mod tests {
     use super::*;
 
     fn texts<'a>(line: &'a str, used: &[&str], known: &[&str]) -> Vec<&'a str> {
-        unparsed(line, used, known)
+        unparsed(line, used, known, &mut |_| false)
             .into_iter()
             .map(|u| u.text)
             .collect()
@@ -387,7 +480,7 @@ mod tests {
     fn code_points() {
         let line = "Bahnhofstraße 1, Würth AG";
         let used = [&line[0..14], &line[15..16]];
-        let found = unparsed(line, &used, &[]);
+        let found = unparsed(line, &used, &[], &mut |_| false);
         assert_eq!(
             found,
             [Unparsed {
@@ -398,6 +491,74 @@ mod tests {
         );
         let chars: Vec<char> = line.chars().collect();
         assert_eq!(chars[17..25].iter().collect::<String>(), "Würth AG");
+    }
+
+    #[test]
+    fn places() {
+        let mut places = |name: &str| {
+            [
+                "Vereeniging",
+                "Gauteng",
+                "Bedworth Park",
+                "Rio de Janeiro",
+                "RJ",
+                "Московская область",
+                "Evaton",
+                "Mooca",
+                "São Paulo",
+                "SP",
+                "Makati",
+                "Jardim Atlântico",
+            ]
+            .iter()
+            .any(|p| p.to_lowercase() == name.to_lowercase())
+        };
+        let line = "1 Main Rd, Bedworth Park, Vereeniging, Gauteng, 1939";
+        let used = [&line[0..1], &line[2..9], &line[line.len() - 4..]];
+        assert_eq!(
+            unparsed(line, &used, &[], &mut places),
+            Vec::<Unparsed>::new()
+        );
+        let line = "Rua X 5, Rio de Janeiro - RJ";
+        let used = [&line[0..5], &line[6..7]];
+        assert_eq!(
+            unparsed(line, &used, &[], &mut places),
+            Vec::<Unparsed>::new()
+        );
+        // Only whole words: `Evaton Mall` is no place.
+        let line = "Golden Hwy 1, Evaton Mall";
+        let used = [&line[0..10], &line[11..12]];
+        let found: Vec<&str> = unparsed(line, &used, &[], &mut places)
+            .into_iter()
+            .map(|u| u.text)
+            .collect();
+        assert_eq!(found, ["Evaton Mall"]);
+        let line = "ул. Ленина 5, Московская обл.";
+        let street = "ул. Ленина".len();
+        let used = [&line[0..street], &line[street + 1..street + 2]];
+        assert_eq!(
+            unparsed(line, &used, &[], &mut places),
+            Vec::<Unparsed>::new()
+        );
+        let line = "Rua X 5, Jd. Atlântico, São Paulo";
+        let used = [&line[0..5], &line[6..7]];
+        assert_eq!(
+            unparsed(line, &used, &[], &mut places),
+            Vec::<Unparsed>::new()
+        );
+        let line = "Rua X 5, Mooca - São Paulo/SP, Makati City";
+        let used = [&line[0..5], &line[6..7]];
+        assert_eq!(
+            unparsed(line, &used, &[], &mut places),
+            Vec::<Unparsed>::new()
+        );
+        let line = "Hauptstrasse 5, Rio de Janeiro Mall";
+        let used = [&line[0..12], &line[13..14]];
+        let found: Vec<&str> = unparsed(line, &used, &[], &mut places)
+            .into_iter()
+            .map(|u| u.text)
+            .collect();
+        assert_eq!(found, ["Rio de Janeiro Mall"]);
     }
 
     #[test]

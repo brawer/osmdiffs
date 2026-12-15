@@ -28,7 +28,7 @@ const REPLACED_ADDRESS_KEYS: [&str; 4] = [
 /// to OSM, sorted by key. `address` is the row's `address` column, if
 /// any: its `addr:street` (spelled as in OSM) and `addr:housenumber`
 /// then replace ATP's street, house number and one-line address, and
-/// its `addr:unit` and `addr:floor`, found in that line, are added
+/// its `addr:unit`, `addr:floor` and `addr:postcode`, found in that line, are added
 /// unless ATP has its own, and so is `addr:place`, the housing estate
 /// of a Bulgarian block address such as `ж.к. Люлин 6, бл. 612`. ATP's own `addr:unit` loses its unit word
 /// (`Suite 100` gives `100`), as in the `address` column.
@@ -47,7 +47,10 @@ pub(crate) fn osm_ready_tags(atp: &Tags, address: Option<&Tags>) -> Tags {
                 .filter(|(k, v)| {
                     (k == "addr:street"
                         || k == "addr:housenumber"
-                        || ((k == "addr:unit" || k == "addr:floor" || k == "addr:place")
+                        || ((k == "addr:unit"
+                            || k == "addr:floor"
+                            || k == "addr:place"
+                            || k == "addr:postcode")
                             && !atp.iter().any(|(a, _)| a == k)))
                         && !v.trim().is_empty()
                 })
@@ -256,6 +259,28 @@ mod tests {
             ("addr:floor", "3"),
             ("addr:housenumber", "5"),
             ("addr:street", "Hauptstrasse"),
+        ]);
+        assert_eq!(osm_ready_tags(&atp, Some(&address)), expected);
+    }
+
+    #[test]
+    fn postcode_from_the_address_column() {
+        let atp = tags(&[("addr:full", "Weiherweg 1, 8200 Schaffhausen")]);
+        let address = tags(&[
+            ("addr:housenumber", "1"),
+            ("addr:postcode", "8200"),
+            ("addr:street", "Weiherweg"),
+        ]);
+        assert_eq!(osm_ready_tags(&atp, Some(&address)), address);
+        // ATP's own `addr:postcode` wins.
+        let atp = tags(&[
+            ("addr:full", "Weiherweg 1, 8200 Schaffhausen"),
+            ("addr:postcode", "8201"),
+        ]);
+        let expected = tags(&[
+            ("addr:housenumber", "1"),
+            ("addr:postcode", "8201"),
+            ("addr:street", "Weiherweg"),
         ]);
         assert_eq!(osm_ready_tags(&atp, Some(&address)), expected);
     }

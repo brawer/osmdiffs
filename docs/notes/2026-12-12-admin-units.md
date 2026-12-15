@@ -435,7 +435,9 @@ The conventions that OSM uses for `addr:state` are in
 - The `address` column doesn't change yet. Normalising `addr:city`,
   filling `addr:province`, Turkish neighbourhoods by containment, and
   recognising places in one-line addresses come next, guided by the
-  logs.
+  logs. Recognising places has since been done (#1198): see "Postcodes
+  and places" in
+  [`2026-12-11-address-formats.md`](2026-12-11-address-formats.md).
 - Streets that OSM maps as relations, such as squares
   (`type=multipolygon` with `highway=pedestrian` or `place=square`),
   were missing from the street-name index. This was fixed in

@@ -135,6 +135,10 @@ pub fn conflate(
     if neighbourhoods_path.exists() {
         inputs.push(&neighbourhoods_path);
     }
+    let places_path = super::osm::places_path(workdir);
+    if places_path.exists() {
+        inputs.push(&places_path);
+    }
     // Without the admin-unit table, as in some tests, nothing is looked up.
     let admin_units_path = super::osm::admin_units_path(workdir);
     if admin_units_path.exists() {
@@ -194,7 +198,8 @@ pub fn conflate(
         Some(AdminTable::open(&admin_units_path)?)
     } else {
         None
-    });
+    })
+    .with_places(open_table(&places_path)?);
     let mut admin_units = AdminUnits::new(if admin_units_path.exists() {
         Some(AdminTable::open(&admin_units_path)?)
     } else {

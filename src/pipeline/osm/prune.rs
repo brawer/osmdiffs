@@ -775,13 +775,15 @@ fn prune_nodes<'a>(
     let admin_nodes = &ways_output.admin_nodes;
     let admin_coords_path = PathBuf::from(workdir).join("osm-prune.admin-coords");
     let neighbourhood_nodes_path = streets::neighbourhood_nodes_path(workdir);
-    let output_paths: [&Path; 6] = [
+    let place_nodes_path = streets::place_nodes_path(workdir);
+    let output_paths: [&Path; 7] = [
         &keep_nodes_path,
         &coords_path,
         &strings_path,
         &street_coords_path,
         &admin_coords_path,
         &neighbourhood_nodes_path,
+        &place_nodes_path,
     ];
     if output_paths.iter().all(|p| p.exists()) {
         let input_modified = reader
@@ -824,6 +826,7 @@ fn prune_nodes<'a>(
         let (admin_coords_tx, admin_coords_rx) = sync_channel::<(u64, Coord)>(64 * 1024);
         let (strings_tx, strings_rx) = sync_channel::<(String, u64)>(64 * 1024);
         let (neighbourhood_tx, neighbourhood_rx) = sync_channel::<(u64, String)>(64 * 1024);
+        let (place_tx, place_rx) = sync_channel::<(u64, String, String)>(64 * 1024);
         let producer = s.spawn(|| reader.send_node_blobs(blob_tx));
 
         let strings_tx_1 = strings_tx.clone(); // ownership moved into consumer
@@ -850,6 +853,11 @@ fn prune_nodes<'a>(
                         for name in streets::neighbourhood_names(node.tags.iter().copied()) {
                             let cell = streets::cell(node.lat, node.lon);
                             neighbourhood_tx.send((cell, name.to_string()))?;
+                        }
+                        for (cell, name, key) in
+                            streets::place_rows(node.lat, node.lon, node.tags.iter().copied())
+                        {
+                            place_tx.send((cell, name.to_string(), key))?;
                         }
 
                         let keep_node = {
@@ -916,6 +924,22 @@ fn prune_nodes<'a>(
             std::fs::rename(&tmp, &neighbourhood_nodes_path)?;
             Ok(())
         });
+        let place_writer = s.spawn(|| {
+            use std::io::Write;
+            // `with_extension` would give `osm-prune.tmp`, which the
+            // neighbourhood writer uses.
+            let mut tmp = place_nodes_path.clone();
+            tmp.add_extension("tmp");
+            let mut out = std::io::BufWriter::new(File::create(&tmp)?);
+            for (cell, name, key) in place_rx {
+                let name = name.replace(['\t', '\n'], " ");
+                writeln!(out, "{cell}\t{name}\t{key}")?;
+            }
+            out.flush()?;
+            drop(out);
+            std::fs::rename(&tmp, &place_nodes_path)?;
+            Ok(())
+        });
         let street_coords_writer = s.spawn(|| {
             CoordTable::create(
                 street_coords_rx.into_iter(),
@@ -961,6 +985,7 @@ fn prune_nodes<'a>(
         neighbourhood_writer
             .join()
             .expect("panic in neighbourhood_writer")?;
+        place_writer.join().expect("panic in place_writer")?;
         keep_nodes_writer
             .join()
             .expect("panic in keep_nodes_writer")?;

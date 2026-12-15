@@ -38,6 +38,7 @@
 use super::BlobReader;
 use super::prune::Prunings;
 use crate::make_progress_bar;
+use crate::matchers::street::match_key;
 use crate::pipeline::{EXTERNAL_SORT_CHUNK_BYTES, earliest_modified};
 use crate::tables::{STREET_CELL_LEVEL, StreetTable};
 use anyhow::{Ok, Result};
@@ -78,6 +79,96 @@ pub(crate) fn neighbourhoods_path(workdir: &Path) -> PathBuf {
 /// the nodes anyway.
 pub(super) fn neighbourhood_nodes_path(workdir: &Path) -> PathBuf {
     workdir.join("osm-prune.neighbourhood-nodes")
+}
+
+/// Path, within `workdir`, of the place-name index, a [StreetTable] of
+/// the names of OSM's place nodes (`place=city`, `town`, `village`,
+/// `suburb` and such), by S2 cell: the cell that holds the node, at
+/// [PLACE_COARSE_LEVEL] for cities and towns and [PLACE_FINE_LEVEL] for
+/// smaller places. A row's `match_name` is already folded by
+/// [match_key]. `conflate` recognises the names of places around a
+/// feature in its one-line address, such as `Pretoria` or `Sandton`
+/// ([brawer/osmdiffs#1198](https://github.com/brawer/osmdiffs/issues/1198)).
+pub(crate) fn places_path(workdir: &Path) -> PathBuf {
+    workdir.join("osm-places.table")
+}
+
+/// Path, within `workdir`, of the names of place nodes, one
+/// `cell\tname\tmatch_name` line each, which `prune.rs` collects while
+/// it reads the nodes anyway.
+pub(super) fn place_nodes_path(workdir: &Path) -> PathBuf {
+    workdir.join("osm-prune.place-nodes")
+}
+
+/// The S2 level at which the place-name index keeps cities and towns.
+/// A cell at level 9 is about 18 km across, so the cell of a point and
+/// the eight around it reach at least that far in every direction.
+pub(crate) const PLACE_COARSE_LEVEL: u64 = 9;
+
+/// The S2 level at which it keeps other places: about 2 km across.
+pub(crate) const PLACE_FINE_LEVEL: u64 = 12;
+
+/// The `place` values of nodes that go into the place-name index, and
+/// their level. `locality`, often a field or a pass, and
+/// `isolated_dwelling` are left out.
+const PLACE_LEVELS: &[(&str, u64)] = &[
+    ("city", PLACE_COARSE_LEVEL),
+    ("town", PLACE_COARSE_LEVEL),
+    ("borough", PLACE_FINE_LEVEL),
+    ("hamlet", PLACE_FINE_LEVEL),
+    ("neighbourhood", PLACE_FINE_LEVEL),
+    ("quarter", PLACE_FINE_LEVEL),
+    ("suburb", PLACE_FINE_LEVEL),
+    ("village", PLACE_FINE_LEVEL),
+];
+
+/// The place-name index rows of a node at `lat`, `lng` with `tags`:
+/// its cell, its `name`, and the [match_key] of each of its names
+/// (`name`, `name:<lang>`, `official_name`, `alt_name`, `short_name`,
+/// `loc_name`; several may be separated by `;`), without repeats.
+/// Empty unless the node is a named place of [PLACE_LEVELS].
+pub(super) fn place_rows<'t>(
+    lat: f64,
+    lng: f64,
+    tags: impl Iterator<Item = (&'t str, &'t str)>,
+) -> Vec<(u64, &'t str, String)> {
+    let tags: Vec<(&str, &str)> = tags.collect();
+    let Some(level) = tags
+        .iter()
+        .find(|(k, _)| *k == "place")
+        .and_then(|(_, v)| PLACE_LEVELS.iter().find(|(p, _)| p == v))
+        .map(|(_, level)| *level)
+    else {
+        return Vec::new();
+    };
+    let Some(name) = tags
+        .iter()
+        .find(|(k, _)| *k == "name")
+        .map(|(_, v)| v.trim())
+        .filter(|v| !v.is_empty())
+    else {
+        return Vec::new();
+    };
+    let is_name_key = |key: &str| {
+        let base = key.split_once(':').map_or(key, |(base, _)| base);
+        matches!(
+            base,
+            "name" | "official_name" | "alt_name" | "short_name" | "loc_name"
+        )
+    };
+    let mut keys: Vec<String> = tags
+        .iter()
+        .filter(|(k, _)| is_name_key(k))
+        .flat_map(|(_, v)| v.split(';'))
+        .map(match_key)
+        .filter(|k| !k.is_empty())
+        .collect();
+    keys.sort_unstable();
+    keys.dedup();
+    let cell = CellID::from(s2::latlng::LatLng::from_degrees(lat, lng))
+        .parent(level)
+        .0;
+    keys.into_iter().map(|key| (cell, name, key)).collect()
 }
 
 /// The neighbourhood names of an OSM element with `tags`: its
@@ -350,16 +441,20 @@ pub(super) fn build<'a>(
     let out = path(workdir);
     let nb_out = neighbourhoods_path(workdir);
     let nb_nodes = neighbourhood_nodes_path(workdir);
+    let places_out = places_path(workdir);
+    let place_nodes = place_nodes_path(workdir);
     let coords = &prunings.street_coords;
     let relations = &prunings.street_relations;
     if out.exists()
         && nb_out.exists()
-        && earliest_modified(&[&out, &nb_out])?
+        && places_out.exists()
+        && earliest_modified(&[&out, &nb_out, &places_out])?
             >= reader
                 .modified()?
                 .max(coords.modified()?)
                 .max(relations.modified()?)
                 .max(earliest_modified(&[&nb_nodes])?)
+                .max(earliest_modified(&[&place_nodes])?)
     {
         return StreetTable::open(&out);
     }
@@ -372,13 +467,30 @@ pub(super) fn build<'a>(
     );
     let mut table: Option<StreetTable> = None;
     let mut nb_table: Option<StreetTable> = None;
+    let mut places_table: Option<StreetTable> = None;
     thread::scope(|s| {
         let progress_bar = &progress_bar;
         let num_workers = usize::from(thread::available_parallelism()?);
         let (blob_tx, blob_rx) = sync_channel::<Blob>(num_workers);
         let (rows_tx, rows_rx) = sync_channel::<(u64, String, String)>(64 * 1024);
         let (nb_tx, nb_rx) = sync_channel::<(u64, String, String)>(64 * 1024);
+        let (places_tx, places_rx) = sync_channel::<(u64, String, String)>(64 * 1024);
         let producer = s.spawn(|| reader.send_way_blobs(blob_tx));
+        // The place nodes, from the node pass of prune.
+        let place_nodes_reader = s.spawn(move || {
+            use std::io::BufRead;
+            for line in std::io::BufReader::new(File::open(&place_nodes)?).lines() {
+                let line = line?;
+                let mut fields = line.splitn(3, '\t');
+                if let (Some(cell), Some(name), Some(key)) =
+                    (fields.next(), fields.next(), fields.next())
+                    && let std::result::Result::Ok(cell) = cell.parse::<u64>()
+                {
+                    places_tx.send((cell, name.to_string(), key.to_string()))?;
+                }
+            }
+            Ok(())
+        });
         // The neighbourhood names of nodes, from the node pass of prune.
         let nb_tx_nodes = nb_tx.clone();
         let nb_nodes_reader = s.spawn(move || {
@@ -445,7 +557,8 @@ pub(super) fn build<'a>(
                 Ok(())
             })
         });
-        // Both tables sort concurrently, so they split the chunk budget.
+        // The three tables sort concurrently, so they split the chunk
+        // budget; the street names are by far the largest.
         let writer = s.spawn(|| {
             table = Some(StreetTable::create(
                 rows_rx.into_iter(),
@@ -460,12 +573,25 @@ pub(super) fn build<'a>(
                 nb_rx.into_iter(),
                 workdir,
                 &nb_out,
-                EXTERNAL_SORT_CHUNK_BYTES / 2,
+                EXTERNAL_SORT_CHUNK_BYTES / 4,
+            )?);
+            Ok(())
+        });
+        let places_writer = s.spawn(|| {
+            places_table = Some(StreetTable::create(
+                places_rx.into_iter(),
+                workdir,
+                &places_out,
+                EXTERNAL_SORT_CHUNK_BYTES / 4,
             )?);
             Ok(())
         });
         writer.join().expect("panic in writer")?;
         nb_writer.join().expect("panic in neighbourhood writer")?;
+        places_writer.join().expect("panic in place writer")?;
+        place_nodes_reader
+            .join()
+            .expect("panic in place nodes reader")?;
         nb_nodes_reader
             .join()
             .expect("panic in neighbourhood nodes reader")?;
@@ -498,6 +624,13 @@ pub(super) fn build<'a>(
         bytes = std::fs::metadata(&nb_out)?.len();
         "built neighbourhood-name index"
     );
+    let places_table = places_table.expect("place table");
+    log::info!(
+        rows = places_table.len(),
+        names = places_table.string_count(),
+        bytes = std::fs::metadata(&places_out)?.len();
+        "built place-name index"
+    );
     Ok(table)
 }
 
@@ -527,6 +660,9 @@ mod tests {
         // `docs/notes/2026-12-11-address-formats.md` exercises it.
         let neighbourhoods = StreetTable::open(&neighbourhoods_path(workdir.path()))?;
         assert_eq!(neighbourhoods.len(), 0);
+        // Nor any place nodes.
+        let places = StreetTable::open(&places_path(workdir.path()))?;
+        assert_eq!(places.len(), 0);
         let near: std::collections::BTreeSet<_> =
             table.near(47.1890, 8.4800).map(|s| s.name).collect();
         assert_eq!(
@@ -731,6 +867,43 @@ mod tests {
         );
         assert!(names(&[("place", "city"), ("name", "Ankara")]).is_empty());
         assert!(names(&[("addr:neighbourhood", " ")]).is_empty());
+    }
+
+    #[test]
+    fn test_place_rows() {
+        let rows = |tags: &[(&'static str, &'static str)]| {
+            place_rows(-25.7459, 28.1879, tags.iter().copied())
+        };
+        let coarse = CellID::from(s2::latlng::LatLng::from_degrees(-25.7459, 28.1879))
+            .parent(PLACE_COARSE_LEVEL)
+            .0;
+        let fine = CellID::from(s2::latlng::LatLng::from_degrees(-25.7459, 28.1879))
+            .parent(PLACE_FINE_LEVEL)
+            .0;
+        // Names in several languages that fold alike are kept once.
+        assert_eq!(
+            rows(&[
+                ("place", "city"),
+                ("name", "Pretoria"),
+                ("name:de", "Pretoria"),
+                ("name:ru", "Претория"),
+                ("alt_name", "Tshwane;Pitori"),
+                ("population", "741651"),
+            ]),
+            [
+                (coarse, "Pretoria", "pitori".to_string()),
+                (coarse, "Pretoria", "pretoria".to_string()),
+                (coarse, "Pretoria", "tshwane".to_string()),
+                (coarse, "Pretoria", "претория".to_string()),
+            ]
+        );
+        assert_eq!(
+            rows(&[("place", "suburb"), ("name", "Sandton")]),
+            [(fine, "Sandton", "sandton".to_string())]
+        );
+        assert!(rows(&[("place", "locality"), ("name", "Hoogland")]).is_empty());
+        assert!(rows(&[("place", "town")]).is_empty());
+        assert!(rows(&[("name", "Pretoria")]).is_empty());
     }
 
     #[test]

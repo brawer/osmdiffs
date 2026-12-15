@@ -28,20 +28,30 @@
 //! Several units, as in `Shop 7 & 8`, are separated by `;`. Floors,
 //! such as `2. OG` or `Ground Floor`, go to `addr:floor` ([floors]),
 //! as numbers written in the line, unless ATP gives `addr:floor`.
+//!
+//! A postcode in a one-line address, in a format of the country that
+//! the feature lies in ([postcodes]), goes to `addr:postcode` unless
+//! ATP gives `addr:postcode` itself. Names of places around the
+//! feature, such as its city, suburb or state, count as understood
+//! ([Streets::places_around]); see
+//! [brawer/osmdiffs#1198](https://github.com/brawer/osmdiffs/issues/1198).
 
 use super::evidence::house_number;
 use crate::matchers::address::{
     Crossing, SplitAddress, block_number, estate_key, floors, mend_turkish_street,
-    neighbourhood_base, neighbourhood_key, osm_house_number, osm_unit, ref_key, ref_keys,
-    road_names, split_street_address, tidy_milestone, turkish_neighbourhood, turkish_title_case,
-    units, unparsed,
+    neighbourhood_base, neighbourhood_key, osm_house_number, osm_postcode, osm_unit, postcodes,
+    ref_key, ref_keys, road_names, split_street_address, tidy_milestone, turkish_neighbourhood,
+    turkish_title_case, units, unparsed,
 };
 use crate::matchers::street::{StreetWords, match_key, same_words, street_key};
+use crate::pipeline::osm::{PLACE_COARSE_LEVEL, PLACE_FINE_LEVEL};
 use crate::places::Place;
-use crate::tables::{AdminLookupStats, AdminTable, StreetTable};
+use crate::tables::{AdminLookupStats, AdminTable, AdminUnit, StreetTable};
+use crate::utils::countries::country;
 use s2::cellid::CellID;
+use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -193,6 +203,14 @@ pub(super) struct Counts {
     /// ... where ATP gives an `addr:floor` of its own that doesn't name
     /// all of the line's floors.
     floor_atp_other: AtomicU64,
+    /// Found from a one-line address that has a postcode, with
+    /// `addr:postcode` ([postcodes]).
+    postcode: AtomicU64,
+    /// ... where ATP gives an `addr:postcode` of its own that differs.
+    postcode_atp_other: AtomicU64,
+    /// Found from a one-line address in which a name of a place around
+    /// the feature counts as understood ([Streets::places_around]).
+    line_place: AtomicU64,
     /// Found from a one-line address that has no [unparsed] parts.
     line_clean: AtomicU64,
     /// ... or that has some.
@@ -225,6 +243,9 @@ pub(super) struct Streets<'a> {
     /// The admin-unit table, for the housing estates of Bulgarian
     /// block addresses; see [Streets::find_estate].
     admin: Option<AdminTable<'a>>,
+    /// The place-name index, for the cities, towns and villages that
+    /// OSM maps as nodes; see [Streets::places_around].
+    places: Option<StreetTable<'a>>,
     counts: Counts,
 }
 
@@ -237,6 +258,7 @@ impl<'a> Streets<'a> {
             table,
             neighbourhoods,
             admin: None,
+            places: None,
             counts: Counts::default(),
         }
     }
@@ -245,6 +267,13 @@ impl<'a> Streets<'a> {
     /// estate of a block address.
     pub(super) fn with_admin(mut self, admin: Option<AdminTable<'a>>) -> Self {
         self.admin = admin;
+        self
+    }
+
+    /// With `places`, the place-name index of `import_osm`, for
+    /// recognising the names of nearby places in one-line addresses.
+    pub(super) fn with_places(mut self, places: Option<StreetTable<'a>>) -> Self {
+        self.places = places;
         self
     }
 
@@ -392,6 +421,52 @@ impl<'a> Streets<'a> {
                 }
             }
         }
+        // `8200` in `Weiherweg 1, 8200 Schaffhausen`.
+        let ll = s2::latlng::LatLng::from(CellID(atp.s2_cell_id));
+        let code = country(ll.lng.deg(), ll.lat.deg());
+        let code = code.as_ref().map_or("", |c| c.code());
+        if let Some(line) = line {
+            let found = postcodes(line, &used, code);
+            if !found.is_empty() {
+                let atp_postcode = atp
+                    .tags
+                    .iter()
+                    .find(|(k, v)| k == "addr:postcode" && !v.trim().is_empty())
+                    .map(|(_, v)| osm_postcode(v, code).unwrap_or_else(|| v.trim().to_string()));
+                let mut values: Vec<&str> = Vec::new();
+                for postcode in &found {
+                    if !values.contains(&postcode.value.as_str()) {
+                        values.push(&postcode.value);
+                    }
+                }
+                match atp_postcode {
+                    // As for units and floors: ATP's own postcode stays,
+                    // and one of the line that differs stays unparsed.
+                    Some(atp_value) => {
+                        let mut agrees = true;
+                        for postcode in &found {
+                            if postcode.value == atp_value {
+                                used.push(postcode.text);
+                            } else {
+                                agrees = false;
+                            }
+                        }
+                        if !agrees {
+                            c.postcode_atp_other.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                    // Two different postcodes in one line: neither is
+                    // trusted, and both stay unparsed.
+                    None if values.len() == 1 => {
+                        c.postcode.fetch_add(1, Ordering::Relaxed);
+                        used.extend(found.iter().map(|p| p.text));
+                        tags.push(("addr:postcode".to_string(), values[0].to_string()));
+                        tags.sort();
+                    }
+                    None => {}
+                }
+            }
+        }
         if let Some(osm_tags) = osm_tags {
             let osm_tags: Vec<(&str, &str)> = osm_tags.collect();
             let osm_street = osm_tags.iter().find(|(k, _)| *k == "addr:street");
@@ -436,7 +511,23 @@ impl<'a> Streets<'a> {
                     .filter_map(|key| atp.tags.iter().find(|(k, _)| k == key))
                     .map(|(_, v)| v.as_str())
                     .collect();
-                let found = unparsed(line, &used, &known);
+                let mut around: Option<PlacesAround> = None;
+                let mut place_found = false;
+                let mut is_place = |name: &str| {
+                    let key = match_key(name);
+                    if key.is_empty() {
+                        return false;
+                    }
+                    let around = around.get_or_insert_with(|| self.places_around(atp));
+                    let found = around.units.iter().any(|u| u.match_key(&key).is_some())
+                        || around.names.contains(key.as_str());
+                    place_found |= found;
+                    found
+                };
+                let found = unparsed(line, &used, &known, &mut is_place);
+                if place_found {
+                    c.line_place.fetch_add(1, Ordering::Relaxed);
+                }
                 if found.is_empty() {
                     c.line_clean.fetch_add(1, Ordering::Relaxed);
                 } else {
@@ -458,6 +549,50 @@ impl<'a> Streets<'a> {
             line: line.map(str::to_string),
             unparsed,
         })
+    }
+
+    /// The places around `atp` whose names a one-line address may
+    /// give, beside the street: the areas of the admin-unit table that
+    /// contain `atp`, such as its municipality, district, state and
+    /// country, with all their names (`Biel/Bienne`, `Bienne`, `BE`,
+    /// `Suisse`); the place nodes of the place-name index, cities and
+    /// towns within about 18 km and smaller places within about 2 km
+    /// (`Pretoria`, `Sandton`); and the neighbourhood names of OSM
+    /// within about 1 km, from `place=suburb`, `quarter` and
+    /// `neighbourhood` nodes and from `addr:neighbourhood`.
+    fn places_around(&self, atp: &Place) -> PlacesAround<'_> {
+        let cell = CellID(atp.s2_cell_id);
+        let units = match &self.admin {
+            Some(admin) => {
+                let ll = s2::latlng::LatLng::from(cell);
+                let mut stats = AdminLookupStats::default();
+                admin.units_at(ll.lat.deg(), ll.lng.deg(), &mut stats)
+            }
+            None => Vec::new(),
+        };
+        let mut names: HashSet<Cow<'_, str>> = HashSet::new();
+        if let Some(table) = &self.places {
+            for level in [PLACE_COARSE_LEVEL, PLACE_FINE_LEVEL] {
+                let at = cell.parent(level);
+                let mut cells = at.all_neighbors(level);
+                cells.push(at);
+                cells.sort_unstable_by_key(|c| c.0);
+                cells.dedup();
+                for c in cells {
+                    names.extend(table.in_cell(c.0).map(|n| Cow::Borrowed(n.match_name)));
+                }
+            }
+        }
+        if let Some(table) = &self.neighbourhoods {
+            names.extend(
+                table
+                    .near_cell(cell)
+                    .map(|n| match_key(n.match_name))
+                    .filter(|k| !k.is_empty())
+                    .map(Cow::Owned),
+            );
+        }
+        PlacesAround { units, names }
     }
 
     /// Looks up the address of `atp`, without counting.
@@ -970,6 +1105,9 @@ impl<'a> Streets<'a> {
             unit_atp_other = get(&c.unit_atp_other),
             floor = get(&c.floor),
             floor_atp_other = get(&c.floor_atp_other),
+            postcode = get(&c.postcode),
+            postcode_atp_other = get(&c.postcode_atp_other),
+            line_place = get(&c.line_place),
             line_clean = get(&c.line_clean),
             line_unparsed = get(&c.line_unparsed),
             neighbourhood_found = get(&c.neighbourhood_found),
@@ -982,6 +1120,14 @@ impl<'a> Streets<'a> {
             "conflate.address: street lookups"
         );
     }
+}
+
+/// The places around an ATP feature; see [Streets::places_around].
+struct PlacesAround<'u> {
+    /// The admin units that contain the feature.
+    units: Vec<AdminUnit<'u>>,
+    /// The [match_key]s of the place and neighbourhood names nearby.
+    names: HashSet<Cow<'u, str>>,
 }
 
 /// What [split] finds in the address of an ATP feature.
@@ -1380,6 +1526,158 @@ mod tests {
             block(vlat + 1.0, vlng, "кв. Христо Ботев, бл. 3"),
             Lookup::NoStreet
         );
+        Ok(())
+    }
+
+    #[test]
+    fn test_postcodes_and_places() -> anyhow::Result<()> {
+        use crate::tables::{AdminTableWriter, NameKind, NewAdminUnit};
+        let dir = tempfile::tempdir()?;
+        // Schaffhausen, its canton and Switzerland, all around the
+        // feature; and the neighbourhood Breite nearby, as a node.
+        let (lat, lng) = (47.7, 8.63);
+        let path = dir.path().join("admin.table");
+        let mut writer = AdminTableWriter::create(&path, MATCH_KEY_VERSION)?;
+        let cell = CellID::from(s2::latlng::LatLng::from_degrees(lat, lng)).parent(10);
+        let square = geo::MultiPolygon::new(vec![geo::Polygon::new(
+            geo::LineString::from(vec![
+                (lng - 0.01, lat - 0.01),
+                (lng + 0.01, lat - 0.01),
+                (lng + 0.01, lat + 0.01),
+                (lng - 0.01, lat + 0.01),
+                (lng - 0.01, lat - 0.01),
+            ]),
+            vec![],
+        )]);
+        type Unit<'u> = (
+            &'u str,
+            &'u str,
+            Option<&'u str>,
+            &'u [(&'u str, NameKind, &'u str)],
+        );
+        let units: &[Unit] = &[
+            (
+                "admin_level=8",
+                "Schaffhausen",
+                None,
+                &[("schaffhausen", NameKind::Current, "Schaffhausen")],
+            ),
+            (
+                "admin_level=4",
+                "Schaffhausen",
+                Some("SH"),
+                &[
+                    ("schaffhausen", NameKind::Current, "Schaffhausen"),
+                    ("sh", NameKind::Current, "SH"),
+                ],
+            ),
+            (
+                "admin_level=2",
+                "Schweiz/Suisse/Svizzera/Svizra",
+                None,
+                &[
+                    ("schweiz", NameKind::Current, "Schweiz"),
+                    ("svizra", NameKind::Current, "Svizra"),
+                ],
+            ),
+        ];
+        for (i, (kind, name, reference, keys)) in units.iter().enumerate() {
+            writer.add(&NewAdminUnit {
+                feature_id: i as u64 + 1,
+                kind,
+                name,
+                reference: *reference,
+                localized: &[],
+                keys,
+                geometry: &square,
+                covering: &[(cell, false)],
+            })?;
+        }
+        let streets = Streets::new(
+            Some(table_at(
+                dir.path(),
+                "streets.table",
+                &[(lat, lng, "Weiherweg", "Weiherweg")],
+            )),
+            Some(table_at(
+                dir.path(),
+                "neighbourhoods.table",
+                &[(lat, lng, "Breite", "Breite")],
+            )),
+        )
+        .with_admin(Some(writer.finish()?))
+        .with_places(Some({
+            // Thayngen, a town that OSM maps as a node, 10 km away.
+            let cell = CellID::from(s2::latlng::LatLng::from_degrees(47.746, 8.707))
+                .parent(PLACE_COARSE_LEVEL);
+            let rows = vec![(cell.0, "Thayngen".to_string(), "thayngen".to_string())];
+            StreetTable::create(
+                rows.into_iter(),
+                dir.path(),
+                &dir.path().join("places"),
+                1 << 20,
+            )?
+        }));
+        let address = |line: &str, extra: &[(&str, &str)]| {
+            let mut t = vec![("addr:full", line)];
+            t.extend_from_slice(extra);
+            let a = streets
+                .address(&place(lat, lng, &t), None::<std::iter::Empty<_>>)
+                .expect("found");
+            let postcode = a
+                .tags
+                .iter()
+                .find(|(k, _)| k == "addr:postcode")
+                .map(|(_, v)| v.clone());
+            let unparsed: Vec<String> = a.unparsed.into_iter().map(|u| u.text).collect();
+            (postcode, unparsed)
+        };
+        let none: Vec<String> = Vec::new();
+        assert_eq!(
+            address("Weiherweg 1, 8200 Schaffhausen, Switzerland", &[]),
+            (Some("8200".into()), none.clone())
+        );
+        assert_eq!(
+            address("Weiherweg 1, Breite, 8200 Schaffhausen SH, Svizra", &[]),
+            (Some("8200".into()), none.clone())
+        );
+        assert_eq!(
+            address("Weiherweg 1, 8240 Thayngen", &[]),
+            (Some("8240".into()), none.clone())
+        );
+        // ATP's own postcode stays in ATP's tags; the line's, which
+        // differs, is flagged as unparsed.
+        assert_eq!(
+            address(
+                "Weiherweg 1, 8200 Schaffhausen",
+                &[("addr:postcode", "8201")]
+            ),
+            (None, vec!["8200 Schaffhausen".to_string()])
+        );
+        assert_eq!(
+            address(
+                "Weiherweg 1, 8200 Schaffhausen",
+                &[("addr:postcode", "8200")]
+            ),
+            (None, none.clone())
+        );
+        // Two postcodes: neither is taken.
+        assert_eq!(
+            address("Weiherweg 1, 8200 Schaffhausen, 8201", &[]),
+            (
+                None,
+                vec!["8200 Schaffhausen".to_string(), "8201".to_string()]
+            )
+        );
+        // Places only as whole words.
+        assert_eq!(
+            address("Weiherweg 1, Schaffhausen Mall", &[]),
+            (None, vec!["Schaffhausen Mall".to_string()])
+        );
+        let c = &streets.counts;
+        assert_eq!(c.postcode.load(Ordering::Relaxed), 3);
+        assert_eq!(c.postcode_atp_other.load(Ordering::Relaxed), 1);
+        assert_eq!(c.line_place.load(Ordering::Relaxed), 5);
         Ok(())
     }
 
@@ -1826,7 +2124,8 @@ mod tests {
             ("addr:city", "Madrid"),
         ];
         assert_eq!(unparsed(&full), none);
-        assert_eq!(unparsed(&full[..2]), ["28013 MADRID"]);
+        // Without `addr:postcode`, the line's postcode becomes one.
+        assert_eq!(unparsed(&full[..2]), ["MADRID"]);
         let apart = [("addr:street", "Calle Mayor"), ("addr:housenumber", "5")];
         let address = streets.address(&place(lat, lng, &apart), None::<std::iter::Empty<_>>);
         assert_eq!(address.map(|a| (a.line, a.unparsed)), Some((None, vec![])));
