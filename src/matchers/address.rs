@@ -22,7 +22,8 @@ pub(crate) use floor::floors;
 pub(crate) use milestone::{ref_key, ref_keys, road_names, tidy_milestone};
 pub(crate) use split::{SplitAddress, split_street_address};
 pub(crate) use turkish::{
-    neighbourhood_base, neighbourhood_key, turkish_neighbourhood, turkish_title_case,
+    mend_turkish_street, neighbourhood_base, neighbourhood_key, turkish_neighbourhood,
+    turkish_title_case,
 };
 pub(crate) use unit::{is_understood_unit, osm_unit, units};
 pub(crate) use unparsed::unparsed;

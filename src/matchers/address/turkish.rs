@@ -5,15 +5,17 @@
 //! number after `No:`, often followed by the district and province.
 //! The general rules of [super::split] take the neighbourhood for part
 //! of the street, or its name for a house number in `19 Mayıs Mah.`,
-//! so these lines get their own rule. See
+//! so these lines get their own rule. Lines with a street but no
+//! house number, as in `Cumhuriyet Mh. Karlıdere Cd.`, give the street
+//! alone ([split_turkish_street]). See
 //! `docs/notes/2026-12-11-address-formats.md`.
 
 /// Street types, folded by [fold], without a trailing dot. A Turkish
 /// street name ends in one of them: `Atatürk Caddesi`, `2059. Sokak`,
 /// `Gürpınar Yolu`.
 const STREET_TYPES: &[&str] = &[
-    "bulvari", "bulvar", "bulv", "blv", "cadde", "caddesi", "cad", "cd", "karayolu", "meydani",
-    "sokagi", "sokak", "sok", "sk", "sosesi", "yolu",
+    "asfalti", "bulvari", "bulvar", "bulv", "bul", "blv", "cadde", "caddesi", "cad", "cd",
+    "karayolu", "meydani", "sokagi", "sokak", "sok", "sk", "sosesi", "yokusu", "yolu",
 ];
 
 /// Street types that are only Turkish. Abbreviations such as `Cd`
@@ -21,7 +23,8 @@ const STREET_TYPES: &[&str] = &[
 /// departmental road), so a line needs one of these, a neighbourhood
 /// from [AREA_WORDS] or a `No:` sign before the rule applies.
 const TURKISH_TYPES: &[&str] = &[
-    "bulvari", "cadde", "caddesi", "karayolu", "meydani", "sokagi", "sokak", "sosesi", "yolu",
+    "asfalti", "bulvari", "cadde", "caddesi", "karayolu", "meydani", "sokagi", "sokak", "sosesi",
+    "yokusu", "yolu",
 ];
 
 /// Words that end a neighbourhood or village name, folded by [fold],
@@ -86,63 +89,368 @@ fn words(line: &str) -> Vec<Word> {
     out
 }
 
+/// A street type in a line: the index of its last word, where it ends
+/// in the line, its text folded by [fold] without a sign stuck to it,
+/// and whether a `No` sign is stuck to it, as in `SokakN:93`.
+struct StreetType {
+    last: usize,
+    end: usize,
+    kind: String,
+    glued_sign: bool,
+}
+
+/// The street type that starts at `words[i]`, if any. Some lines,
+/// mostly from `sok_tr`, break a word with a space, as in `BARBAROS
+/// CADDE Sİ`, `TAŞKÖPRÜ C ADDESİ` or `Kuvayi Milliye Bul varı`; two
+/// words that make a type together count as that type.
+fn street_type_at(line: &str, words: &[Word], i: usize) -> Option<StreetType> {
+    let w = &words[i];
+    if let Some(next) = words.get(i + 1)
+        && &line[w.end..next.start] == " "
+    {
+        let joined = format!("{}{}", w.folded, next.folded);
+        if STREET_TYPES.contains(&joined.as_str()) {
+            return Some(StreetType {
+                last: i + 1,
+                end: next.end,
+                kind: joined,
+                glued_sign: false,
+            });
+        }
+    }
+    // A sign stuck to the type needs a `:` or `.` after it, so that
+    // `Cadden Rd` is no `Cadde` with a sign.
+    let signed = line[w.end..].starts_with([':', '.']);
+    let (kind, glued_sign) = STREET_TYPES.iter().find_map(|t| {
+        let rest = w.folded.strip_prefix(t)?;
+        (rest.is_empty() || (signed && matches!(rest, "n" | "no")))
+            .then_some((*t, !rest.is_empty()))
+    })?;
+    let end = w.start
+        + line[w.start..]
+            .char_indices()
+            .filter(|(_, c)| *c != '\u{0307}')
+            .nth(kind.chars().count())
+            .map_or(w.end - w.start, |(at, _)| at);
+    Some(StreetType {
+        last: i,
+        end,
+        kind: kind.to_string(),
+        glued_sign,
+    })
+}
+
+/// The street types of a line, by the index of their first word. The
+/// second word of a broken type (`Sİ` in `CADDE Sİ`) has none.
+fn street_types(line: &str, words: &[Word]) -> Vec<Option<StreetType>> {
+    let mut out: Vec<Option<StreetType>> = Vec::with_capacity(words.len());
+    let mut skip_until = 0;
+    for i in 0..words.len() {
+        if i < skip_until {
+            out.push(None);
+            continue;
+        }
+        let t = street_type_at(line, words, i);
+        if let Some(t) = &t {
+            skip_until = t.last + 1;
+        }
+        out.push(t);
+    }
+    out
+}
+
+/// Whether a line with these words and street types looks Turkish: it
+/// has a neighbourhood or village word, an unabbreviated Turkish street
+/// type, or, if `sign` is set, a `No:` sign.
+fn is_turkish(line: &str, words: &[Word], types: &[Option<StreetType>], sign: bool) -> bool {
+    words
+        .iter()
+        .any(|w| AREA_WORDS.contains(&w.folded.as_str()))
+        || types
+            .iter()
+            .flatten()
+            .any(|t| TURKISH_TYPES.contains(&t.kind.as_str()))
+        || (sign
+            && words
+                .iter()
+                .any(|w| matches!(w.folded.as_str(), "no" | "n") && line[w.end..].starts_with(':')))
+}
+
 /// The street and house number of a Turkish one-line address, if it
 /// has a street type followed by a house number, with or without a
 /// `No:` sign.
 pub(super) fn split_turkish(line: &str) -> Option<(&str, &str)> {
     let words = words(line);
-    let turkish = words.iter().any(|w| {
-        let f = w.folded.as_str();
-        AREA_WORDS.contains(&f)
-            || TURKISH_TYPES.iter().any(|t| {
-                f.strip_prefix(t)
-                    .is_some_and(|r| matches!(r, "" | "n" | "no"))
-            })
-            || (matches!(f, "no" | "n") && line[w.end..].starts_with(':'))
-    });
-    if !turkish {
+    let types = street_types(line, &words);
+    if !is_turkish(line, &words, &types, true) {
         return None;
     }
-    for (i, w) in words.iter().enumerate() {
-        // `SokakN:93`, `CaddesiNo:5`: the sign stuck to the type.
-        let (type_end, glued_sign) = match STREET_TYPES.iter().find_map(|t| {
-            let rest = w.folded.strip_prefix(t)?;
-            matches!(rest, "" | "n" | "no").then_some((t.chars().count(), !rest.is_empty()))
-        }) {
-            Some(found) => found,
-            None => continue,
+    for (i, t) in types.iter().enumerate() {
+        let Some(t) = t else {
+            continue;
         };
-        let type_end = w.start
-            + line[w.start..]
-                .char_indices()
-                .filter(|(_, c)| *c != '\u{0307}')
-                .nth(type_end)
-                .map_or(w.end - w.start, |(at, _)| at);
         if i == 0 {
             continue;
         }
-        let Some(number_at) = number_after(line, &words, i, glued_sign) else {
+        let Some(street) = street_until(line, &words, &types, i) else {
             continue;
         };
+        let leading = leading_number(street);
+        let Some(number_at) = number_after(line, &words, t.last, t.glued_sign)
+            .or_else(|| number_after_building(line, &words, &types, t.last))
+        else {
+            // `Kuştepe Mh. 12 Mesut Cemil Sokak`
+            if let Some((number, street)) = leading {
+                return Some((street, number));
+            }
+            continue;
+        };
+        let street = leading.map_or(street, |(_, street)| street);
         let number = house_number(&line[number_at..])?;
+        // `No:0`, `No:000`: no number.
+        if number
+            .bytes()
+            .take_while(u8::is_ascii_digit)
+            .all(|c| c == b'0')
+        {
+            return None;
+        }
         // `Bakı-Quba yolu 30-cu kilometr`: a distance on a road.
         let after = line[number_at + number.len()..].trim_start().to_lowercase();
         if after.starts_with("km") || after.starts_with("kilomet") {
             return None;
         }
-        let start = street_start(line, &words[..i]);
-        // Keep the dot of `Cad.`, which tells an abbreviation.
-        let street_end = if line[type_end..].starts_with('.') {
-            type_end + 1
-        } else {
-            type_end
+        return Some((street, number));
+    }
+    None
+}
+
+/// The street that ends in the type that starts at `words[i]`: from
+/// [street_start], or from the end of an earlier street type that
+/// isn't part of this street's name (`33. Sk.` in `Prof.Dr.N.Erbakan
+/// Cd.33. Sk.`), to the end of the type, with the dot of an
+/// abbreviation such as `Cad.`. `None` if that is only the type, as
+/// in `Mah. Cad. No:5`.
+fn street_until<'a>(
+    line: &'a str,
+    words: &[Word],
+    types: &[Option<StreetType>],
+    i: usize,
+) -> Option<&'a str> {
+    let t = types[i].as_ref()?;
+    let mut start = street_start(line, &words[..i]);
+    // A run of types, as in `Gürpınar Yolu Caddesi`, is one name.
+    let mut first = i;
+    while let Some(k) = types[..first].iter().rposition(Option::is_some)
+        && types[k].as_ref().is_some_and(|p| p.last + 1 == first)
+    {
+        first = k;
+    }
+    if let Some(prev) = types[..first].iter().flatten().last() {
+        let mut after = prev.end + usize::from(line[prev.end..].starts_with('.'));
+        // `E5 Kara Yolu Üzeri 1. Saray Sokak`: on the road.
+        for w in &words[prev.last + 1..i] {
+            if !PLACE_WORDS.contains(&w.folded.as_str()) {
+                break;
+            }
+            after = w.end;
+        }
+        start = start.max(after);
+    }
+    let street_end = if line[t.end..].starts_with('.') {
+        t.end + 1
+    } else {
+        t.end
+    };
+    let street = line[start..street_end]
+        .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, ',' | '.'));
+    let street = street.trim();
+    // `Karaova Sokak (Davutlar Yolu Cad`: an old name in brackets.
+    (street.len() > line[words[i].start..street_end].trim().len() && !street.contains(['(', ')']))
+        .then_some(street)
+}
+
+/// Words that say where a place is along a street before it, folded by
+/// [fold]: `Üzeri` (on), `Yanı` (beside), `Karşısı` (opposite), `Köşesi`
+/// (corner).
+const PLACE_WORDS: &[&str] = &["uzeri", "uzerinde", "yani", "karsisi", "kosesi"];
+
+/// Turkish months, folded by [fold], for streets named after a date,
+/// such as `15 Temmuz Caddesi` or `23 Nisan Bulvarı`.
+const MONTHS: &[&str] = &[
+    "ocak", "subat", "mart", "nisan", "mayis", "haziran", "temmuz", "agustos", "eylul", "ekim",
+    "kasim", "aralik",
+];
+
+/// The house number before the name of `street`, and the street
+/// without it, as `a101_tr` writes its lines: `12` and `Mesut Cemil
+/// Sokak` for `12 Mesut Cemil Sokak`, `17/1` and `Sanayi Caddesi` for
+/// `17/1 Sanayi Caddesi`. Not for a number that names the street, as
+/// in `2148/9 Sk.`, `100. Yıl Caddesi`, `400 NOLU CADDE`, `60 Meter
+/// Cad.` or `15 Temmuz Caddesi`. A `No` sign before the number is skipped, as in
+/// `No 50 Rize Caddesi`.
+fn leading_number(street: &str) -> Option<(&str, &str)> {
+    // `No 50 Rize Caddesi`
+    let unsigned = street
+        .get(..2)
+        .filter(|s| s.eq_ignore_ascii_case("no"))
+        .map(|_| street[2..].trim_start_matches([':', '.', ' ']))
+        .filter(|s| s.len() + 2 < street.len())
+        .unwrap_or(street);
+    let number = house_number(unsigned)?;
+    let rest = &unsigned[number.len()..];
+    let postcode = number.len() == 5 && number.bytes().all(|c| c.is_ascii_digit());
+    if !rest.starts_with(char::is_whitespace) || postcode {
+        return None;
+    }
+    let rest = rest.trim_start();
+    let rest_words = words(rest);
+    let first = rest_words.first()?;
+    // `400 NOLU CADDE`, street number 400; `60 Meter Cad.` in Erbil.
+    if MONTHS.contains(&first.folded.as_str())
+        || matches!(
+            first.folded.as_str(),
+            "nolu" | "numarali" | "metre" | "meter"
+        )
+    {
+        return None;
+    }
+    // `2148/9 Sk.`: only a type after the number.
+    let types = street_types(rest, &rest_words);
+    if types.first().is_some_and(Option::is_some) {
+        return None;
+    }
+    Some((number, rest))
+}
+
+/// The street of a Turkish line that names a street but no house
+/// number: `Karlıdere Cd.` in `Cumhuriyet Mh. Karlıdere Cd.`, `ATATÜRK
+/// CADDESI` in `MITHATPAŞA MAHALLESI ATATÜRK CADDESI`, `Yalı Caddesi`
+/// in `Fatih Mh. Yalı Caddesi No:-`.
+///
+/// Only for lines with a neighbourhood or village word or an
+/// unabbreviated Turkish street type, so not for `Selimiye Cad.`
+/// alone. The line must name just one street, so not `RECEP PEKER
+/// CADDESİ SİNAN MAH.1257 SK`, and have no number after it but a
+/// postcode or a zero (`No:0`), for a line with a number that
+/// [split_turkish] can't read might give it to another street.
+pub(super) fn split_turkish_street(line: &str) -> Option<&str> {
+    let words = words(line);
+    let types = street_types(line, &words);
+    if !is_turkish(line, &words, &types, false) {
+        return None;
+    }
+    // Runs of types, as in `Gürpınar Yolu Caddesi`, count as one.
+    let mut found: Option<(usize, &StreetType)> = None;
+    let mut runs = 0;
+    for (i, t) in types.iter().enumerate() {
+        let Some(t) = t else {
+            continue;
         };
-        let street = line[start..street_end].trim();
-        if street.len() <= line[w.start..street_end].trim().len() {
-            // Only the type, as in `Mah. Cad. No:5`.
+        if found.is_none_or(|(_, prev)| prev.last + 1 != i) {
+            runs += 1;
+        }
+        found = Some((i, t));
+    }
+    let (i, t) = found?;
+    if runs != 1 || i == 0 {
+        return None;
+    }
+    let number_after = words[t.last + 1..].iter().any(|w| {
+        let digits = w.folded.bytes().take_while(u8::is_ascii_digit).count();
+        let postcode = digits == 5 && w.folded.len() == 5;
+        let zero = digits > 0 && w.folded.bytes().take(digits).all(|c| c == b'0');
+        digits > 0 && !postcode && !zero
+    });
+    if number_after {
+        return None;
+    }
+    let street = street_until(line, &words, &types, i)?;
+    leading_number(street).is_none().then_some(street)
+}
+
+/// `street` with a street type that a space broke mended, as in
+/// `BARBAROS CADDESİ` for `BARBAROS CADDE Sİ` or `Kuvayi Milliye
+/// Bulvarı` for `Kuvayi Milliye Bul varı`, for looking it up among the
+/// OSM streets. Other streets are returned as they are.
+pub(crate) fn mend_turkish_street(street: &str) -> std::borrow::Cow<'_, str> {
+    let words = words(street);
+    if words.len() < 3 {
+        return street.into();
+    }
+    let i = words.len() - 2;
+    match street_type_at(street, &words, i) {
+        Some(t) if t.last == i + 1 => format!(
+            "{}{}",
+            &street[..words[i].end],
+            &street[words[i + 1].start..]
+        )
+        .into(),
+        _ => street.into(),
+    }
+}
+
+/// At most this many words may come between a street and a `No:` sign
+/// for [number_after_building].
+const MAX_BUILDING_WORDS: usize = 8;
+
+/// Where the house number starts in a line that names a building, a
+/// site or a mall between the street type `words[last]` and the `No:`
+/// sign: `Gazi Bulvarı Ziya Sarı İş Merkezi No:66/A`, `Ziya Gökalp
+/// Cad. Birlik Apt. No:125/A`, `FATİH CAD BELEDİYE SARAYI GİRİŞİ
+/// NO32E`. Turkish addresses give the door number on the street this
+/// way. A note in brackets is skipped, as in `3071. Sokak (Çiftlik
+/// Caddesi) No:1-A`. `None` if a number, a street type or a
+/// neighbourhood comes first, as in `Atatürk Cad. 17 Burda AVM No:
+/// 207`, where the number may be the street's or the mall's.
+fn number_after_building(
+    line: &str,
+    words: &[Word],
+    types: &[Option<StreetType>],
+    last: usize,
+) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut from = words[last].end;
+    let end = words.len().min(last + 1 + MAX_BUILDING_WORDS);
+    for k in last + 1..end {
+        let w = &words[k];
+        for c in line[from..w.start].chars() {
+            match c {
+                '(' => depth += 1,
+                ')' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+        }
+        from = w.end;
+        if depth > 0 {
+            continue;
+        }
+        let f = w.folded.as_str();
+        // `NO32E`
+        if let Some(rest) = f.strip_prefix("no")
+            && rest.starts_with(|c: char| c.is_ascii_digit())
+            && line[w.start..]
+                .get(..2)
+                .is_some_and(|s| s.eq_ignore_ascii_case("no"))
+        {
+            return Some(w.start + 2);
+        }
+        if matches!(f, "no" | "n" | "numara") {
+            let next = words.get(k + 1)?;
+            let gap = &line[w.end..next.start];
+            let signed = gap.contains([':', '.']) || (f != "n" && !gap.is_empty());
+            let gap_ok = gap
+                .chars()
+                .all(|c| c.is_whitespace() || matches!(c, '.' | ':'));
+            return (signed && gap_ok && next.folded.starts_with(|c: char| c.is_ascii_digit()))
+                .then_some(next.start);
+        }
+        if types[k].is_some()
+            || AREA_WORDS.contains(&f)
+            || f.starts_with(|c: char| c.is_ascii_digit())
+        {
             return None;
         }
-        return Some((street, number));
     }
     None
 }
@@ -295,14 +603,25 @@ pub(super) const MAHALLE_WORDS: &[&str] =
 /// `Kiremitli` in `Kiremitli Mah. Atatürk Cad. No:12-D`, `19 Mayıs`
 /// in `19 Mayıs Mahallesi Nutuk Caddesi No:48a/1`. The name starts
 /// after the last comma, slash or bracket before it, as in `GEYİKLİ
-/// BELDESİ/HÜRRİYET MAHALLESİ`.
+/// BELDESİ/HÜRRİYET MAHALLESİ`, or after a town or village, as in
+/// `Görükle Beldesi Sakarya Mahallesi`.
 pub(crate) fn turkish_neighbourhood(line: &str) -> Option<&str> {
     let words = words(line);
     let marker = words
         .iter()
         .find(|w| MAHALLE_WORDS.contains(&w.folded.as_str()))?;
     let before = &line[..marker.start];
-    let start = before.rfind([',', '/', ')']).map_or(0, |at| at + 1);
+    // `Görükle Beldesi Sakarya Mahallesi`: after a town or village.
+    let town = words
+        .iter()
+        .take_while(|w| w.start < marker.start)
+        .filter(|w| AREA_WORDS.contains(&w.folded.as_str()))
+        .map(|w| w.end)
+        .max();
+    let start = before
+        .rfind([',', '/', ')'])
+        .map_or(0, |at| at + 1)
+        .max(town.unwrap_or(0));
     let name =
         before[start..].trim_matches(|c: char| c.is_whitespace() || matches!(c, '.' | ',' | '-'));
     name.chars().any(char::is_alphabetic).then_some(name)
@@ -406,6 +725,10 @@ mod tests {
             Some("HÜRRİYET")
         );
         assert_eq!(n("Seferşah Mah.Seferşah Cad.No:10"), Some("Seferşah"));
+        assert_eq!(
+            n("Görükle Beldesi Sakarya Mahallesi Uludağ Cad. No:5"),
+            Some("Sakarya")
+        );
         assert_eq!(n("Adnan Kahveci, Atakent Cd. No: 27A"), None);
         assert_eq!(n("Mah. Cad. No:5"), None);
     }
@@ -558,6 +881,194 @@ mod tests {
         );
     }
 
+    // Lines of `sok_tr` break words at a fixed width.
+    #[test]
+    fn word_broken_by_a_space() {
+        let t = split_turkish;
+        assert_eq!(
+            t("SAHİL MAHALLESİ BARBAROS CADDE Sİ A BLOK NO:28/13-14"),
+            Some(("BARBAROS CADDE Sİ", "28/13-14"))
+        );
+        assert_eq!(
+            t("PARSELLER MAHALLESİ TAŞKÖPRÜ C ADDESİ NO:19/A"),
+            Some(("TAŞKÖPRÜ C ADDESİ", "19/A"))
+        );
+        assert_eq!(
+            t("Hamidye Mah.Kuvayi Milliye Bul varı No:82/A, 82/B"),
+            Some(("Kuvayi Milliye Bul varı", "82/A"))
+        );
+        assert_eq!(
+            t("FEVZİÇAKMAK MAH GÜNDOĞMUŞ SOKA K NO:67/A"),
+            Some(("GÜNDOĞMUŞ SOKA K", "67/A"))
+        );
+        assert_eq!(
+            t("AKHAN MAHALLESİ ATATÜRK BULVAR I NO:48"),
+            Some(("ATATÜRK BULVAR I", "48"))
+        );
+        assert_eq!(mend_turkish_street("BARBAROS CADDE Sİ"), "BARBAROS CADDESİ");
+        assert_eq!(mend_turkish_street("TAŞKÖPRÜ C ADDESİ"), "TAŞKÖPRÜ CADDESİ");
+        assert_eq!(
+            mend_turkish_street("Kuvayi Milliye Bul varı"),
+            "Kuvayi Milliye Bulvarı"
+        );
+        assert_eq!(mend_turkish_street("Bahnhofstrasse"), "Bahnhofstrasse");
+        assert_eq!(mend_turkish_street("Atatürk Caddesi"), "Atatürk Caddesi");
+    }
+
+    #[test]
+    fn more_street_types() {
+        let t = split_turkish;
+        assert_eq!(
+            t("Fabrikalar Mah. Namık Kemal Bul. No:13 KEPEZ"),
+            Some(("Namık Kemal Bul.", "13"))
+        );
+        assert_eq!(
+            t("TOPÇULAR MAH. SULTAN ALPASLAN BUL. NO.96A"),
+            Some(("SULTAN ALPASLAN BUL.", "96A"))
+        );
+        assert_eq!(
+            t("ESKİ EDİRNE ASFALTI NO:646 SULTANGAZİ/İSTANBUL"),
+            Some(("ESKİ EDİRNE ASFALTI", "646"))
+        );
+        assert_eq!(
+            t("Ankara Cd.Cağaoğlu Yokuşu No:11/B D:4-5"),
+            Some(("Cağaoğlu Yokuşu", "11/B"))
+        );
+    }
+
+    #[test]
+    fn building_before_number() {
+        let t = split_turkish;
+        assert_eq!(
+            t("Memurevleri Mah. Güllük Cad. Birlik Apt. No:125/A"),
+            Some(("Güllük Cad.", "125/A"))
+        );
+        assert_eq!(
+            t("Güvenlik Mah. Gazi Bulvarı Ziya Sarı İş Merkezi No:66/A"),
+            Some(("Gazi Bulvarı", "66/A"))
+        );
+        assert_eq!(
+            t("HACI HASAN MAH FATİH CAD BELEDİYE SARAYI GİRİŞİ NO32E"),
+            Some(("FATİH CAD", "32E"))
+        );
+        assert_eq!(
+            t(
+                "Fabrikalar Mahallesi Fikri Erten Caddesi Özdilek Alışveriş Merkezi Numara: 2 Kepez-ANTALYA"
+            ),
+            Some(("Fikri Erten Caddesi", "2"))
+        );
+        assert_eq!(
+            t("Cumhuriyet Mh. 662 Sk. Dış Kapı No:25 İç Kapı No:"),
+            Some(("662 Sk.", "25"))
+        );
+        assert_eq!(
+            t("Altınkum Mh. 3071. Sokak (Çiftlik Caddesi) No:1-A"),
+            Some(("3071. Sokak", "1-A"))
+        );
+        // A number first: the street's or the floor's.
+        assert_eq!(
+            t("Çınar Mah. Rıfkı Tongsir Cad. Nidakule 4. Kat No:115 İç Kapı No:25"),
+            None
+        );
+    }
+
+    #[test]
+    fn number_before_street() {
+        let t = split_turkish;
+        assert_eq!(
+            t("Kuştepe Mh. 12 Mesut Cemil Sokak"),
+            Some(("Mesut Cemil Sokak", "12"))
+        );
+        assert_eq!(
+            t("Uğurmumcu Mh. 43/1 Fatih Sultan Mehmet Cd."),
+            Some(("Fatih Sultan Mehmet Cd.", "43/1"))
+        );
+        assert_eq!(
+            t("Osmanağa Mh. 3 Halitağa Cd.N:16"),
+            Some(("Halitağa Cd.", "16"))
+        );
+        assert_eq!(
+            t("Yalincak Mah, No 50 Rize Caddesi Ortahisar, 0 TRABZON"),
+            Some(("Rize Caddesi", "50"))
+        );
+        // The number names the street.
+        assert_eq!(t("Kılıçarslan Mh. 15 Temmuz Caddesi"), None);
+        assert_eq!(
+            t("ŞAHİNTEPE MAHALLESİ 400 NOLU CADDE NO:12/R-S"),
+            Some(("400 NOLU CADDE", "12/R-S"))
+        );
+        assert_eq!(
+            t("R.Şevket İnce Mah. 2148/9 Sok. No:1/207"),
+            Some(("2148/9 Sok.", "1/207"))
+        );
+        assert_eq!(
+            t("60 Meter Cad. Setekan No: 36, 246, 062, Erbil, Irak"),
+            Some(("60 Meter Cad.", "36"))
+        );
+    }
+
+    #[test]
+    fn street_after_another_street() {
+        let t = split_turkish;
+        assert_eq!(
+            t("Başakşehir Mah. Mimar Kemalettin Blv. Gülbahçe Sok. No:1"),
+            Some(("Gülbahçe Sok.", "1"))
+        );
+        assert_eq!(
+            t("Osmangazi Mh. Prof.Dr.N.Erbakan Cd.33. Sk. Kat1-ZK-S02-No:71"),
+            Some(("33. Sk.", "71"))
+        );
+        assert_eq!(
+            t("Yeşilova Mah. E5 Kara Yolu Üzeri 1. Saray Sokak No: 2 34295 Küçükçekmece"),
+            Some(("1. Saray Sokak", "2"))
+        );
+        assert_eq!(
+            t("Cumhuriyet Mahallesi Gürpınar Yolu Caddesi No:2-B"),
+            Some(("Gürpınar Yolu Caddesi", "2-B"))
+        );
+    }
+
+    #[test]
+    fn street_without_number() {
+        let s = split_turkish_street;
+        assert_eq!(s("Cumhuriyet Mh. Karlıdere Cd."), Some("Karlıdere Cd."));
+        assert_eq!(
+            s("MITHATPAŞA MAHALLESI ATATÜRK CADDESI"),
+            Some("ATATÜRK CADDESI")
+        );
+        assert_eq!(
+            s("KARAPINAR MAH KARAPINAR CADDES İ"),
+            Some("KARAPINAR CADDES İ")
+        );
+        assert_eq!(s("Zeytinlik Mh. 1140. Sk."), Some("1140. Sk."));
+        assert_eq!(s("Fatih Mh. Yalı Caddesi No:-"), Some("Yalı Caddesi"));
+        assert_eq!(
+            s("Yeşiltepe Mah.Ziya Gökalp Cad..Rabia Hatun Apt."),
+            Some("Ziya Gökalp Cad.")
+        );
+        assert_eq!(
+            s("Zafer Sk. Yalı Mh. 000000 ERDEK / BALIKESİR"),
+            Some("Zafer Sk.")
+        );
+        assert_eq!(
+            s("Cumhuriyet Mahallesi Gürpınar Yolu Caddesi"),
+            Some("Gürpınar Yolu Caddesi")
+        );
+        // Abbreviations alone aren't Turkish enough.
+        assert_eq!(s("Selimiye Cad."), None);
+        // Two streets.
+        assert_eq!(s("RECEP PEKER CADDESİ SİNAN MAH.1257 SK"), None);
+        assert_eq!(s("Bozyokuş Mh. Cumhuriyet Caddesi (Gazi Caddesi"), None);
+        // A number that the other rule couldn't read.
+        assert_eq!(s("Mithat Paşa Cad. 2 Köksal No:113/A Kepez/Antalya"), None);
+        assert_eq!(s("Avşa Mah. Avşa Adası"), None);
+        assert_eq!(s("ÖĞRETMENLER MAHALLESİ MEYDANI"), None);
+        assert_eq!(
+            s("3309 Peach Orchard Rd Nwc Peach Orchard Rd & Cadden Rd"),
+            None
+        );
+    }
+
     #[test]
     fn not_split() {
         let t = split_turkish;
@@ -575,5 +1086,9 @@ mod tests {
         );
         assert_eq!(t("Str. Stefan Cel Mare, Bl. 15"), None);
         assert_eq!(t("Str. Moinesti, Nr. 7, Bl. 134A"), None);
+        assert_eq!(
+            t("3309 Peach Orchard Rd Nwc Peach Orchard Rd & Cadden Rd"),
+            None
+        );
     }
 }

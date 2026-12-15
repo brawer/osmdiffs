@@ -178,9 +178,13 @@ Mahallesi`. And some OSM names carry `i̇`, an `i` with a combining
 dot, left by lowercasing `İ` outside Turkish; we drop the dot.
 
 Turkey's neighbourhoods are also `admin_level=8` boundary relations
-in OSM, 13,868 of them named. We don't read them yet: the 222,000
-features with `addr:neighbourhood` and the place nodes already give
-the results below.
+in OSM, 13,868 of them named. The neighbourhood-name index doesn't
+read them, but the admin-unit table of #1188 does. When the index has
+no neighbourhood of that name near the feature, `conflate` looks for
+it among the units of the admin-unit table that contain the feature,
+and takes the unit's `name`. The index stays first, so the results
+below still hold; we haven't measured the fallback in a Turkey run
+yet.
 
 In the Turkey run, 13,939 of the 15,662 found addresses name a
 neighbourhood. OSM knows 12,914 of them (93%) near the feature. Where
@@ -211,17 +215,105 @@ before `Mah.` holds more than the neighbourhood (`Görükle Beldesi
 Sakarya Mahallesi`). The boundary relations could fill the first
 gap.
 
+### The leftovers (#1199)
+
+After #1186 and #1187, 18,428 of the 47,437 Turkish one-line
+addresses in the `conflated.parquet` of release 2026-12-09 still
+didn't split (features with `addr:country=TR` that don't give both
+`addr:street` and `addr:housenumber`). We looked at them and added
+these rules:
+
+- **Words broken by a space.** `sok_tr` cuts its lines at a fixed
+  width, as in `BARBAROS CADDE Sİ`, `TAŞKÖPRÜ C ADDESİ`, `Kuvayi
+  Milliye Bul varı` or `GÜNDOĞMUŞ SOKA K`. Two words that make a
+  street type together count as that type. The street keeps its
+  break, as written, and the street lookup mends it
+  (`mend_turkish_street`), so that `BARBAROS CADDE Sİ` finds
+  `Barbaros Caddesi`.
+- **More street types:** `Bul.` (*Bulvarı*, in about 230 lines before a
+  number), `Asfaltı` (`Eski Edirne Asfaltı`), and `Yokuşu`, a street
+  up a slope (`Cağaoğlu Yokuşu`). A `No` sign stuck to a type needs
+  a `:` or `.` after it now, so that `Cadden Rd`, in the USA, is no
+  `Cadde` with a sign.
+- **A building between the street and the number.** Turkish
+  addresses often name an apartment block, a business centre, a
+  site or a mall before the door number: `Güllük Cad. Birlik Apt.
+  No:125/A`, `Gazi Bulvarı Ziya Sarı İş Merkezi No:66/A`, `FATİH CAD
+  BELEDİYE SARAYI GİRİŞİ NO32E`, `Fikri Erten Caddesi Özdilek
+  Alışveriş Merkezi Numara: 2`, `662 Sk. Dış Kapı No:25` (*outer
+  door*). The number after the first `No:`, `N:` or `Numara:`
+  sign within eight words counts, unless a number, a street type or
+  a neighbourhood comes first: in `Rıfkı Tongsir Cad. Nidakule 4.
+  Kat No:115`, `4. Kat` is a floor, but in `Atatürk Cad. 17 Burda
+  AVM No: 207` the `17` may be the street's number. Notes in brackets
+  are skipped, as in `3071. Sokak (Çiftlik Caddesi) No:1-A`.
+- **A number before the street**, as `a101_tr` writes its lines:
+  `Kuştepe Mh. 12 Mesut Cemil Sokak`, `Uğurmumcu Mh. 43/1 Fatih Sultan
+  Mehmet Cd.`, `Osmanağa Mh. 3 Halitağa Cd.N:16`. Where we could
+  check, against the matched OSM feature, the number before the
+  street was its house number (`43/1`, `5/A`, `12`). A number after
+  the street wins over it. Not taken are numbers that name the
+  street: `2148/9 Sk.`, `100. Yıl Caddesi`, `400 NOLU CADDE`
+  (*numbered*), and dates such as `15 Temmuz Caddesi` or `23 Nisan
+  Bulvarı`.
+- **A street after another street**, as in `Mimar Kemalettin Blv.
+  Gülbahçe Sok. No:1` or `Prof.Dr.N.Erbakan Cd.33. Sk.`: the street
+  of the number is the last one, so the street starts after the
+  earlier type, and after `Üzeri` (*on*), `Yanı` (*beside*),
+  `Karşısı` (*opposite*) or `Köşesi` (*corner*) that follow it, as in
+  `E5 Kara Yolu Üzeri 1. Saray Sokak No: 2`. A run of types, as in
+  `Gürpınar Yolu Caddesi`, is still one name.
+- **A street without a house number**, as in `Cumhuriyet Mh.
+  Karlıdere Cd.`, `MITHATPAŞA MAHALLESI ATATÜRK CADDESI` or `Fatih
+  Mh. Yalı Caddesi No:-`. These give the new
+  `SplitAddress::StreetOnly`, and the `address` column gets
+  `addr:street`, and `addr:neighbourhood` if OSM knows it, without
+  a house number. The line needs a neighbourhood word or an
+  unabbreviated street type, so `Selimiye Cad.` alone doesn't count;
+  it must name only one street; and nothing that looks like a house
+  number may follow the street, apart from a postcode or a zero
+  (`No:0`, `000000`). The issue asked whether some of these lines
+  say that they have no number, as `No:yok` would, for
+  `nohousenumber=yes`. None do: two lines say `No:-`, and none `yok`
+  or `numarasız`, so these lines don't get `nohousenumber`.
+- **A neighbourhood after a town or village.** In `Görükle Beldesi
+  Sakarya Mahallesi`, the neighbourhood is `Sakarya`: its name now
+  starts after `Beldesi`, `Köyü` or `Mevkii`.
+
+| | street and number | street only | not split |
+|---|---:|---:|---:|
+| before | 29,009 | – | 18,428 |
+| after | 36,242 | 3,699 | 7,496 |
+
+To see whether the streets are right, we compared them with the
+`addr:street` of the matched OSM feature, after folding case and
+Turkish letters and expanding the type (`Cad.` → `caddesi`). Many
+matched features carry another address, such as that of a mall, so
+this undercounts. Of the lines that split before, 338 of 1,159 (29%)
+named the same street; after, 668 of 1,565 (43%) do. Of the
+street-only lines, 112 of 219 (51%) do. Where the street differs, it
+is mostly another street of a corner or a mall.
+
+Outside Turkey, 21 of the 2,280,863 one-line addresses in the same
+file split differently, all Turkish ones: 17 in Northern Cyprus
+(`Karaoğlanoğlu Caddesi Sea Side Plaza II No:105`, which split into
+`Karaoğlanoğlu Caddesi Sea Side Plaza II No:105 Alsancak Girne
+K.K.T.C.` and `0` before), and one each in Greece, Iraq, Kazakhstan
+and Azerbaijan.
+
 ### Not yet handled
 
-- Abbreviations not in the list, such as `Bul.` (`SULTAN ALPASLAN
-  BUL. NO.96A`), and words broken by a space (`C AD.`, `SOK AK`).
-- Lines without a house number (`Cumhuriyet Mh. Karlıdere Cd.`),
-  which are most of the 18,433 Turkish lines that still don't split.
-- Neighbourhoods that OSM knows only as a boundary relation, and
-  names after a town (`Görükle Beldesi Sakarya Mahallesi`). The
-  postal service publishes
+- About 7,500 Turkish lines still don't split. Most name no street
+  type at all (`Avşa Mah. Avşa Adası`, `ADA:113, PAF:-, PARS:1 25`,
+  a cadastral parcel), name two streets without a number
+  (`RECEP PEKER CADDESİ SİNAN MAH.1257 SK`), or have a number between
+  the street and a building (`Mithat Paşa Cad. 2 Köksal No:113/A`).
+- Misspelt types, as in `AĞRI CAD ESİ`, and words broken inside the
+  street name rather than its type (`SUNBATLA R`).
+- The postal service publishes
   [a list of neighbourhoods with their postcodes](https://postakodu.ptt.gov.tr/Dosyalar/pk_list.zip),
   but we found no licence for it, so we don't vendor it.
+- Turkish addresses in Cyrillic, from `lukoil`, are #1195.
 
 ## Cyrillic script
 
