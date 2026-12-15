@@ -22,7 +22,8 @@
 //! feature has a clear share, it gives that unit's name instead. If the
 //! value names no unit, a place node of that name nearby confirms it,
 //! as for `Johannesburg`, which OSM maps only as a node, and fixes its
-//! case and accents.
+//! case and accents; a node found by another of its names, such as
+//! `name:en`, gives its `name`.
 
 use super::state_conventions::top_string;
 use crate::matchers::street::match_key;
@@ -215,7 +216,8 @@ pub(super) enum How {
     /// gives the name.
     LargerUnit = 2,
     /// The value names no unit, but a place node nearby, which spells
-    /// it with other case or accents: `BASEL` as `Basel`.
+    /// it with other case or accents (`BASEL` as `Basel`), or has it
+    /// as another name (`GENEVA` for `Genève`).
     PlaceNode = 3,
     /// The value names a unit that OSM rarely uses, and nothing could
     /// replace it. No result.
@@ -354,18 +356,33 @@ impl CityNames {
         // Place nodes give no OSM features to learn from, so their
         // names only fix case and accents: `BASEL` gives `Basel`, but
         // `Haute-Nendaz` stays, although the node says `Haute Nendaz`.
+        // A node found by another of its names, such as `name:en`,
+        // gives its `name`: `GENEVA` gives `Genève`, as it would for a
+        // unit, and `Biel` gives `Biel/Bienne`. But a name without
+        // the words in front stays, since OSM uses those too: `Barnet`
+        // for the node `Chipping Barnet`, `Westminster` for `City of
+        // Westminster`.
         let names = places(value);
         let respelled: Vec<&str> = names
             .iter()
             .copied()
             .filter(|n| respellable(value, n))
             .collect();
-        match respelled.as_slice() {
-            [name] if *name == value => (Some(value.to_string()), How::Same),
-            [name] => (Some(name.to_string()), How::PlaceNode),
-            // `GENEVA` for the node `Genève`: confirmed, but there is
-            // no spelling to take, and capitals are not one.
-            [] if !names.is_empty() && value.chars().any(char::is_lowercase) => {
+        let key = match_key(value);
+        let renamed: Vec<&str> = names
+            .iter()
+            .copied()
+            .filter(|n| !format!(" {}", match_key(n)).ends_with(&format!(" {key}")))
+            .collect();
+        match (respelled.as_slice(), renamed.as_slice()) {
+            ([name], _) if *name == value => (Some(value.to_string()), How::Same),
+            ([name], _) => (Some(name.to_string()), How::PlaceNode),
+            ([], [name]) if renamed.len() == names.len() => {
+                (Some(name.to_string()), How::PlaceNode)
+            }
+            // `HAUTE-NENDAZ` for the node `Haute Nendaz`: confirmed, but
+            // there is no spelling to take, and capitals are not one.
+            ([], _) if !names.is_empty() && value.chars().any(char::is_lowercase) => {
                 (Some(value.to_string()), How::Same)
             }
             _ => (None, how),
@@ -602,8 +619,10 @@ impl CityNames {
     /// aren't its city, such as malls, neighbourhoods (`Jardim
     /// Sulacap`) and states, so a unit without a share, a place area
     /// that OSM doesn't use, or a smaller place node never counts.
-    /// `places` is as for [CityNames::normalize], but should give only
-    /// cities and towns.
+    /// Last, a unit without such a share whose name a city or town
+    /// node has too: `GENEVA` in Vernier names the canton, and the city
+    /// node `Genève`. `places` is as for [CityNames::normalize], but
+    /// should give only cities and towns.
     /// Also gives the piece of the line that named the city, such as
     /// `9500 Wil SG`.
     pub(super) fn city_in_line<'l, 'n>(
@@ -632,6 +651,22 @@ impl CityNames {
                 continue;
             }
             if let (Some(city), how) = self.normalize(candidate, units, &mut places) {
+                return Some((city, how, piece));
+            }
+        }
+        // Last, a unit that OSM doesn't use for `addr:city`, if a city
+        // or town node has its name too: `1219 GENEVA` in Vernier names
+        // the canton of Geneva, but also the city node `Genève`. The
+        // most local first, so that `Yonkers, New York` gives Yonkers.
+        for (candidate, piece) in candidates.iter().rev() {
+            if named_unit(candidate, units).is_none() {
+                continue;
+            }
+            let nodes = places(candidate);
+            if nodes.is_empty() {
+                continue;
+            }
+            if let (Some(city), how) = self.normalize(candidate, &[], |_| nodes) {
                 return Some((city, how, piece));
             }
         }
@@ -967,6 +1002,48 @@ mod tests {
         );
         assert_eq!(
             cities.normalize("HAUTE-NENDAZ", &charlottenburg, nodes),
+            (None, How::Unknown)
+        );
+        // A node found by another of its names gives its name.
+        let geneva = |_: &str| vec!["Genève"];
+        assert_eq!(
+            cities.normalize("GENEVA", &charlottenburg, geneva),
+            some("Genève", How::PlaceNode)
+        );
+        assert_eq!(
+            cities.normalize("Geneva", &charlottenburg, geneva),
+            some("Genève", How::PlaceNode)
+        );
+        assert_eq!(
+            cities.city_in_line("Route de Meyrin 127, 1219 GENEVA", &charlottenburg, geneva),
+            Some(("Genève".to_string(), How::PlaceNode, "1219 GENEVA"))
+        );
+        // A unit that OSM doesn't use for `addr:city`, here Germany,
+        // only if a city or town node has its name too.
+        assert_eq!(
+            cities.city_in_line("Kaiserdamm 1, GERMANY", &charlottenburg, |_| vec![]),
+            None
+        );
+        assert_eq!(
+            cities.city_in_line("Kaiserdamm 1, GERMANY", &charlottenburg, |_| vec![
+                "Deutschland"
+            ]),
+            Some(("Deutschland".to_string(), How::PlaceNode, "GERMANY"))
+        );
+        assert_eq!(
+            cities.normalize("Biel", &charlottenburg, |_| vec!["Biel/Bienne"]),
+            some("Biel/Bienne", How::PlaceNode)
+        );
+        // Without the words in front, the node's name stays.
+        let barnet = |_: &str| vec!["Chipping Barnet"];
+        assert_eq!(
+            cities.normalize("Barnet", &charlottenburg, barnet),
+            some("Barnet", How::Same)
+        );
+        // But not if two nodes fit, by different names.
+        let two = |_: &str| vec!["Genève", "Genf"];
+        assert_eq!(
+            cities.normalize("GENEVA", &charlottenburg, two),
             (None, How::Unknown)
         );
         Ok(())

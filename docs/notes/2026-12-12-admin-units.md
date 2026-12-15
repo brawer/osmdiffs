@@ -630,9 +630,19 @@ Sulacap`), states and countries, so the rules are stricter than for
 2. Only then a city or town node (not a suburb or village). `676 Main
    Street, Reading, Boston, Massachusetts` is in the unit Reading,
    not in Boston, which is a city node 18 km away.
-3. A value in capitals that only a place node confirms, but that the
-   node spells differently (`GENEVA` for `Genève`), gives no city.
-   This also applies to `addr:city`, which before kept `GENEVA`.
+3. Last, a unit that OSM doesn't use for `addr:city`, if a city or
+   town node has its name too, the most local first. `Route de Meyrin
+   127, 1219 GENEVA` lies in Vernier, outside the city of Geneva, so
+   `GENEVA` names only the canton; the city node `Genève`, whose
+   `name:en` is `Geneva`, gives `Genève`.
+4. A place node found by another of its names (`name:en`, `alt_name`)
+   gives its `name`: `GENEVA` gives `Genève`, `Biel` gives
+   `Biel/Bienne`. But the node's name without the words in front
+   stays, as OSM uses those too (`Barnet` for `Chipping Barnet`,
+   `Westminster` for `City of Westminster`). A value in capitals that
+   a node spells differently but with the same letters (`HAUTE-NENDAZ`
+   for `Haute Nendaz`) gives no city. This also applies to
+   `addr:city`, which before kept `GENEVA` and `HAUTE-NENDAZ`.
 
 In Switzerland, the canton of the piece that named the city goes to
 `addr:state`, as for `addr:city`: `9500 Wil SG` gives `Wil` and `SG`.
@@ -644,12 +654,12 @@ ignoring case, accents and Swiss cantons. libpostal is its parser's
 
 | region | lines | with a city | right | libpostal: with a city | right |
 |---|---:|---:|---:|---:|---:|
-| Switzerland | 1,429 | 1,100 | 67 of 69 (97%) | 1,353 | 65 of 83 (78%) |
+| Switzerland | 1,429 | 1,133 | 74 of 78 (95%) | 1,353 | 65 of 83 (78%) |
 | Berlin | 991 | 983 | 166 of 166 (100%) | 990 | 167 of 168 (99%) |
-| Greater London | 16,729 | 15,624 | 1,770 of 1,860 (95%) | 16,115 | 1,750 of 1,972 (89%) |
-| Massachusetts | 342 | 308 | 57 of 60 (95%) | 335 | 55 of 63 (87%) |
-| Brazil Sudeste | 2,353 | 1,010 | 138 of 138 (100%) | 1,725 | 147 of 170 (86%) |
-| Turkey | 273 | 156 | 23 of 23 (100%) | 139 | 11 of 22 (50%) |
+| Greater London | 16,729 | 15,793 | 1,831 of 1,925 (95%) | 16,115 | 1,750 of 1,972 (89%) |
+| Massachusetts | 342 | 309 | 57 of 60 (95%) | 335 | 55 of 63 (87%) |
+| Brazil Sudeste | 2,353 | 1,073 | 140 of 140 (100%) | 1,725 | 147 of 170 (86%) |
+| Turkey | 273 | 179 | 23 of 23 (100%) | 139 | 11 of 22 (50%) |
 
 So the rules find a city for fewer lines than libpostal, but are
 right more often. Our wrong ones are mostly Boston neighbourhoods
