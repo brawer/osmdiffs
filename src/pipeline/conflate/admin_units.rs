@@ -14,7 +14,7 @@
 //! [StateConventions] learned from OSM, it also logs how ATP's
 //! `addr:state` and `addr:province` compare to them (#1185).
 
-use super::city_names::{CityNames, How, place_nodes, strip_canton};
+use super::city_names::{CityNames, How, place_nodes, split_canton, strip_canton};
 use super::state_conventions::{
     Form, SLOTS, StateConventions, StateKey, classify, slot, slot_parts, slots_string, top_string,
 };
@@ -149,6 +149,11 @@ pub(super) struct AdminUnits<'a> {
     /// place nodes.
     places: Option<StreetTable<'a>>,
     atp_cities: Mutex<HashMap<[u8; 2], AtpCityCounts>>,
+    /// Swiss `addr:city` values that name a canton, which the feature
+    /// lies in, and so gave `addr:state`; see [AdminUnits::swiss_canton].
+    canton_state: AtomicU64,
+    /// ... or which it doesn't lie in, so they gave none.
+    canton_elsewhere: AtomicU64,
 }
 
 impl<'a> AdminUnits<'a> {
@@ -175,6 +180,8 @@ impl<'a> AdminUnits<'a> {
             cities: None,
             places: None,
             atp_cities: Mutex::new(HashMap::new()),
+            canton_state: AtomicU64::new(0),
+            canton_elsewhere: AtomicU64::new(0),
         }
     }
 
@@ -203,11 +210,19 @@ impl<'a> AdminUnits<'a> {
     }
 
     /// Looks up the units of `atp`, and counts what was found. Returns
-    /// ATP's `addr:city` as OSM would spell it, if it can tell; see
-    /// [CityNames::normalize]. `osm_tags` are the tags of the matched
-    /// OSM feature, if any, to count whether they agree.
-    pub(super) fn observe(&self, atp: &Place, osm_tags: Option<&[(&str, &str)]>) -> Option<String> {
-        let table = self.table.as_ref()?;
+    /// tags for the `address` column: ATP's `addr:city` as OSM would
+    /// spell it, if it can tell (see [CityNames::normalize]), and in
+    /// Switzerland the canton that ATP's city names, as `addr:state`
+    /// (see [AdminUnits::swiss_canton]). `osm_tags` are the tags of the
+    /// matched OSM feature, if any, to count whether they agree.
+    pub(super) fn observe(
+        &self,
+        atp: &Place,
+        osm_tags: Option<&[(&str, &str)]>,
+    ) -> Vec<(String, String)> {
+        let Some(table) = self.table.as_ref() else {
+            return Vec::new();
+        };
         let ll = s2::latlng::LatLng::from(CellID(atp.s2_cell_id));
         let (lat, lng) = (ll.lat.deg(), ll.lng.deg());
         let n = self.lookups.fetch_add(1, Ordering::Relaxed);
@@ -245,11 +260,22 @@ impl<'a> AdminUnits<'a> {
                 .filter(|v| !v.is_empty())
         };
         let country = || country(lng, lat).map(|c| c.code_bytes()).unwrap_or(*b"--");
-        let mut normalized = None;
+        let mut out = Vec::new();
         if let Some(city) = tag("addr:city") {
             count_tag(&self.city, city, &units, country);
             if let Some(cities) = &self.cities {
-                normalized = self.normalize_city(cities, atp, city, &units, country(), osm_tags);
+                let country = country();
+                if let Some(normalized) =
+                    self.normalize_city(cities, atp, city, &units, country, osm_tags)
+                {
+                    out.push(("addr:city".to_string(), normalized));
+                    if &country == b"CH"
+                        && tag("addr:state").is_none()
+                        && let Some(canton) = self.swiss_canton(city, &units)
+                    {
+                        out.push(("addr:state".to_string(), canton.to_string()));
+                    }
+                }
             }
         }
         if let Some(state) = tag("addr:state").or_else(|| tag("addr:province")) {
@@ -262,7 +288,25 @@ impl<'a> AdminUnits<'a> {
                 }
             }
         }
-        normalized
+        out
+    }
+
+    /// The canton that `city`, ATP's `addr:city` in Switzerland, names
+    /// after the place, as in `Stalden (VS)` or `Wil SG`, if the
+    /// feature lies in that canton; counts how it went. `None` for a
+    /// city without a canton, such as `Stalden`.
+    fn swiss_canton<'v>(&self, city: &'v str, units: &[AdminUnit]) -> Option<&'v str> {
+        let canton = split_canton(city).1?;
+        let inside = units
+            .iter()
+            .any(|u| u.kind() == "admin_level=4" && u.reference() == Some(canton));
+        let counter = if inside {
+            &self.canton_state
+        } else {
+            &self.canton_elsewhere
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
+        inside.then_some(canton)
     }
 
     /// `value`, ATP's `addr:city`, as OSM would spell it, and in
@@ -452,7 +496,9 @@ impl<'a> AdminUnits<'a> {
             how = hows(&|h| sum(&|c| c.how[h as usize])).as_str(),
             osm = sum(&|c| c.osm),
             osm_same_before = sum(&|c| c.osm_same_before),
-            osm_same_after = sum(&|c| c.osm_same_after);
+            osm_same_after = sum(&|c| c.osm_same_after),
+            canton_state = self.canton_state.load(Ordering::Relaxed),
+            canton_elsewhere = self.canton_elsewhere.load(Ordering::Relaxed);
             "admin units: ATP addr:city normalized"
         );
         let mut countries: Vec<(&[u8; 2], &AtpCityCounts)> = all.iter().collect();
@@ -772,6 +818,67 @@ mod tests {
         assert_eq!(ch.rewrites["addr:province=ZH→addr:state=ZH"], 1);
         drop(all);
         units.log_counts();
+        Ok(())
+    }
+
+    #[test]
+    fn test_swiss_canton() -> anyhow::Result<()> {
+        let dir = TempDir::new()?;
+        let path = dir.path().join("admin.table");
+        let mut writer = AdminTableWriter::create(&path, 1)?;
+        let covering = [(
+            CellID::from(s2::latlng::LatLng::from_degrees(46.23, 7.87)).parent(8),
+            false,
+        )];
+        writer.add(&NewAdminUnit {
+            feature_id: 1,
+            kind: "admin_level=4",
+            name: "Valais/Wallis",
+            reference: Some("VS"),
+            localized: &[],
+            keys: &[("valais wallis", NameKind::Current, "Valais/Wallis")],
+            geometry: &square(7.0, 46.0, 1.0),
+            covering: &covering,
+        })?;
+        writer.add(&NewAdminUnit {
+            feature_id: 2,
+            kind: "admin_level=8",
+            name: "Stalden (VS)",
+            reference: None,
+            localized: &[],
+            keys: &[("stalden vs", NameKind::Current, "Stalden (VS)")],
+            geometry: &square(7.8, 46.2, 0.1),
+            covering: &covering,
+        })?;
+        let mut units = AdminUnits::new(Some(writer.finish()?));
+        units.set_city_names(CityNames::default());
+        let tags = |city: &str| units.observe(&place(46.23, 7.87, &[("addr:city", city)]), None);
+        let city_state = |city: &str, state: &str| {
+            vec![
+                ("addr:city".to_string(), city.to_string()),
+                ("addr:state".to_string(), state.to_string()),
+            ]
+        };
+        assert_eq!(tags("Stalden (VS)"), city_state("Stalden", "VS"));
+        assert_eq!(tags("Stalden VS"), city_state("Stalden", "VS"));
+        assert_eq!(
+            tags("Stalden"),
+            Vec::<(String, String)>::new(),
+            "names no unit, so no city either"
+        );
+        // ATP's own `addr:state` wins.
+        assert_eq!(
+            units.observe(
+                &place(
+                    46.23,
+                    7.87,
+                    &[("addr:city", "Stalden VS"), ("addr:state", "Wallis")]
+                ),
+                None
+            ),
+            vec![("addr:city".to_string(), "Stalden".to_string())]
+        );
+        assert_eq!(units.canton_state.load(Ordering::Relaxed), 2);
         Ok(())
     }
 

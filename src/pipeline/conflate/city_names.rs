@@ -504,22 +504,27 @@ const CANTONS: [&str; 26] = [
 /// or `Stalden/VS`, `Pfäffikon` for `Pfäffikon (SZ)`. Other names stay
 /// as they are.
 pub(super) fn strip_canton(name: &str) -> &str {
+    split_canton(name).0
+}
+
+/// [strip_canton]'s result, and the canton it took off, if any: `VS`
+/// for `Stalden (VS)`.
+pub(super) fn split_canton(name: &str) -> (&str, Option<&str>) {
     let trimmed = name.trim_end();
     let (rest, code) = match trimmed.strip_suffix(')') {
         Some(inner) => match inner.rsplit_once('(') {
             Some((rest, code)) => (rest, code.trim()),
-            None => return name,
+            None => return (name, None),
         },
         None => match trimmed.rfind([' ', '/']) {
             Some(i) => (&trimmed[..i], &trimmed[i + 1..]),
-            None => return name,
+            None => return (name, None),
         },
     };
     let rest = rest.trim_end_matches([' ', '/']);
-    if CANTONS.contains(&code) && !rest.is_empty() {
-        rest
-    } else {
-        name
+    match CANTONS.iter().find(|c| **c == code) {
+        Some(canton) if !rest.is_empty() => (rest, Some(canton)),
+        _ => (name, None),
     }
 }
 
@@ -652,6 +657,9 @@ mod tests {
 
     #[test]
     fn test_strip_canton() {
+        assert_eq!(split_canton("Stalden (VS)"), ("Stalden", Some("VS")));
+        assert_eq!(split_canton("Stalden"), ("Stalden", None));
+        assert_eq!(split_canton("Le Mont XY"), ("Le Mont XY", None));
         assert_eq!(strip_canton("Stalden VS"), "Stalden");
         assert_eq!(strip_canton("Stalden (VS)"), "Stalden");
         assert_eq!(strip_canton("Pfäffikon (SZ)"), "Pfäffikon");

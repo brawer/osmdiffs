@@ -1353,9 +1353,11 @@ fn send_row(
     let mut address = rows
         .streets
         .address(atp, osm_tags.as_ref().map(|t| t.iter().copied()));
-    let city = rows.admin_units.observe(atp, osm_tags.as_deref());
-    if let (Some(address), Some(city)) = (&mut address, city) {
-        address.tags.push(("addr:city".to_string(), city));
+    let tags = rows.admin_units.observe(atp, osm_tags.as_deref());
+    if let Some(address) = &mut address
+        && !tags.is_empty()
+    {
+        address.tags.extend(tags);
         address.tags.sort();
     }
     let conflated = ConflatedFeature {
