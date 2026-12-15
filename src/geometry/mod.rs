@@ -52,6 +52,7 @@ mod grid_tests;
 mod line_stitcher;
 mod polygon_assembler;
 mod polygon_union;
+mod simplify;
 mod wkb_type;
 mod wkb_writer;
 

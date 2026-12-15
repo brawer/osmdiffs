@@ -514,12 +514,13 @@ pub(super) fn merge_parts(geometry: MultiPolygon) -> MultiPolygon {
 /// [stitch_planar].
 ///
 /// The [GeometryBuilder] keeps every coordinate. By default it would
-/// simplify anything beyond 2,000 coordinates with Visvalingam–Whyatt,
-/// which bounds no distance, so [grow] couldn't make up for it: in the
-/// Swiss extract, units missed points of their own border by up to
-/// 550 m, and France lost 9 of its 91 polygons (#1229). Since
-/// [simplify_way] has already thinned the member ways, keeping every
-/// coordinate is also faster than simplifying them again.
+/// simplify anything beyond 2,000 coordinates, in passes of doubling
+/// tolerance that [grow] doesn't know about. When it still used
+/// Visvalingam–Whyatt, which bounds no distance, units in the Swiss
+/// extract missed points of their own border by up to 550 m, and
+/// France lost 9 of its 91 polygons (#1229). Since [simplify_way] has
+/// already thinned the member ways, keeping every coordinate is also
+/// faster than simplifying them again.
 ///
 /// [GeometryBuilder] unwraps lines across the antimeridian, which is
 /// what most relations there need. But OSM maps some areas as rings in

@@ -4,8 +4,9 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use geo::algorithm::validation::Validation;
-use geo::{Coord, Geometry, LineString, MultiLineString, Polygon, SimplifyVwPreserve};
+use geo::{Coord, Geometry, LineString, MultiLineString};
 
+use super::simplify::{INITIAL_EPSILON, simplify_line, simplify_ring};
 use super::{align_to_reference_x, centroid_x, cut_at_crossings, find_crossings};
 
 /// Default cap on total coordinates a [`LineStitcher`] will produce; see
@@ -60,8 +61,8 @@ enum ChainEnd {
 /// # Coordinate budget and simplification
 /// The total number of coordinates held is kept at or under
 /// `max_coordinates` (default [`DEFAULT_MAX_COORDINATES`]) by simplifying
-/// stored lines (via `geo`'s topology-preserving `SimplifyVwPreserve`)
-/// whenever `add()` would otherwise push the running total over budget —
+/// stored lines (with Douglas–Peucker, which bounds how far they move;
+/// see [`super::simplify`]) whenever `add()` would otherwise push the running total over budget —
 /// not deferred to `finish()`. This matters for relations with very many
 /// member ways (e.g. OSM's Russia-border relation has 5000+): waiting
 /// until `finish()` to simplify would mean holding the entire
@@ -91,9 +92,8 @@ enum ChainEnd {
 /// [`finish`](Self::finish) runs each assembled chain through the same
 /// self-intersection repair used by `build_line`, so results are already
 /// simple per piece — including any self-intersection that simplification
-/// itself might introduce (rare, but
-/// <https://github.com/georust/geo/issues/1049> shows `SimplifyVwPreserve`
-/// isn't entirely immune to it despite the name).
+/// itself might introduce: Douglas–Peucker doesn't preserve topology, so
+/// an open line can come out crossing itself.
 ///
 /// # Spikes
 /// Cutting a self-intersection can newly expose endpoints that stitch
@@ -149,7 +149,7 @@ impl LineStitcher {
             reference_x: None,
             max_coordinates,
             total_coords: 0,
-            epsilon: 1e-7,
+            epsilon: INITIAL_EPSILON,
         }
     }
 
@@ -190,10 +190,10 @@ impl LineStitcher {
     /// untagged closed way, routed here instead of through `build_ring`
     /// because it has no area-indicating tag of its own; see
     /// `GeometryBuilder`'s "promote closed stitched pieces" logic) is
-    /// simplified as a *ring*, not a plain path: wrapped in a throwaway
-    /// single-ring `Polygon` so `SimplifyVwPreserve`'s ring-aware 4-point
-    /// floor applies — the same trick `PolygonAssembler::compact` already
-    /// uses. Without this, the plain `LineString` impl's floor is 2 (just
+    /// simplified as a *ring*, not a plain path: a pass that would leave it
+    /// with fewer than 4 coordinates, or crossing itself, leaves it as it
+    /// was — as `PolygonAssembler::compact` does for its rings. Without
+    /// this, a plain line's floor is 2 (just
     /// the two, identical, endpoints), which lets simplification strip
     /// every interior vertex from a closed loop and collapse it to a
     /// zero-area point — silently erasing whatever area it was meant to
@@ -218,16 +218,14 @@ impl LineStitcher {
                 }
                 can_still_shrink = true;
                 let ls = LineString::new(chain.iter().copied().collect());
-                let simplified = if closed {
-                    Polygon::new(ls, vec![])
-                        .simplify_vw_preserve(self.epsilon)
-                        .exterior()
-                        .clone()
+                if closed {
+                    if let Some(simplified) = simplify_ring(&ls, self.epsilon) {
+                        *chain = simplified.0.into_iter().collect();
+                    }
                 } else {
-                    ls.simplify_vw_preserve(self.epsilon)
-                };
-                new_total += simplified.0.len();
-                *chain = simplified.0.into_iter().collect();
+                    *chain = simplify_line(&ls, self.epsilon).0.into_iter().collect();
+                }
+                new_total += chain.len();
             }
             self.total_coords = new_total;
             if !can_still_shrink {

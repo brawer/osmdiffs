@@ -542,10 +542,11 @@ very large number of coordinates, we simplify it — trading a small
 amount of positional accuracy so that you, the downstream client, get
 a geometry that’s directly usable for display without having to
 simplify it yourself first (say, before sending it to a mobile phone
-over a cellular connection). We currently do this using a
-topology-preserving variant of the
-[Visvalingam–Whyatt algorithm](https://en.wikipedia.org/wiki/Visvalingam%E2%80%93Whyatt_algorithm)
-(this may change in the future). Treat `osm_geometry` as good enough
+over a cellular connection). We currently do this using the
+[Douglas–Peucker algorithm](https://en.wikipedia.org/wiki/Ramer%E2%80%93Douglas%E2%80%93Peucker_algorithm),
+which keeps every point of the original shape close to the simplified
+one, and only for shapes with more than 2,000 coordinates (this may
+change in the future). Treat `osm_geometry` as good enough
 to display — e.g. to mark the affected OSM feature on a map — but not
 as a guaranteed-exact copy of OpenStreetMap’s own data. If you need to
 generate an actual edit against OpenStreetMap, use `way_members`/
