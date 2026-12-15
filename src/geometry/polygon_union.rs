@@ -48,8 +48,8 @@ const DEFAULT_MAX_UNION_COORDINATES: usize = 2000;
 ///
 /// # Coordinate budget
 /// The running union is kept at or under `max_coordinates` (default
-/// [`DEFAULT_MAX_UNION_COORDINATES`]) by simplifying it (via `geo`'s
-/// topology-preserving `SimplifyVwPreserve`, reusing
+/// [`DEFAULT_MAX_UNION_COORDINATES`]) by simplifying it (with
+/// Douglas–Peucker, see [`super::simplify`], reusing
 /// `PolygonAssembler`'s own compaction helper) whenever `add()` would
 /// otherwise push it over budget, for the same "don't hold an unbounded
 /// amount of un-simplified geometry in memory" reason `PolygonAssembler`
@@ -72,7 +72,7 @@ impl PolygonUnion {
             accumulated: MultiPolygon::new(Vec::new()),
             reference_x: None,
             max_coordinates,
-            epsilon: 1e-7,
+            epsilon: super::simplify::INITIAL_EPSILON,
         }
     }
 

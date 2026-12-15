@@ -5,8 +5,9 @@ use std::collections::HashSet;
 
 use geo::algorithm::bool_ops::BooleanOps;
 use geo::orient::{Direction, Orient};
-use geo::{Coord, Geometry, LineString, MultiPolygon, Polygon, SimplifyVwPreserve};
+use geo::{Coord, Geometry, LineString, MultiPolygon, Polygon};
 
+use super::simplify::{INITIAL_EPSILON, simplify_polygon, simplify_ring};
 use super::{align_to_reference_x, centroid_x};
 
 /// Default cap on total coordinates (summed across every stored ring) a
@@ -47,14 +48,14 @@ const DEFAULT_MAX_RING_COORDINATES: usize = 2000;
 /// # Coordinate budget and simplification
 /// The total number of coordinates held across all stored rings is kept
 /// at or under `max_coordinates` (default
-/// [`DEFAULT_MAX_RING_COORDINATES`]) by simplifying stored rings (via
-/// `geo`'s topology-preserving `SimplifyVwPreserve`) whenever `add_ring()`
+/// [`DEFAULT_MAX_RING_COORDINATES`]) by simplifying stored rings (with
+/// Douglas–Peucker, see [`super::simplify`]) whenever `add_ring()`
 /// would otherwise push the running total over budget — not deferred to
 /// `finish()`, for the same reason as `LineStitcher`'s budget: a
 /// multipolygon relation with thousands of member ways shouldn't need to
 /// hold the whole un-simplified ring set in memory at once. Each ring is
-/// simplified independently (as a throwaway single-ring `Polygon`, so the
-/// algorithm's own self-intersection guard and its 4-point floor apply),
+/// simplified independently (a ring that would cross itself or drop
+/// below 4 coordinates keeps its previous shape for that pass),
 /// without checking against any other stored ring — a hole simplified
 /// this way could in principle drift slightly relative to its shell,
 /// analogous to the cross-line caveat already documented for
@@ -93,7 +94,7 @@ impl PolygonAssembler {
             reference_x: None,
             max_coordinates,
             total_coords: 0,
-            epsilon: 1e-7,
+            epsilon: INITIAL_EPSILON,
             seen_rings: HashSet::new(),
         }
     }
@@ -143,15 +144,10 @@ impl PolygonAssembler {
                     continue; // already at the floor: a triangle plus its closing repeat
                 }
                 can_still_shrink = true;
-                // A throwaway single-ring Polygon, so SimplifyVwPreserve's
-                // ring-aware 4-point floor applies (the plain LineString
-                // impl's floor is 2, which would let a ring collapse to a
-                // single degenerate point).
-                let poly = Polygon::new(ring.clone(), vec![]);
-                let simplified = poly.simplify_vw_preserve(self.epsilon);
-                let new_ring = simplified.exterior().clone();
-                new_total += new_ring.0.len();
-                *ring = new_ring;
+                if let Some(simplified) = simplify_ring(ring, self.epsilon) {
+                    *ring = simplified;
+                }
+                new_total += ring.0.len();
             }
             self.total_coords = new_total;
             if !can_still_shrink {
@@ -226,7 +222,9 @@ pub(super) fn compact_polygons(
                 p.exterior().0.len() > 4 || p.interiors().iter().any(|r| r.0.len() > 4);
             if shrinkable {
                 can_still_shrink = true;
-                *p = p.simplify_vw_preserve(*epsilon);
+                if let Some(simplified) = simplify_polygon(p, *epsilon) {
+                    *p = simplified;
+                }
             }
             new_total += polygon_coord_count(p);
         }
