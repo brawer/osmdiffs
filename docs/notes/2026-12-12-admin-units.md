@@ -157,17 +157,24 @@ the spikes don't matter.
 ### The S2 covering
 
 To find the units around a point fast, without reading every polygon,
-each unit is covered by up to 32 [S2 cells](https://s2geometry.io/devguide/s2cell_hierarchy).
+each unit is covered by up to 32 [S2 cells](https://s2geometry.io/devguide/s2cell_hierarchy),
+plus 4 for each polygon beyond its first, up to 256 in all.
 S2 divides the Earth into a hierarchy of cells: 6 at level 0, each
 split into 4 at the next level, down to level 30. Cells of all levels
 can be numbered so that a cell and everything inside it form one
 contiguous range of numbers.
 
 The `s2` crate can't cover polygons, but it can cover rectangles. So
-we start from the S2 covering of the unit's bounding box (at most 16
-cells), and then refine it with `geo`:
+we cover the bounding box of each polygon of the unit with a few cells,
+merge them with S2's cell-union normalization, coarsen them to half the
+budget, and then refine them with `geo`. (Until #1229, this started
+from the bounding box of the whole unit, which for the United States
+and France, whose islands span the globe, gave about 30 cells of level
+2 or 3 and no interior ones.)
 
 - A cell whose bounding rectangle doesn't touch the polygon is dropped.
+  If no edge of the polygon touches the rectangle, the rectangle lies
+  wholly inside or outside it, and its center tells which.
 - A cell whose bounding rectangle lies inside the polygon is kept and
   marked *interior*: every point in it is in the unit.
 - Any other cell is on the border. While the unit has room for more
