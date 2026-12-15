@@ -110,7 +110,9 @@ are new.
 3. **`prune`, node pass.** Keep the positions of those nodes
    (`osm-prune.admin-coords`).
 4. **`import_osm.admin`, way pass (new).** Turn every member way into a
-   line, and store it by way ID. A named, closed `place` way becomes a
+   line, simplify it with Douglas–Peucker by 5 m, and store it by way
+   ID. A way belongs to 3.4 unit relations on average, so simplifying it
+   once here saves stitching work later (#1229). A named, closed `place` way becomes a
    unit right away.
 5. **`import_osm.admin`, relation pass (new).** For each unit relation,
    stitch its member lines into a polygon with the same
@@ -134,8 +136,9 @@ the polygon's area, but at least 5 m and at most 200 m. A mahalle of
 A simplified border can cut through the original unit, and a feature
 in the cut-off part would then not be found in its unit. That is worse
 than the opposite mistake, so the simplified polygon is grown outwards
-by its tolerance plus 5 m. Since Douglas–Peucker keeps every dropped
-vertex within its tolerance of the simplified border, the grown
+by its tolerance, plus the 5 m by which its member ways were
+simplified, plus a margin of 5 m. Since Douglas–Peucker keeps every
+dropped vertex within its tolerance of the simplified line, the grown
 polygon contains the whole original one: a feature inside a unit is
 always found in it. The price is that a feature up to that far outside
 a unit, often in the unit next door, is found in both. For checking

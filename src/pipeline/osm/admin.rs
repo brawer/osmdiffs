@@ -24,8 +24,9 @@
 //!
 //! Then [build] makes two passes of its own:
 //!
-//! 4. Over the ways: store each member way as a line, and turn each
-//!    closed place way into a unit.
+//! 4. Over the ways: store each member way as a line, simplified by
+//!    [WAY_TOLERANCE_METERS] ([simplify_way]), and turn each closed
+//!    place way into a unit.
 //! 5. Over the relations: stitch the member lines of each unit relation
 //!    into a polygon, with the same [GeometryBuilder] as the feature
 //!    index.
@@ -104,8 +105,12 @@ const MAX_COVERING_LEVEL: u64 = 16;
 const MIN_TOLERANCE_METERS: f64 = 5.0;
 const MAX_TOLERANCE_METERS: f64 = 200.0;
 
-/// How much farther than the simplification tolerance [grow] moves a
-/// polygon's border outwards, in meters.
+/// How far simplifying a member way may move it, in meters; see
+/// [simplify_way].
+const WAY_TOLERANCE_METERS: f64 = 5.0;
+
+/// How much farther than the two simplifications, of its member ways
+/// and of itself, [grow] moves a polygon's border outwards, in meters.
 const GROW_MARGIN_METERS: f64 = 5.0;
 
 /// Tolerance of the clean-up after growing, in meters; see [grow].
@@ -424,9 +429,39 @@ pub(super) fn simplify(geometry: &MultiPolygon) -> (MultiPolygon, f64) {
     (simplified, epsilon)
 }
 
+/// `line`, a member way as built by [build_line], simplified with the
+/// Douglas–Peucker algorithm by [WAY_TOLERANCE_METERS]. Simplifying
+/// each way once, before the relations stitch it, saves work: a way
+/// belongs to 3.4 unit relations on average, and the Swiss extract
+/// assembles 2.9 times faster (#1229). Douglas–Peucker keeps the end
+/// points, where ways meet, so stitching works as before, and it keeps
+/// every dropped vertex within the tolerance, which [grow] adds to its
+/// distance. A closed way that would collapse stays as it was.
+pub(super) fn simplify_way(line: Geometry) -> Geometry {
+    let epsilon = WAY_TOLERANCE_METERS / METERS_PER_DEGREE;
+    let simplify = |line: geo::LineString| {
+        let simplified = line.simplify(epsilon);
+        if line.is_closed() && simplified.0.len() < 4 {
+            line
+        } else {
+            simplified
+        }
+    };
+    match line {
+        Geometry::LineString(l) => Geometry::LineString(simplify(l)),
+        Geometry::MultiLineString(m) => {
+            Geometry::MultiLineString(m.into_iter().map(simplify).collect())
+        }
+        other => other,
+    }
+}
+
 /// `geometry` grown outwards by `tolerance` degrees, and then by
-/// [GROW_MARGIN_METERS] more. Douglas–Peucker keeps every dropped
-/// vertex within its tolerance of the simplified border, so the grown
+/// [WAY_TOLERANCE_METERS] and [GROW_MARGIN_METERS] more. Douglas–Peucker
+/// keeps every dropped vertex within its tolerance of the simplified
+/// line, both when [simplify_way] simplified the member ways and when
+/// [simplify] simplified the polygon, so the original border is at most
+/// the sum of both tolerances away, and the grown
 /// polygon contains the whole original one: a feature inside the
 /// original unit is never missed. The price is that a feature up to
 /// that far outside the unit may be found in it too, as in the unit
@@ -439,7 +474,7 @@ pub(super) fn simplify(geometry: &MultiPolygon) -> (MultiPolygon, f64) {
 /// [REGROW_TOLERANCE_METERS] merges them again; it moves the border by
 /// less than the margin, so the guarantee holds.
 pub(super) fn grow(geometry: &MultiPolygon, tolerance: f64) -> MultiPolygon {
-    let distance = tolerance + GROW_MARGIN_METERS / METERS_PER_DEGREE;
+    let distance = tolerance + (WAY_TOLERANCE_METERS + GROW_MARGIN_METERS) / METERS_PER_DEGREE;
     let style = BufferStyle::new(distance).line_join(LineJoin::Miter(0.0));
     let grown = geometry.buffer_with_style(style);
     if grown.0.is_empty() {
@@ -1027,7 +1062,7 @@ pub(super) fn build<'a>(
                             .fetch_add((refs.len() - points.len()) as u64, Ordering::Relaxed);
                     }
                     if member && let Some(line) = build_line(points.clone()) {
-                        line_tx.send((way.id, line))?;
+                        line_tx.send((way.id, simplify_way(line)))?;
                     }
                     if let Some(kind) = kind
                         && is_closed(&refs)
@@ -1428,9 +1463,84 @@ mod tests {
         assert_eq!(simplify(&tiny).0, tiny);
     }
 
+    /// A way that zigzags by up to 4 m, less than [WAY_TOLERANCE_METERS].
+    fn zigzag(from: (f64, f64), to: (f64, f64), n: usize) -> Vec<geo::Coord> {
+        let amplitude = 4.0 / METERS_PER_DEGREE;
+        (0..=n)
+            .map(|i| {
+                let t = i as f64 / n as f64;
+                let (x, y) = (from.0 + t * (to.0 - from.0), from.1 + t * (to.1 - from.1));
+                // Perpendicular to the way, alternating sides; not at the ends.
+                let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+                let len = (dx * dx + dy * dy).sqrt();
+                let side = if i == 0 || i == n {
+                    0.0
+                } else if i % 2 == 0 {
+                    1.0
+                } else {
+                    -1.0
+                };
+                coord! { x: x - side * amplitude * dy / len, y: y + side * amplitude * dx / len }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn test_simplify_way() {
+        let points = zigzag((8.0, 47.0), (8.01, 47.0), 50);
+        let line = build_line(points.clone()).expect("line");
+        let Geometry::LineString(simplified) = simplify_way(line) else {
+            panic!("not a line");
+        };
+        // The wiggles are gone, the end points are kept.
+        assert_eq!(simplified.0, vec![points[0], points[50]]);
+
+        // A tiny closed way, 3 m across, doesn't collapse.
+        let d = 3.0 / METERS_PER_DEGREE;
+        let ring = vec![
+            coord! { x: 8.0, y: 47.0 },
+            coord! { x: 8.0 + d, y: 47.0 },
+            coord! { x: 8.0 + d, y: 47.0 + d },
+            coord! { x: 8.0, y: 47.0 },
+        ];
+        let line = build_line(ring.clone()).expect("line");
+        assert_eq!(
+            simplify_way(line),
+            Geometry::LineString(LineString::new(ring))
+        );
+    }
+
+    /// A unit whose member ways zigzag by 4 m: the ways lose their
+    /// wiggles before stitching, but [grow] makes up for it, so every
+    /// point of the original border is still found in the unit.
+    #[test]
+    fn test_unit_of_simplified_ways() -> Result<()> {
+        let corners = [
+            (8.0, 47.0),
+            (8.01, 47.0),
+            (8.01, 47.01),
+            (8.0, 47.01),
+            (8.0, 47.0),
+        ];
+        let ways: Vec<Vec<geo::Coord>> =
+            corners.windows(2).map(|w| zigzag(w[0], w[1], 60)).collect();
+        let lines: Vec<Geometry> = ways
+            .iter()
+            .map(|w| build_line(w.clone()).map(simplify_way))
+            .collect::<Option<_>>()
+            .expect("lines");
+        let (polygons, _) = assemble(&lines).expect("polygons");
+        assert!(polygons.coords_count() < 10, "{polygons:?}");
+        let (_workdir, table) = table_of(polygons)?;
+        for point in ways.iter().flatten() {
+            assert!(found(&table, point.y, point.x), "{point:?}");
+        }
+        Ok(())
+    }
+
     #[test]
     fn test_grow() {
-        // A square of about 1.1 km with a hole; grown by 11 m + 5 m.
+        // A square of about 1.1 km with a hole; grown by 11 m + 5 m + 5 m.
         let square = MultiPolygon::new(vec![Polygon::new(
             LineString::from(vec![
                 (8.0, 47.0),
@@ -1449,7 +1559,7 @@ mod tests {
         )]);
         let tolerance = 11.0 / METERS_PER_DEGREE;
         let grown = grow(&square, tolerance);
-        let d = 16.0 / METERS_PER_DEGREE;
+        let d = 21.0 / METERS_PER_DEGREE;
         let bbox = grown.bounding_rect().expect("bbox");
         assert!((bbox.min().x - (8.0 - d)).abs() < 1e-7, "{bbox:?}");
         assert!((bbox.max().y - (47.01 + d)).abs() < 1e-7, "{bbox:?}");
