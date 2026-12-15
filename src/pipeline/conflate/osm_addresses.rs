@@ -1,0 +1,106 @@
+//! Learns from the addresses of OSM's own features, in one pass over
+//! the feature index: how each state-level unit is written in
+//! `addr:state` or `addr:province` ([StateConventions], #1185), and
+//! which units `addr:city` names and how it spells them ([CityNames],
+//! #1188).
+
+use super::city_names::CityNames;
+use super::state_conventions::{StateConventions, StateKey};
+use crate::make_progress_bar;
+use crate::matchers::OsmCandidate;
+use crate::tables::{AdminLookupStats, AdminTable, OsmFeatures};
+use anyhow::Result;
+use geo::Centroid;
+use indicatif::MultiProgress;
+use rayon::prelude::*;
+use std::time::Instant;
+
+/// What [learn] learned.
+#[derive(Default)]
+pub(super) struct Learned {
+    pub(super) states: StateConventions,
+    pub(super) cities: CityNames,
+}
+
+impl Learned {
+    fn merge(self, other: Learned) -> Learned {
+        Learned {
+            states: self.states.merge(other.states),
+            cities: self.cities.merge(other.cities),
+        }
+    }
+}
+
+/// Goes over every feature of `osm`, and counts how its `addr:state`,
+/// `addr:province` and `addr:city` name the units of `table` around
+/// it. Logs what it learned.
+pub(super) fn learn(
+    table: &AdminTable,
+    osm: &OsmFeatures,
+    progress: &MultiProgress,
+) -> Result<Learned> {
+    let start = Instant::now();
+    let bar = make_progress_bar(
+        progress,
+        "conflate.addresses",
+        osm.index.len() as u64,
+        "OSM features",
+    );
+    let learned = osm
+        .index
+        .all_refs()
+        .try_fold(Learned::default, |mut acc, r| -> Result<_> {
+            bar.inc(1);
+            acc.states.features += 1;
+            let feature = osm.index.get_feature(r)?;
+            let candidate = OsmCandidate {
+                feature: &feature,
+                strings: &osm.strings,
+            };
+            let mut states: Vec<(StateKey, &str)> = Vec::new();
+            let mut city: Option<&str> = None;
+            for (k, v) in candidate.tags() {
+                let v = v.trim();
+                if v.is_empty() {
+                    continue;
+                }
+                if k == "addr:city" {
+                    city = Some(v);
+                } else if let Some(key) = StateKey::ALL.into_iter().find(|key| key.tag() == k) {
+                    states.push((key, v));
+                }
+            }
+            if states.is_empty() && city.is_none() {
+                return Ok(acc);
+            }
+            if !states.is_empty() {
+                acc.states.features_with_tag += 1;
+            }
+            let Some(centroid) = candidate.geometry().ok().and_then(|g| g.centroid()) else {
+                if !states.is_empty() {
+                    acc.states.no_position += 1;
+                }
+                return Ok(acc);
+            };
+            let country = osm
+                .index
+                .country(r)
+                .map(|c| c.code_bytes())
+                .unwrap_or(*b"--");
+            let units =
+                table.units_at(centroid.y(), centroid.x(), &mut AdminLookupStats::default());
+            for (key, value) in states {
+                acc.states.add(country, key, value, &units);
+            }
+            if let Some(city) = city {
+                acc.cities.add(country, city, &units);
+            }
+            Ok(acc)
+        })
+        .try_reduce(Learned::default, |a, b| Ok(a.merge(b)))?;
+    bar.finish();
+    let elapsed_ms = start.elapsed().as_millis() as u64;
+    learned.states.log(elapsed_ms);
+    learned.cities.log(elapsed_ms);
+    Ok(learned)
+}

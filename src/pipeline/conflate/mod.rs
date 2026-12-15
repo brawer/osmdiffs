@@ -64,11 +64,13 @@ macro_rules! info_with_memory {
 
 mod address;
 mod admin_units;
+mod city_names;
 pub(super) mod deletion;
 pub(super) mod diagnostics;
 pub(super) mod evidence;
 mod local_coverage;
 mod located_in;
+mod osm_addresses;
 mod s2_util;
 mod similar;
 mod state_conventions;
@@ -204,11 +206,14 @@ pub fn conflate(
         Some(AdminTable::open(&admin_units_path)?)
     } else {
         None
-    });
-    // For logging only, like the admin units themselves; see #1185.
+    })
+    .with_places(open_table(&places_path)?);
+    // The state conventions are for logging only (#1185); the city
+    // names normalize `addr:city` (#1188).
     if let Some(table) = admin_units.table() {
-        let conventions = state_conventions::StateConventions::learn(table, osm, progress)?;
-        admin_units.set_state_conventions(conventions);
+        let learned = osm_addresses::learn(table, osm, progress)?;
+        admin_units.set_state_conventions(learned.states);
+        admin_units.set_city_names(learned.cities);
     }
     let atp_reader = PlaceReader::open(atp)?;
     let num_atp_features = atp_reader.total_rows() as u64;
@@ -310,7 +315,8 @@ struct ConflatedFeature {
 struct RowInputs<'a> {
     signals: &'a Signals<'a>,
     streets: &'a Streets<'a>,
-    /// Looked up for every row, for logging only; see [admin_units].
+    /// Looked up for every row, for `addr:city` and for logging; see
+    /// [admin_units].
     admin_units: &'a AdminUnits<'a>,
 }
 
@@ -1344,10 +1350,14 @@ fn send_row(
         .tags()
         .collect::<Vec<_>>()
     });
-    let address = rows
+    let mut address = rows
         .streets
         .address(atp, osm_tags.as_ref().map(|t| t.iter().copied()));
-    rows.admin_units.observe(atp);
+    let city = rows.admin_units.observe(atp, osm_tags.as_deref());
+    if let (Some(address), Some(city)) = (&mut address, city) {
+        address.tags.push(("addr:city".to_string(), city));
+        address.tags.sort();
+    }
     let conflated = ConflatedFeature {
         atp: Some(atp.deep_clone()),
         osm: feature,

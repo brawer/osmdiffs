@@ -35,6 +35,9 @@
 //! feature, such as its city, suburb or state, count as understood
 //! ([Streets::places_around]); see
 //! [brawer/osmdiffs#1198](https://github.com/brawer/osmdiffs/issues/1198).
+//!
+//! `conflate` adds `addr:city` to a found address, spelled as OSM's own
+//! addresses spell the city around the feature; see `city_names`.
 
 use super::evidence::house_number;
 use crate::matchers::address::{

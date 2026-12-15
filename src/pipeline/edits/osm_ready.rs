@@ -27,7 +27,9 @@ const REPLACED_ADDRESS_KEYS: [&str; 4] = [
 /// `atp`, the tags of an AllThePlaces feature, as we would write them
 /// to OSM, sorted by key. `address` is the row's `address` column, if
 /// any: its `addr:street` (spelled as in OSM) and `addr:housenumber`
-/// then replace ATP's street, house number and one-line address, and
+/// then replace ATP's street, house number and one-line address, its
+/// `addr:city` (as OSM spells the city around the feature) replaces
+/// ATP's, and
 /// its `addr:unit`, `addr:floor` and `addr:postcode`, found in that line, are added
 /// unless ATP has its own, and so is `addr:place`, the housing estate
 /// of a Bulgarian block address such as `ж.к. Люлин 6, бл. 612`. ATP's own `addr:unit` loses its unit word
@@ -38,6 +40,9 @@ pub(crate) fn osm_ready_tags(atp: &Tags, address: Option<&Tags>) -> Tags {
     let mut out: Tags = atp
         .iter()
         .filter(|(k, _)| address.is_none() || !REPLACED_ADDRESS_KEYS.contains(&k.as_str()))
+        .filter(|(k, _)| {
+            k != "addr:city" || !address.is_some_and(|a| a.iter().any(|(a, _)| a == k))
+        })
         .filter_map(|(k, v)| Some((k.clone(), osm_ready_value(k, v)?)))
         .collect();
     if let Some(address) = address {
@@ -47,6 +52,7 @@ pub(crate) fn osm_ready_tags(atp: &Tags, address: Option<&Tags>) -> Tags {
                 .filter(|(k, v)| {
                     (k == "addr:street"
                         || k == "addr:housenumber"
+                        || k == "addr:city"
                         || ((k == "addr:unit"
                             || k == "addr:floor"
                             || k == "addr:place"
@@ -106,6 +112,38 @@ mod tests {
         t.iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect()
+    }
+
+    #[test]
+    fn city_from_the_address_column() {
+        let atp = tags(&[
+            ("addr:street", "Kaiserdamm"),
+            ("addr:housenumber", "1"),
+            ("addr:city", "Charlottenburg"),
+        ]);
+        let address = tags(&[
+            ("addr:city", "Berlin"),
+            ("addr:housenumber", "1"),
+            ("addr:street", "Kaiserdamm"),
+        ]);
+        assert_eq!(
+            osm_ready_tags(&atp, Some(&address)),
+            tags(&[
+                ("addr:city", "Berlin"),
+                ("addr:housenumber", "1"),
+                ("addr:street", "Kaiserdamm"),
+            ])
+        );
+        // Without a city in the column, ATP's stays.
+        let address = tags(&[("addr:housenumber", "1"), ("addr:street", "Kaiserdamm")]);
+        assert_eq!(
+            osm_ready_tags(&atp, Some(&address)),
+            tags(&[
+                ("addr:city", "Charlottenburg"),
+                ("addr:housenumber", "1"),
+                ("addr:street", "Kaiserdamm"),
+            ])
+        );
     }
 
     #[test]

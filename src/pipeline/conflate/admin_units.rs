@@ -3,20 +3,24 @@
 //! ([brawer/osmdiffs#1188](https://github.com/brawer/osmdiffs/issues/1188);
 //! see `docs/notes/2026-12-12-admin-units.md`).
 //!
-//! The output doesn't change yet. The logs are meant to tell us
-//! whether the table's assumptions hold before anything depends on it:
-//! how often a lookup needs a polygon test, how long a lookup takes,
-//! and which kinds of unit carry the names that ATP gives as
-//! `addr:city` and `addr:state`, country by country. With the
-//! conventions that [StateConventions] learned from OSM, it also logs
-//! how ATP's `addr:state` and `addr:province` compare to them (#1185).
+//! With what [CityNames] learned from OSM's own addresses,
+//! [AdminUnits::observe] also gives ATP's `addr:city` as OSM would
+//! spell it, for the `address` column (#1188).
+//!
+//! Besides, it logs whether the table's assumptions hold: how often a
+//! lookup needs a polygon test, how long a lookup takes, and which
+//! kinds of unit carry the names that ATP gives as `addr:city` and
+//! `addr:state`, country by country. With the conventions that
+//! [StateConventions] learned from OSM, it also logs how ATP's
+//! `addr:state` and `addr:province` compare to them (#1185).
 
+use super::city_names::{CityNames, How, place_nodes};
 use super::state_conventions::{
     Form, SLOTS, StateConventions, StateKey, classify, slot, slot_parts, slots_string, top_string,
 };
 use crate::matchers::street::match_key;
 use crate::places::Place;
-use crate::tables::{AdminLookupStats, AdminTable, AdminUnit, NameKind};
+use crate::tables::{AdminLookupStats, AdminTable, AdminUnit, NameKind, StreetTable};
 use crate::utils::countries::country;
 use s2::cellid::CellID;
 use std::collections::HashMap;
@@ -97,6 +101,25 @@ struct AtpStateCounts {
     rewrites: HashMap<String, u64>,
 }
 
+/// How ATP's `addr:city` fared in [CityNames::normalize], in one
+/// country.
+#[derive(Default)]
+struct AtpCityCounts {
+    /// Values seen.
+    values: u64,
+    /// Values by [How].
+    how: [u64; How::ALL.len()],
+    /// Values of features whose matched OSM feature has `addr:city`.
+    osm: u64,
+    /// ... that equal it as ATP gives them,
+    osm_same_before: u64,
+    /// ... and after normalizing, or as ATP gives them if there is no
+    /// result.
+    osm_same_after: u64,
+    /// What normalizing did, such as `ZURICH→Zürich`, and how often.
+    rewrites: HashMap<String, u64>,
+}
+
 /// The admin-unit table, and counts of what [AdminUnits::observe]
 /// found in it.
 pub(super) struct AdminUnits<'a> {
@@ -120,6 +143,12 @@ pub(super) struct AdminUnits<'a> {
     /// Learned from OSM; see [AdminUnits::set_state_conventions].
     conventions: Option<StateConventions>,
     atp_states: Mutex<HashMap<[u8; 2], AtpStateCounts>>,
+    /// Learned from OSM; see [AdminUnits::set_city_names].
+    cities: Option<CityNames>,
+    /// The place-name index, for city names that OSM maps only as
+    /// place nodes.
+    places: Option<StreetTable<'a>>,
+    atp_cities: Mutex<HashMap<[u8; 2], AtpCityCounts>>,
 }
 
 impl<'a> AdminUnits<'a> {
@@ -143,6 +172,9 @@ impl<'a> AdminUnits<'a> {
             state: TagCounts::default(),
             conventions: None,
             atp_states: Mutex::new(HashMap::new()),
+            cities: None,
+            places: None,
+            atp_cities: Mutex::new(HashMap::new()),
         }
     }
 
@@ -157,11 +189,25 @@ impl<'a> AdminUnits<'a> {
         self.conventions = Some(conventions);
     }
 
-    /// Looks up the units of `atp`, and counts what was found.
-    pub(super) fn observe(&self, atp: &Place) {
-        let Some(table) = &self.table else {
-            return;
-        };
+    /// From now on, [Self::observe] normalizes ATP's `addr:city` by
+    /// what `cities` learned.
+    pub(super) fn set_city_names(&mut self, cities: CityNames) {
+        self.cities = Some(cities);
+    }
+
+    /// With `places`, the place-name index of `import_osm`, for the
+    /// city names that OSM maps only as place nodes.
+    pub(super) fn with_places(mut self, places: Option<StreetTable<'a>>) -> Self {
+        self.places = places;
+        self
+    }
+
+    /// Looks up the units of `atp`, and counts what was found. Returns
+    /// ATP's `addr:city` as OSM would spell it, if it can tell; see
+    /// [CityNames::normalize]. `osm_tags` are the tags of the matched
+    /// OSM feature, if any, to count whether they agree.
+    pub(super) fn observe(&self, atp: &Place, osm_tags: Option<&[(&str, &str)]>) -> Option<String> {
+        let table = self.table.as_ref()?;
         let ll = s2::latlng::LatLng::from(CellID(atp.s2_cell_id));
         let (lat, lng) = (ll.lat.deg(), ll.lng.deg());
         let n = self.lookups.fetch_add(1, Ordering::Relaxed);
@@ -199,8 +245,12 @@ impl<'a> AdminUnits<'a> {
                 .filter(|v| !v.is_empty())
         };
         let country = || country(lng, lat).map(|c| c.code_bytes()).unwrap_or(*b"--");
+        let mut normalized = None;
         if let Some(city) = tag("addr:city") {
             count_tag(&self.city, city, &units, country);
+            if let Some(cities) = &self.cities {
+                normalized = self.normalize_city(cities, atp, city, &units, country(), osm_tags);
+            }
         }
         if let Some(state) = tag("addr:state").or_else(|| tag("addr:province")) {
             count_tag(&self.state, state, &units, country);
@@ -212,6 +262,49 @@ impl<'a> AdminUnits<'a> {
                 }
             }
         }
+        normalized
+    }
+
+    /// `value`, ATP's `addr:city`, as OSM would spell it; counts how
+    /// it went.
+    fn normalize_city(
+        &self,
+        cities: &CityNames,
+        atp: &Place,
+        value: &str,
+        units: &[AdminUnit],
+        country: [u8; 2],
+        osm_tags: Option<&[(&str, &str)]>,
+    ) -> Option<String> {
+        let (normalized, how) = cities.normalize(value, units, |v| match &self.places {
+            Some(places) => place_nodes(places, CellID(atp.s2_cell_id), &match_key(v)),
+            None => Vec::new(),
+        });
+        let mut all = self.atp_cities.lock().expect("atp_cities lock");
+        let counts = all.entry(country).or_default();
+        counts.values += 1;
+        counts.how[how as usize] += 1;
+        if let Some(n) = &normalized
+            && n != value
+        {
+            *counts
+                .rewrites
+                .entry(format!("{}:{value}→{n}", how.label()))
+                .or_default() += 1;
+        }
+        let osm_city = osm_tags
+            .and_then(|tags| tags.iter().find(|(k, _)| *k == "addr:city"))
+            .map(|(_, v)| v.trim());
+        if let Some(osm_city) = osm_city {
+            counts.osm += 1;
+            if osm_city == value {
+                counts.osm_same_before += 1;
+            }
+            if osm_city == normalized.as_deref().unwrap_or(value) {
+                counts.osm_same_after += 1;
+            }
+        }
+        normalized
     }
 
     /// Counts how `value`, ATP's `key`, compares to the convention of
@@ -325,6 +418,51 @@ impl<'a> AdminUnits<'a> {
             );
         }
         self.log_atp_states();
+        self.log_atp_cities();
+    }
+
+    /// Logs how ATP's `addr:city` fared, in all and for the countries
+    /// with the most values.
+    fn log_atp_cities(&self) {
+        if self.cities.is_none() {
+            return;
+        }
+        let all = self.atp_cities.lock().expect("atp_cities lock");
+        let sum = |f: &dyn Fn(&AtpCityCounts) -> u64| all.values().map(f).sum::<u64>();
+        let hows = |how: &dyn Fn(How) -> u64| {
+            How::ALL
+                .iter()
+                .map(|h| format!("{}:{}", h.label(), how(*h)))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        log::info!(
+            values = sum(&|c| c.values),
+            how = hows(&|h| sum(&|c| c.how[h as usize])).as_str(),
+            osm = sum(&|c| c.osm),
+            osm_same_before = sum(&|c| c.osm_same_before),
+            osm_same_after = sum(&|c| c.osm_same_after);
+            "admin units: ATP addr:city normalized"
+        );
+        let mut countries: Vec<(&[u8; 2], &AtpCityCounts)> = all.iter().collect();
+        countries.sort_by(|a, b| b.1.values.cmp(&a.1.values).then(a.0.cmp(b.0)));
+        for (country, c) in countries.into_iter().take(TOP_COUNTRIES) {
+            let code = String::from_utf8_lossy(country).into_owned();
+            log::info!(
+                country = code.as_str(),
+                values = c.values,
+                how = hows(&|h| c.how[h as usize]).as_str(),
+                osm = c.osm,
+                osm_same_before = c.osm_same_before,
+                osm_same_after = c.osm_same_after,
+                top_rewrites = top_string(
+                    c.rewrites.iter().map(|(r, n)| (r.clone(), *n)),
+                    TOP_REWRITES
+                )
+                .as_str();
+                "admin units: ATP addr:city in {code}"
+            );
+        }
     }
 
     /// Logs how ATP's `addr:state` and `addr:province` compare to the
@@ -539,15 +677,18 @@ mod tests {
             covering: &covering,
         })?;
         let units = AdminUnits::new(Some(writer.finish()?));
-        units.observe(&place(
-            47.37,
-            8.54,
-            &[("addr:city", "Zürich"), ("addr:state", "ZH")],
-        ));
-        units.observe(&place(47.37, 8.54, &[("addr:city", "ZURICH")]));
-        units.observe(&place(47.37, 8.54, &[("addr:city", "Oerlikon")]));
-        units.observe(&place(47.37, 8.54, &[("addr:city", "Zuerich")]));
-        units.observe(&place(10.0, 10.0, &[("addr:city", "Zürich")]));
+        units.observe(
+            &place(
+                47.37,
+                8.54,
+                &[("addr:city", "Zürich"), ("addr:state", "ZH")],
+            ),
+            None,
+        );
+        units.observe(&place(47.37, 8.54, &[("addr:city", "ZURICH")]), None);
+        units.observe(&place(47.37, 8.54, &[("addr:city", "Oerlikon")]), None);
+        units.observe(&place(47.37, 8.54, &[("addr:city", "Zuerich")]), None);
+        units.observe(&place(10.0, 10.0, &[("addr:city", "Zürich")]), None);
         let get = |a: &AtomicU64| a.load(Ordering::Relaxed);
         assert_eq!(get(&units.lookups), 5);
         assert_eq!(get(&units.lookups_with_units), 4);
@@ -605,10 +746,10 @@ mod tests {
             }
         }
         units.set_state_conventions(learned);
-        units.observe(&place(47.37, 8.54, &[("addr:state", "ZH")]));
-        units.observe(&place(47.37, 8.54, &[("addr:state", "Zürich")]));
-        units.observe(&place(47.37, 8.54, &[("addr:province", "ZH")]));
-        units.observe(&place(47.37, 8.54, &[("addr:state", "Bern")]));
+        units.observe(&place(47.37, 8.54, &[("addr:state", "ZH")]), None);
+        units.observe(&place(47.37, 8.54, &[("addr:state", "Zürich")]), None);
+        units.observe(&place(47.37, 8.54, &[("addr:province", "ZH")]), None);
+        units.observe(&place(47.37, 8.54, &[("addr:state", "Bern")]), None);
         let all = units.atp_states.lock().expect("lock");
         let ch = &all[b"CH"];
         assert_eq!(ch.values, 4);
@@ -626,7 +767,7 @@ mod tests {
     #[test]
     fn test_without_table() {
         let units = AdminUnits::new(None);
-        units.observe(&place(47.37, 8.54, &[("addr:city", "Zürich")]));
+        units.observe(&place(47.37, 8.54, &[("addr:city", "Zürich")]), None);
         assert_eq!(units.lookups.load(Ordering::Relaxed), 0);
         units.log_counts();
     }

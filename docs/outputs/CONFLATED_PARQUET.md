@@ -480,6 +480,23 @@ names the same numbers (`2` or `2nd Floor` for `2. OG`):
 
 See [the note on address formats](../notes/2026-12-11-address-formats.md).
 
+If AllThePlaces gives `addr:city`, `address` also has `addr:city`,
+spelled as OpenStreetMap's own addresses spell that city around the
+feature ([#1188](https://github.com/brawer/osmdiffs/issues/1188)):
+`ZURICH` and `Zurich` give `Zürich`, `Geneva` gives `Genève`. A
+district where OpenStreetMap's addresses give the city gives the city:
+`Berlin-Neukölln` and `Charlottenburg` give `Berlin`, `Ealing` gives
+`London`. A city that OpenStreetMap maps only as a place node keeps
+its spelling, apart from letter case and accents (`BASEL` gives
+`Basel`). If the city can't be recognised, `address` has no
+`addr:city`, and AllThePlaces' own value is in `atp.tags`. See
+"Normalizing `addr:city`" in [the note on admin
+units](../notes/2026-12-12-admin-units.md).
+
+```text
+{"tags": {"addr:city": "Berlin", "addr:housenumber": "5", "addr:street": "Karl-Marx-Straße"}}
+```
+
 `line` is the AllThePlaces tag that `tags` were split from:
 `addr:street`, `addr:street_address` or `addr:full`, the first of
 these that the feature has. It is null if AllThePlaces gave
@@ -513,8 +530,7 @@ note on address formats.
 `address` is null when there is no address, when no street or
 several different streets nearby match, when the address names a
 street corner whose streets aren't both found nearby, or when no house
-number could be found. Postcodes, cities and units such as `Suite 100` are
-left out for now. The row's `relation` doesn't matter: `address` is
+number could be found. The row's `relation` doesn't matter: `address` is
 also filled for `missing_in_osm` and `located_in` rows, and for
 street furniture such as post boxes, whose address in AllThePlaces
 is usually that of a nearby building. See

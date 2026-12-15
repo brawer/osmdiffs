@@ -17,16 +17,9 @@
 //! `addr:state`, and whether a rule by country would do as well as one
 //! by unit.
 
-use crate::make_progress_bar;
-use crate::matchers::OsmCandidate;
 use crate::matchers::street::match_key;
-use crate::tables::{AdminLookupStats, AdminTable, AdminUnit, NameKind, OsmFeatures};
-use anyhow::Result;
-use geo::Centroid;
-use indicatif::MultiProgress;
-use rayon::prelude::*;
+use crate::tables::{AdminUnit, NameKind};
 use std::collections::HashMap;
-use std::time::Instant;
 
 /// A unit's convention needs at least this many OSM features. Below,
 /// the country's convention would apply.
@@ -228,73 +221,13 @@ pub(super) struct StateConventions {
     units: HashMap<u64, UnitCounts>,
     countries: HashMap<[u8; 2], CountryCounts>,
     /// OSM features looked at, and those with either key.
-    features: u64,
-    features_with_tag: u64,
+    pub(super) features: u64,
+    pub(super) features_with_tag: u64,
     /// OSM features with either key whose position couldn't be found.
-    no_position: u64,
+    pub(super) no_position: u64,
 }
 
 impl StateConventions {
-    /// Goes over every feature of `osm`, and counts how its
-    /// `addr:state` or `addr:province` names the units of `table`
-    /// around it. Logs what it learned.
-    pub(super) fn learn(
-        table: &AdminTable,
-        osm: &OsmFeatures,
-        progress: &MultiProgress,
-    ) -> Result<StateConventions> {
-        let start = Instant::now();
-        let bar = make_progress_bar(
-            progress,
-            "conflate.states",
-            osm.index.len() as u64,
-            "OSM features",
-        );
-        let learned = osm
-            .index
-            .all_refs()
-            .try_fold(StateConventions::default, |mut acc, r| -> Result<_> {
-                bar.inc(1);
-                acc.features += 1;
-                let feature = osm.index.get_feature(r)?;
-                let candidate = OsmCandidate {
-                    feature: &feature,
-                    strings: &osm.strings,
-                };
-                let values: Vec<(StateKey, &str)> = candidate
-                    .tags()
-                    .filter_map(|(k, v)| {
-                        let key = StateKey::ALL.into_iter().find(|key| key.tag() == k)?;
-                        let v = v.trim();
-                        (!v.is_empty()).then_some((key, v))
-                    })
-                    .collect();
-                if values.is_empty() {
-                    return Ok(acc);
-                }
-                acc.features_with_tag += 1;
-                let Some(centroid) = candidate.geometry().ok().and_then(|g| g.centroid()) else {
-                    acc.no_position += 1;
-                    return Ok(acc);
-                };
-                let country = osm
-                    .index
-                    .country(r)
-                    .map(|c| c.code_bytes())
-                    .unwrap_or(*b"--");
-                let units =
-                    table.units_at(centroid.y(), centroid.x(), &mut AdminLookupStats::default());
-                for (key, value) in values {
-                    acc.add(country, key, value, &units);
-                }
-                Ok(acc)
-            })
-            .try_reduce(StateConventions::default, |a, b| Ok(a.merge(b)))?;
-        bar.finish();
-        learned.log(start.elapsed().as_millis() as u64);
-        Ok(learned)
-    }
-
     /// Counts one value of an OSM feature in `country`, with the units
     /// it is in.
     pub(super) fn add(
@@ -331,7 +264,7 @@ impl StateConventions {
         u.slots[slot] += 1;
     }
 
-    fn merge(mut self, other: StateConventions) -> StateConventions {
+    pub(super) fn merge(mut self, other: StateConventions) -> StateConventions {
         for (id, unit) in other.units {
             match self.units.entry(id) {
                 std::collections::hash_map::Entry::Occupied(mut e) => {
@@ -408,7 +341,7 @@ impl StateConventions {
     /// Logs a summary, a line for each of the [TOP_COUNTRIES]
     /// countries with the most values, and the [TOP_MIXED_UNITS] units
     /// with the most features that have no clear convention.
-    fn log(&self, elapsed_ms: u64) {
+    pub(super) fn log(&self, elapsed_ms: u64) {
         let units_with_convention = self
             .units
             .values()
@@ -537,7 +470,7 @@ pub(super) fn top_string(items: impl Iterator<Item = (String, u64)>, limit: usiz
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tables::{AdminTableWriter, NewAdminUnit};
+    use crate::tables::{AdminLookupStats, AdminTable, AdminTableWriter, NewAdminUnit};
     use geo::{LineString, MultiPolygon, Polygon};
     use s2::cellid::CellID;
     use tempfile::TempDir;
