@@ -263,6 +263,7 @@ fn split_house_number(street: &str) -> Option<(&str, &str)> {
         SplitAddress::Milestone { .. }
         | SplitAddress::Block { .. }
         | SplitAddress::NoNumber { .. }
+        | SplitAddress::StreetOnly { .. }
         | SplitAddress::Crossing(_)
         | SplitAddress::Corner
         | SplitAddress::Unsplit => None,

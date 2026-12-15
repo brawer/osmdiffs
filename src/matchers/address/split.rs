@@ -41,6 +41,11 @@ pub(crate) enum SplitAddress<'a> {
     /// `RUA MARECHAL DEODORO DA FONSECA, SN` gives `RUA MARECHAL
     /// DEODORO DA FONSECA`, as written; see [super::nonumber].
     NoNumber { street: &'a str },
+    /// The line names a street but no house number, and doesn't say
+    /// that it has none: `Cumhuriyet Mh. Karlıdere Cd.` gives
+    /// `Karlıdere Cd.`, as written. Only Turkish lines give this so
+    /// far; see [super::turkish::split_turkish_street].
+    StreetOnly { street: &'a str },
     /// The line names a street corner, but its streets couldn't be
     /// told apart, as in `calle 76 49C esquina`. We suggest nothing for
     /// these; see `docs/notes/2026-12-08-address-splitting.md`.
@@ -123,6 +128,10 @@ pub(crate) fn split_street_address(line: &str) -> SplitAddress<'_> {
             street,
             housenumber,
         };
+    }
+    // `Cumhuriyet Mh. Karlıdere Cd.`; see [super::turkish].
+    if let Some(street) = super::turkish::split_turkish_street(line) {
+        return SplitAddress::StreetOnly { street };
     }
     // `г. Москва, Варшавское шоссе, д. 87`; see [super::cyrillic].
     if let Some((street, housenumber)) = super::cyrillic::split_cyrillic(line) {

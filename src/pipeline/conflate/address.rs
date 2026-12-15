@@ -31,10 +31,10 @@
 
 use super::evidence::house_number;
 use crate::matchers::address::{
-    Crossing, SplitAddress, block_number, estate_key, floors, neighbourhood_base,
-    neighbourhood_key, osm_house_number, osm_unit, ref_key, ref_keys, road_names,
-    split_street_address, tidy_milestone, turkish_neighbourhood, turkish_title_case, units,
-    unparsed,
+    Crossing, SplitAddress, block_number, estate_key, floors, mend_turkish_street,
+    neighbourhood_base, neighbourhood_key, osm_house_number, osm_unit, ref_key, ref_keys,
+    road_names, split_street_address, tidy_milestone, turkish_neighbourhood, turkish_title_case,
+    units, unparsed,
 };
 use crate::matchers::street::{StreetWords, match_key, same_words, street_key};
 use crate::places::Place;
@@ -510,6 +510,14 @@ impl<'a> Streets<'a> {
                     ("addr:place".to_string(), place),
                 ]);
             }
+            // `Cumhuriyet Mh. Karlıdere Cd.`
+            Parts::StreetOnly(street) => {
+                used.push(street);
+                return match self.find_street(atp, street) {
+                    Ok(name) => Lookup::Found(vec![("addr:street".to_string(), name.to_string())]),
+                    Err(lookup) => lookup,
+                };
+            }
             // `Calle Mayor S/N`
             Parts::NoNumber(street) => {
                 used.push(street);
@@ -598,7 +606,8 @@ impl<'a> Streets<'a> {
         let Some(table) = &self.table else {
             return Err(Lookup::NoStreet);
         };
-        let wanted = street_key(street);
+        // `BARBAROS CADDE Sİ`, a word broken by a space.
+        let wanted = street_key(&mend_turkish_street(street));
         let cell = CellID(atp.s2_cell_id);
         let mut found: Option<&str> = None;
         for candidate in table.near_cell(cell) {
@@ -859,13 +868,30 @@ impl<'a> Streets<'a> {
     /// title case if OSM has only capitals or small letters, gets `Mahallesi` appended,
     /// or `Mahalle` if the winner ends in that: OSM mostly calls the
     /// neighbourhoods named *Yeni Mahalle* that, not `Yeni Mahallesi`.
+    ///
+    /// If the neighbourhood-name index has no such name nearby, the
+    /// areas of the admin-unit table that contain `atp` are tried:
+    /// Turkey maps its neighbourhoods as `admin_level=8` boundaries,
+    /// which the index doesn't read.
     fn neighbourhood(&self, atp: &Place, line: &str) -> Option<String> {
-        let table = self.neighbourhoods.as_ref()?;
         let wanted = neighbourhood_key(turkish_neighbourhood(line)?);
         let mut spellings: HashMap<&str, usize> = HashMap::new();
-        for candidate in table.near_cell(CellID(atp.s2_cell_id)) {
-            if neighbourhood_key(candidate.match_name) == wanted {
-                *spellings.entry(candidate.name).or_default() += 1;
+        if let Some(table) = &self.neighbourhoods {
+            for candidate in table.near_cell(CellID(atp.s2_cell_id)) {
+                if neighbourhood_key(candidate.match_name) == wanted {
+                    *spellings.entry(candidate.name).or_default() += 1;
+                }
+            }
+        }
+        if spellings.is_empty()
+            && let Some(admin) = &self.admin
+        {
+            let ll = s2::latlng::LatLng::from(CellID(atp.s2_cell_id));
+            let mut stats = AdminLookupStats::default();
+            for unit in admin.units_at(ll.lat.deg(), ll.lng.deg(), &mut stats) {
+                if neighbourhood_key(unit.name()) == wanted {
+                    *spellings.entry(unit.name()).or_default() += 1;
+                }
             }
         }
         let rank = |name: &str| {
@@ -967,8 +993,10 @@ enum Parts<'a> {
     Milestone(&'a str, &'a str, bool, Option<&'a str>),
     /// A street corner.
     Crossing(Crossing<'a>),
-    /// A street, and no house number.
+    /// A street, and a line that says it has no house number.
     NoNumber(&'a str),
+    /// A street, and a line that gives no house number.
+    StreetOnly(&'a str),
     /// A housing estate and a block in it.
     Block(&'a str, &'a str),
 }
@@ -1016,6 +1044,7 @@ fn split(atp: &Place) -> Result<(Parts<'_>, Option<&str>), Lookup> {
         } => Parts::Milestone(road, km, no_number, housenumber),
         SplitAddress::Crossing(crossing) => Parts::Crossing(crossing),
         SplitAddress::NoNumber { street } => Parts::NoNumber(street),
+        SplitAddress::StreetOnly { street } => Parts::StreetOnly(street),
         SplitAddress::Block { estate, block } => Parts::Block(estate, block),
         SplitAddress::Corner => return Err(Lookup::Corner),
         SplitAddress::Unsplit => return Err(Lookup::Unsplit),
@@ -1591,6 +1620,81 @@ mod tests {
         assert_eq!(get(&c.neighbourhood_unknown), 1);
         assert_eq!(get(&c.osm_same_neighbourhood), 1);
         assert_eq!(get(&c.osm_other_neighbourhood), 1);
+    }
+
+    #[test]
+    fn test_turkish_street_only() -> anyhow::Result<()> {
+        use crate::tables::{AdminTableWriter, NameKind, NewAdminUnit};
+        let dir = tempfile::tempdir()?;
+        let (lat, lng) = (40.2155, 28.9744);
+        // Turkey maps its neighbourhoods as `admin_level=8` boundaries.
+        let path = dir.path().join("admin.table");
+        let mut writer = AdminTableWriter::create(&path, MATCH_KEY_VERSION)?;
+        let cell = CellID::from(s2::latlng::LatLng::from_degrees(lat, lng)).parent(10);
+        writer.add(&NewAdminUnit {
+            feature_id: 1,
+            kind: "admin_level=8",
+            name: "Sakarya Mahallesi",
+            reference: None,
+            localized: &[],
+            keys: &[("sakarya mahallesi", NameKind::Current, "Sakarya Mahallesi")],
+            geometry: &geo::MultiPolygon::new(vec![geo::Polygon::new(
+                geo::LineString::from(vec![
+                    (lng - 0.01, lat - 0.01),
+                    (lng + 0.01, lat - 0.01),
+                    (lng + 0.01, lat + 0.01),
+                    (lng - 0.01, lat + 0.01),
+                    (lng - 0.01, lat - 0.01),
+                ]),
+                vec![],
+            )]),
+            covering: &[(cell, false)],
+        })?;
+        let streets = Streets::new(
+            Some(table(
+                dir.path(),
+                &[
+                    (lat, lng, "Uludağ Caddesi", "Uludağ Caddesi"),
+                    (lat, lng, "Barbaros Caddesi", "Barbaros Caddesi"),
+                ],
+            )),
+            None,
+        )
+        .with_admin(Some(writer.finish()?));
+        let address = |line: &str| {
+            let p = place(lat, lng, &[("addr:street_address", line)]);
+            streets
+                .address(&p, None::<std::iter::Empty<(&str, &str)>>)
+                .map(|a| a.tags)
+        };
+        let owned = |tags: &[(&str, &str)]| {
+            Some(
+                tags.iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(
+            address("Görükle Beldesi Sakarya Mahallesi Uludağ Cad."),
+            owned(&[
+                ("addr:neighbourhood", "Sakarya Mahallesi"),
+                ("addr:street", "Uludağ Caddesi"),
+            ])
+        );
+        assert_eq!(
+            address("SAKARYA MAH. BARBAROS CADDE Sİ NO:28"),
+            owned(&[
+                ("addr:housenumber", "28"),
+                ("addr:neighbourhood", "Sakarya Mahallesi"),
+                ("addr:street", "Barbaros Caddesi"),
+            ])
+        );
+        assert_eq!(
+            address("Başka Mah. Uludağ Caddesi"),
+            owned(&[("addr:street", "Uludağ Caddesi")])
+        );
+        assert_eq!(address("Başka Mah. Bilinmeyen Caddesi"), None);
+        Ok(())
     }
 
     #[test]
