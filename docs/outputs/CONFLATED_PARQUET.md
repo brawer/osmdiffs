@@ -489,7 +489,9 @@ district where OpenStreetMap's addresses give the city gives the city:
 `London`. A city that OpenStreetMap maps only as a place node keeps
 its spelling, apart from letter case and accents (`BASEL` gives
 `Basel`). In Switzerland, the canton is left out: `Stalden VS` and
-`Pfäffikon (SZ)` give `Stalden` and `Pfäffikon`. If the city can't be
+`Pfäffikon (SZ)` give `Stalden` and `Pfäffikon`, and the canton goes
+to `addr:state` (`VS`) unless AllThePlaces gives `addr:state` itself;
+a city without a canton gives no `addr:state`. If the city can't be
 recognised, `address` has no
 `addr:city`, and AllThePlaces' own value is in `atp.tags`. See
 "Normalizing `addr:city`" in [the note on admin

@@ -29,7 +29,9 @@ const REPLACED_ADDRESS_KEYS: [&str; 4] = [
 /// any: its `addr:street` (spelled as in OSM) and `addr:housenumber`
 /// then replace ATP's street, house number and one-line address, its
 /// `addr:city` (as OSM spells the city around the feature) replaces
-/// ATP's, and
+/// ATP's, its
+/// `addr:state` (the Swiss canton of a city such as `Stalden (VS)`) is
+/// added unless ATP has its own, and
 /// its `addr:unit`, `addr:floor` and `addr:postcode`, found in that line, are added
 /// unless ATP has its own, and so is `addr:place`, the housing estate
 /// of a Bulgarian block address such as `ж.к. Люлин 6, бл. 612`. ATP's own `addr:unit` loses its unit word
@@ -56,6 +58,7 @@ pub(crate) fn osm_ready_tags(atp: &Tags, address: Option<&Tags>) -> Tags {
                         || ((k == "addr:unit"
                             || k == "addr:floor"
                             || k == "addr:place"
+                            || k == "addr:state"
                             || k == "addr:postcode")
                             && !atp.iter().any(|(a, _)| a == k)))
                         && !v.trim().is_empty()

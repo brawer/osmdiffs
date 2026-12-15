@@ -509,6 +509,17 @@ often keep the canton: 382 of the 6,246 matched OSM features with a
 city have one, so exact agreement with them falls from 93.6% to
 90.2%, while ignoring the canton on both sides it rises to 96.1%.
 
+If ATP's city has a canton, as in `Stalden (VS)` or `Wil SG`, the
+column also gets it as `addr:state=VS`, unless ATP has an `addr:state`
+of its own, and only if the feature lies in the canton of that `ref`.
+`Stalden` alone gives no `addr:state`. On the Swiss extract, 1,548 of
+the cities in the column came with a canton, and 393 of those features
+had no `addr:state`, so they get one. OSM itself rarely tags
+`addr:state` in Switzerland (1 of their matched OSM features has it).
+The log line `admin units: ATP addr:city normalized` counts
+`canton_state`, and `canton_elsewhere` for a canton the feature isn't
+in.
+
 A value written without umlauts, such as `ZUERICH` or `Duedingen`, is
 also tried with `ue`, `oe` and `ae` read as `ü`, `ö` and `ä`, if it
 names nothing otherwise.
