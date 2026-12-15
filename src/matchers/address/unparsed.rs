@@ -308,6 +308,18 @@ const MAX_PLACE_WORDS: usize = 6;
 /// OSM spells out: `Московская обл` is `Московская область`.
 const PLACE_WORDS: &[(&str, &str)] = &[("обл", "область"), ("р-н", "район")];
 
+/// Abbreviated words that start the name of a place, and the word that
+/// OSM spells out: Brazilian neighbourhoods (*bairros*) such as `Jd
+/// Atlântico` for `Jardim Atlântico` or `Pq Paulistano`.
+const PLACE_PREFIXES: &[(&str, &str)] = &[
+    ("conj", "conjunto"),
+    ("jd", "jardim"),
+    ("jdm", "jardim"),
+    ("pq", "parque"),
+    ("res", "residencial"),
+    ("vl", "vila"),
+];
+
 /// Whether `part` has nothing but punctuation, [is_syntax_word]s,
 /// values of `known` and places that `is_place` knows, or is the name
 /// of a country. `Evaton Mall` is not understood with
@@ -345,6 +357,14 @@ fn is_understood(part: &str, known: &[&str], is_place: &mut dyn FnMut(&str) -> b
         for j in (i + 1..=words.len().min(i + MAX_PLACE_WORDS)).rev() {
             let span = words[i..j].join(" ");
             if is_place(&span) {
+                i = j;
+                continue 'words;
+            }
+            if let Some((_, full)) = PLACE_PREFIXES
+                .iter()
+                .find(|(short, _)| *short == fold(words[i]).trim_end_matches('.'))
+                && is_place(&format!("{full} {}", words[i + 1..j].join(" ")))
+            {
                 i = j;
                 continue 'words;
             }
@@ -488,8 +508,10 @@ mod tests {
                 "São Paulo",
                 "SP",
                 "Makati",
+                "Jardim Atlântico",
             ]
-            .contains(&name)
+            .iter()
+            .any(|p| p.to_lowercase() == name.to_lowercase())
         };
         let line = "1 Main Rd, Bedworth Park, Vereeniging, Gauteng, 1939";
         let used = [&line[0..1], &line[2..9], &line[line.len() - 4..]];
@@ -514,6 +536,12 @@ mod tests {
         let line = "ул. Ленина 5, Московская обл.";
         let street = "ул. Ленина".len();
         let used = [&line[0..street], &line[street + 1..street + 2]];
+        assert_eq!(
+            unparsed(line, &used, &[], &mut places),
+            Vec::<Unparsed>::new()
+        );
+        let line = "Rua X 5, Jd. Atlântico, São Paulo";
+        let used = [&line[0..5], &line[6..7]];
         assert_eq!(
             unparsed(line, &used, &[], &mut places),
             Vec::<Unparsed>::new()

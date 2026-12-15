@@ -1588,7 +1588,7 @@ but not in Berlin. The postcode has to be a whole token, outside the
 street and house number: no letter or digit may touch it, so `8001`
 isn't found in `18001` or `8001a`. A country prefix (`CH-8001`,
 `D-10115`, `B-9150`) is part of the postcode's text, but not of its
-value. A number after a word that marks a post box, a plot or a house
+value, and so is the dot of a Brazilian CEP written `04.559-000`. A number after a word that marks a post box, a plot or a house
 number is skipped: `PF 1403` and `Postfach` (Switzerland), `P.O. Box`,
 `BP`, `Case postale`, `Apartado`, `Erf 5219` (a plot in South Africa),
 `Lot`, `Stand`, `No.`, `Nr.`.
@@ -1645,8 +1645,11 @@ a place is taken first, up to six words: `Rio de Janeiro RJ` is `Rio
 de Janeiro` and `RJ`, and `Mooca - São Paulo/SP` is `Mooca`, `São
 Paulo` and `SP` (a `/` splits words, except in `S/N`). Two small
 rules help: an abbreviated `обл` or `р-н` after a name stands for
-`область` or `район` (`Московская обл`), and a trailing `City` may be
-left out (`Makati City` for OSM's `Makati`). `Brgy.` and `Barangay`,
+`область` or `район` (`Московская обл`), `Jd.`, `Pq.`, `Vl.`, `Res.`
+and `Conj.` before a name stand for `Jardim`, `Parque`, `Vila`,
+`Residencial` and `Conjunto`, as Brazilian neighbourhoods (*bairros*)
+are often written, and a trailing `City` may be left out (`Makati
+City` for OSM's `Makati`). `Brgy.` and `Barangay`,
 before the name of a barangay in the Philippines, and `CEP` and `C.P.`,
 before a postcode, are syntax words. As for the feature's own tags,
 places only count as whole words: `Evaton Mall` and `Rosebank Mall`
@@ -1673,19 +1676,19 @@ parts:
 | region | from a line | before | postcodes and admin units | also place nodes |
 |---|---:|---:|---:|---:|
 | Switzerland | 35,969 | 33,794 (94.0%) | 35,391 (98.4%) | 35,492 (98.7%) |
-| Brazil Sudeste | 13,379 | 10,017 (74.9%) | 11,435 (85.5%) | 11,594 (86.7%) |
+| Brazil Sudeste | 13,379 | 10,017 (74.9%) | 11,435 (85.5%) | 11,613 (86.8%) |
 | Gauteng | 6,841 | 2,676 (39.1%) | 3,070 (44.9%) | 3,483 (50.9%) |
 | Philippines | 991 | 286 (28.9%) | 460 (46.4%) | 520 (52.5%) |
 
 The last column also has the smaller rules above (`/`, `City`,
-`Brgy.`, country prefixes and post boxes). `addr:postcode` was filled
-from the line for 1,527 addresses in Switzerland, 762 in Brazil, 636
+`Brgy.`, `Jd.`, country prefixes and post boxes). `addr:postcode` was
+filled from the line for 1,527 addresses in Switzerland, 767 in Brazil, 636
 in Gauteng and 18 in the Philippines; only 26 lines in all had a
 postcode that differed from ATP's own.
 
 Where the matched OSM feature has an `addr:postcode`, it is the same
-as ours for 135 of 142 in Switzerland, 70 of 95 in Brazil and 32 of
-66 in Gauteng. In the samples we looked at, the line's postcode was
+as ours for 135 of 142 in Switzerland, 71 of 97 in Brazil and 32 of
+65 in Gauteng. In the samples we looked at, the line's postcode was
 read right, and it was the data that differed: in Brazil, 5 of the 25
 are the same code formatted otherwise in OSM (`25975550`, `22051`),
 and most others a neighbouring CEP (`32689-898` against `32689-895`);
@@ -1715,6 +1718,62 @@ neighbourhoods, 155,000 quarters, 143,000 suburbs, 103,000 towns and
 `osm-places.table` should be about 230 MB, and its temporary
 `osm-prune.place-nodes` a little larger. `build` logs it as `built
 place-name index`.
+
+### Compared with libpostal
+
+[libpostal](https://github.com/openvenues/libpostal) parses an address
+line into labelled parts with a statistical model trained on OSM and
+OpenAddresses: `road`, `house_number`, `postcode`, `suburb`, `city`,
+`state`, `country`, `house` (the name of a building or venue) and so
+on. It doesn't know what is around the feature: it labels words by
+their position and form in the line. We built it from its latest
+commit (of 2025-12-06) with its 1.9 GB of model data, and ran its
+parser, with the country set, on the 57,180 lines of the four regional
+runs above whose address was found.
+
+**Postcodes.** Where both find one, they agree on 1,519 of 1,522
+lines in Switzerland, 654 of 656 in Brazil, 600 of 608 in Gauteng and
+all 14 in the Philippines. The differences are libpostal's mistakes:
+it keeps the prefix of `CH-3001`, and takes South African farm
+numbers such as `Leeuwpoort 113-Ir` or the block `Qda.02` for
+postcodes. libpostal finds a postcode where we don't, and the feature
+has no `addr:postcode` of its own, on 9 lines in Switzerland, 16 in
+Brazil, 49 in Gauteng and 1 in the Philippines. Many of these are
+wrong: house numbers on Brazilian highways (`ROD.PRESIDENTE DUTRA KM
+17.5, 17869`), `20Uhr` in an opening time, `Brgy.161`. Most of the 49
+in Gauteng are from spiders that pad the postcode with a zero (`02499`
+for 2499), which we leave unparsed. We find a postcode where libpostal
+doesn't on 5 lines in Switzerland, 111 in Brazil (mostly CEPs without
+a hyphen, `18683430 LENCOIS PAULISTA`), 28 in Gauteng and 4 in the
+Philippines. So for postcodes, the country formats do at least as well
+as libpostal, with fewer false ones.
+
+**What is left.** Of the parts that stay unparsed with this change,
+libpostal labels most as `house` or `road`: venue names (`Eastgate
+Shopping Centre`) and the street types of corners that OSM spells
+otherwise. It labels a place (`city`, `suburb`, `state` or `country`)
+on 82 of 499 parts in Switzerland, 610 of 1,978 in Brazil, 730 of
+4,310 in Gauteng and 91 of 666 in the Philippines. In samples of 20,
+about two thirds of these in Brazil and a third in Gauteng are real
+places that our lookup didn't find: Brazilian *bairros* (`Cidade
+Centenário`, `Parque Paulistano`, `Jacarepaguá`) and South African
+suburbs (`New Doornfontein`, `Soshanguve`), which OSM doesn't have
+near the feature, or has with another name. The rest are malls and
+business parks taken for suburbs (`Rynfield Business Park`, `Hatfield
+Plaza`, `Soshanguve BB Mall`), unit words taken for cities (`LOJA`),
+notes (`Sa./So. ab 18Uhr`) and farm names. So libpostal would mark
+more lines clean, but also many wrongly, which `address.unparsed` is
+meant to show. Because it labels by position, it also can't say how
+OSM spells the place, which filling `addr:city` will need (#1188).
+
+**House numbers**, as a side note: where both split a house number,
+libpostal's is the same as ours on 35,539 of 35,635 lines in
+Switzerland, 3,634 of 3,733 in Gauteng, 377 of 389 in the Philippines
+and 11,151 of 12,469 in Brazil.
+
+libpostal could still help where OSM has no data, for example to tell
+a venue name from a place among what is left. But its model needs
+about 2 GB of data, a large addition to the container for that.
 
 ### Not yet handled
 

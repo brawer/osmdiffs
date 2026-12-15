@@ -10,8 +10,9 @@
 
 /// The postcode formats of a country, by ISO 3166-1 code. In a format,
 /// `9` is a digit, `A` a Latin letter, `X` either, `_` an optional
-/// hyphen, ` ` an optional space, and `~` an optional space that the
-/// canonical form leaves out; anything else stands for itself.
+/// hyphen, ` ` an optional space, `~` an optional space and `^` an
+/// optional dot that the canonical form leaves out; anything else
+/// stands for itself.
 /// The first format that matches gives the canonical form
 /// ([osm_postcode]): optional hyphens and spaces are written. Adapted
 /// from the `zip` patterns of Google's address metadata
@@ -29,7 +30,7 @@ const FORMATS: &[(&str, &[&str])] = &[
     ("BD", &["9999"]),
     ("BE", &["9999"]),
     ("BG", &["9999"]),
-    ("BR", &["99999_999"]),
+    ("BR", &["99^999_999"]),
     ("BY", &["999999"]),
     ("CA", &["A9A 9A9"]),
     ("CH", &["9999"]),
@@ -189,8 +190,8 @@ fn match_format(s: &str, format: &str) -> Option<(usize, String)> {
                 out.push(c.to_ascii_uppercase());
                 at += 1;
             }
-            '~' => {
-                if matches!(c, Some(' ')) {
+            '~' | '^' => {
+                if c == Some(if f == '~' { ' ' } else { '.' }) {
                     at += 1;
                 }
             }
@@ -383,6 +384,7 @@ mod tests {
         );
         assert_eq!(values("Rio de Janeiro - RJ, 20765000", "BR"), ["20765-000"]);
         assert_eq!(values("CEP 20765–000", "BR"), ["20765-000"]);
+        assert_eq!(values("Centro, 04.559-000", "BR"), ["04559-000"]);
         assert_eq!(values("Rua X, 123", "BR"), Vec::<String>::new());
     }
 
