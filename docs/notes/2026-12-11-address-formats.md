@@ -1342,13 +1342,12 @@ What is left, from the most common:
 
 ### Not yet handled
 
-- Splitting postcodes, cities and districts out of the line, which
-  would make them understood and also fill `addr:postcode` and
-  `addr:city` (see #1188 for normalizing `addr:city`).
+- Postcodes now go to `addr:postcode`, and names of places around the
+  feature, including its country in any language that OSM knows,
+  count as understood; see "Postcodes and places" below. Filling
+  `addr:city` is left to #1188.
 - Floors now go to `addr:floor`, and units to `addr:unit`; see
   "Floors" and "Units" below.
-- Country names other than the most common ones in English and the
-  local language.
 
 ## Units
 
@@ -1555,3 +1554,185 @@ in `line_clean` on the regional runs is still to be measured.
   `addr:floor` themselves.
 - `level`, for features that have none in OSM: this would need a
   table of how each country counts floors.
+
+## Postcodes and places
+
+### The format
+
+Most of what `address.unparsed` held in release 2026-12-09 was
+postcodes, cities, districts and states that the spider gives only
+inside the line, mostly in `addr:full`, without tags of their own
+([#1198](https://github.com/brawer/osmdiffs/issues/1198)). Of its
+571,680 unparsed parts, the most common were `London` (14,271), `ТІЛЬКИ
+ДЛЯ МЕШКАНЦІВ` (9,899, "residents only" at Ukrainian parcel lockers),
+`Москва` (4,105), `під'їзд №1` (an entrance), `Санкт-Петербург`,
+`Birmingham`, `г Москва`, `33000 Bordeaux`, `Washington`, `Greater
+London` and `Московская область`. Other examples: `8200 Schaffhausen` in `Weiherweg 1, 8200
+Schaffhausen, Switzerland`; `Bedworth Park, Vereeniging, Gauteng,
+1939` in Gauteng, a suburb, a town, a province and a postcode;
+`Presidente Prudente, SP 19013-380` and `Rio de Janeiro - RJ,
+20765-000` in Brazil, a city, a state code and a postcode (CEP);
+`Ermita, Manila` and `Brgy. 4` in the Philippines.
+
+### Postcodes
+
+`src/matchers/address/postcode.rs` knows the postcode formats of 84
+countries, adapted from the `zip` patterns of Google's address
+metadata (libaddressinput): four digits in Switzerland, South Africa,
+Austria or Australia, five in Germany, Spain or Italy, `NNNNN-NNN` in
+Brazil, `NN-NNN` in Poland, `NNN NN` in Czechia and Sweden, `NNNN AA` in
+the Netherlands, `A9A 9A9` in Canada, the six shapes of British
+postcodes, and so on. A line is searched only for the formats of the
+country that the feature lies in, so `1234` is a postcode in Zürich
+but not in Berlin. The postcode has to be a whole token, outside the
+street and house number: no letter or digit may touch it, so `8001`
+isn't found in `18001` or `8001a`. A country prefix (`CH-8001`,
+`D-10115`, `B-9150`) is part of the postcode's text, but not of its
+value. A number after a word that marks a post box, a plot or a house
+number is skipped: `PF 1403` and `Postfach` (Switzerland), `P.O. Box`,
+`BP`, `Case postale`, `Apartado`, `Erf 5219` (a plot in South Africa),
+`Lot`, `Stand`, `No.`, `Nr.`.
+
+The postcode goes to `addr:postcode`, in the country's canonical form
+(`20765-000` for `20765000` in Brazil, `1234 AB` for `1234ab` in the
+Netherlands, `SW1A 1AA` for `sw1a1aa`), and counts as understood. If
+the feature has an `addr:postcode` of its own, that one stays, and
+the line's counts as understood only if it is the same; otherwise it
+stays unparsed, as for units and floors, and `postcode_atp_other` in
+`conflate.address: street lookups` counts it. A line with two
+different postcodes, such as `Nos. 3087 & 3088` (two units in Manila),
+gets neither. The OSM-ready tags of `conflated.pmtiles` take
+`addr:postcode` from the `address` column if ATP has none, like
+`addr:unit` and `addr:floor`.
+
+### Places
+
+A part of the line, or some of its words, counts as understood if it
+is the name of a place around the feature. `conflate` looks in three
+places, only for lines that have something left after the street,
+units, floors, postcodes and the feature's own tags:
+
+- **The admin-unit table** (`docs/notes/2026-12-12-admin-units.md`):
+  every area that contains the feature, boundaries and `place` areas
+  alike, with all of its names: `name`, `name:<lang>`,
+  `official_name`, `alt_name`, `short_name`, `old_name` and so on, and
+  for states and provinces their `ref` or `ISO3166-2` code (`SP`,
+  `RJ`, `NSW`). This gives the municipality, district, state and
+  country. Since a country is a unit too (`admin_level=2`), its name in
+  every language that OSM has counts, so the short list of country
+  names in `unparsed.rs` is only a fallback.
+- **A new place-name index**, `osm-places.table`, of OSM's place
+  nodes. Many cities and towns are only nodes in OSM, with no area:
+  `Pretoria`, `Johannesburg`, `Sandton`, `Randburg` and `Germiston` in
+  Gauteng are all `place=city` or `place=town` nodes, and their
+  municipalities have other names (`City of Tshwane`). `prune` collects
+  the named `place=city`, `town`, `village`, `hamlet`, `suburb`,
+  `quarter`, `neighbourhood` and `borough` nodes while it reads the
+  nodes anyway, and `import_osm.streets` writes them as a
+  `StreetTable`, with the [match keys](2026-12-12-admin-units.md#names)
+  of all their names, one row per distinct key. Cities and towns are
+  kept in S2 cells of level 9, about 18 km across, and the rest in
+  cells of level 12, about 2 km. A lookup takes the feature's cell and
+  the eight around it at both levels, so cities and towns are found
+  within at least 18 km, and villages and suburbs within 2 km.
+- **The neighbourhood-name index**, within about 1 km:
+  `place=neighbourhood`, `quarter` and `suburb` nodes, and the
+  `addr:neighbourhood` of OSM's features.
+
+Words are compared by their match keys, so case and accents don't
+matter (`PRETORIA`, `Sao Paulo`). The longest run of words that names
+a place is taken first, up to six words: `Rio de Janeiro RJ` is `Rio
+de Janeiro` and `RJ`, and `Mooca - São Paulo/SP` is `Mooca`, `São
+Paulo` and `SP` (a `/` splits words, except in `S/N`). Two small
+rules help: an abbreviated `обл` or `р-н` after a name stands for
+`область` or `район` (`Московская обл`), and a trailing `City` may be
+left out (`Makati City` for OSM's `Makati`). `Brgy.` and `Barangay`,
+before the name of a barangay in the Philippines, and `CEP` and `C.P.`,
+before a postcode, are syntax words. As for the feature's own tags,
+places only count as whole words: `Evaton Mall` and `Rosebank Mall`
+stay unparsed, although Evaton and Rosebank are places.
+
+`line_place` in `conflate.address: street lookups` counts the lines
+in which at least one place was recognised.
+
+### How we measured
+
+The four regional runs of #1194 again, with the ATP run of
+2026-12-05 and the extracts of Switzerland (OSM data of 2026-10-20),
+Brazil's Sudeste region (2026-11-05), Gauteng (2026-12-09; ATP's
+features of all South Africa, of which only those in Gauteng find a
+street) and the Philippines (2026-12-15). Each was run on `main`
+(commit `06aea1b`), with postcodes and the admin-unit table only, and
+with this change in full. Found addresses are the same in all three.
+
+### Results
+
+Lines of found addresses that are clean, that is, have no unparsed
+parts:
+
+| region | from a line | before | postcodes and admin units | also place nodes |
+|---|---:|---:|---:|---:|
+| Switzerland | 35,969 | 33,794 (94.0%) | 35,391 (98.4%) | 35,492 (98.7%) |
+| Brazil Sudeste | 13,379 | 10,017 (74.9%) | 11,435 (85.5%) | 11,594 (86.7%) |
+| Gauteng | 6,841 | 2,676 (39.1%) | 3,070 (44.9%) | 3,483 (50.9%) |
+| Philippines | 991 | 286 (28.9%) | 460 (46.4%) | 520 (52.5%) |
+
+The last column also has the smaller rules above (`/`, `City`,
+`Brgy.`, country prefixes and post boxes). `addr:postcode` was filled
+from the line for 1,527 addresses in Switzerland, 762 in Brazil, 636
+in Gauteng and 18 in the Philippines; only 26 lines in all had a
+postcode that differed from ATP's own.
+
+Where the matched OSM feature has an `addr:postcode`, it is the same
+as ours for 135 of 142 in Switzerland, 70 of 95 in Brazil and 32 of
+66 in Gauteng. In the samples we looked at, the line's postcode was
+read right, and it was the data that differed: in Brazil, 5 of the 25
+are the same code formatted otherwise in OSM (`25975550`, `22051`),
+and most others a neighbouring CEP (`32689-898` against `32689-895`);
+South Africa has separate codes for street addresses and post boxes,
+and the line and OSM often disagree on which one a place has.
+
+We looked at a random sample of 25 parts that became understood, in
+each region. They were postcodes (`8200`, `SP 09972-260`, `0081`),
+municipalities (`Lausanne`, `Contagem - MG`), suburbs and towns that
+OSM maps as nodes (`Sandton`, `Soweto`, `Blue Hills`, `Arcadia`),
+barangays (`Brgy. Gulod Malaya`, `Poblacion Ilawod`), states
+(`Gauteng`, `Metro Manila`) and countries. The only wrong ones we
+found, there and among the lines whose unparsed parts changed, were
+numbers after `PF` (Postfach) and `Erf` taken as postcodes, which the
+list of words above now prevents. A few lines (45 in Switzerland, 22
+in Gauteng, 17 in Brazil and 4 in the Philippines) have a different
+unparsed part than before, in every case because the postcode was cut
+out of it and the rest wasn't recognised: `6460 Altdorf` became
+`Altdorf`, and `Brakpan 1552 Johannesburg` became `Johannesburg`,
+whose city node is more than 18 km from Brakpan.
+
+For the planet, taginfo counts about 4.5 million place nodes of these
+kinds (2.0 million hamlets, 1.7 million villages, 470,000
+neighbourhoods, 155,000 quarters, 143,000 suburbs, 103,000 towns and
+12,000 cities). The extracts took 47 to 54 bytes per node (Philippines:
+58,627 nodes in 80,405 rows and 2.9 MB), so the planet's
+`osm-places.table` should be about 230 MB, and its temporary
+`osm-prune.place-nodes` a little larger. `build` logs it as `built
+place-name index`.
+
+### Not yet handled
+
+- **Names of malls and buildings**: `Eastgate Shopping Centre`,
+  `Rosebank Mall`, `Migros Einkaufszentrum`. These are now most of what
+  is left in Gauteng. They could be matched against the names of OSM
+  features nearby.
+- **A cross street's type that OSM doesn't have**, as before:
+  `Street`, `Road` and `St` are the most common leftovers in Gauteng
+  (`Cnr Voortrekker St & Merriman St` for OSM's `Merriman Avenue`).
+- **Notes** such as `CLOSED`, `OPEN` and `ATM available` in the
+  Philippines, `See B`, `Seiteneingang` or `Sa./So. ab 18Uhr` in
+  Switzerland.
+- **Places farther away**, such as a city more than 18 km from the
+  feature, or written otherwise than OSM writes any of its names. A
+  bilingual name such as `Biel/Bienne` could get a match key for each
+  of its parts.
+- **Filling `addr:city`, `addr:suburb` or `addr:state`** from the
+  places found. That needs a per-country choice of which kind of
+  place goes into which tag, which #1188 and #1185 work out from the
+  logs of the admin-unit table.
