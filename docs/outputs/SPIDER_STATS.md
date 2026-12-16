@@ -131,7 +131,6 @@ addresses                LIST<STRUCT> non-null — how fine the addresses are, a
   coarse                 UINT64   non-null — ... gives only areas, such as a city or postcode
   fine_unparsed          UINT64   non-null — ... gives a fine address that we couldn't turn into OSM tags
   fine                   UINT64   non-null — ... gives a fine address that we turned into OSM tags
-  unsplit                UINT64   non-null — fine_unparsed rows where we found no street in the address
   partly_parsed          UINT64   non-null — fine rows with parts of the line not understood
 creates                  STRUCT   nullable — new places for edits.parquet, see below
   candidates             UINT64   non-null — features that could have become a new place
@@ -372,30 +371,22 @@ of the first four, under the country its AllThePlaces feature lies in:
   only a street, as some Turkish lines do.
 - `fine_unparsed`: it has `addr:street`, `addr:street_address`,
   `addr:full`, `addr:housenumber`, `addr:block_number` or
-  `addr:conscriptionnumber`, but the row has no `address`.
-  Since we can only go by the tags, a line like `The Mall`, which
-  names no building, counts here too.
+  `addr:conscriptionnumber`, but the row has no `address`: either we
+  found no street and house number in it, as in a Japanese block
+  address, or no street of that name is unique within about 1 km in
+  OpenStreetMap. Since we can only go by the tags, a line like `The
+  Mall`, which names no building, counts here too.
 - `fine`: the row has an `address` that locates the building.
 
-Their sum over all countries is `rows`. The last two count some of
-these rows again, to say why:
+Their sum over all countries is `rows`. `partly_parsed` counts some
+of the `fine` rows again: those where parts of the one-line address
+went into none of the tags, and aren't the feature's city or postcode
+either; see `address.unparsed` in
+[`CONFLATED_PARQUET.md`](CONFLATED_PARQUET.md#address).
 
-- `unsplit`: `fine_unparsed` rows where we found no street and house
-  number in the address, such as in `Shop 27 Ipswich Riverlink
-  Shopping Centre`, a Japanese block address, a street corner whose
-  two streets we can't tell apart, or a house number without a street.
-  The rest of `fine_unparsed` named a street, but no street of that
-  name is unique within about 1 km in OpenStreetMap: either the spider
-  misspells its streets, OpenStreetMap lacks the street, or the
-  spider's coordinates are far off.
-- `partly_parsed`: `fine` rows where parts of the one-line address
-  went into none of the tags, and aren't the feature's city or
-  postcode either; see `address.unparsed` in
-  [`CONFLATED_PARQUET.md`](CONFLATED_PARQUET.md#address).
-
-A spider with many `unsplit` rows in a country where most spiders have
-few likely writes its addresses in an unusual way, or puts other text
-into them. Countries are sorted by code, with features outside any
+A spider with many `fine_unparsed` rows in a country where most
+spiders have few likely writes its addresses in an unusual way, or
+puts other text into them. Countries are sorted by code, with features outside any
 country (a null `country`) first. Files from before this column lack
 it; files made from a `conflated.parquet` without `address` have an
 empty list.

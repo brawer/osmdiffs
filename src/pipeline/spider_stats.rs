@@ -16,7 +16,6 @@
 
 use super::atp::{fallback, run_stats, spider_counts};
 use super::brand_totals;
-use super::conflate::address::{SplitOutcome, split_outcome};
 use super::conflate::deletion::{atp_names, candidate_names};
 use super::conflate::diagnostics::{self, SpiderDiagnostics};
 use super::conflate::evidence::{compared_tags, has_compared_tag};
@@ -337,18 +336,14 @@ struct RowInfo {
 enum AddressState {
     /// No address at all, or only the country.
     NoAddress,
-    /// Only areas: a city, postcode, suburb, state and such, but no
-    /// `addr:street`, `addr:street_address`, `addr:full` or
-    /// `addr:housenumber`. Or an `address` was found, but it names
+    /// Only areas: a city, postcode, suburb, state and such, but none
+    /// of [FINE_ATP_KEYS]. Or an `address` was found, but it names
     /// only a street, as some Turkish lines do.
     Coarse,
-    /// A fine address that we couldn't turn into OSM tags, since no
-    /// street and house number were found in it, or ATP gives a house
-    /// number without a street.
-    Unsplit,
-    /// A fine address in which we found a street, but no street of
-    /// that name is unique nearby in OSM, so there is no `address`.
-    StreetNotFound,
+    /// A fine address, with one of [FINE_ATP_KEYS], that we couldn't
+    /// turn into OSM tags: no street and house number were found in
+    /// it, or no street of that name is unique nearby in OSM.
+    FineUnparsed,
     /// A fine `address` was found, but some of the one-line address
     /// went into none of its tags: `address.unparsed` isn't empty.
     PartlyParsed,
@@ -359,14 +354,12 @@ enum AddressState {
 
 impl AddressState {
     /// The names of the counts in `addresses`. The first four add up
-    /// to the rows; the last two count some of `fine_unparsed` and
-    /// `fine` again.
-    const NAMES: [&str; 6] = [
+    /// to the rows; the last counts some of `fine` again.
+    const NAMES: [&str; 5] = [
         "no_address",
         "coarse",
         "fine_unparsed",
         "fine",
-        "unsplit",
         "partly_parsed",
     ];
 
@@ -376,9 +369,8 @@ impl AddressState {
         match self {
             AddressState::NoAddress => &[0],
             AddressState::Coarse => &[1],
-            AddressState::Unsplit => &[2, 4],
-            AddressState::StreetNotFound => &[2],
-            AddressState::PartlyParsed => &[3, 5],
+            AddressState::FineUnparsed => &[2],
+            AddressState::PartlyParsed => &[3, 4],
             AddressState::Parsed => &[3],
         }
     }
@@ -410,9 +402,13 @@ const FINE_KEYS: [&str; 4] = [
     "addr:street:corner",
 ];
 
-/// Keys of ATP tags that give a fine address without a street; see
-/// [AddressState::Unsplit].
-const FINE_WITHOUT_STREET_KEYS: [&str; 3] = [
+/// Keys of ATP tags that give a fine address, whether or not we can
+/// turn it into OSM tags; see [AddressState::FineUnparsed]. The first
+/// three may hold a one-line address, which conflate splits.
+const FINE_ATP_KEYS: [&str; 6] = [
+    "addr:street",
+    "addr:street_address",
+    "addr:full",
     "addr:housenumber",
     "addr:block_number",
     "addr:conscriptionnumber",
@@ -1043,14 +1039,12 @@ fn address_state(
             .any(|(k, v)| keys.contains(&k.as_str()) && !v.trim().is_empty())
     };
     if address.is_null(row) {
-        return Ok(Some(match split_outcome(atp_tags) {
-            SplitOutcome::NoAddress if has(atp_tags, &FINE_WITHOUT_STREET_KEYS) => {
-                AddressState::Unsplit
-            }
-            SplitOutcome::NoAddress if has(atp_tags, &COARSE_KEYS) => AddressState::Coarse,
-            SplitOutcome::NoAddress => AddressState::NoAddress,
-            SplitOutcome::Unsplit => AddressState::Unsplit,
-            SplitOutcome::Split => AddressState::StreetNotFound,
+        return Ok(Some(if has(atp_tags, &FINE_ATP_KEYS) {
+            AddressState::FineUnparsed
+        } else if has(atp_tags, &COARSE_KEYS) {
+            AddressState::Coarse
+        } else {
+            AddressState::NoAddress
         }));
     }
     if !has(&get_tags(address, "tags", row)?, &FINE_KEYS) {
@@ -2052,8 +2046,8 @@ mod tests {
         assert_eq!(s.brands[&(ch, 379911)].same, 4);
         assert_eq!(s.brands[&(None, 0)].missing_in_osm, 2);
         assert_eq!(s.addresses.len(), 2);
-        assert_eq!(s.addresses[&ch], [0, 0, 0, 4, 0, 0]);
-        assert_eq!(s.addresses[&None], [1, 0, 0, 0, 0, 0]);
+        assert_eq!(s.addresses[&ch], [0, 0, 0, 4, 0]);
+        assert_eq!(s.addresses[&None], [1, 0, 0, 0, 0]);
         assert_eq!(Spider::default().opening_hours_top_share(), None);
         // Four features at positions 1, 2, 3, 3 all of one kind and
         // brand: the two at 3 stack.
@@ -2122,10 +2116,10 @@ mod tests {
         assert_eq!(state(3, &[("addr:country", "CH")])?, none);
         let city = [("addr:city", "Zürich"), ("addr:postcode", "8001")];
         assert_eq!(state(3, &city)?, Some(AddressState::Coarse));
-        let unsplit = Some(AddressState::Unsplit);
-        assert_eq!(state(3, &[("addr:full", "The Mall")])?, unsplit);
-        assert_eq!(state(3, &[("addr:housenumber", "5")])?, unsplit);
-        assert_eq!(state(4, &line)?, Some(AddressState::StreetNotFound));
+        let unparsed = Some(AddressState::FineUnparsed);
+        assert_eq!(state(3, &[("addr:full", "The Mall")])?, unparsed);
+        assert_eq!(state(3, &[("addr:housenumber", "5")])?, unparsed);
+        assert_eq!(state(4, &line)?, unparsed);
         // A `conflated.parquet` from before its `address` column.
         let old = RecordBatch::try_from_iter([(
             "x",
@@ -2380,7 +2374,7 @@ mod tests {
         stats.add(same("denner", 3.0, 1));
         stats.add(RowInfo {
             camera_corrected: true,
-            address: Some(AddressState::StreetNotFound),
+            address: Some(AddressState::FineUnparsed),
             ..same("denner", 3.0, 2)
         });
         let counts = spider_counts::SpiderCounts {
@@ -2649,8 +2643,8 @@ mod tests {
                 .unwrap()
                 .value(0)
         });
-        // One fine and parsed, one fine whose street wasn't found.
-        assert_eq!(counts, [0, 0, 1, 1, 0, 0]);
+        // One fine and parsed, one fine but unparsed.
+        assert_eq!(counts, [0, 0, 1, 1, 0]);
         assert_eq!(addresses.value(1).len(), 0);
 
         // The only brand of denner's features names it; `unknown` has

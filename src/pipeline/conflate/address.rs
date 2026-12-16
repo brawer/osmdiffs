@@ -1165,39 +1165,9 @@ enum Parts<'a> {
 /// these that it has. Or a road and kilometre, as in `SS 16 KM
 /// 309+314`. `Err` says why there are none.
 fn split(atp: &Place) -> Result<(Parts<'_>, Option<&str>), Lookup> {
-    split_tags(&atp.tags)
-}
-
-/// How far the address of an ATP feature gets before its street is
-/// looked up in OSM; see [split_outcome].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::pipeline) enum SplitOutcome {
-    /// The feature has no `addr:street`, `addr:street_address` or
-    /// `addr:full`.
-    NoAddress,
-    /// No street and house number were found in the address, or it
-    /// names a street corner whose two streets couldn't be told apart.
-    Unsplit,
-    /// The address gave a street (or road, corner or estate) to look up.
-    Split,
-}
-
-/// How far the address of an ATP feature with `tags` gets before its
-/// street is looked up in OSM, for the spider stats. An address that
-/// [SplitOutcome::Split] but has no `address` in `conflated.parquet`
-/// named no street that is unique nearby in OSM.
-pub(in crate::pipeline) fn split_outcome(tags: &[(String, String)]) -> SplitOutcome {
-    match split_tags(tags) {
-        Ok(_) => SplitOutcome::Split,
-        Err(Lookup::NoAddress) => SplitOutcome::NoAddress,
-        Err(_) => SplitOutcome::Unsplit,
-    }
-}
-
-/// [split], on the tags of an ATP feature.
-fn split_tags(tags: &[(String, String)]) -> Result<(Parts<'_>, Option<&str>), Lookup> {
     let tag = |key: &str| {
-        tags.iter()
+        atp.tags
+            .iter()
             .find(|(k, _)| k == key)
             .map(|(_, v)| v.trim())
             .filter(|v| !v.is_empty())

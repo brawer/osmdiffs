@@ -407,7 +407,7 @@ fn assert_spider_stats(path: &Path) -> Result<()> {
     // What became of each spider's addresses, summed over countries.
     let addresses = column("addresses");
     let addresses = addresses.as_any().downcast_ref::<ListArray>().unwrap();
-    let address_counts: Vec<[u64; 6]> = (0..spiders.len())
+    let address_counts: Vec<[u64; 5]> = (0..spiders.len())
         .map(|row| {
             let entries = addresses.value(row);
             let entries = entries.as_any().downcast_ref::<StructArray>().unwrap();
@@ -416,7 +416,6 @@ fn assert_spider_stats(path: &Path) -> Result<()> {
                 "coarse",
                 "fine_unparsed",
                 "fine",
-                "unsplit",
                 "partly_parsed",
             ]
             .map(|name| {
@@ -432,12 +431,12 @@ fn assert_spider_stats(path: &Path) -> Result<()> {
     assert_eq!(
         address_counts,
         [
-            [0, 0, 0, 1, 0, 0],
-            [0, 0, 0, 0, 0, 0],
-            [0, 0, 0, 1, 0, 0],
-            [3, 0, 0, 0, 0, 0],
-            [0, 0, 0, 1, 0, 0],
-            [0, 2, 0, 0, 0, 0],
+            [0, 0, 0, 1, 0],
+            [0, 0, 0, 0, 0],
+            [0, 0, 0, 1, 0],
+            [3, 0, 0, 0, 0],
+            [0, 0, 0, 1, 0],
+            [0, 2, 0, 0, 0],
         ]
     );
     // They add up to the rows.
