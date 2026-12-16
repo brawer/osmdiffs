@@ -183,8 +183,28 @@ read them, but the admin-unit table of #1188 does. When the index has
 no neighbourhood of that name near the feature, `conflate` looks for
 it among the units of the admin-unit table that contain the feature,
 and takes the unit's `name`. The index stays first, so the results
-below still hold; we haven't measured the fallback in a Turkey run
-yet.
+below still hold.
+
+Measured on the Turkey extract (#1188), with the log's new
+`neighbourhood_from_admin` count:
+
+| source | found | agrees with OSM's `addr:neighbourhood` |
+|---|---:|---:|
+| index only | 13,375 | 920 of 1,014 (91%) |
+| boundaries only | 11,318 | 863 of 926 (93%) |
+| index, then boundaries | 13,483 (108 from boundaries) | 920 of 1,015 (91%) |
+
+So the boundaries can't replace the index. Of the 2,165
+neighbourhoods that the index finds and boundaries alone don't, 1,249
+lie in no `admin_level=8` boundary at all: the extract has 13,851 of
+them, not enough for all of Turkey. 663 lie just outside a boundary of
+that name, within about 1.5 km, which the index's search around the
+feature still reaches. The rest are spelled otherwise (`8 Eylül` for
+`Sekiz Eylül`) or are merged boundaries (`Hasanefendi - Ramazan
+Paşa`). Where both find one but spell it differently (319), it is
+spaces (`Kazımdirik` and `Kazım Dirik`) or `Mahalle` against
+`Mahallesi`, too few with an OSM `addr:neighbourhood` (19) to tell
+which is better.
 
 In the Turkey run, 13,939 of the 15,662 found addresses name a
 neighbourhood. OSM knows 12,914 of them (93%) near the feature. Where

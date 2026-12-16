@@ -228,6 +228,9 @@ pub(super) struct Counts {
     /// Found, and the address names a Turkish neighbourhood that OSM
     /// knows nearby.
     neighbourhood_found: AtomicU64,
+    /// ... of which only the admin-unit table knows it, as the
+    /// `admin_level=8` boundary that contains the feature.
+    neighbourhood_from_admin: AtomicU64,
     /// Found, and the address names a Turkish neighbourhood that OSM
     /// doesn't know nearby.
     neighbourhood_unknown: AtomicU64,
@@ -1031,6 +1034,11 @@ impl<'a> Streets<'a> {
                     *spellings.entry(unit.name()).or_default() += 1;
                 }
             }
+            if !spellings.is_empty() {
+                self.counts
+                    .neighbourhood_from_admin
+                    .fetch_add(1, Ordering::Relaxed);
+            }
         }
         let rank = |name: &str| {
             let mixed_case = is_mixed_case(name);
@@ -1114,6 +1122,7 @@ impl<'a> Streets<'a> {
             line_clean = get(&c.line_clean),
             line_unparsed = get(&c.line_unparsed),
             neighbourhood_found = get(&c.neighbourhood_found),
+            neighbourhood_from_admin = get(&c.neighbourhood_from_admin),
             neighbourhood_unknown = get(&c.neighbourhood_unknown),
             osm_same_neighbourhood = get(&c.osm_same_neighbourhood),
             osm_other_neighbourhood = get(&c.osm_other_neighbourhood),
@@ -1995,6 +2004,8 @@ mod tests {
             owned(&[("addr:street", "Uludağ Caddesi")])
         );
         assert_eq!(address("Başka Mah. Bilinmeyen Caddesi"), None);
+        let c = &streets.counts;
+        assert_eq!(c.neighbourhood_from_admin.load(Ordering::Relaxed), 2);
         Ok(())
     }
 
