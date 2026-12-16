@@ -67,9 +67,11 @@ pub(crate) fn path(workdir: &Path) -> PathBuf {
 
 /// Path, within `workdir`, of the neighbourhood-name index, a
 /// [StreetTable] of the neighbourhood names that OSM uses, by S2 cell:
-/// the `addr:neighbourhood` of nodes and ways, and the `name` of
-/// `place=neighbourhood`, `quarter` and `suburb` nodes. `conflate`
-/// spells the neighbourhood of an address as OSM does around it.
+/// the `addr:neighbourhood` and `addr:place` of nodes and ways, and the
+/// `name` of `place=neighbourhood`, `quarter` and `suburb` nodes.
+/// `conflate` spells the neighbourhood of an address as OSM does
+/// around it, and the microdistrict of an address without a street,
+/// which OSM often maps by nothing but `addr:place`.
 pub(crate) fn neighbourhoods_path(workdir: &Path) -> PathBuf {
     workdir.join("osm-neighbourhoods.table")
 }
@@ -172,30 +174,40 @@ pub(super) fn place_rows<'t>(
 }
 
 /// The neighbourhood names of an OSM element with `tags`: its
-/// `addr:neighbourhood`, and the `name` of a `place=neighbourhood`,
-/// `quarter` or `suburb`.
+/// `addr:neighbourhood` and `addr:place`, and the `name` of a
+/// `place=neighbourhood`, `quarter` or `suburb`. Many microdistricts
+/// (*микрорайон*) are mapped by nothing but the `addr:place` of their
+/// buildings, as in `addr:place=Аксай 4-й микрорайон`
+/// ([brawer/osmdiffs#1222](https://github.com/brawer/osmdiffs/issues/1222)).
 pub(super) fn neighbourhood_names<'t>(
     tags: impl Iterator<Item = (&'t str, &'t str)>,
 ) -> Vec<&'t str> {
     let mut addr = None;
+    let mut addr_place = None;
     let mut place = None;
     let mut name = None;
     for (key, value) in tags {
         match key {
             "addr:neighbourhood" => addr = Some(value),
+            "addr:place" => addr_place = Some(value),
             "place" => place = Some(value),
             "name" => name = Some(value),
             _ => {}
         }
     }
     let place_name = name.filter(|_| matches!(place, Some("neighbourhood" | "quarter" | "suburb")));
-    let mut names: Vec<&str> = [addr, place_name]
+    let mut names: Vec<&str> = [addr, addr_place, place_name]
         .into_iter()
         .flatten()
         .map(str::trim)
         .filter(|n| !n.is_empty())
         .collect();
-    names.dedup();
+    let mut seen = Vec::with_capacity(names.len());
+    names.retain(|n| {
+        let new = !seen.contains(n);
+        seen.push(*n);
+        new
+    });
     names
 }
 
@@ -864,6 +876,13 @@ mod tests {
                 ("addr:neighbourhood", "Merkez")
             ]),
             ["Merkez"]
+        );
+        assert_eq!(
+            names(&[
+                ("addr:place", "Аксай 4-й микрорайон"),
+                ("addr:housenumber", "164")
+            ]),
+            ["Аксай 4-й микрорайон"]
         );
         assert!(names(&[("place", "city"), ("name", "Ankara")]).is_empty());
         assert!(names(&[("addr:neighbourhood", " ")]).is_empty());

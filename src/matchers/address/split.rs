@@ -37,6 +37,14 @@ pub(crate) enum SplitAddress<'a> {
     /// has no street: `ж.к. Люлин 4, бл. 417` gives `ж.к. Люлин 4` and
     /// `417`, as written; see [super::cyrillic::split_estate_block].
     Block { estate: &'a str, block: &'a str },
+    /// The line names a microdistrict or quarter and a house number,
+    /// but no street: `Алматы, Микрорайон Коктем-2 19` gives
+    /// `Микрорайон Коктем-2` and `19`, as written; see
+    /// [super::microdistrict].
+    Microdistrict {
+        microdistrict: &'a str,
+        housenumber: &'a str,
+    },
     /// The line names a village and a house number, but no street, as
     /// villages in Russia number their houses: `деревня Мотяково,
     /// Деревня Мотяково 6а` gives `Деревня Мотяково` and `6а`, as
@@ -143,6 +151,13 @@ pub(crate) fn split_street_address(line: &str) -> SplitAddress<'_> {
     // `Cumhuriyet Mh. Karlıdere Cd.`; see [super::turkish].
     if let Some(street) = super::turkish::split_turkish_street(line) {
         return SplitAddress::StreetOnly { street };
+    }
+    // `Алматы, Микрорайон Коктем-2 19`; see [super::microdistrict].
+    if let Some((microdistrict, housenumber)) = super::microdistrict::split_microdistrict(line) {
+        return SplitAddress::Microdistrict {
+            microdistrict,
+            housenumber,
+        };
     }
     // `г. Москва, Варшавское шоссе, д. 87`; see [super::cyrillic].
     if let Some((street, housenumber)) = super::cyrillic::split_cyrillic(line) {

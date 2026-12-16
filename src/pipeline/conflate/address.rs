@@ -22,6 +22,12 @@
 //! holds `addr:place`, as OSM spells the estate, and `addr:housenumber`
 //! as `бл. 612`; see [Streets::find_estate].
 //!
+//! A microdistrict address, as in `Алматы, Микрорайон Коктем-2 19`,
+//! has no street either. If a street of that name is nearby, the column
+//! holds `addr:street`, as some mappers in Kazakhstan tag these; if
+//! not, and the feature lies in a place of that name, or OSM's
+//! addresses nearby have it as `addr:place`, the column holds
+//! `addr:place`; see [Streets::find_microdistrict].
 //! A Russian village without streets numbers its houses directly, as
 //! in `деревня Мотяково, Деревня Мотяково 6а`. If the feature lies in
 //! or near a village of that name, the column holds `addr:place`, as
@@ -48,9 +54,9 @@
 use super::evidence::house_number;
 use crate::matchers::address::{
     Crossing, SplitAddress, block_number, estate_key, floors, mend_turkish_street,
-    neighbourhood_base, neighbourhood_key, osm_house_number, osm_postcode, osm_unit, postcodes,
-    ref_key, ref_keys, road_names, split_street_address, tidy_milestone, turkish_neighbourhood,
-    turkish_title_case, units, unparsed, village_key,
+    microdistrict_key, neighbourhood_base, neighbourhood_key, osm_house_number, osm_postcode,
+    osm_unit, postcodes, ref_key, ref_keys, road_names, same_microdistrict, split_street_address,
+    tidy_milestone, turkish_neighbourhood, turkish_title_case, units, unparsed, village_key,
 };
 use crate::matchers::street::{StreetWords, match_key, same_words, street_key};
 use crate::pipeline::osm::{PLACE_COARSE_LEVEL, PLACE_FINE_LEVEL};
@@ -187,6 +193,13 @@ pub(super) struct Counts {
     block: AtomicU64,
     /// A block in a housing estate whose estate wasn't found.
     block_no_estate: AtomicU64,
+    /// Found in a microdistrict, with `addr:street` for a street of
+    /// its name nearby.
+    microdistrict_street: AtomicU64,
+    /// ... or with `addr:place`.
+    microdistrict_place: AtomicU64,
+    /// A microdistrict that wasn't found.
+    microdistrict_not_found: AtomicU64,
     /// Found a village and house number without a street, with
     /// `addr:place`; see [Streets::find_village].
     place: AtomicU64,
@@ -681,6 +694,28 @@ impl<'a> Streets<'a> {
                     ("addr:place".to_string(), place),
                 ]);
             }
+            // `Алматы, Микрорайон Коктем-2 19`
+            Parts::Microdistrict(microdistrict, housenumber) => {
+                let Some((key, name)) = self.find_microdistrict(atp, microdistrict) else {
+                    self.counts
+                        .microdistrict_not_found
+                        .fetch_add(1, Ordering::Relaxed);
+                    return Lookup::NoStreet;
+                };
+                let count = match key {
+                    "addr:street" => &self.counts.microdistrict_street,
+                    _ => &self.counts.microdistrict_place,
+                };
+                count.fetch_add(1, Ordering::Relaxed);
+                used.extend([microdistrict, housenumber]);
+                return Lookup::Found(vec![
+                    (
+                        "addr:housenumber".to_string(),
+                        osm_housenumber(atp, housenumber),
+                    ),
+                    (key.to_string(), name),
+                ]);
+            }
             // `деревня Мотяково, Деревня Мотяково 6а`
             Parts::Place(place, housenumber) => {
                 used.extend([place, housenumber]);
@@ -853,6 +888,63 @@ impl<'a> Streets<'a> {
                 .map(|c| c.name);
             if let Some(found) = unique(&mut names) {
                 return found.map(str::to_string);
+            }
+        }
+        None
+    }
+
+    /// The tag and OSM name of the microdistrict or quarter
+    /// `microdistrict`, as written in a one-line address (`Микрорайон
+    /// Коктем-2`, `мкр 12`), that `atp` lies in or near; see
+    /// [microdistrict_key].
+    ///
+    /// First a street of that name nearby, as some mappers in
+    /// Kazakhstan name the roads of a microdistrict after it: then
+    /// `addr:street`. Then the areas of the admin-unit table that
+    /// contain `atp`, such as `place=quarter` areas. Then the names of
+    /// the neighbourhood-name index nearby, which has the `addr:place`
+    /// of OSM's addresses, as most microdistricts are mapped by nothing
+    /// else, and place nodes. There, names that say they are a
+    /// microdistrict or quarter go first, and of the spellings that
+    /// fit, such as `Самал 2-й микрорайон` and `микрорайон Самал-2`,
+    /// the one in the most cells wins. Then `addr:place`, as OSM spells
+    /// it.
+    fn find_microdistrict(
+        &self,
+        atp: &Place,
+        microdistrict: &str,
+    ) -> Option<(&'static str, String)> {
+        match self.find_street(atp, microdistrict) {
+            Ok(name) => return Some(("addr:street", name.to_string())),
+            Err(Lookup::Ambiguous) => return None,
+            Err(_) => {}
+        }
+        let wanted = microdistrict_key(microdistrict)?;
+        if let Some(admin) = &self.admin {
+            let ll = s2::latlng::LatLng::from(CellID(atp.s2_cell_id));
+            let mut stats = AdminLookupStats::default();
+            let found = admin
+                .units_at(ll.lat.deg(), ll.lng.deg(), &mut stats)
+                .into_iter()
+                .map(|unit| unit.name())
+                .find(|name| same_microdistrict(&wanted, name, false));
+            if let Some(name) = found {
+                return Some(("addr:place", name.to_string()));
+            }
+        }
+        let table = self.neighbourhoods.as_ref()?;
+        for strict in [true, false] {
+            let mut spellings: HashMap<&str, usize> = HashMap::new();
+            for candidate in table.near_cell(CellID(atp.s2_cell_id)) {
+                if same_microdistrict(&wanted, candidate.name, strict) {
+                    *spellings.entry(candidate.name).or_default() += 1;
+                }
+            }
+            if let Some((name, _)) = spellings
+                .into_iter()
+                .max_by(|(a, m), (b, n)| m.cmp(n).then_with(|| b.cmp(a)))
+            {
+                return Some(("addr:place", name.to_string()));
             }
         }
         None
@@ -1220,6 +1312,9 @@ impl<'a> Streets<'a> {
             osm_other_housenumber = get(&c.osm_other_housenumber),
             block = get(&c.block),
             block_no_estate = get(&c.block_no_estate),
+            microdistrict_street = get(&c.microdistrict_street),
+            microdistrict_place = get(&c.microdistrict_place),
+            microdistrict_not_found = get(&c.microdistrict_not_found),
             place = get(&c.place),
             place_as_street = get(&c.place_as_street),
             place_unknown = get(&c.place_unknown),
@@ -1279,6 +1374,8 @@ enum Parts<'a> {
     StreetOnly(&'a str),
     /// A housing estate and a block in it.
     Block(&'a str, &'a str),
+    /// A microdistrict and a house number in it.
+    Microdistrict(&'a str, &'a str),
     /// A village and a house number, without a street.
     Place(&'a str, &'a str),
 }
@@ -1328,6 +1425,10 @@ fn split(atp: &Place) -> Result<(Parts<'_>, Option<&str>), Lookup> {
         SplitAddress::NoNumber { street } => Parts::NoNumber(street),
         SplitAddress::StreetOnly { street } => Parts::StreetOnly(street),
         SplitAddress::Block { estate, block } => Parts::Block(estate, block),
+        SplitAddress::Microdistrict {
+            microdistrict,
+            housenumber,
+        } => Parts::Microdistrict(microdistrict, housenumber),
         SplitAddress::Place { place, housenumber } => Parts::Place(place, housenumber),
         SplitAddress::Corner => return Err(Lookup::Corner),
         SplitAddress::Unsplit => return Err(Lookup::Unsplit),
@@ -1661,6 +1762,106 @@ mod tests {
         );
         assert_eq!(
             block(vlat + 1.0, vlng, "кв. Христо Ботев, бл. 3"),
+            Lookup::NoStreet
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_microdistrict() -> anyhow::Result<()> {
+        use crate::tables::{AdminTableWriter, NameKind, NewAdminUnit};
+        let dir = tempfile::tempdir()?;
+        // Almaty, where Коктем-2 is mapped by the `addr:place` of its
+        // buildings, in two spellings, and a road is named after
+        // Шугыла; Karaganda, where Степной-1 is a node that doesn't say
+        // it is a microdistrict; Gubkinsky, where Аксай 4-й микрорайон
+        // is a `place=quarter` area.
+        let (lat, lng) = (43.2, 76.9);
+        let (klat, klng) = (49.8, 73.1);
+        let (glat, glng) = (64.43, 76.5);
+        let near = |lat: f64, d: f64| lat + d;
+        let path = dir.path().join("admin.table");
+        let mut writer = AdminTableWriter::create(&path, MATCH_KEY_VERSION)?;
+        let cell = CellID::from(s2::latlng::LatLng::from_degrees(glat, glng)).parent(10);
+        writer.add(&NewAdminUnit {
+            feature_id: 1,
+            kind: "place=quarter",
+            name: "Аксай 4-й микрорайон",
+            reference: None,
+            localized: &[],
+            keys: &[(
+                "аксаи 4 и микрораион",
+                NameKind::Current,
+                "Аксай 4-й микрорайон",
+            )],
+            geometry: &geo::MultiPolygon::new(vec![geo::Polygon::new(
+                geo::LineString::from(vec![
+                    (glng - 0.01, glat - 0.01),
+                    (glng + 0.01, glat - 0.01),
+                    (glng + 0.01, glat + 0.01),
+                    (glng - 0.01, glat + 0.01),
+                    (glng - 0.01, glat - 0.01),
+                ]),
+                vec![],
+            )]),
+            covering: &[(cell, false)],
+        })?;
+        let streets = Streets::new(
+            Some(table(
+                dir.path(),
+                &[(lat, lng, "микрорайон Шугыла", "микрорайон Шугыла")],
+            )),
+            Some(table_at(
+                dir.path(),
+                "neighbourhoods.table",
+                &[
+                    (lat, lng, "Коктем 2-й микрорайон", "Коктем 2-й микрорайон"),
+                    (
+                        near(lat, 0.003),
+                        lng,
+                        "Коктем 2-й микрорайон",
+                        "Коктем 2-й микрорайон",
+                    ),
+                    (lat, lng, "микрорайон Коктем-2", "микрорайон Коктем-2"),
+                    (lat, lng, "Коктем-3", "Коктем-3"),
+                    (klat, klng, "Степной-1", "Степной-1"),
+                    (glat, glng, "12", "12"),
+                ],
+            )),
+        )
+        .with_admin(Some(writer.finish()?));
+        let lookup =
+            |lat, lng, line| streets.lookup(&place(lat, lng, &[("addr:street_address", line)]));
+        let found = |key: &str, name: &str, number: &str| {
+            tags(&[("addr:housenumber", number), (key, name)])
+        };
+        assert_eq!(
+            lookup(lat, lng, "Алматы, Микрорайон Коктем-2 19"),
+            found("addr:place", "Коктем 2-й микрорайон", "19")
+        );
+        assert_eq!(
+            lookup(lat, lng, "Алматы, микрорайон Шугыла 340/35"),
+            found("addr:street", "микрорайон Шугыла", "340/35")
+        );
+        assert_eq!(
+            lookup(lat, lng, "Алматы, Микрорайон Коктем-4 1"),
+            Lookup::NoStreet
+        );
+        assert_eq!(
+            lookup(klat, klng, "Караганда, микрорайон Степной-1 17"),
+            found("addr:place", "Степной-1", "17")
+        );
+        assert_eq!(
+            lookup(glat, glng, "г Губкинский, Микрорайон Аксай-4 5"),
+            found("addr:place", "Аксай 4-й микрорайон", "5")
+        );
+        assert_eq!(
+            lookup(glat, glng, "г Губкинский, мкр 12 36"),
+            Lookup::NoStreet,
+            "a place called just `12` isn't the microdistrict"
+        );
+        assert_eq!(
+            lookup(klat + 1.0, klng, "Караганда, микрорайон Степной-1 17"),
             Lookup::NoStreet
         );
         Ok(())

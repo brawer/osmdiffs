@@ -96,7 +96,7 @@ pub(super) const NUMBER_SIGNS: &[&str] = &[
 /// България`. A part that starts with a settlement and goes on with
 /// one of these, as in `гр. София ул. Феникс No 11` or `м.Конотоп
 /// вул. Успенсько-Троїцька`, has its street from there on.
-const STREET_TYPES: &[&str] = &[
+pub(super) const STREET_TYPES: &[&str] = &[
     "бул",
     "булевард",
     "бульв",
@@ -336,7 +336,7 @@ fn is_capitalized(word: &str) -> bool {
 /// in `25А (Перехрестя з Соборною, біля кафе)`. A postcode in square
 /// brackets, as in `гр. Първомай [4270] ул. Цариградска`, separates
 /// parts as well.
-fn segments(line: &str) -> Vec<&str> {
+pub(super) fn segments(line: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let (mut depth, mut start) = (0usize, 0);
     let mut square = false;
@@ -367,7 +367,7 @@ fn segments(line: &str) -> Vec<&str> {
 
 /// The first word of `s`, lowercase and without a trailing dot; the
 /// word ends at a dot too, as in `г.Минск`.
-fn first_word(s: &str) -> String {
+pub(super) fn first_word(s: &str) -> String {
     let word = s.split_whitespace().next().unwrap_or("");
     let word = match word.find('.') {
         Some(dot) if dot + 1 < word.len() => &word[..dot],
@@ -378,7 +378,7 @@ fn first_word(s: &str) -> String {
 
 /// Whether `seg` names a settlement or region, such as `г Курск`,
 /// `станица Динская`, `Динской р-н` or `Краснодарский край`.
-fn is_settlement(seg: &str) -> bool {
+pub(super) fn is_settlement(seg: &str) -> bool {
     let first = first_word(seg);
     let last = seg
         .split_whitespace()
@@ -403,7 +403,7 @@ fn is_settlement(seg: &str) -> bool {
 /// Words of notes on where to find a place, such as `біля
 /// відділення` (near the branch) or `до Била` (next to Billa).
 /// Lowercase.
-const NOTE_WORDS: &[&str] = &[
+pub(super) const NOTE_WORDS: &[&str] = &[
     "біля",
     "возле",
     "до",
@@ -457,7 +457,7 @@ fn sign_and_number(seg: &str) -> Option<&str> {
 
 /// `seg` as a house number alone, optionally after a number sign: `д.
 /// 87`, `буд. 63 А`, `13Б`, `№ 2`.
-fn number_alone(seg: &str) -> Option<&str> {
+pub(super) fn number_alone(seg: &str) -> Option<&str> {
     let number = sign_and_number(seg).unwrap_or(seg);
     // `8Б під'їзд №1`: the number, then an entrance or a note. But
     // `1024 км` is a kilometre post.
@@ -478,7 +478,7 @@ fn number_alone(seg: &str) -> Option<&str> {
 }
 
 /// The words of `s`, split at whitespace, with their byte offsets.
-fn words_at(s: &str) -> impl Iterator<Item = (usize, &str)> {
+pub(super) fn words_at(s: &str) -> impl Iterator<Item = (usize, &str)> {
     s.split_whitespace()
         .map(move |w| (w.as_ptr() as usize - s.as_ptr() as usize, w))
 }
