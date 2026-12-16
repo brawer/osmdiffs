@@ -628,7 +628,6 @@ impl<'a> AdminUnit<'a> {
 
     /// The OSM feature id, as encoded by
     /// `pipeline::osm::encode_feature_id`.
-    #[allow(dead_code)] // for the uses in #1188, #1185 and #1198
     pub fn feature_id(&self) -> u64 {
         self.u64_at(0)
     }
@@ -639,7 +638,6 @@ impl<'a> AdminUnit<'a> {
     }
 
     /// Such as `admin_level=8` or `place=suburb`.
-    #[allow(dead_code)] // for the uses in #1188, #1185 and #1198
     pub fn kind(&self) -> &'a str {
         self.table
             .string(self.table.kinds[self.kind_index() as usize])
@@ -677,7 +675,6 @@ impl<'a> AdminUnit<'a> {
 
     /// The unit's names in single languages, such as `("fr", "Bienne")`
     /// for OSM's `name:fr=Bienne`.
-    #[allow(dead_code)] // for the uses in #1188
     pub fn localized_names(&self) -> impl Iterator<Item = (&'a str, &'a str)> + 'a {
         let start = self.u32_at(36) as usize;
         let count = self.u32_at(40) as usize;
@@ -755,7 +752,7 @@ impl<'a> AdminUnit<'a> {
 
     /// Whether the unit's polygon contains the point at `lat`, `lng`.
     /// A point on the polygon's border may count as inside or outside.
-    #[allow(dead_code)] // for the uses in #1188, #1185 and #1198
+    #[cfg(test)]
     pub fn contains(&self, lat: f64, lng: f64) -> bool {
         let mut edge_tests = 0;
         self.contains_fixed(fixed(lng) as i64, fixed(lat) as i64, &mut edge_tests)
