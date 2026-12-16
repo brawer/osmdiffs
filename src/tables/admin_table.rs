@@ -114,9 +114,10 @@ use std::{
     collections::HashMap,
     fs::{File, remove_file, rename},
     io::{BufWriter, Write},
-    mem::size_of,
     path::{Path, PathBuf},
 };
+
+use super::layout::{Strings, align8, chars_len, pad, slice, tmp_path, write_strings};
 
 /// Polygon coordinates are degrees times this, as `i32`.
 const SCALE: f64 = 1e7;
@@ -343,7 +344,7 @@ impl AdminTableWriter {
         let string_count = self.string_list.len() as u64;
         let kind_count = self.kinds.len() as u64;
         let name_count = self.names.len() as u64;
-        let chars_len: u64 = self.string_list.iter().map(|s| s.len() as u64).sum();
+        let chars_len = chars_len(&self.string_list);
 
         let key_count = self.hashes.len() as u64;
         let units_offset = HEADER_SIZE as u64;
@@ -404,15 +405,7 @@ impl AdminTableWriter {
             w.write_all(&unit.to_le_bytes())?;
         }
         pad(&mut w, rows_offset + row_count * 4, starts_offset)?;
-        let mut start = 0_u64;
-        for s in &self.string_list {
-            w.write_all(&start.to_le_bytes())?;
-            start += s.len() as u64;
-        }
-        w.write_all(&start.to_le_bytes())?;
-        for s in &self.string_list {
-            w.write_all(s.as_bytes())?;
-        }
+        write_strings(&mut w, &self.string_list)?;
         pad(&mut w, chars_offset + chars_len, geoms_offset)?;
         std::io::copy(&mut File::open(&self.geoms_path)?, &mut w)?;
         w.flush()?;
@@ -434,8 +427,7 @@ pub struct AdminTable<'a> {
     kinds: &'a [u32],
     cells: &'a [u64],
     rows: &'a [u32],
-    starts: &'a [u64],
-    chars: &'a [u8],
+    strings: Strings<'a>,
     geoms: &'a [u8],
     levels: Vec<u64>,
     key_version: u64,
@@ -492,10 +484,8 @@ impl<'a> AdminTable<'a> {
         let cells: &'a [u64] =
             slice(&mmap, header(10)?, row_count).with_context(|| bad("cells"))?;
         let rows: &'a [u32] = slice(&mmap, header(11)?, row_count).with_context(|| bad("rows"))?;
-        let starts: &'a [u64] =
-            slice(&mmap, header(12)?, string_count + 1).with_context(|| bad("starts"))?;
-        let chars_len = starts.last().map_or(0, |s| u64::from_le(*s) as usize);
-        let chars: &'a [u8] = slice(&mmap, header(13)?, chars_len).with_context(|| bad("chars"))?;
+        let strings = Strings::open(&mmap, header(12)?, header(13)?, string_count)
+            .with_context(|| format!("bad strings in {}", path.display()))?;
         let geoms: &'a [u8] =
             slice(&mmap, header(14)?, header(15)?).with_context(|| bad("geometries"))?;
         let levels = (0..=30).filter(|l| level_bits & (1 << l) != 0).collect();
@@ -516,8 +506,7 @@ impl<'a> AdminTable<'a> {
             kinds,
             cells,
             rows,
-            starts,
-            chars,
+            strings,
             geoms,
             levels,
         })
@@ -541,7 +530,7 @@ impl<'a> AdminTable<'a> {
 
     /// The number of distinct strings.
     pub fn string_count(&self) -> usize {
-        self.starts.len() - 1
+        self.strings.len()
     }
 
     /// The kinds of unit, such as `admin_level=8`, in the order of
@@ -594,13 +583,7 @@ impl<'a> AdminTable<'a> {
     }
 
     fn string(&self, idx: u32) -> &'a str {
-        let i = u32::from_le(idx) as usize;
-        let (start, end) = (
-            u64::from_le(self.starts[i]) as usize,
-            u64::from_le(self.starts[i + 1]) as usize,
-        );
-        // The strings were written from Rust strings, so they are UTF-8.
-        std::str::from_utf8(&self.chars[start..end]).unwrap_or_default()
+        self.strings.get(u32::from_le(idx) as usize)
     }
 }
 
@@ -972,35 +955,6 @@ fn encode_polygon(geometry: &MultiPolygon) -> Vec<u8> {
         }
     }
     out
-}
-
-/// `out` with `ext` appended to its file name.
-fn tmp_path(out: &Path, ext: &str) -> PathBuf {
-    let mut p = PathBuf::from(out);
-    p.add_extension(ext);
-    p
-}
-
-fn align8(n: u64) -> u64 {
-    n.div_ceil(8) * 8
-}
-
-/// Writes zero bytes from `at` up to `to`.
-fn pad(w: &mut impl Write, at: u64, to: u64) -> Result<()> {
-    for _ in at..to {
-        w.write_all(&[0])?;
-    }
-    Ok(())
-}
-
-/// `len` values of `T` at `offset` in `mmap`, if aligned and in bounds.
-fn slice<'a, T>(mmap: &Mmap, offset: usize, len: usize) -> Option<&'a [T]> {
-    let size = size_of::<T>();
-    (offset.is_multiple_of(size.max(1)) && offset + len * size <= mmap.len()).then(|| {
-        // SAFETY: Alignment and bounds checked; the caller keeps the
-        // mmap alive for as long as the slice.
-        unsafe { std::slice::from_raw_parts(mmap.as_ptr().add(offset) as *const T, len) }
-    })
 }
 
 #[cfg(test)]

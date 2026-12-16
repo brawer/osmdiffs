@@ -52,9 +52,10 @@ use std::{
     fs::{File, remove_file, rename},
     io::{BufWriter, Write},
     mem::size_of,
-    path::{Path, PathBuf},
+    path::Path,
 };
 
+use super::layout::{SortedStringsWriter, Strings, align8, slice, tmp_path};
 use super::{RecordReader, RecordWriter};
 
 /// The S2 level of the table's cells. A cell at level 13 is about 1 km
@@ -85,8 +86,7 @@ pub struct StreetTable<'a> {
     _mmap: Mmap,
     cells: &'a [u64],
     names: &'a [u32],
-    starts: &'a [u64],
-    chars: &'a [u8],
+    strings: Strings<'a>,
 }
 
 impl<'a> StreetTable<'a> {
@@ -130,7 +130,7 @@ impl<'a> StreetTable<'a> {
                 .with_buffer(MemoryLimitedBufferBuilder::new(chunk_bytes as u64))
                 .build()?;
         let sorted = sorter.sort(names.map(std::io::Result::Ok))?;
-        let mut strings = StringsWriter::create(&strings_path)?;
+        let mut strings = SortedStringsWriter::create(&strings_path)?;
         for name in sorted {
             strings.write(&name?)?;
         }
@@ -144,9 +144,16 @@ impl<'a> StreetTable<'a> {
         let strings_file = File::open(&strings_path)?;
         // SAFETY: We don't modify the file while it is mapped into memory.
         let strings_mmap = unsafe { Mmap::map(&strings_file)? };
-        let (starts, chars) = strings_slices(&strings_mmap, 0, string_count)?;
+        let sorted_strings = Strings::open(
+            &strings_mmap,
+            0,
+            (string_count as usize + 1) * 8,
+            string_count as usize,
+        )
+        .with_context(|| format!("bad strings in {}", strings_path.display()))?;
         let index = |s: &[u8]| -> Result<u32> {
-            let i = search_string(starts, chars, s)
+            let i = sorted_strings
+                .search(s)
                 .with_context(|| format!("string missing from {}", strings_path.display()))?;
             Ok(i as u32)
         };
@@ -258,21 +265,13 @@ impl<'a> StreetTable<'a> {
             .with_context(|| format!("bad cells array in {}", path.display()))?;
         let names: &'a [u32] = slice(&mmap, names_offset, rows * 2)
             .with_context(|| format!("bad names array in {}", path.display()))?;
-        let starts: &'a [u64] = slice(&mmap, starts_offset, strings + 1)
-            .with_context(|| format!("bad starts array in {}", path.display()))?;
-        let chars_len = starts.last().map_or(0, |s| u64::from_le(*s) as usize);
-        if chars_offset + chars_len > mmap.len() {
-            anyhow::bail!("bad chars array in {}", path.display());
-        }
-        // SAFETY: Bounds checked above; the mmap lives as long as `self`.
-        let chars: &'a [u8] =
-            unsafe { std::slice::from_raw_parts(mmap.as_ptr().add(chars_offset), chars_len) };
+        let strings = Strings::open(&mmap, starts_offset, chars_offset, strings)
+            .with_context(|| format!("bad strings in {}", path.display()))?;
         Ok(StreetTable {
             _mmap: mmap,
             cells,
             names,
-            starts,
-            chars,
+            strings,
         })
     }
 
@@ -283,7 +282,7 @@ impl<'a> StreetTable<'a> {
 
     /// The number of distinct names.
     pub fn string_count(&self) -> usize {
-        self.starts.len() - 1
+        self.strings.len()
     }
 }
 
@@ -323,113 +322,7 @@ impl<'a> StreetTable<'a> {
     }
 
     fn string(&self, idx: u32) -> &'a str {
-        let i = u32::from_le(idx) as usize;
-        let (start, end) = (
-            u64::from_le(self.starts[i]) as usize,
-            u64::from_le(self.starts[i + 1]) as usize,
-        );
-        // The strings were written from Rust strings, so they are UTF-8.
-        std::str::from_utf8(&self.chars[start..end]).unwrap_or_default()
-    }
-}
-
-/// `out` with `ext` appended to its file name.
-fn tmp_path(out: &Path, ext: &str) -> PathBuf {
-    let mut p = PathBuf::from(out);
-    p.add_extension(ext);
-    p
-}
-
-fn align8(n: u64) -> u64 {
-    n.div_ceil(8) * 8
-}
-
-/// `len` values of `T` at `offset` in `mmap`, if aligned and in bounds.
-fn slice<'a, T>(mmap: &Mmap, offset: usize, len: usize) -> Option<&'a [T]> {
-    let size = size_of::<T>();
-    (offset.is_multiple_of(size) && offset + len * size <= mmap.len()).then(|| {
-        // SAFETY: Alignment and bounds checked; the caller keeps the
-        // mmap alive for as long as the slice.
-        unsafe { std::slice::from_raw_parts(mmap.as_ptr().add(offset) as *const T, len) }
-    })
-}
-
-/// The starts and chars arrays of a strings section at `offset`, as
-/// written by [StringsWriter].
-fn strings_slices<'m>(mmap: &'m Mmap, offset: usize, count: u64) -> Result<(&'m [u64], &'m [u8])> {
-    let starts: &'m [u64] =
-        slice(mmap, offset, count as usize + 1).context("bad strings section")?;
-    let chars_start = offset + starts.len() * 8;
-    let chars_len = u64::from_le(*starts.last().unwrap_or(&0)) as usize;
-    anyhow::ensure!(chars_start + chars_len <= mmap.len(), "bad strings section");
-    Ok((starts, &mmap[chars_start..chars_start + chars_len]))
-}
-
-/// The index of `s` among sorted strings, by binary search.
-fn search_string(starts: &[u64], chars: &[u8], s: &[u8]) -> Option<usize> {
-    let count = starts.len() - 1;
-    let get =
-        |i: usize| &chars[u64::from_le(starts[i]) as usize..u64::from_le(starts[i + 1]) as usize];
-    let (mut lo, mut hi) = (0, count);
-    while lo < hi {
-        let mid = lo + (hi - lo) / 2;
-        match get(mid).cmp(s) {
-            std::cmp::Ordering::Less => lo = mid + 1,
-            std::cmp::Ordering::Greater => hi = mid,
-            std::cmp::Ordering::Equal => return Some(mid),
-        }
-    }
-    None
-}
-
-/// Writes a strings section: the starts array, then the chars, for
-/// strings given in ascending order, skipping repeats.
-struct StringsWriter {
-    chars_path: PathBuf,
-    starts: BufWriter<File>,
-    chars: BufWriter<File>,
-    offset: u64,
-    count: u64,
-    last: Option<String>,
-}
-
-impl StringsWriter {
-    fn create(path: &Path) -> Result<StringsWriter> {
-        let chars_path = tmp_path(path, "chars");
-        Ok(StringsWriter {
-            starts: BufWriter::new(File::create(path)?),
-            chars: BufWriter::new(File::create(&chars_path)?),
-            chars_path,
-            offset: 0,
-            count: 0,
-            last: None,
-        })
-    }
-
-    fn write(&mut self, s: &str) -> Result<()> {
-        if self.last.as_deref() == Some(s) {
-            return Ok(());
-        }
-        if let Some(last) = &self.last {
-            anyhow::ensure!(last.as_str() < s, "strings must be written in order");
-        }
-        self.starts.write_all(&self.offset.to_le_bytes())?;
-        self.chars.write_all(s.as_bytes())?;
-        self.offset += s.len() as u64;
-        self.count += 1;
-        self.last = Some(s.to_string());
-        Ok(())
-    }
-
-    /// Finishes the section and returns the number of strings.
-    fn close(mut self) -> Result<u64> {
-        self.starts.write_all(&self.offset.to_le_bytes())?;
-        self.chars.flush()?;
-        drop(self.chars);
-        std::io::copy(&mut File::open(&self.chars_path)?, &mut self.starts)?;
-        remove_file(&self.chars_path)?;
-        self.starts.flush()?;
-        Ok(self.count)
+        self.strings.get(u32::from_le(idx) as usize)
     }
 }
 
