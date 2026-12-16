@@ -619,6 +619,87 @@ and 33 from `speedy_bg`. One came out wrong: `жк. Орфей, бл.38 и 39`
 gives `addr:housenumber=бл. 38и`, with the `и` (and) read as the
 letter of a block.
 
+### Villages without streets (#1221)
+
+In Russia, many villages have no streets, and their houses are
+numbered directly: `деревня Мотяково, Деревня Мотяково 6а` (village
+Motyakovo, house 6a). `wildberries` writes nearly all its rural
+pickup points this way, with the village twice, as a settlement and
+then with the house number.
+
+#### How OSM tags them
+
+Mappers put the village in `addr:place`, without the word `деревня`
+or `посёлок`, and the number in `addr:housenumber`. In the Moscow
+Oblast extract of openstreetmap.fr (2026-12-15), 257,928 objects with
+a house number have `addr:place` and no `addr:street`, and only 258
+have an `addr:street` that is the name of a village or hamlet. Most
+`addr:place` values are the `name` of a `place=village` or `hamlet`
+(`Мотяково`), some keep the word because the name does (`посёлок
+Калинина`), and many name garden associations (`СНТ «Химик»`) or
+microdistricts (`1-й микрорайон`; see #1222). Structures and plots
+without a house number of their own get `с1`, `вл4` or `уч22` as
+their number (about 900 values).
+
+#### The rule
+
+- `split_village_number` in `src/matchers/address/cyrillic.rs` gives
+  `SplitAddress::Place`. The village starts with a settlement word
+  (`деревня`, `д.`, `посёлок`, `п.`, `село`, `с.`, `пгт`, `рабочий
+  посёлок`, `хутор`, `станица` and others) and is followed by a house
+  number, in the same part (`Деревня Мотяково 6а`) or the next
+  (`деревня Троицкое, 2Ас1`, `поселок Развилка, д 1/2`). The number
+  must end the line. `с19`, `вл1` and `уч22` count as numbers, as OSM
+  writes them.
+- A line with a street before the village (`вул. Спортивна, с. Чагор,
+  12-А`), a name with a street, microdistrict or territory word in it
+  (`Квартал № 1 4`, `Территория Мещерино-1 101`), or a name that ends
+  in a number (`Посёлок Сосны 20 2`) gives nothing. A one-letter word
+  must be lowercase and followed by a capital, so that `С.Волкова, д.
+  6` (S. Volkova Street) and `с лев. стор.` (on the left side) give
+  nothing.
+- `conflate` looks the village up as it does Bulgarian estates
+  (`Streets::find_place`): first the areas of the admin-unit table
+  that contain the feature, such as `place=village` areas; then the
+  neighbourhood-name index; then the place nodes of the place-name
+  index within about 2 km (villages, hamlets) or 18 km (towns), if
+  just one name fits. Names are compared with and without the
+  settlement word (`village_key`). The address column then has
+  `addr:place`, as OSM spells the village, and `addr:housenumber`
+  written as OSM writes it in Russia (`77 к18`, `18А`).
+- If no village is found, the whole place is looked up as a street,
+  since some towns give a street the name of a former settlement
+  (`Канск, Посёлок Мелькомбината 21а`). The address column then has
+  `addr:street` instead.
+
+New counters in the `conflate.address: street lookups` log line:
+`place`, `place_as_street` and `place_unknown`, and
+`osm_same_place` and `osm_other_place` for matched OSM features that
+have `addr:place`.
+
+#### How we measured
+
+- **The Cyrillic lines of release 2026-12-09** that didn't split
+  (Russia, Ukraine, Belarus, Kazakhstan), as for the other Cyrillic
+  rules: 546 of them now split this way, 380 from `wildberries`, 50
+  from `vernyi_ru` and 24 from `fix_price`. No other line changed.
+- **A Moscow run.** The pipeline on the Moscow and Moscow Oblast
+  extracts of openstreetmap.fr (2026-12-15), merged with osmium, and
+  the 23,491 ATP features of run `2026-12-05-13-32-33` in a bounding
+  box around them.
+
+#### Results
+
+In the Moscow run, 799 lines split as a village and house number.
+`conflate` found the village for 687 of them (86%), a street of that
+name for 3, and nothing for 109. Of the 687, 498 are from
+`wildberries` and 80 from `vernyi_ru`. 35 had a matched OSM feature
+with `addr:place`, and it was the same place for 32. Two of the three
+others differ only in the settlement word (`село Петровское` against
+`Петровское`, `дома отдыха «Горки»` against `посёлок дома отдыха
+«Горки»`), and one is an industrial area (`территория Восток`). Four more
+matched OSM features have the village in `addr:street` instead.
+
 ### Measured on the planet (v0.9.9)
 
 The v0.9.9 run used the same ATP run as v0.9.8, so the two

@@ -22,6 +22,12 @@
 //! holds `addr:place`, as OSM spells the estate, and `addr:housenumber`
 //! as `бл. 612`; see [Streets::find_estate].
 //!
+//! A Russian village without streets numbers its houses directly, as
+//! in `деревня Мотяково, Деревня Мотяково 6а`. If the feature lies in
+//! or near a village of that name, the column holds `addr:place`, as
+//! OSM spells the village (mostly without `деревня`), and
+//! `addr:housenumber`; see [Streets::find_village].
+//!
 //! Units in a one-line address, such as `Shop 22` or `Ste 100`, go to
 //! `addr:unit` ([units]), unless ATP gives `addr:unit` itself; then
 //! ATP's goes there, without its unit word ([osm_unit]).
@@ -44,7 +50,7 @@ use crate::matchers::address::{
     Crossing, SplitAddress, block_number, estate_key, floors, mend_turkish_street,
     neighbourhood_base, neighbourhood_key, osm_house_number, osm_postcode, osm_unit, postcodes,
     ref_key, ref_keys, road_names, split_street_address, tidy_milestone, turkish_neighbourhood,
-    turkish_title_case, units, unparsed,
+    turkish_title_case, units, unparsed, village_key,
 };
 use crate::matchers::street::{StreetWords, match_key, same_words, street_key};
 use crate::pipeline::osm::{PLACE_COARSE_LEVEL, PLACE_FINE_LEVEL};
@@ -181,6 +187,20 @@ pub(super) struct Counts {
     block: AtomicU64,
     /// A block in a housing estate whose estate wasn't found.
     block_no_estate: AtomicU64,
+    /// Found a village and house number without a street, with
+    /// `addr:place`; see [Streets::find_village].
+    place: AtomicU64,
+    /// ... with `addr:street` instead, as no village of that name was
+    /// found, but a street was.
+    place_as_street: AtomicU64,
+    /// A village and house number whose village wasn't found, nor a
+    /// street of its name.
+    place_unknown: AtomicU64,
+    /// Found with `addr:place`, and the matched OSM feature has the
+    /// same `addr:place`.
+    osm_same_place: AtomicU64,
+    /// ... or another `addr:place`.
+    osm_other_place: AtomicU64,
     /// Found on a road and kilometre, with `addr:milestone`.
     milestone: AtomicU64,
     /// ... and the matched OSM feature has the same `addr:street`.
@@ -499,6 +519,16 @@ impl<'a> Streets<'a> {
                 };
                 counter.fetch_add(1, Ordering::Relaxed);
             }
+            if let Some((_, place)) = tags.iter().find(|(k, _)| k == "addr:place")
+                && let Some((_, osm)) = osm_tags.iter().find(|(k, _)| *k == "addr:place")
+            {
+                let counter = if match_key(osm) == match_key(place) {
+                    &c.osm_same_place
+                } else {
+                    &c.osm_other_place
+                };
+                counter.fetch_add(1, Ordering::Relaxed);
+            }
             if let Some(Some(name)) = &neighbourhood
                 && let Some((_, osm)) = osm_tags.iter().find(|(k, _)| *k == "addr:neighbourhood")
             {
@@ -651,6 +681,33 @@ impl<'a> Streets<'a> {
                     ("addr:place".to_string(), place),
                 ]);
             }
+            // `деревня Мотяково, Деревня Мотяково 6а`
+            Parts::Place(place, housenumber) => {
+                used.extend([place, housenumber]);
+                let housenumber = (
+                    "addr:housenumber".to_string(),
+                    osm_housenumber(atp, housenumber),
+                );
+                if let Some(name) = self.find_village(atp, place) {
+                    self.counts.place.fetch_add(1, Ordering::Relaxed);
+                    return Lookup::Found(vec![housenumber, ("addr:place".to_string(), name)]);
+                }
+                // `Канск, Посёлок Мелькомбината 21а`: a part of a town
+                // whose name OSM gives to a street.
+                return match self.find_street(atp, place) {
+                    Ok(name) => {
+                        self.counts.place_as_street.fetch_add(1, Ordering::Relaxed);
+                        Lookup::Found(vec![
+                            housenumber,
+                            ("addr:street".to_string(), name.to_string()),
+                        ])
+                    }
+                    Err(lookup) => {
+                        self.counts.place_unknown.fetch_add(1, Ordering::Relaxed);
+                        lookup
+                    }
+                };
+            }
             // `Cumhuriyet Mh. Karlıdere Cd.`
             Parts::StreetOnly(street) => {
                 used.push(street);
@@ -713,10 +770,39 @@ impl<'a> Streets<'a> {
     /// Ботев`), if just one name nearby fits. As OSM spells it, with
     /// its `ж.к.` or `кв.`.
     fn find_estate(&self, atp: &Place, estate: &str) -> Option<String> {
-        let key = match_key(estate);
-        let base = estate_key(&key).unwrap_or(&key).to_string();
+        self.find_place(atp, estate, estate_key, false)
+    }
+
+    /// The OSM name of the village `village`, as written in a Russian
+    /// address without a street (`Деревня Мотяково`, `посёлок Углово`),
+    /// that `atp` lies in or near; see [village_key]. As for
+    /// [Streets::find_estate], first the areas of the admin-unit table
+    /// that contain `atp`, such as `place=village` areas; then the
+    /// place nodes of the place-name index within about 2 km (villages
+    /// and hamlets) or 18 km (towns), if just one name there fits. As
+    /// OSM spells it, mostly without `деревня` or `посёлок`.
+    fn find_village(&self, atp: &Place, village: &str) -> Option<String> {
+        self.find_place(atp, village, village_key, true)
+    }
+
+    /// The OSM name of the place `written` that `atp` lies in or near,
+    /// comparing match keys with and without the word that `strip`
+    /// drops (`ж.к.`, `деревня`): the areas of the admin-unit table
+    /// that contain `atp`, then the neighbourhood-name index, then, if
+    /// `place_nodes`, the place-name index. In an index, just one
+    /// name nearby may fit.
+    fn find_place(
+        &self,
+        atp: &Place,
+        written: &str,
+        strip: fn(&str) -> Option<&str>,
+        place_nodes: bool,
+    ) -> Option<String> {
+        let key = match_key(written);
+        let base = strip(&key).unwrap_or(&key).to_string();
+        let cell = CellID(atp.s2_cell_id);
         if let Some(admin) = &self.admin {
-            let ll = s2::latlng::LatLng::from(CellID(atp.s2_cell_id));
+            let ll = s2::latlng::LatLng::from(cell);
             let mut stats = AdminLookupStats::default();
             let found = admin
                 .units_at(ll.lat.deg(), ll.lng.deg(), &mut stats)
@@ -726,19 +812,50 @@ impl<'a> Streets<'a> {
                 return Some(name.to_string());
             }
         }
-        let table = self.neighbourhoods.as_ref()?;
-        let mut found: Option<&str> = None;
-        for candidate in table.near_cell(CellID(atp.s2_cell_id)) {
-            let k = match_key(candidate.match_name);
-            if estate_key(&k).unwrap_or(&k) != base || Some(candidate.name) == found {
-                continue;
+        let fits = |match_name: &str| {
+            let k = match_key(match_name);
+            strip(&k).unwrap_or(&k) == base
+        };
+        // `Some(None)` if more than one name fits.
+        let unique = |names: &mut dyn Iterator<Item = &'a str>| -> Option<Option<&'a str>> {
+            let mut found: Option<&str> = None;
+            for name in names {
+                if found.is_some_and(|f| f != name) {
+                    return Some(None);
+                }
+                found = Some(name);
             }
-            if found.is_some() {
-                return None;
+            found.map(Some)
+        };
+        if let Some(table) = &self.neighbourhoods {
+            let mut names = table
+                .near_cell(cell)
+                .filter(|c| fits(c.match_name))
+                .map(|c| c.name);
+            if let Some(found) = unique(&mut names) {
+                return found.map(str::to_string);
             }
-            found = Some(candidate.name);
         }
-        found.map(str::to_string)
+        if place_nodes && let Some(table) = &self.places {
+            let mut cells = Vec::new();
+            for level in [PLACE_COARSE_LEVEL, PLACE_FINE_LEVEL] {
+                let at = cell.parent(level);
+                cells.extend(at.all_neighbors(level));
+                cells.push(at);
+            }
+            cells.sort_unstable_by_key(|c| c.0);
+            cells.dedup();
+            // The index's `match_name` is folded already.
+            let mut names = cells
+                .iter()
+                .flat_map(|c| table.in_cell(c.0))
+                .filter(|c| strip(c.match_name).unwrap_or(c.match_name) == base)
+                .map(|c| c.name);
+            if let Some(found) = unique(&mut names) {
+                return found.map(str::to_string);
+            }
+        }
+        None
     }
 
     /// The OSM name of the one street near `atp` that `street` names, or
@@ -1103,6 +1220,11 @@ impl<'a> Streets<'a> {
             osm_other_housenumber = get(&c.osm_other_housenumber),
             block = get(&c.block),
             block_no_estate = get(&c.block_no_estate),
+            place = get(&c.place),
+            place_as_street = get(&c.place_as_street),
+            place_unknown = get(&c.place_unknown),
+            osm_same_place = get(&c.osm_same_place),
+            osm_other_place = get(&c.osm_other_place),
             milestone = get(&c.milestone),
             milestone_osm_same_street = get(&c.milestone_osm_same_street),
             milestone_osm_other_street = get(&c.milestone_osm_other_street),
@@ -1157,6 +1279,8 @@ enum Parts<'a> {
     StreetOnly(&'a str),
     /// A housing estate and a block in it.
     Block(&'a str, &'a str),
+    /// A village and a house number, without a street.
+    Place(&'a str, &'a str),
 }
 
 /// The street and house number of `atp`: from `addr:street` and
@@ -1204,6 +1328,7 @@ fn split(atp: &Place) -> Result<(Parts<'_>, Option<&str>), Lookup> {
         SplitAddress::NoNumber { street } => Parts::NoNumber(street),
         SplitAddress::StreetOnly { street } => Parts::StreetOnly(street),
         SplitAddress::Block { estate, block } => Parts::Block(estate, block),
+        SplitAddress::Place { place, housenumber } => Parts::Place(place, housenumber),
         SplitAddress::Corner => return Err(Lookup::Corner),
         SplitAddress::Unsplit => return Err(Lookup::Unsplit),
     };
@@ -1538,6 +1663,121 @@ mod tests {
             block(vlat + 1.0, vlng, "кв. Христо Ботев, бл. 3"),
             Lookup::NoStreet
         );
+        Ok(())
+    }
+
+    #[test]
+    fn test_village() -> anyhow::Result<()> {
+        use crate::tables::{AdminTableWriter, NameKind, NewAdminUnit};
+        let dir = tempfile::tempdir()?;
+        // Еганово, mapped as a `place=village` area; Мотяково, only as
+        // a node; two nodes named Углово; and a street named Посёлок
+        // Мелькомбината in Kansk.
+        let (lat, lng) = (55.45, 38.2);
+        let path = dir.path().join("admin.table");
+        let mut writer = AdminTableWriter::create(&path, MATCH_KEY_VERSION)?;
+        let cell = CellID::from(s2::latlng::LatLng::from_degrees(lat, lng)).parent(10);
+        writer.add(&NewAdminUnit {
+            feature_id: 1,
+            kind: "place=village",
+            name: "Еганово",
+            reference: None,
+            localized: &[],
+            keys: &[("еганово", NameKind::Current, "Еганово")],
+            geometry: &geo::MultiPolygon::new(vec![geo::Polygon::new(
+                geo::LineString::from(vec![
+                    (lng - 0.01, lat - 0.01),
+                    (lng + 0.01, lat - 0.01),
+                    (lng + 0.01, lat + 0.01),
+                    (lng - 0.01, lat + 0.01),
+                    (lng - 0.01, lat - 0.01),
+                ]),
+                vec![],
+            )]),
+            covering: &[(cell, false)],
+        })?;
+        let (mlat, mlng) = (55.9, 37.1);
+        let (ulat, ulng) = (59.9, 30.6);
+        let (klat, klng) = (56.2, 95.7);
+        let fine = |lat, lng| {
+            CellID::from(s2::latlng::LatLng::from_degrees(lat, lng))
+                .parent(PLACE_FINE_LEVEL)
+                .0
+        };
+        let rows = vec![
+            (
+                fine(mlat, mlng),
+                "Мотяково".to_string(),
+                "мотяково".to_string(),
+            ),
+            (fine(ulat, ulng), "Углово".to_string(), "углово".to_string()),
+            (
+                fine(ulat + 0.005, ulng),
+                "Углово".to_string(),
+                "углово".to_string(),
+            ),
+            (
+                fine(ulat, ulng + 0.005),
+                "посёлок Углово".to_string(),
+                "поселок углово".to_string(),
+            ),
+        ];
+        let streets = Streets::new(
+            Some(table_at(
+                dir.path(),
+                "streets.table",
+                &[(klat, klng, "посёлок Мелькомбината", "посёлок Мелькомбината")],
+            )),
+            None,
+        )
+        .with_admin(Some(writer.finish()?))
+        .with_places(Some(StreetTable::create(
+            rows.into_iter(),
+            dir.path(),
+            &dir.path().join("places"),
+            1 << 20,
+        )?));
+        let lookup =
+            |lat, lng, line| streets.lookup(&place(lat, lng, &[("addr:street_address", line)]));
+        let found = |place: &str, number: &str| {
+            tags(&[("addr:housenumber", number), ("addr:place", place)])
+        };
+        assert_eq!(
+            lookup(lat, lng, "село Еганово, село Еганово 3М"),
+            found("Еганово", "3М")
+        );
+        assert_eq!(
+            lookup(mlat, mlng, "деревня Мотяково, Деревня Мотяково 6а"),
+            found("Мотяково", "6а")
+        );
+        assert_eq!(
+            lookup(mlat + 0.002, mlng, "д. Мотяково, 75с1"),
+            found("Мотяково", "75с1")
+        );
+        assert_eq!(
+            lookup(mlat, mlng, "деревня Мотяково, Деревня Мотяково с19"),
+            found("Мотяково", "с19")
+        );
+        assert_eq!(
+            lookup(mlat + 1.0, mlng, "деревня Мотяково, Деревня Мотяково 6а"),
+            Lookup::NoStreet
+        );
+        // Two places named Углово nearby, spelled differently.
+        assert_eq!(
+            lookup(ulat, ulng, "посёлок Углово, Посёлок Углово 19а"),
+            Lookup::NoStreet
+        );
+        assert_eq!(
+            lookup(klat, klng, "Канск, Посёлок Мелькомбината 21а"),
+            tags(&[
+                ("addr:housenumber", "21а"),
+                ("addr:street", "посёлок Мелькомбината")
+            ])
+        );
+        let c = &streets.counts;
+        assert_eq!(c.place.load(Ordering::Relaxed), 4);
+        assert_eq!(c.place_as_street.load(Ordering::Relaxed), 1);
+        assert_eq!(c.place_unknown.load(Ordering::Relaxed), 2);
         Ok(())
     }
 
