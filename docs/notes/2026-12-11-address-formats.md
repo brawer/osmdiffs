@@ -736,6 +736,68 @@ the `вл`.
   БУЛЬВАРЫ`), which `lukoil` gives for its Turkish stations; better
   fixed in the spider.
 
+### Microdistricts (#1222)
+
+Many Russian and Kazakh addresses name a microdistrict (*микрорайон*,
+`мкр`, `мкрн`, `м-н`) or a numbered quarter (*квартал*) and a house
+number, with no street: `Алматы, Микрорайон Коктем-2 19`, `г
+Губкинский, мкр 12 36`, `Ачинск, 3-й микрорайон, д.39`, `деревня
+Бабенки, Квартал № 16 2`.
+
+OSM tags these in several ways. On taginfo (December 2026), about
+60,000 objects have a microdistrict in `addr:place`, 27,000 in
+`addr:street`, and 13,000 each in `addr:suburb` and `addr:quarter`,
+the last two mostly next to a street. In Almaty both occur:
+`addr:place=Аксай 4-й микрорайон` (164 objects) and
+`addr:street=Мамыр 4-й микрорайон` (318). Often nothing in OSM has
+the microdistrict's name: no object is called `Аксай 4-й
+микрорайон`. One microdistrict is also spelled in many ways:
+`микрорайон Самал-2`, `Самал 2-й микрорайон`, `Самал 2`, `Самал-2`.
+We couldn't query Overpass or Geofabrik's regional taginfo from where
+we worked, so these numbers are for the whole planet.
+
+- `split_microdistrict` in `src/matchers/address/microdistrict.rs`
+  finds a part that starts with a microdistrict or quarter word and
+  goes on with a name (`Микрорайон Коктем-2`, `мкрн.Химки`, `Квартал
+  № 1`), or ends with such a word after up to two words
+  (`3-Й Микрорайон`, `Северный мкр`). The house number follows in the
+  same part, as its last word, or alone in the next part. It gives
+  `SplitAddress::Microdistrict`. A line with a street type or a note
+  anywhere gives nothing, so that `мкр Железнодорожный, ул
+  Маяковского, д 14` keeps its street. `кв` is left out, since it
+  also stands for a flat.
+- `conflate` first looks for a street of that name nearby, as some
+  Kazakh mappers name the roads of a microdistrict after it; then it
+  writes `addr:street`. Otherwise it looks among the areas of the
+  admin-unit table that contain the feature, and then among the names
+  of the neighbourhood-name index nearby, and writes `addr:place`, as
+  OSM spells it. The neighbourhood-name index now also has the
+  `addr:place` of OSM's nodes and ways, so that a microdistrict
+  mapped only by its buildings' addresses is found. Names that say
+  they are a microdistrict or quarter go first, and of several
+  spellings the one in the most cells wins. `microdistrict_key` folds
+  the spellings: it drops the microdistrict word and the endings of
+  ordinals, and ignores word order. A name of numbers only, as in
+  `мкр 12`, needs an OSM name that says it is a microdistrict, so it
+  never finds a place called just `12`.
+
+Of the 1,552,492 lines that didn't split in release 2026-12-09, 1,009
+now give `SplitAddress::Microdistrict`: 783 in Russia, 105 in
+Kazakhstan, 100 in Ukraine. 108 of them split into nothing before,
+most from `wildberries` (103), and 901 split into a street that was
+the microdistrict, such as `мкр Юбилейный` and `22`, or wrongly, such
+as `мкрн.` and `7` for `г.Темиртау, мкрн.7, д.56`. No other line
+changed. How often OSM knows the microdistrict shows only in a run,
+as `microdistrict_street`, `microdistrict_place` and
+`microdistrict_not_found` in the `conflate.address: street lookups`
+log line.
+
+Not yet handled: a building after `стр.` (`г.Караганда, мкр.Орбита-1,
+стр.16А`, `г Камышин, мкр 5-й, стр 57а`), since `стр.` is also a
+building within a house number; and a name of just a number with a
+house number in the same part, as in `Бердск, Микрорайон 15Б`, where
+`15Б` may be the microdistrict.
+
 ## Roads and kilometres
 
 ### The format
