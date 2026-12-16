@@ -783,6 +783,261 @@ pub(crate) fn block_number(block: &str) -> &str {
     block.trim_start_matches(|c: char| !c.is_ascii_digit())
 }
 
+/// Words and phrases that name a rural settlement in Russia, Belarus,
+/// Ukraine and Kazakhstan, lowercase, without a trailing dot: `деревня
+/// Мотяково`, `посёлок Углово`, `село Еганово`, `пгт Балтаси`. Longer
+/// phrases come first. Cities (`г.`) and housing estates (`ж.к.`)
+/// are not among them: their addresses have streets.
+const VILLAGE_WORDS: &[&str] = &[
+    "посёлок городского типа",
+    "поселок городского типа",
+    "рабочий посёлок",
+    "рабочий поселок",
+    "городской посёлок",
+    "городской поселок",
+    "агрогородок",
+    "деревня",
+    "п.г.т",
+    "посёлок",
+    "поселок",
+    "селище",
+    "слобода",
+    "станица",
+    "хутор",
+    "село",
+    "ст-ца",
+    "аул",
+    "дер",
+    "пгт",
+    "пос",
+    "сел",
+    "смт",
+    "аг",
+    "гп",
+    "рп",
+    "д",
+    "п",
+    "с",
+    "х",
+];
+
+/// The folded first words of a settlement's name that [village_key]
+/// drops: the [VILLAGE_WORDS] as [crate::matchers::street::match_key]
+/// folds them, with `ё` as `е` and `й` as `и`.
+const VILLAGE_KEY_PREFIXES: &[&str] = &[
+    "поселок городского типа ",
+    "рабочии поселок ",
+    "городскои поселок ",
+    "агрогородок ",
+    "деревня ",
+    "п г т ",
+    "поселок ",
+    "селище ",
+    "слобода ",
+    "станица ",
+    "хутор ",
+    "село ",
+    "ст ца ",
+    "аул ",
+    "дер ",
+    "пгт ",
+    "пос ",
+    "сел ",
+    "смт ",
+    "аг ",
+    "гп ",
+    "рп ",
+    "д ",
+    "п ",
+    "с ",
+    "х ",
+];
+
+/// The match key `key` of a settlement's name without the word that
+/// says what kind of settlement it is: `мотяково` for `деревня
+/// мотяково`, the key of `Деревня Мотяково`. `None` if `key` doesn't
+/// start with such a word. OSM names villages without it (`Мотяково`),
+/// and so does `addr:place` there, but some names keep it (`посёлок
+/// Калинина`).
+pub(crate) fn village_key(key: &str) -> Option<&str> {
+    VILLAGE_KEY_PREFIXES
+        .iter()
+        .find_map(|p| key.strip_prefix(p))
+        .filter(|rest| !rest.is_empty())
+}
+
+/// Words in a settlement's name that say it isn't one, but a street,
+/// a microdistrict, a garden association or a road: `Посёлок Спартак
+/// улица`, `посёлок Малиновка, Квартал № 1 4`. Lowercase, without a
+/// trailing dot.
+const NOT_VILLAGE_WORDS: &[&str] = &[
+    "бульвар",
+    "вулиця",
+    "днп",
+    "квартал",
+    "км",
+    "линия",
+    "м-н",
+    "микрорайон",
+    "мкр",
+    "набережная",
+    "переулок",
+    "площадь",
+    "проезд",
+    "проспект",
+    "снт",
+    "территория",
+    "тер",
+    "тупик",
+    "улица",
+    "ул",
+    "шоссе",
+];
+
+/// Splits a line that names a village and a house number, but no
+/// street, into the village as written (`Деревня Мотяково`) and the
+/// house number as written (`6а`). In Russia, villages without streets
+/// number their houses directly, and OSM tags the village in
+/// `addr:place` with `addr:housenumber`
+/// ([brawer/osmdiffs#1221](https://github.com/brawer/osmdiffs/issues/1221)):
+///
+/// - `деревня Мотяково, Деревня Мотяково 6а`: the village and the
+///   number in one part, after the same village or a region.
+/// - `деревня Троицкое, 2Ас1`, `Щеглово, посёлок Щеглово, 35.`,
+///   `поселок Развилка, д 1/2`: the village, then the number alone.
+/// - `Село Дубна с19`, `деревня Шарапово, уч22`: a structure or plot
+///   instead of a house number, as OSM writes it there.
+///
+/// The village starts with one of the [VILLAGE_WORDS], and its name
+/// has a word with letters, and none of the [NOT_VILLAGE_WORDS]. The
+/// number must end the line. `None` if the line has a street before
+/// the village, as in `вул. Спортивна, с. Чагор, 12-А`, or anything
+/// else after it, so the general rules may try.
+pub(super) fn split_village_number(line: &str) -> Option<(&str, &str)> {
+    if !is_cyrillic(line) {
+        return None;
+    }
+    let segs: Vec<&str> = segments(line)
+        .into_iter()
+        .map(|seg| {
+            // `д Боталово (Ситниковский с/с)`
+            let seg = seg.find('(').map_or(seg, |open| &seg[..open]);
+            seg.trim_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '.' | '«' | '»'))
+        })
+        .filter(|s| !s.is_empty())
+        .collect();
+    let (last, before) = segs.split_last()?;
+    // `вул. Спортивна, с. Чагор, 12-А`: the village is the
+    // settlement of a street.
+    let street_before = |parts: &[&str]| {
+        parts.iter().any(|seg| {
+            seg.split_whitespace().any(|w| {
+                let w = first_word(w);
+                STREET_TYPES.contains(&w.as_str()) || NOT_VILLAGE_WORDS.contains(&w.as_str())
+            })
+        })
+    };
+    // `Деревня Мотяково 6а`
+    if let Some((village, number)) = village_and_number(last) {
+        return (!street_before(before)).then_some((village, number));
+    }
+    // `посёлок Щеглово, 35`, `деревня Шарапово, уч22`
+    let number = number_alone(last).or_else(|| structure_number(last).then_some(*last))?;
+    let (village, before) = before.split_last()?;
+    (village_name(village) && !street_before(before)).then_some((village, number))
+}
+
+/// Words that OSM writes before the number of a structure or plot
+/// without a house number of its own, as in `с1`, `вл4` or `уч22`
+/// (in Moscow Oblast, about a thousand `addr:housenumber` values with
+/// `addr:place`). Lowercase; `с` (строение) last.
+const STRUCTURE_SIGNS: &[&str] = &["соор", "вл", "уч", "с"];
+
+/// Whether `word` is the number of a structure or plot, glued to its
+/// sign as OSM writes it: `с19`, `вл1`, `уч24`, `с233/2`.
+fn structure_number(word: &str) -> bool {
+    let lower = word.to_lowercase();
+    STRUCTURE_SIGNS.iter().any(|sign| {
+        lower.strip_prefix(sign).is_some_and(|rest| {
+            rest.starts_with(|c: char| c.is_ascii_digit()) && house_number_len(rest) == rest.len()
+        })
+    })
+}
+
+/// The village and house number of one part, as in `Деревня Мотяково
+/// 6а` or `п Горки-10 30а`: the number is the last word, or the last
+/// two (`1 б`), or a structure (`Село Дубна с19`; see
+/// [structure_number]).
+fn village_and_number(seg: &str) -> Option<(&str, &str)> {
+    let words: Vec<(usize, &str)> = words_at(seg).collect();
+    let n = words.len();
+    for take in [1, 2] {
+        let Some(&(at, first)) = n.checked_sub(take).and_then(|i| words.get(i)) else {
+            continue;
+        };
+        let number = &seg[at..];
+        let numbered = first.starts_with(|c: char| c.is_ascii_digit())
+            && house_number_len(number) == number.len();
+        if !numbered && !(take == 1 && structure_number(number)) {
+            continue;
+        }
+        let village = seg[..at].trim_end_matches(|c: char| c.is_whitespace() || c == ',');
+        if village_name(village) {
+            return Some((village, number));
+        }
+    }
+    None
+}
+
+/// Whether `seg` names a village: one of the [VILLAGE_WORDS], then a
+/// name with letters and none of the [NOT_VILLAGE_WORDS], as in
+/// `Деревня Мотяково`, `посёлок городского типа Балтаси` or `п.
+/// Горки-10`.
+fn village_name(seg: &str) -> bool {
+    let lower = seg.to_lowercase();
+    let Some(word) = VILLAGE_WORDS.iter().find(|w| {
+        lower.starts_with(**w)
+            && lower[w.len()..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_whitespace() || c == '.')
+    }) else {
+        return false;
+    };
+    let name = seg[word.len()..].trim_start_matches(|c: char| c.is_whitespace() || c == '.');
+    // `д. Низино`, but not the initial of `С.Волкова` (S. Volkova
+    // Street), nor `с лев. стор.` (on the left side).
+    if word.chars().count() == 1
+        && (seg.starts_with(char::is_uppercase)
+            || !name.starts_with(|c: char| c.is_uppercase() || c.is_ascii_digit()))
+    {
+        return false;
+    }
+    let has_letters = name.split_whitespace().any(|w| {
+        w.chars().filter(|c| c.is_alphabetic()).count() > 1
+            && w.starts_with(|c: char| c.is_alphabetic() || c == '«' || c == '"')
+    });
+    // `Посёлок Сосны 20 2`, `деревня Бунчиха 10Г, 1`: which number is
+    // the house's?
+    let ends_in_number = name
+        .split_whitespace()
+        .last()
+        .is_some_and(|w| w.starts_with(|c: char| c.is_ascii_digit()));
+    has_letters
+        && !ends_in_number
+        && !name.contains(['/', '"', '«', '»'])
+        && name.split_whitespace().count() <= 5
+        && !name.split_whitespace().any(|w| {
+            let w = first_word(w);
+            NOT_VILLAGE_WORDS.contains(&w.as_str())
+                || STREET_TYPES.contains(&w.as_str())
+                // `село Боршева Раменского Района МО`
+                || REGION_WORDS.contains(&w.as_str())
+                || matches!(w.as_str(), "р-на" | "района")
+                || NUMBER_SIGNS.contains(&w.as_str())
+        })
+}
+
 /// Countries whose house numbers [osm_house_number] writes as OSM
 /// does there.
 const HOUSE_NUMBER_COUNTRIES: &[&str] = &["BG", "BY", "KZ", "RU", "UA"];
@@ -1359,6 +1614,133 @@ mod tests {
         assert_eq!(block_number("бл. 417"), "417");
         assert_eq!(block_number("блок.64"), "64");
         assert_eq!(block_number("бл. №16"), "16");
+    }
+
+    #[test]
+    fn village_numbers() {
+        let s = split_village_number;
+        assert_eq!(
+            s("деревня Мотяково, Деревня Мотяково 6а"),
+            Some(("Деревня Мотяково", "6а"))
+        );
+        assert_eq!(
+            s("посёлок Углово, Посёлок Углово 19а"),
+            Some(("Посёлок Углово", "19а"))
+        );
+        assert_eq!(
+            s("село Еганово, село Еганово 3М"),
+            Some(("село Еганово", "3М"))
+        );
+        assert_eq!(
+            s("деревня Степыгино, Деревня Степыгино 75с1"),
+            Some(("Деревня Степыгино", "75с1"))
+        );
+        assert_eq!(
+            s("д Боталово (Ситниковский с/с), Деревня Боталово 1в"),
+            Some(("Деревня Боталово", "1в"))
+        );
+        assert_eq!(
+            s("п Горки-10, Посёлок Горки-10 30а"),
+            Some(("Посёлок Горки-10", "30а"))
+        );
+        assert_eq!(
+            s("Смоленск, Посёлок Миловидово 3а"),
+            Some(("Посёлок Миловидово", "3а"))
+        );
+        assert_eq!(
+            s("деревня Троицкое, 2Ас1"),
+            Some(("деревня Троицкое", "2Ас1"))
+        );
+        assert_eq!(
+            s("Щеглово, посёлок Щеглово, 35."),
+            Some(("посёлок Щеглово", "35"))
+        );
+        assert_eq!(
+            s("поселок Развилка, д 1/2"),
+            Some(("поселок Развилка", "1/2"))
+        );
+        assert_eq!(
+            s("деревня Марфино, ., д.110"),
+            Some(("деревня Марфино", "110"))
+        );
+        assert_eq!(
+            s("Московская обл., Павлово-Посадский р-н, д.Сонино, д.100"),
+            Some(("д.Сонино", "100"))
+        );
+        assert_eq!(
+            s("Россия, Москва, поселение Рязановское, посёлок Фабрики имени 1 Мая, 12"),
+            Some(("посёлок Фабрики имени 1 Мая", "12"))
+        );
+        assert_eq!(
+            s(
+                "Московская область, Одинцовский городской округ, посёлок городского типа Большие Вязёмы, 54с1"
+            ),
+            Some(("посёлок городского типа Большие Вязёмы", "54с1"))
+        );
+        assert_eq!(
+            s("п.г.т. Рощинский, д. 5В"),
+            Some(("п.г.т. Рощинский", "5В"))
+        );
+        assert_eq!(s("село Дубна, Село Дубна с19"), Some(("Село Дубна", "с19")));
+        assert_eq!(
+            s("деревня Борки, деревня Борки вл66"),
+            Some(("деревня Борки", "вл66"))
+        );
+        assert_eq!(
+            s("Московская область, Одинцовский городской округ, село Шарапово, уч22"),
+            Some(("село Шарапово", "уч22"))
+        );
+    }
+
+    #[test]
+    fn not_village_numbers() {
+        let s = split_village_number;
+        // A street before the village.
+        assert_eq!(s("вул. Спортивна, с. Чагор, 12-А (на торці будинку)"), None);
+        // Streets named after people, with an initial.
+        assert_eq!(s("Урус- Мартан, С.Бадуева 39а"), None);
+        assert_eq!(s("С.Волкова, д. 6"), None);
+        // A house number, not a village.
+        assert_eq!(
+            s("поселок Электроизолятор, д 81"),
+            Some(("поселок Электроизолятор", "81"))
+        );
+        assert_eq!(s("г. Москва, д 81"), None);
+        assert_eq!(s("Владикавказ, ул. Кирова, д.45/ Маркуса, д.22"), None);
+        // Streets, microdistricts and other parts of a village.
+        assert_eq!(s("посёлок Исток, Улица Механизаторов 58литв"), None);
+        assert_eq!(s("посёлок Малиновка, Квартал № 1 4"), None);
+        assert_eq!(s("деревня Бессоново, Территория Мещерино-1 101"), None);
+        assert_eq!(s("село Нижняя Тавда, ул Первомайская"), None);
+        // Which number is the house's?
+        assert_eq!(s("п Сосны, Посёлок Сосны 20 2"), None);
+        assert_eq!(s("деревня Бунчиха 10Г, 1"), None);
+        assert_eq!(s("село Боршева Раменского Района МО, д.1/5"), None);
+        assert_eq!(
+            s("село Ново-Талицы, с лев. стор. ад Иваново Тейково, 4б"),
+            None
+        );
+        // Something after the number.
+        assert_eq!(s("деревня Часовенское, д 31, Архангельская обл"), None);
+        assert_eq!(s("деревня Мотяково 6а"), Some(("деревня Мотяково", "6а")));
+        assert_eq!(s("Hauptstrasse 5"), None);
+    }
+
+    #[test]
+    fn village_keys() {
+        use crate::matchers::street::match_key;
+        let key = |s: &str| village_key(&match_key(s)).map(str::to_string);
+        assert_eq!(key("Деревня Мотяково"), Some("мотяково".to_string()));
+        assert_eq!(key("Посёлок Углово"), Some("углово".to_string()));
+        assert_eq!(key("д. Сонино"), Some("сонино".to_string()));
+        assert_eq!(key("рабочий посёлок Маркова"), Some("маркова".to_string()));
+        assert_eq!(key("п.г.т. Рощинский"), Some("рощинскии".to_string()));
+        assert_eq!(
+            key("посёлок городского типа Большие Вязёмы"),
+            Some("большие вяземы".to_string())
+        );
+        assert_eq!(key("Мотяково"), None);
+        assert_eq!(key("деревня"), None);
     }
 
     #[test]

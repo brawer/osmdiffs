@@ -37,6 +37,14 @@ pub(crate) enum SplitAddress<'a> {
     /// has no street: `ж.к. Люлин 4, бл. 417` gives `ж.к. Люлин 4` and
     /// `417`, as written; see [super::cyrillic::split_estate_block].
     Block { estate: &'a str, block: &'a str },
+    /// The line names a village and a house number, but no street, as
+    /// villages in Russia number their houses: `деревня Мотяково,
+    /// Деревня Мотяково 6а` gives `Деревня Мотяково` and `6а`, as
+    /// written; see [super::cyrillic::split_village_number].
+    Place {
+        place: &'a str,
+        housenumber: &'a str,
+    },
     /// The line names a street and says it has no house number:
     /// `RUA MARECHAL DEODORO DA FONSECA, SN` gives `RUA MARECHAL
     /// DEODORO DA FONSECA`, as written; see [super::nonumber].
@@ -92,6 +100,9 @@ pub(crate) enum SplitAddress<'a> {
 /// A street without a house number (`Calle Mayor S/N`) gives
 /// [SplitAddress::NoNumber].
 ///
+/// A village and a house number without a street (`деревня Мотяково,
+/// Деревня Мотяково 6а`) gives [SplitAddress::Place].
+///
 /// A road and kilometre (`SS 16 KM 309+314`, `М2 (70 км, слева)`)
 /// gives [SplitAddress::Milestone]. Turkish lines (`Kiremitli Mah. Atatürk
 /// Cad. No:12`) and lines in
@@ -143,6 +154,10 @@ pub(crate) fn split_street_address(line: &str) -> SplitAddress<'_> {
     // `ж.к. Люлин 4, бл. 417`; see [super::cyrillic].
     if let Some((estate, block)) = super::cyrillic::split_estate_block(line) {
         return SplitAddress::Block { estate, block };
+    }
+    // `деревня Мотяково, Деревня Мотяково 6а`; see [super::cyrillic].
+    if let Some((place, housenumber)) = super::cyrillic::split_village_number(line) {
+        return SplitAddress::Place { place, housenumber };
     }
     let no_number = super::nonumber::says_no_number(line);
     if is_corner(line) {
