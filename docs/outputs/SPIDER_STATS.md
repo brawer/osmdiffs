@@ -125,13 +125,14 @@ brands                   LIST<STRUCT> non-null
   offset_east_m          FLOAT    nullable — like offset_east_m above, for this brand and country
   offset_north_m         FLOAT    nullable
   bbox                   STRUCT   nullable — like bbox above, for this brand and country
-addresses                LIST<STRUCT> non-null — what became of the addresses, by country, see below
+addresses                LIST<STRUCT> non-null — how fine the addresses are, and how many we understood, by country, see below
   country                UTF8     nullable — ISO 3166-1 alpha-2 code
-  no_address             UINT64   non-null — rows whose ATP feature gives no street address
-  unsplit                UINT64   non-null — ... gives one, but we found no street in it
-  street_not_found       UINT64   non-null — ... we found a street, but OSM has no such street nearby
-  partly_parsed          UINT64   non-null — rows with an `address`, but parts of the line not understood
-  parsed                 UINT64   non-null — rows with an `address`, all of it understood
+  no_address             UINT64   non-null — rows whose ATP feature gives no address
+  coarse                 UINT64   non-null — ... gives only areas, such as a city or postcode
+  fine_unparsed          UINT64   non-null — ... gives a fine address that we couldn't turn into OSM tags
+  fine                   UINT64   non-null — ... gives a fine address that we turned into OSM tags
+  unsplit                UINT64   non-null — fine_unparsed rows where we found no street in the address
+  partly_parsed          UINT64   non-null — fine rows with parts of the line not understood
 creates                  STRUCT   nullable — new places for edits.parquet, see below
   candidates             UINT64   non-null — features that could have become a new place
   creates                UINT64   non-null — new places with a feature of the spider among their sources
@@ -348,39 +349,56 @@ from before brawer/osmdiffs#975 lack it.
 
 ### Addresses
 
-`addresses` says, for each country, what became of the addresses of
-the spider's features: how far we got in turning them into the
+`addresses` says, for each country, how fine the addresses of the
+spider's features are, and how many of them we turned into the
 [`address`](CONFLATED_PARQUET.md#address) of `conflated.parquet`,
 that is, into OpenStreetMap tags (see
 [brawer/osmdiffs#1158](https://github.com/brawer/osmdiffs/issues/1158)).
-Each row of the spider counts in exactly one of these, under the
-country its AllThePlaces feature lies in:
 
-- `no_address`: the feature has no `addr:street`,
-  `addr:street_address` or `addr:full`. Many spiders give only a
-  postcode and city, or nothing.
-- `unsplit`: it has one, but we found no street and house number in
-  it, such as in `The Mall`, `Shop 27 Ipswich Riverlink Shopping
-  Centre`, a Japanese block address, or a street corner whose two
-  streets we can't tell apart.
-- `street_not_found`: we found a street in it, but no street of that
-  name is unique within about 1 km in OpenStreetMap, so the row has no
-  `address`. Either the spider misspells its streets, OpenStreetMap
-  lacks the street, or the spider's coordinates are far off.
-- `partly_parsed`: the row has an `address`, but parts of the
-  one-line address went into none of its tags, and aren't the
-  feature's city or postcode either; see `address.unparsed` in
+An address is *fine* if it locates the building, as needed to send a
+letter: a house number, a block or a kilometre along a road, or a
+line that says there is no house number, along with what it belongs
+to. That is a street in most countries, but it may also be a place, a
+housing estate, or a block in Japan. An address is *coarse* if it
+names only areas, such as a city, a postcode, a state, or a street
+without a house number. Each row of the spider counts in exactly one
+of the first four, under the country its AllThePlaces feature lies in:
+
+- `no_address`: the feature has no address, or only `addr:country`.
+- `coarse`: it has only area tags, such as `addr:city`,
+  `addr:postcode`, `addr:suburb` or `addr:state`, but no
+  `addr:street`, `addr:street_address`, `addr:full` or
+  `addr:housenumber`. Also counted here is a row whose `address` names
+  only a street, as some Turkish lines do.
+- `fine_unparsed`: it has `addr:street`, `addr:street_address`,
+  `addr:full`, `addr:housenumber`, `addr:block_number` or
+  `addr:conscriptionnumber`, but the row has no `address`.
+  Since we can only go by the tags, a line like `The Mall`, which
+  names no building, counts here too.
+- `fine`: the row has an `address` that locates the building.
+
+Their sum over all countries is `rows`. The last two count some of
+these rows again, to say why:
+
+- `unsplit`: `fine_unparsed` rows where we found no street and house
+  number in the address, such as in `Shop 27 Ipswich Riverlink
+  Shopping Centre`, a Japanese block address, a street corner whose
+  two streets we can't tell apart, or a house number without a street.
+  The rest of `fine_unparsed` named a street, but no street of that
+  name is unique within about 1 km in OpenStreetMap: either the spider
+  misspells its streets, OpenStreetMap lacks the street, or the
+  spider's coordinates are far off.
+- `partly_parsed`: `fine` rows where parts of the one-line address
+  went into none of the tags, and aren't the feature's city or
+  postcode either; see `address.unparsed` in
   [`CONFLATED_PARQUET.md`](CONFLATED_PARQUET.md#address).
-- `parsed`: the row has an `address`, and we understood all of the
-  one-line address, or AllThePlaces gave `addr:street` and
-  `addr:housenumber` apart.
 
-Their sum over all countries is `rows`. A spider with many `unsplit`
-rows in a country where most spiders have few likely writes its
-addresses in an unusual way, or puts other text into them. Countries
-are sorted by code, with features outside any country (a null
-`country`) first. Files from before this column lack it; files made
-from a `conflated.parquet` without `address` have an empty list.
+A spider with many `unsplit` rows in a country where most spiders have
+few likely writes its addresses in an unusual way, or puts other text
+into them. Countries are sorted by code, with features outside any
+country (a null `country`) first. Files from before this column lack
+it; files made from a `conflated.parquet` without `address` have an
+empty list.
 
 ### Why features are missing
 

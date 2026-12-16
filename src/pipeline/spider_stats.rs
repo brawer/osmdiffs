@@ -327,38 +327,96 @@ struct RowInfo {
 /// What became of the address of an ATP feature in `conflated.parquet`,
 /// for the `addresses` of `spider-stats.parquet`; see
 /// brawer/osmdiffs#1158 and `docs/outputs/SPIDER_STATS.md`.
+///
+/// An address is *fine* if it locates the building, as needed to send
+/// a letter: a house number, a block or a kilometre, or a line that
+/// says there is no house number, along with what it belongs to, such
+/// as a street, a place or a housing estate. It is *coarse* if it
+/// names only an area, such as a city, a postcode or a street.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AddressState {
-    /// No `addr:street`, `addr:street_address` or `addr:full`.
+    /// No address at all, or only the country.
     NoAddress,
-    /// No street and house number were found in the address.
+    /// Only areas: a city, postcode, suburb, state and such, but no
+    /// `addr:street`, `addr:street_address`, `addr:full` or
+    /// `addr:housenumber`. Or an `address` was found, but it names
+    /// only a street, as some Turkish lines do.
+    Coarse,
+    /// A fine address that we couldn't turn into OSM tags, since no
+    /// street and house number were found in it, or ATP gives a house
+    /// number without a street.
     Unsplit,
-    /// A street was found in the address, but no street of that name
-    /// is unique nearby in OSM, so there is no `address`.
+    /// A fine address in which we found a street, but no street of
+    /// that name is unique nearby in OSM, so there is no `address`.
     StreetNotFound,
-    /// An `address` was found, but some of the one-line address went
-    /// into none of its tags: `address.unparsed` isn't empty.
+    /// A fine `address` was found, but some of the one-line address
+    /// went into none of its tags: `address.unparsed` isn't empty.
     PartlyParsed,
-    /// An `address` was found, and all of the one-line address was
+    /// A fine `address` was found, and all of the one-line address was
     /// understood, or ATP gave street and house number apart.
     Parsed,
 }
 
 impl AddressState {
-    /// The names of the counts in `addresses`, in the order of
-    /// [AddressState::index].
-    const NAMES: [&str; 5] = [
+    /// The names of the counts in `addresses`. The first four add up
+    /// to the rows; the last two count some of `fine_unparsed` and
+    /// `fine` again.
+    const NAMES: [&str; 6] = [
         "no_address",
+        "coarse",
+        "fine_unparsed",
+        "fine",
         "unsplit",
-        "street_not_found",
         "partly_parsed",
-        "parsed",
     ];
 
-    fn index(self) -> usize {
-        self as usize
+    /// The positions in [AddressState::NAMES] of the counts that a row
+    /// in this state adds to.
+    fn counts(self) -> &'static [usize] {
+        match self {
+            AddressState::NoAddress => &[0],
+            AddressState::Coarse => &[1],
+            AddressState::Unsplit => &[2, 4],
+            AddressState::StreetNotFound => &[2],
+            AddressState::PartlyParsed => &[3, 5],
+            AddressState::Parsed => &[3],
+        }
     }
 }
+
+/// Keys of ATP or `address` tags that name an area, not a building;
+/// see [AddressState::Coarse].
+const COARSE_KEYS: [&str; 12] = [
+    "addr:city",
+    "addr:postcode",
+    "addr:suburb",
+    "addr:district",
+    "addr:subdistrict",
+    "addr:neighbourhood",
+    "addr:quarter",
+    "addr:hamlet",
+    "addr:place",
+    "addr:county",
+    "addr:province",
+    "addr:state",
+];
+
+/// Keys of `address` tags that locate a building on its street, place
+/// or estate; see [AddressState].
+const FINE_KEYS: [&str; 4] = [
+    "addr:housenumber",
+    "nohousenumber",
+    "addr:milestone",
+    "addr:street:corner",
+];
+
+/// Keys of ATP tags that give a fine address without a street; see
+/// [AddressState::Unsplit].
+const FINE_WITHOUT_STREET_KEYS: [&str; 3] = [
+    "addr:housenumber",
+    "addr:block_number",
+    "addr:conscriptionnumber",
+];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Relation {
@@ -444,8 +502,7 @@ struct Spider {
     locations: Vec<(f64, f64)>,
     /// By country and Wikidata ID; 0 for features without one.
     brands: HashMap<(Option<Country>, u64), Brand>,
-    /// Rows by country and [AddressState], indexed by
-    /// [AddressState::index].
+    /// Rows by country, counted as [AddressState::counts] says.
     addresses: HashMap<Option<Country>, [u64; AddressState::NAMES.len()]>,
     /// Refs that more than one row has; see [add_repeated_refs].
     duplicate_refs: u64,
@@ -522,7 +579,10 @@ impl Spider {
             self.locations.push(l);
         }
         if let Some(state) = row.address {
-            self.addresses.entry(row.country).or_default()[state.index()] += 1;
+            let counts = self.addresses.entry(row.country).or_default();
+            for &i in state.counts() {
+                counts[i] += 1;
+            }
         }
         let ids = if row.wikidata.is_empty() {
             vec![0]
@@ -978,12 +1038,23 @@ fn address_state(
         .as_any()
         .downcast_ref::<arrow::array::StructArray>()
         .context("address is not a struct")?;
+    let has = |tags: &[(String, String)], keys: &[&str]| {
+        tags.iter()
+            .any(|(k, v)| keys.contains(&k.as_str()) && !v.trim().is_empty())
+    };
     if address.is_null(row) {
         return Ok(Some(match split_outcome(atp_tags) {
+            SplitOutcome::NoAddress if has(atp_tags, &FINE_WITHOUT_STREET_KEYS) => {
+                AddressState::Unsplit
+            }
+            SplitOutcome::NoAddress if has(atp_tags, &COARSE_KEYS) => AddressState::Coarse,
             SplitOutcome::NoAddress => AddressState::NoAddress,
             SplitOutcome::Unsplit => AddressState::Unsplit,
             SplitOutcome::Split => AddressState::StreetNotFound,
         }));
+    }
+    if !has(&get_tags(address, "tags", row)?, &FINE_KEYS) {
+        return Ok(Some(AddressState::Coarse));
     }
     let unparsed = address
         .column_by_name("unparsed")
@@ -1981,8 +2052,8 @@ mod tests {
         assert_eq!(s.brands[&(ch, 379911)].same, 4);
         assert_eq!(s.brands[&(None, 0)].missing_in_osm, 2);
         assert_eq!(s.addresses.len(), 2);
-        assert_eq!(s.addresses[&ch], [0, 0, 0, 0, 4]);
-        assert_eq!(s.addresses[&None], [1, 0, 0, 0, 0]);
+        assert_eq!(s.addresses[&ch], [0, 0, 0, 4, 0, 0]);
+        assert_eq!(s.addresses[&None], [1, 0, 0, 0, 0, 0]);
         assert_eq!(Spider::default().opening_hours_top_share(), None);
         // Four features at positions 1, 2, 3, 3 all of one kind and
         // brand: the two at 3 stack.
@@ -1996,23 +2067,41 @@ mod tests {
     fn test_address_state() -> Result<()> {
         use arrow::array::{ListBuilder, StructArray, UInt32Builder};
         use arrow::buffer::NullBuffer;
+        // The `address` of each row: found tags and unparsed runs, or
+        // `None` for none.
+        let found = [("addr:housenumber", "5"), ("addr:street", "Hauptstrasse")];
+        type Found<'a> = (&'a [(&'a str, &'a str)], &'a [u32]);
+        let rows: [Option<Found>; 5] = [
+            Some((&found, &[])),
+            Some((&found, &[4])),
+            // Only a street, as from `Cumhuriyet Mh. Karlıdere Cd.`.
+            Some((&[("addr:street", "Karlıdere Caddesi")], &[])),
+            None,
+            None,
+        ];
+        let mut tags_builder = MapBuilder::new(None, StringBuilder::new(), StringBuilder::new());
         let mut unparsed = ListBuilder::new(UInt32Builder::new());
-        // Found: all understood, partly understood. Then not found.
-        unparsed.append(true);
-        unparsed.values().append_value(4);
-        unparsed.append(true);
-        for _ in 0..3 {
+        for row in &rows {
+            let (tags, runs) = row.unwrap_or((&[], &[]));
+            for (k, v) in tags {
+                tags_builder.keys().append_value(k);
+                tags_builder.values().append_value(v);
+            }
+            tags_builder.append(row.is_some())?;
+            unparsed.values().append_slice(runs);
             unparsed.append(true);
         }
+        let tags_array: ArrayRef = Arc::new(tags_builder.finish());
         let unparsed: ArrayRef = Arc::new(unparsed.finish());
         let address = StructArray::try_new(
-            Fields::from(vec![Field::new(
-                "unparsed",
-                unparsed.data_type().clone(),
-                false,
-            )]),
-            vec![unparsed],
-            Some(NullBuffer::from(vec![true, true, false, false, false])),
+            Fields::from(vec![
+                Field::new("tags", tags_array.data_type().clone(), true),
+                Field::new("unparsed", unparsed.data_type().clone(), false),
+            ]),
+            vec![tags_array, unparsed],
+            Some(NullBuffer::from(
+                rows.iter().map(Option::is_some).collect::<Vec<_>>(),
+            )),
         )?;
         let batch = RecordBatch::try_from_iter([("address", Arc::new(address) as ArrayRef)])?;
         let tags = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
@@ -2021,30 +2110,28 @@ mod tests {
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect()
         };
-        let line = tags(&[("addr:street_address", "Hauptstrasse 5")]);
-        assert_eq!(address_state(&batch, 0, &line)?, Some(AddressState::Parsed));
-        assert_eq!(
-            address_state(&batch, 1, &line)?,
-            Some(AddressState::PartlyParsed)
-        );
-        assert_eq!(
-            address_state(&batch, 2, &tags(&[("name", "Migros")]))?,
-            Some(AddressState::NoAddress)
-        );
-        assert_eq!(
-            address_state(&batch, 3, &tags(&[("addr:full", "The Mall")]))?,
-            Some(AddressState::Unsplit)
-        );
-        assert_eq!(
-            address_state(&batch, 4, &line)?,
-            Some(AddressState::StreetNotFound)
-        );
+        let state = |row: usize, atp: &[(&str, &str)]| address_state(&batch, row, &tags(atp));
+        let line = [("addr:street_address", "Hauptstrasse 5")];
+        assert_eq!(state(0, &line)?, Some(AddressState::Parsed));
+        assert_eq!(state(1, &line)?, Some(AddressState::PartlyParsed));
+        let turkish = [("addr:full", "Cumhuriyet Mh. Karlıdere Cd.")];
+        assert_eq!(state(2, &turkish)?, Some(AddressState::Coarse));
+        // Rows 3 and 4 have no `address`.
+        let none = Some(AddressState::NoAddress);
+        assert_eq!(state(3, &[("name", "Migros")])?, none);
+        assert_eq!(state(3, &[("addr:country", "CH")])?, none);
+        let city = [("addr:city", "Zürich"), ("addr:postcode", "8001")];
+        assert_eq!(state(3, &city)?, Some(AddressState::Coarse));
+        let unsplit = Some(AddressState::Unsplit);
+        assert_eq!(state(3, &[("addr:full", "The Mall")])?, unsplit);
+        assert_eq!(state(3, &[("addr:housenumber", "5")])?, unsplit);
+        assert_eq!(state(4, &line)?, Some(AddressState::StreetNotFound));
         // A `conflated.parquet` from before its `address` column.
         let old = RecordBatch::try_from_iter([(
             "x",
             Arc::new(StringArray::from(vec!["a"])) as ArrayRef,
         )])?;
-        assert_eq!(address_state(&old, 0, &line)?, None);
+        assert_eq!(address_state(&old, 0, &tags(&line))?, None);
         Ok(())
     }
 
@@ -2562,7 +2649,8 @@ mod tests {
                 .unwrap()
                 .value(0)
         });
-        assert_eq!(counts, [0, 0, 1, 0, 1]);
+        // One fine and parsed, one fine whose street wasn't found.
+        assert_eq!(counts, [0, 0, 1, 1, 0, 0]);
         assert_eq!(addresses.value(1).len(), 0);
 
         // The only brand of denner's features names it; `unknown` has

@@ -407,16 +407,17 @@ fn assert_spider_stats(path: &Path) -> Result<()> {
     // What became of each spider's addresses, summed over countries.
     let addresses = column("addresses");
     let addresses = addresses.as_any().downcast_ref::<ListArray>().unwrap();
-    let address_counts: Vec<[u64; 5]> = (0..spiders.len())
+    let address_counts: Vec<[u64; 6]> = (0..spiders.len())
         .map(|row| {
             let entries = addresses.value(row);
             let entries = entries.as_any().downcast_ref::<StructArray>().unwrap();
             [
                 "no_address",
+                "coarse",
+                "fine_unparsed",
+                "fine",
                 "unsplit",
-                "street_not_found",
                 "partly_parsed",
-                "parsed",
             ]
             .map(|name| {
                 let c = entries.column_by_name(name).expect(name);
@@ -425,23 +426,25 @@ fn assert_spider_stats(path: &Path) -> Result<()> {
             })
         })
         .collect();
-    // Denner, MediaMarkt and Tchibo give addresses that the fixture's
-    // streets confirm; Misenso and Winterthur give none.
+    // Denner, MediaMarkt and Tchibo give fine addresses that the
+    // fixture's streets confirm; Misenso gives none, and Winterthur
+    // only coarse ones.
     assert_eq!(
         address_counts,
         [
-            [0, 0, 0, 0, 1],
-            [0, 0, 0, 0, 0],
-            [0, 0, 0, 0, 1],
-            [3, 0, 0, 0, 0],
-            [0, 0, 0, 0, 1],
-            [2, 0, 0, 0, 0],
+            [0, 0, 0, 1, 0, 0],
+            [0, 0, 0, 0, 0, 0],
+            [0, 0, 0, 1, 0, 0],
+            [3, 0, 0, 0, 0, 0],
+            [0, 0, 0, 1, 0, 0],
+            [0, 2, 0, 0, 0, 0],
         ]
     );
     // They add up to the rows.
     let rows = numbers("rows");
     for (row, counts) in address_counts.iter().enumerate() {
-        assert_eq!(counts.iter().sum::<u64>(), rows[row], "{}", spiders[row]);
+        let total: u64 = counts[..4].iter().sum();
+        assert_eq!(total, rows[row], "{}", spiders[row]);
     }
 
     // Why features are missing in OSM adds up to how many are.
