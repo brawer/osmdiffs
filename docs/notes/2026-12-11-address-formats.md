@@ -753,8 +753,20 @@ the last two mostly next to a street. In Almaty both occur:
 the microdistrict's name: no object is called `Аксай 4-й
 микрорайон`. One microdistrict is also spelled in many ways:
 `микрорайон Самал-2`, `Самал 2-й микрорайон`, `Самал 2`, `Самал-2`.
-We couldn't query Overpass or Geofabrik's regional taginfo from where
-we worked, so these numbers are for the whole planet.
+These numbers are for the whole planet.
+
+In Geofabrik's Kazakhstan extract of 2026-12-15, the addresses that
+name a microdistrict (in Russian or Kazakh) and no street have it in:
+
+| | `addr:place` | `addr:street` |
+|---|---:|---:|
+| Almaty | 2,965 | 4,171 |
+| Karaganda | 719 | 256 |
+| Kazakhstan | 7,485 | 36,743 |
+
+In Karaganda, `addr:quarter` mostly repeats `addr:place`. For 69% of
+the objects with such an `addr:street`, a road of that name exists
+somewhere in Kazakhstan; for an `addr:place`, 30%.
 
 - `split_microdistrict` in `src/matchers/address/microdistrict.rs`
   finds a part that starts with a microdistrict or quarter word and
@@ -791,6 +803,26 @@ changed. How often OSM knows the microdistrict shows only in a run,
 as `microdistrict_street`, `microdistrict_place` and
 `microdistrict_not_found` in the `conflate.address: street lookups`
 log line.
+
+To check the order of the lookup, we ran it on the Kazakhstan extract
+itself, for each OSM address with a microdistrict (in Russian) and no
+other street: did a road, an `addr:place` of other addresses, or a
+`place=suburb`, `quarter` or `neighbourhood` node of that name lie
+within about 1 km, with names folded as `microdistrict_key` does?
+Then we compared the tag the lookup would pick with the one the
+mapper chose:
+
+| order | same tag | other tag | nothing found |
+|---|---:|---:|---:|
+| street, then `addr:place` and place nodes (this rule) | 25,930 | 4,993 | 10,353 |
+| `addr:place` and place nodes, then street | 24,052 | 6,871 | 10,353 |
+| `addr:place` of addresses, then street, then place nodes | 26,997 | 3,926 | 10,353 |
+
+The last order agrees a little more often, but the neighbourhood-name
+index doesn't tell the `addr:place` of addresses from place nodes, so
+we kept the first. Most of the addresses where nothing is found have
+an `addr:street` that no road nearby has, such as `Микрорайон Асар` in
+Shymkent (1,656 objects); the lookup suggests nothing for these.
 
 Not yet handled: a building after `стр.` (`г.Караганда, мкр.Орбита-1,
 стр.16А`, `г Камышин, мкр 5-й, стр 57а`), since `стр.` is also a
