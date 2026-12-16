@@ -19,6 +19,7 @@ mod feature_index;
 mod geometry_store;
 mod geometry_table;
 mod graph;
+mod layout;
 mod records;
 mod sorted_u64_index;
 mod street_table;
