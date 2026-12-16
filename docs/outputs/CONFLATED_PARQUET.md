@@ -488,7 +488,8 @@ district where OpenStreetMap's addresses give the city gives the city:
 `Berlin-Neukölln` and `Charlottenburg` give `Berlin`, `Ealing` gives
 `London`. A city that OpenStreetMap maps only as a place node keeps
 its spelling, apart from letter case and accents (`BASEL` gives
-`Basel`). In Switzerland, the canton is left out: `Stalden VS` and
+`Basel`), unless the value is another name of the node, such as its
+English one (`GENEVA` outside the city of Geneva gives `Genève`). In Switzerland, the canton is left out: `Stalden VS` and
 `Pfäffikon (SZ)` give `Stalden` and `Pfäffikon`, and the canton goes
 to `addr:state` (`VS`) unless AllThePlaces gives `addr:state` itself;
 a city without a canton gives no `addr:state`. If the city can't be
@@ -500,6 +501,12 @@ units](../notes/2026-12-12-admin-units.md).
 ```text
 {"tags": {"addr:city": "Berlin", "addr:housenumber": "5", "addr:street": "Karl-Marx-Straße"}}
 ```
+
+If AllThePlaces gives no `addr:city`, but a one-line address with
+more than a street, `address` has the city that the line names, if
+it is a unit that OpenStreetMap's addresses use as their city, or
+else a city or town node: `Spitalgasse 2, 8001 Zuerich, Schweiz`
+gives `Zürich`, `Kaiserdamm 1, Charlottenburg` gives `Berlin`.
 
 `line` is the AllThePlaces tag that `tags` were split from:
 `addr:street`, `addr:street_address` or `addr:full`, the first of
