@@ -62,7 +62,7 @@ macro_rules! info_with_memory {
     }};
 }
 
-mod address;
+pub(super) mod address;
 mod admin_units;
 mod city_names;
 pub(super) mod deletion;
