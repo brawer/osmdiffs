@@ -16,7 +16,8 @@
 
 use super::city_names::{CityNames, How, place_nodes, split_canton, strip_canton};
 use super::state_conventions::{
-    Form, SLOTS, StateConventions, StateKey, classify, slot, slot_parts, slots_string, top_string,
+    Form, SLOTS, StateConventions, StateKey, classify, names_country, slot, slot_parts,
+    slots_string, top_string,
 };
 use crate::matchers::street::match_key;
 use crate::places::Place;
@@ -81,6 +82,9 @@ struct AtpStateCounts {
     no_units: u64,
     /// Values that name none of the units around.
     no_match: u64,
+    /// Values that name the country itself, such as
+    /// `addr:state=Thailand`, which would rather be dropped.
+    names_country: u64,
     /// Values that name a unit, by (key, form).
     slots: [u64; SLOTS],
     /// Values whose unit has too few OSM features for a convention of
@@ -96,6 +100,15 @@ struct AtpStateCounts {
     other_key: u64,
     /// Values that differ in both.
     other_key_and_form: u64,
+    /// Values that don't follow the convention, but whose unit is not
+    /// of the kind that OSM's values of the convention's key name in
+    /// the country, such as a region (`Lombardia`) where Italy's
+    /// `addr:province` names the *provincia*. Not rewritten.
+    other_level: u64,
+    /// Values that don't follow the convention, but for which no value
+    /// in its form is known: the unit has no `ref`, or OSM's features
+    /// never spell it in that form. Not rewritten.
+    no_value: u64,
     /// What a rewrite would do, such as
     /// `addr:state=Ontario→addr:province=ON`, and how often.
     rewrites: HashMap<String, u64>,
@@ -425,15 +438,17 @@ impl<'a> AdminUnits<'a> {
             return;
         }
         let Some((i, form)) = classify(value, units) else {
-            counts.no_match += 1;
+            if names_country(value, units) {
+                counts.names_country += 1;
+            } else {
+                counts.no_match += 1;
+            }
             return;
         };
         counts.slots[slot(key, form)] += 1;
         let unit = &units[i];
-        let convention = match conventions
-            .unit(unit.feature_id())
-            .and_then(|u| u.convention())
-        {
+        let learned = conventions.unit(unit.feature_id());
+        let convention = match learned.and_then(|u| u.convention()) {
             Some((key, form, _)) => Some((key, form)),
             None => {
                 let by_country = conventions.country_convention(country).map(slot_parts);
@@ -447,20 +462,34 @@ impl<'a> AdminUnits<'a> {
             counts.no_convention += 1;
             return;
         };
-        match (to_key == key, to_form == form) {
-            (true, true) => {
-                counts.agree += 1;
-                return;
-            }
-            (true, false) => counts.other_form += 1,
-            (false, true) => counts.other_key += 1,
-            (false, false) => counts.other_key_and_form += 1,
+        if (to_key, to_form) == (key, form) {
+            counts.agree += 1;
+            return;
         }
-        let to_value = match to_form {
-            Form::Ref => unit.reference().unwrap_or("?"),
-            Form::Name => unit.name(),
-            other => other.label(),
+        if conventions.key_kind(country, to_key) != Some(unit.kind()) {
+            counts.other_level += 1;
+            return;
+        }
+        // As OSM's own features spell the unit in that form, else its
+        // `ref` or `name`.
+        let to_value = learned
+            .and_then(|u| u.spelling(slot(to_key, to_form)))
+            .or(match to_form {
+                Form::Ref => unit.reference(),
+                Form::Name => Some(unit.name()),
+                _ => None,
+            });
+        let Some(to_value) = to_value else {
+            counts.no_value += 1;
+            return;
         };
+        if to_key == key {
+            counts.other_form += 1;
+        } else if to_form == form {
+            counts.other_key += 1;
+        } else {
+            counts.other_key_and_form += 1;
+        }
         let rewrite = format!("{}={value}→{}={to_value}", key.tag(), to_key.tag());
         *counts.rewrites.entry(rewrite).or_default() += 1;
     }
@@ -587,12 +616,15 @@ impl<'a> AdminUnits<'a> {
             addr_province = sum(|c| c.keys[StateKey::Province as usize]),
             no_units = sum(|c| c.no_units),
             no_match = sum(|c| c.no_match),
+            names_country = sum(|c| c.names_country),
             no_convention = sum(|c| c.no_convention),
             by_country = sum(|c| c.by_country),
             agree = sum(|c| c.agree),
             other_form = sum(|c| c.other_form),
             other_key = sum(|c| c.other_key),
-            other_key_and_form = sum(|c| c.other_key_and_form);
+            other_key_and_form = sum(|c| c.other_key_and_form),
+            other_level = sum(|c| c.other_level),
+            no_value = sum(|c| c.no_value);
             "admin units: ATP addr:state against OSM conventions"
         );
         let mut countries: Vec<(&[u8; 2], &AtpStateCounts)> = all.iter().collect();
@@ -606,12 +638,15 @@ impl<'a> AdminUnits<'a> {
                 addr_province = c.keys[StateKey::Province as usize],
                 no_units = c.no_units,
                 no_match = c.no_match,
+                names_country = c.names_country,
                 no_convention = c.no_convention,
                 by_country = c.by_country,
                 agree = c.agree,
                 other_form = c.other_form,
                 other_key = c.other_key,
                 other_key_and_form = c.other_key_and_form,
+                other_level = c.other_level,
+                no_value = c.no_value,
                 forms = slots_string(&c.slots).as_str(),
                 top_rewrites = top_string(
                     c.rewrites.iter().map(|(r, n)| (r.clone(), *n)),
@@ -867,6 +902,67 @@ mod tests {
         assert_eq!(ch.no_match, 1);
         assert_eq!(ch.rewrites["addr:state=Zürich→addr:state=ZH"], 1);
         assert_eq!(ch.rewrites["addr:province=ZH→addr:state=ZH"], 1);
+        drop(all);
+        units.log_counts();
+        Ok(())
+    }
+
+    /// Italy, where `addr:province` names the *provincia*, never the
+    /// region or the country (#1185).
+    #[test]
+    fn test_atp_states_level() -> anyhow::Result<()> {
+        let dir = TempDir::new()?;
+        let path = dir.path().join("admin.table");
+        let mut writer = AdminTableWriter::create(&path, 1)?;
+        let covering = [(
+            CellID::from(s2::latlng::LatLng::from_degrees(45.5, 9.2)).parent(6),
+            false,
+        )];
+        let mut add = |id: u64, kind: &str, name: &str, reference: Option<&str>, key: &str| {
+            writer.add(&NewAdminUnit {
+                feature_id: id,
+                kind,
+                name,
+                reference,
+                localized: &[],
+                keys: &[(key, NameKind::Current, name)],
+                geometry: &square(9.0, 45.0, 1.0),
+                covering: &covering,
+            })
+        };
+        add(1, "admin_level=2", "Italia", None, "italia")?;
+        add(2, "admin_level=4", "Lombardia", None, "lombardia")?;
+        add(3, "admin_level=6", "Milano", Some("MI"), "milano")?;
+        let mut units = AdminUnits::new(Some(writer.finish()?));
+        let mut learned = StateConventions::default();
+        {
+            let table = units.table().expect("table");
+            let found = table.units_at(45.5, 9.2, &mut AdminLookupStats::default());
+            assert_eq!(found.len(), 3);
+            for _ in 0..super::super::state_conventions::MIN_COUNTRY_SAMPLES {
+                learned.add(*b"IT", StateKey::Province, "MI", &found);
+            }
+            learned.add(*b"IT", StateKey::Province, "Italia", &found);
+        }
+        units.set_state_conventions(learned);
+        let atp = |key: &str, value: &str| place(45.5, 9.2, &[(key, value)]);
+        units.observe(&atp("addr:state", "Italia"), None);
+        units.observe(&atp("addr:state", "Lombardia"), None);
+        units.observe(&atp("addr:state", "MI"), None);
+        units.observe(&atp("addr:province", "Milano"), None);
+        units.observe(&atp("addr:province", "MI"), None);
+        let all = units.atp_states.lock().expect("lock");
+        let it = &all[b"IT"];
+        assert_eq!(it.values, 5);
+        assert_eq!(it.names_country, 1);
+        assert_eq!(it.no_match, 0);
+        assert_eq!(it.other_level, 1);
+        assert_eq!(it.agree, 1);
+        assert_eq!(it.other_key, 1);
+        assert_eq!(it.other_form, 1);
+        assert_eq!(it.rewrites.len(), 2);
+        assert_eq!(it.rewrites["addr:state=MI→addr:province=MI"], 1);
+        assert_eq!(it.rewrites["addr:province=Milano→addr:province=MI"], 1);
         drop(all);
         units.log_counts();
         Ok(())

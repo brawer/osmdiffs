@@ -171,6 +171,31 @@ thin country conventions are left out. Canada, Mexico, Argentina,
 Brazil, Poland and Vietnam are mixed in OSM itself, so their ATP
 values are better left as they are.
 
+## Changed for the next run
+
+The four problems above are fixed in the logs, so that the next run
+measures what a rewrite would really do. The `address` column still
+doesn't change.
+
+1. A unit of `admin_level=2` never counts as named. Values that name
+   the country are logged as `names_country`, for OSM's values and for
+   ATP's, and are not rewritten.
+2. A country gets a convention only if at least 500 of its OSM values
+   name a unit (`min_country_samples`). Below that, ATP's values in
+   units without a convention of their own count as `no_convention`.
+3. For each country and key, the log gives the kind of unit that most
+   OSM values of that key name (`addr_state_kind`,
+   `addr_province_kind`). An ATP value whose unit is of another kind
+   than the convention's key names is logged as `other_level` and not
+   rewritten: `Lombardia` (a region) is not moved to Italy's
+   `addr:province`, which names the *provincia*, and a city such as
+   `San Jose` is not turned into a state code.
+4. Each unit keeps how OSM's features spell it, by key and form. A
+   rewrite takes the most common spelling in the convention's form,
+   else the unit's `ref` or `name`. If there is none, the value is
+   logged as `no_value` and not rewritten, instead of `?` or the
+   form's label.
+
 ## Not in this step
 
 - Rewriting ATP's `addr:state` in the `address` column.
