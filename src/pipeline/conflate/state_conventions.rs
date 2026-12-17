@@ -25,6 +25,16 @@ use std::collections::HashMap;
 /// the country's convention would apply.
 pub(super) const MIN_SAMPLES: u64 = 10;
 
+/// A country's convention needs at least this many OSM values that
+/// name a unit. In the v0.9.9 run, Great Britain had 111 and Germany
+/// 98, too few to tell anything, yet they moved all of France's regions
+/// to `addr:province`.
+pub(super) const MIN_COUNTRY_SAMPLES: u64 = 500;
+
+/// The kind of unit that is a whole country. A value that names it,
+/// such as `addr:state=Thailand`, names no state-level unit.
+const COUNTRY_KIND: &str = "admin_level=2";
+
 /// How many countries the log lists.
 const TOP_COUNTRIES: usize = 60;
 
@@ -136,28 +146,47 @@ fn rank(kind: &str) -> u16 {
         .unwrap_or(100)
 }
 
+/// How `value` names `unit`, if it does; `key` caches the value's
+/// match key.
+fn form_of(value: &str, unit: &AdminUnit, key: &mut Option<String>) -> Option<Form> {
+    if unit.reference() == Some(value) {
+        Some(Form::Ref)
+    } else if unit.name() == value {
+        Some(Form::Name)
+    } else if unit.localized_names().any(|(_, n)| n == value) {
+        Some(Form::Localized)
+    } else {
+        let key = key.get_or_insert_with(|| match_key(value));
+        match unit.match_key(key) {
+            Some((NameKind::Current, _)) => Some(Form::Folded),
+            Some((NameKind::Alternative, _)) => Some(Form::Alternative),
+            Some((NameKind::Historic, _)) => Some(Form::Historic),
+            None => None,
+        }
+    }
+}
+
+/// Whether `value` names the country of `units` rather than a unit in
+/// it, as `addr:state=Thailand` or `UK` do.
+pub(super) fn names_country(value: &str, units: &[AdminUnit]) -> bool {
+    let mut key = None;
+    units
+        .iter()
+        .filter(|u| u.kind() == COUNTRY_KIND)
+        .any(|u| form_of(value, u, &mut key).is_some())
+}
+
 /// Which of `units` the value names, and how; `None` if it names none.
 /// If it names several, the best [Form] wins, then the highest unit.
+/// A country never counts; see [names_country].
 pub(super) fn classify<'t>(value: &str, units: &[AdminUnit<'t>]) -> Option<(usize, Form)> {
     let mut key: Option<String> = None;
     let mut best: Option<(Form, u16, u64, usize)> = None;
     for (i, unit) in units.iter().enumerate() {
-        let form = if unit.reference() == Some(value) {
-            Some(Form::Ref)
-        } else if unit.name() == value {
-            Some(Form::Name)
-        } else if unit.localized_names().any(|(_, n)| n == value) {
-            Some(Form::Localized)
-        } else {
-            let key = key.get_or_insert_with(|| match_key(value));
-            match unit.match_key(key) {
-                Some((NameKind::Current, _)) => Some(Form::Folded),
-                Some((NameKind::Alternative, _)) => Some(Form::Alternative),
-                Some((NameKind::Historic, _)) => Some(Form::Historic),
-                None => None,
-            }
-        };
-        let Some(form) = form else {
+        if unit.kind() == COUNTRY_KIND {
+            continue;
+        }
+        let Some(form) = form_of(value, unit, &mut key) else {
             continue;
         };
         let candidate = (form, rank(unit.kind()), unit.feature_id(), i);
@@ -177,6 +206,9 @@ pub(super) struct UnitCounts {
     pub(super) country: [u8; 2],
     /// Features by (key, form); see [slot].
     pub(super) slots: [u64; SLOTS],
+    /// How the features spell the unit, by (key, form): `Vic` and
+    /// `VIC` are both [Form::Folded] or [Form::Ref] of Victoria.
+    pub(super) spellings: HashMap<(usize, String), u64>,
 }
 
 impl UnitCounts {
@@ -195,6 +227,15 @@ impl UnitCounts {
         let (key, form) = slot_parts(slot);
         Some((key, form, n as f64 / total as f64))
     }
+
+    /// The spelling that most features use in `slot`, if any does.
+    pub(super) fn spelling(&self, slot: usize) -> Option<&str> {
+        self.spellings
+            .iter()
+            .filter(|((s, _), _)| *s == slot)
+            .max_by(|a, b| a.1.cmp(b.1).then(b.0.1.cmp(&a.0.1)))
+            .map(|((_, v), _)| v.as_str())
+    }
 }
 
 /// What OSM's features say about one country.
@@ -210,8 +251,12 @@ struct CountryCounts {
     no_match: u64,
     /// Values with no unit around at all.
     no_units: u64,
+    /// Values that name the country itself; see [names_country].
+    names_country: u64,
     /// Values that name a unit, by the unit's kind.
     kinds: HashMap<String, u64>,
+    /// The same, by key; see [StateConventions::key_kind].
+    key_kinds: [HashMap<String, u64>; 2],
 }
 
 /// The conventions learned from OSM, by unit and by country.
@@ -245,13 +290,20 @@ impl StateConventions {
             return;
         }
         let Some((i, form)) = classify(value, units) else {
-            counts.no_match += 1;
+            if names_country(value, units) {
+                counts.names_country += 1;
+            } else {
+                counts.no_match += 1;
+            }
             return;
         };
         let unit = &units[i];
         let slot = slot(key, form);
         counts.slots[slot] += 1;
         *counts.kinds.entry(unit.kind().to_string()).or_default() += 1;
+        *counts.key_kinds[key as usize]
+            .entry(unit.kind().to_string())
+            .or_default() += 1;
         let u = self
             .units
             .entry(unit.feature_id())
@@ -259,9 +311,10 @@ impl StateConventions {
                 name: unit.name().to_string(),
                 kind: unit.kind().to_string(),
                 country,
-                slots: [0; SLOTS],
+                ..Default::default()
             });
         u.slots[slot] += 1;
+        *u.spellings.entry((slot, value.to_string())).or_default() += 1;
     }
 
     pub(super) fn merge(mut self, other: StateConventions) -> StateConventions {
@@ -271,6 +324,9 @@ impl StateConventions {
                     let mine = e.get_mut();
                     for (a, b) in mine.slots.iter_mut().zip(unit.slots) {
                         *a += b;
+                    }
+                    for (spelling, n) in unit.spellings {
+                        *mine.spellings.entry(spelling).or_default() += n;
                     }
                 }
                 std::collections::hash_map::Entry::Vacant(e) => {
@@ -283,6 +339,7 @@ impl StateConventions {
             mine.values += theirs.values;
             mine.no_match += theirs.no_match;
             mine.no_units += theirs.no_units;
+            mine.names_country += theirs.names_country;
             for (a, b) in mine.keys.iter_mut().zip(theirs.keys) {
                 *a += b;
             }
@@ -291,6 +348,11 @@ impl StateConventions {
             }
             for (kind, n) in theirs.kinds {
                 *mine.kinds.entry(kind).or_default() += n;
+            }
+            for (mine, theirs) in mine.key_kinds.iter_mut().zip(theirs.key_kinds) {
+                for (kind, n) in theirs {
+                    *mine.entry(kind).or_default() += n;
+                }
             }
         }
         self.features += other.features;
@@ -305,9 +367,24 @@ impl StateConventions {
     }
 
     /// The convention of `country`: the (key, form) slot that most of
-    /// its values use.
+    /// its values use, if at least [MIN_COUNTRY_SAMPLES] values name a
+    /// unit.
     pub(super) fn country_convention(&self, country: [u8; 2]) -> Option<usize> {
-        majority(&self.countries.get(&country)?.slots).map(|(slot, _)| slot)
+        let counts = self.countries.get(&country)?;
+        if counts.slots.iter().sum::<u64>() < MIN_COUNTRY_SAMPLES {
+            return None;
+        }
+        majority(&counts.slots).map(|(slot, _)| slot)
+    }
+
+    /// The kind of unit that most values of `key` name in `country`,
+    /// such as `admin_level=6` for `addr:province` in Italy, the
+    /// *provincia*.
+    pub(super) fn key_kind(&self, country: [u8; 2], key: StateKey) -> Option<&str> {
+        self.countries.get(&country)?.key_kinds[key as usize]
+            .iter()
+            .max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0)))
+            .map(|(kind, _)| kind.as_str())
     }
 
     /// How well each rule would predict the (key, form) of the values
@@ -358,9 +435,11 @@ impl StateConventions {
             matched = sum(|c| c.slots.iter().sum()),
             no_match = sum(|c| c.no_match),
             no_units = sum(|c| c.no_units),
+            names_country = sum(|c| c.names_country),
             units = self.units.len(),
             units_with_convention = units_with_convention,
             min_samples = MIN_SAMPLES,
+            min_country_samples = MIN_COUNTRY_SAMPLES,
             elapsed_ms = elapsed_ms;
             "admin units: learned addr:state conventions from OSM"
         );
@@ -389,8 +468,13 @@ impl StateConventions {
                 matched = counts.slots.iter().sum::<u64>(),
                 no_match = counts.no_match,
                 no_units = counts.no_units,
+                names_country = counts.names_country,
                 forms = slots_string(&counts.slots).as_str(),
                 kinds = top_string(counts.kinds.iter().map(|(k, n)| (k.clone(), *n)), 3).as_str(),
+                addr_state_kind = self.key_kind(*country, StateKey::State).unwrap_or_default(),
+                addr_province_kind = self
+                    .key_kind(*country, StateKey::Province)
+                    .unwrap_or_default(),
                 country_convention = self
                     .country_convention(*country)
                     .map(slot_label)
@@ -594,10 +678,15 @@ mod tests {
 
         // Nova Scotia has more features, so the country goes by names,
         // which fits 21 of 35 matched values; by unit, 12 + 20 fit.
+        // But 35 values are too few for a convention of the country.
+        assert_eq!(learned.country_convention(ca), None);
         assert_eq!(
-            learned.country_convention(ca).map(slot_label).as_deref(),
-            Some("addr:province=name")
+            learned.key_kind(ca, StateKey::Province),
+            Some("admin_level=4")
         );
+        let ontario = learned.unit(1).expect("Ontario");
+        let slot_ref = slot(StateKey::Province, Form::Ref);
+        assert_eq!(ontario.spelling(slot_ref), Some("ON"));
         let (by_country, by_unit) = learned.rule_shares(ca);
         assert_eq!(round3(by_country), round3(21.0 / 35.0));
         assert_eq!(round3(by_unit), round3(32.0 / 35.0));
@@ -609,6 +698,17 @@ mod tests {
         assert_eq!(
             slots_string(&counts.slots),
             "addr:province=name:21,addr:province=ref:13,addr:state=ref:1"
+        );
+
+        // With enough values, the country gets its convention.
+        let mut more = StateConventions::default();
+        for _ in 0..MIN_COUNTRY_SAMPLES {
+            more.add(ca, StateKey::Province, "Nova Scotia", &ns);
+        }
+        let more = more.merge(StateConventions::default());
+        assert_eq!(
+            more.country_convention(ca).map(slot_label).as_deref(),
+            Some("addr:province=name")
         );
 
         // Merging two halves gives the same counts.
