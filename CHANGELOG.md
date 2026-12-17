@@ -1,5 +1,53 @@
 # Changelog
 
+## [0.9.10](https://github.com/brawer/osmdiffs/compare/v0.9.9...v0.9.10) (2026-12-17)
+
+
+### 🆕 Enhancements
+
+* **address:** count Turkish neighbourhoods found by boundaries ([#1247](https://github.com/brawer/osmdiffs/issues/1247)) ([630c370](https://github.com/brawer/osmdiffs/commit/630c3705f1e5f6c92a49b45c43c3b383f6cd302b))
+* **address:** normalize addr:city to OSM's spelling around the feature ([#1243](https://github.com/brawer/osmdiffs/issues/1243)) ([11eca22](https://github.com/brawer/osmdiffs/commit/11eca224300fb651ed1c4319137d0f95445dc9e3))
+* **address:** split and look up addresses in microdistricts ([#1250](https://github.com/brawer/osmdiffs/issues/1250)) ([80baef4](https://github.com/brawer/osmdiffs/commit/80baef4732386e9d5a931a1ebc7551b132b42412))
+* **address:** split postcodes and recognise places in one-line addresses ([#1242](https://github.com/brawer/osmdiffs/issues/1242)) ([777675a](https://github.com/brawer/osmdiffs/commit/777675a10f0812220741a0f8e8826e292d26c614))
+* **address:** suggest addr:place for Russian villages without streets ([#1251](https://github.com/brawer/osmdiffs/issues/1251)) ([a5155b1](https://github.com/brawer/osmdiffs/commit/a5155b10ea386e15032dde325ffd7f52bb4df6ff))
+* **address:** tag the canton of a Swiss city as addr:state ([#1245](https://github.com/brawer/osmdiffs/issues/1245)) ([39a3c93](https://github.com/brawer/osmdiffs/commit/39a3c9338d8e4754b2ae846707b716902ce04537))
+* **address:** take addr:city from one-line addresses ([#1246](https://github.com/brawer/osmdiffs/issues/1246)) ([91beea8](https://github.com/brawer/osmdiffs/commit/91beea8071c27962834dc0ef8c3d42df72e52a1b))
+* **spider-stats:** count coarse and fine addresses by spider and country ([#1252](https://github.com/brawer/osmdiffs/issues/1252)) ([37f1433](https://github.com/brawer/osmdiffs/commit/37f14332aca56d26c608cfb0a9f07a73d5c1637e))
+* tighten car park matching (10 m by brand, 5 m by position, skip private or oversized lots) ([#1258](https://github.com/brawer/osmdiffs/issues/1258)) ([3e86ac6](https://github.com/brawer/osmdiffs/commit/3e86ac656ed2956951855a7ca80339fbdb24869f))
+
+
+### 🐞 Bug Fixes
+
+* **address:** leave the canton out of Swiss addr:city ([#1244](https://github.com/brawer/osmdiffs/issues/1244)) ([b674f0a](https://github.com/brawer/osmdiffs/commit/b674f0a77e8bed04ecaecfd6be0e46e70e073318))
+* **address:** log addr:state rewrites without countries, thin conventions or level changes ([#1260](https://github.com/brawer/osmdiffs/issues/1260)) ([09839aa](https://github.com/brawer/osmdiffs/commit/09839aa3691ea9a3ffbec7c5e0b9a3753f5b8b0a))
+* **address:** split the remaining Turkish address lines ([#1241](https://github.com/brawer/osmdiffs/issues/1241)) ([06aea1b](https://github.com/brawer/osmdiffs/commit/06aea1b20fa615852ed7ea49bded9c305e1c4e43)), closes [#1199](https://github.com/brawer/osmdiffs/issues/1199)
+* **admin:** keep a polygon unsimplified if simplifying breaks it ([#1239](https://github.com/brawer/osmdiffs/issues/1239)) ([8b3ad7c](https://github.com/brawer/osmdiffs/commit/8b3ad7c039f782b4a86cb1937bafe1e7723cb7d4))
+* **admin:** keep every coordinate when assembling units ([#1237](https://github.com/brawer/osmdiffs/issues/1237)) ([043b6bf](https://github.com/brawer/osmdiffs/commit/043b6bf03e47c37501cea1bd82c663f9d1459fa1))
+* **geometry:** simplify over-budget features with Douglas–Peucker ([#1240](https://github.com/brawer/osmdiffs/issues/1240)) ([e297587](https://github.com/brawer/osmdiffs/commit/e29758719a05a0a619a668d5c2ffd9bd4e7222e6))
+
+
+### ⚡ Performance
+
+* **admin:** cover each polygon of a unit on its own ([#1234](https://github.com/brawer/osmdiffs/issues/1234)) ([04d5f7f](https://github.com/brawer/osmdiffs/commit/04d5f7f8fffc3a013b96dd3d85e1566dbcb14e5a))
+* **admin:** simplify member ways once before stitching ([#1236](https://github.com/brawer/osmdiffs/issues/1236)) ([f8b1470](https://github.com/brawer/osmdiffs/commit/f8b1470ac508ea3e672efdee3ad10eb59b7f43c4))
+* **geometry:** make polygon validity and ring keys O(n log n) ([#1233](https://github.com/brawer/osmdiffs/issues/1233)) ([f0f594f](https://github.com/brawer/osmdiffs/commit/f0f594f87f7c2a325b4a685919a71db288c56017))
+* **geometry:** simplify over-budget features with Douglas–Peucker ([e297587](https://github.com/brawer/osmdiffs/commit/e29758719a05a0a619a668d5c2ffd9bd4e7222e6))
+
+
+### 📚 Documentation
+
+* measurements from the v0.9.9 planet run ([#1228](https://github.com/brawer/osmdiffs/issues/1228)) ([f2d7eac](https://github.com/brawer/osmdiffs/commit/f2d7eac84e750d2339077ef0d5cf00d9145a0f0d))
+
+
+### 🚧 Maintenance
+
+* **ci:** Bump awalsh128/cache-apt-pkgs-action from 2.0.3 to 2.0.4 ([#1254](https://github.com/brawer/osmdiffs/issues/1254)) ([a30cbc5](https://github.com/brawer/osmdiffs/commit/a30cbc585895b165e58b1823fdbf1884ead675fd))
+* **ci:** Bump googleapis/release-please-action from 5.0.0 to 5.0.2 ([#1256](https://github.com/brawer/osmdiffs/issues/1256)) ([2a880c6](https://github.com/brawer/osmdiffs/commit/2a880c6cb0e9c890770c626e46e4b363f07c098e))
+* **ci:** Bump taiki-e/install-action from 2.90.15 to 2.91.1 ([#1255](https://github.com/brawer/osmdiffs/issues/1255)) ([74e620d](https://github.com/brawer/osmdiffs/commit/74e620d15273229ef9f7b92ed7ab7520db743a59))
+* **ci:** Bump the codeql group with 3 updates ([#1253](https://github.com/brawer/osmdiffs/issues/1253)) ([48c7ce1](https://github.com/brawer/osmdiffs/commit/48c7ce181f6d494d2baab5dfc909e2aeb7349d82))
+* **deps:** update geo to 0.34 and use its polygon validation again ([#1235](https://github.com/brawer/osmdiffs/issues/1235)) ([5f72bb1](https://github.com/brawer/osmdiffs/commit/5f72bb174024b495b718695f322a776bae9befc7))
+* **tables:** share file-layout helpers between admin and street tables ([#1257](https://github.com/brawer/osmdiffs/issues/1257)) ([af4d2f0](https://github.com/brawer/osmdiffs/commit/af4d2f0a526959e5d0f5f6d6a21bfc3458efb6f9))
+
 ## [0.9.9](https://github.com/brawer/osmdiffs/compare/v0.9.8...v0.9.9) (2026-12-14)
 
 
