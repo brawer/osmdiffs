@@ -915,8 +915,8 @@ until the full pipeline was proven out:
   and
   [`notes/2026-11-22-parcel-lockers.md`](notes/2026-11-22-parcel-lockers.md)).
   `ParkingMatcher` matches car parks (`amenity=parking`) by position:
-  an OSM car park that contains the ATP point, or is within 10 m, or
-  within 50 m if it has the same brand or operator; one of another
+  an OSM car park that contains the ATP point, or is within 5 m, or
+  within 10 m if it has the same brand or operator; one of another
   brand or operator never matches (see
   [`notes/2026-12-13-parking-lots.md`](notes/2026-12-13-parking-lots.md)).
   Still ahead: matching by name, including CJK names (see

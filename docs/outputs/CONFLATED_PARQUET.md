@@ -195,8 +195,8 @@ scores lower than one matched by its ID, even when both are right.
 | `same` | `name` | transit stop with a similar name |
 | `same` | `ref` | street furniture, such as a post box, with the same reference |
 | `same` | `kind` | street furniture of the same kind close by |
-| `same` | `brand` | car park (`amenity=parking`) of the same brand or operator, by Wikidata ID, `brand`, `operator` or `name`, containing the ATP point or within 50 m |
-| `same` | `position` | car park without brand or operator (or an ATP car park without one) containing the ATP point or within 10 m |
+| `same` | `brand` | car park (`amenity=parking`) of the same brand or operator, by Wikidata ID, `brand`, `operator` or `name`, containing the ATP point or within 10 m |
+| `same` | `position` | car park without brand or operator (or an ATP car park without one) containing the ATP point or within 5 m |
 | `same` | `post_partner` | postal partner: an OSM `post_office=post_partner` (or `amenity=post_office`) of the same postal brand within 30 m |
 | `same` | `post_partner_name` | postal partner: an OSM partner of the same postal brand that is also the host by name, within 100 m |
 | `same` | `atm` | ATM: an OSM `amenity=atm` whose `brand`, `operator` or `network` (or else `name`) agrees, within 30 m |

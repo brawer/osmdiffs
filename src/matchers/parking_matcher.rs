@@ -18,16 +18,18 @@ use geo::{Closest, ClosestPoint};
 use s2::{cell::Cell, cellid::CellID, latlng::LatLng, point::Point, s1::ChordAngle};
 
 /// An OSM car park without brand or operator matches if the ATP point
-/// is inside it, or at most this far from its outline or node. In
-/// Tokyo, 461 of 2,069 Repark lots have such a car park within 10 m,
-/// against 102 when the ATP points are moved 2 km; at 20 m, it is 599
-/// against 204, so chance catches up quickly in a dense city.
-const NEAR_METERS: f64 = 10.0;
+/// is inside it, or at most this far from its outline or node. In the
+/// eight evaluation cities, such matches inside or within 5 m
+/// outnumber those of ATP points moved 2 km four to one (849 against
+/// 198); between 5 and 10 m, it is only 193 against 130, so chance
+/// catches up quickly in a dense city.
+const NEAR_METERS: f64 = 5.0;
 
 /// An OSM car park of the same brand or operator may be this far
-/// away. In Tokyo, 344 Repark lots have one within 50 m, against 37
-/// by chance; Q-Park in Paris has 20 against none.
-const SAME_BRAND_METERS: f64 = 50.0;
+/// away. Within 10 m, the eight evaluation cities have 549 such
+/// matches against 9 by chance; from 10 to 50 m, another 120 against
+/// 42.
+const SAME_BRAND_METERS: f64 = 10.0;
 
 /// Score of a car park of the same brand, before distance.
 const SAME_BRAND_MIN_SCORE: f64 = 0.9;
@@ -449,27 +451,27 @@ mod tests {
             want: (POSITION_FACTOR, POSITION_FACTOR, "position"),
         },
         Case {
-            what: "5 m from a car park without tags",
+            what: "2.5 m from a car park without tags",
             spider: "repark_jp",
             atp: REPARK,
             osm: SURFACE,
-            shape: Shape::Area(5.0),
+            shape: Shape::Area(2.5),
             want: (0.39, 0.41, "position"),
         },
         Case {
-            what: "a node without tags, 5 m away",
+            what: "a node without tags, 2.5 m away",
             spider: "repark_jp",
             atp: REPARK,
             osm: PLAIN,
-            shape: Shape::Node(5.0),
+            shape: Shape::Node(2.5),
             want: (0.39, 0.41, "position"),
         },
         Case {
-            what: "15 m from a car park without tags",
+            what: "8 m from a car park without tags",
             spider: "repark_jp",
             atp: REPARK,
             osm: PLAIN,
-            shape: Shape::Area(15.0),
+            shape: Shape::Area(8.0),
             want: NO_MATCH,
         },
         Case {
@@ -485,11 +487,11 @@ mod tests {
             spider: "repark_jp",
             atp: REPARK,
             osm: &[("amenity", "parking"), ("operator", "リパーク")],
-            shape: Shape::Area(25.0),
+            shape: Shape::Area(5.0),
             want: (0.94, 0.96, "brand"),
         },
         Case {
-            what: "same brand 40 m away",
+            what: "same brand 8 m away",
             spider: "q_park",
             atp: Q_PARK,
             osm: &[
@@ -497,7 +499,7 @@ mod tests {
                 ("parking", "underground"),
                 ("operator", "Q-Park Nederland"),
             ],
-            shape: Shape::Node(40.0),
+            shape: Shape::Node(8.0),
             want: (0.91, 0.93, "brand"),
         },
         Case {
@@ -509,11 +511,11 @@ mod tests {
             want: (1.0, 1.0, "brand"),
         },
         Case {
-            what: "same brand 60 m away",
+            what: "same brand 15 m away",
             spider: "q_park",
             atp: Q_PARK,
             osm: &[("amenity", "parking"), ("operator", "Q-Park")],
-            shape: Shape::Node(60.0),
+            shape: Shape::Node(15.0),
             want: NO_MATCH,
         },
         Case {
@@ -524,8 +526,8 @@ mod tests {
                 ("amenity", "parking"),
                 ("name", "三井のリパーク阿佐谷南3丁目第2"),
             ],
-            shape: Shape::Area(30.0),
-            want: (0.93, 0.95, "brand"),
+            shape: Shape::Area(3.0),
+            want: (0.96, 0.98, "brand"),
         },
         Case {
             what: "an OSM name that is part of our brand",
@@ -540,7 +542,7 @@ mod tests {
             spider: "repark_jp",
             atp: REPARK,
             osm: &[("amenity", "parking"), ("name", "パーク")],
-            shape: Shape::Area(5.0),
+            shape: Shape::Area(2.5),
             want: (0.39, 0.41, "position"),
         },
         Case {
@@ -639,7 +641,7 @@ mod tests {
             "repark_jp",
             REPARK,
             &[("amenity", "parking"), ("brand", "三井のリパーク")],
-            Shape::Area(30.0),
+            Shape::Area(8.0),
         )
         .unwrap()
         .0;

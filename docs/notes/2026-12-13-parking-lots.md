@@ -85,9 +85,11 @@ brand (`Repark`, `リパーク`, `三井のリパーク 南田中３丁目駐車
   and their language variants (`brand:en`, `operator:ja`), lowercased with nothing but letters and digits. Names
   agree when one contains the other, so `APCOA` agrees with `APCOA Parking`, and `リパーク` with `三井のリパーク`.
   Generic names such as `Parking` or `駐車場` don't count.
-- Same brand or operator: up to 50 m, scoring 1.0 inside down to 0.9 at 50 m (rule `brand`). An OSM car park
+- Same brand or operator: up to 10 m, scoring 1.0 inside down to 0.9 at 10 m (rule `brand`). Until 2026-12-17,
+  this was 50 m; see [Tighter radii](#tighter-radii-2026-12-17). An OSM car park
   without brand or operator whose `name` names the ATP brand counts as the same brand.
-- No brand or operator in OSM: inside, or up to 10 m, scoring 0.8 inside down to 0 at 10 m (rule `position`). An OSM
+- No brand or operator in OSM: inside, or up to 5 m, scoring 0.8 inside down to 0 at 5 m (rule `position`). Until
+  2026-12-17, this was 10 m. An OSM
   `name` that says another brand doesn't rule out a match, since names go stale when a lot changes hands.
 - Another brand or operator: no match.
 - An ATP car park without brand or operator, such as AS 24's truck stops, matches any car park by position.
@@ -142,6 +144,68 @@ features of 105 spiders in v0.9.8 to 969,785 of 81 spiders; the car
 parks left in it are `justpark_gb` (22,741) and `yespark` (7,727), as
 intended.
 
+## Tighter radii (2026-12-17)
+
+[#1183](https://github.com/brawer/osmdiffs/issues/1183) asked to bring the radii down to 5 or 10 m. I replayed the
+matcher on the Overpass extracts of [How close OSM is](#how-close-osm-is): same rules, one to one within a spider,
+best score first, once with the real ATP points and once with each point moved 2 km ("chance"). Summed over the eight
+cities:
+
+| radius, same brand | radius, no brand | matched by brand | chance | matched by position | chance |
+|---:|---:|---:|---:|---:|---:|
+| 50 m | 10 m | 669 | 51 | 1,030 | 326 |
+| 20 m | 10 m | 594 | 22 | 1,037 | 328 |
+| **10 m** | 10 m | 549 | 9 | 1,042 | 328 |
+| **10 m** | **5 m** | 549 | 9 | 849 | 198 |
+| 5 m | 5 m | 483 | 8 | 856 | 198 |
+
+Between 10 and 50 m, the brand rule adds 120 matches and 42 chance ones, so about a third of them are wrong. Between
+5 and 10 m, the position rule adds 193 matches and 130 chance ones, so most of them are wrong. Below 5 m for the brand
+rule, we would lose 66 matches for 1 chance one. The matcher now uses 10 m for the same brand and 5 m without one.
+Taking chance matches as a guess for wrong ones, about 98% of the brand matches are right and about 77% of the
+position matches.
+
+The position matches by distance, real against chance: inside the area 468 against 102, up to 5 m outside 381
+against 96, 5–10 m 193 against 130. An ATP point inside an OSM area is no surer than one just outside it.
+
+### Other tags
+
+For the matches above (with 10 m for both rules), I compared the tags of both sides, real against chance:
+
+| tag | position matches: real / chance | brand matches: real / chance | useful? |
+|---|---|---|---|
+| OSM `access=private`, `customers`, `permit`, `no` | 133 of 1,042 / 99 of 328 | 17 of 549 / 0 of 9 | yes, for position matches |
+| OSM area per ATP `capacity` above 150 m² (≤ 5 m) | 22 of 849 / 48 of 198 | | yes |
+| `capacity` within 20% (both sides have it) | 44 of 72 / 7 of 22 | 161 of 184 / 1 of 5 | to confirm, but rare in OSM |
+| `parking` agrees (both sides have it) | 151 of 254 / 14 of 87 | 41 of 63 / 1 of 3 | Norway only |
+| `fee` agrees | 163 of 177 / 34 of 37 | | no: almost always `yes` |
+| `ref` (both sides have it) | none | 6 of 23 / none | no |
+| `opening_hours`, `maxheight` | almost never in OSM | | no |
+
+- **Access.** ATP's car parks are public, but OSM tags 30% of the chance matches as private or for customers,
+  against 13% of the real ones. Leaving those out of position matches (within 5 m) drops 91 real matches and 66
+  chance ones.
+- **Size.** In real matches, the OSM area divided by the ATP `capacity` is 26 m² per space at the median (17–36 m²
+  for the middle half); in chance matches it is 46 m², and a quarter are above 128 m². A small coin lot of 5 spaces
+  inside a 2,000 m² supermarket car park is likely a lot next to it. Leaving out areas above 150 m² per space drops 22
+  real matches and 48 chance ones. Most Japanese spiders give `capacity`, so this works where the position rule is
+  noisiest.
+- **Capacity and parking type** agree far more often in real matches than by chance, but few OSM car parks have
+  them: `capacity` is on 7% of the position matches, and only the Norwegian register gives `parking`. They could
+  raise a score, not rule out a match. Note that `lane` in ATP often corresponds to `street_side` in OSM.
+
+Both filters together (access, and more than 150 m² per space) keep 741 of the 849 position matches within 5 m and
+drop 98 of the 198 chance ones, which raises the estimated share of right position matches from 77% to 87%. They are
+not in the matcher yet.
+
+### Street-side parking
+
+Of the Norwegian register's 10,915 car parks, 4,500 are `parking=lane`. In Oslo, 166 of 2,210 such entries lie within
+10 m of a street with `parking:left`, `parking:right` or `parking:both` tags, against 19 by chance. The matcher only
+looks at `amenity=parking` features and doesn't see these streets. Japan has nothing of the kind: central Tokyo has 9
+streets with such tags, none near a coin lot. Since `import_atp` drops `statens_vegvesen_parking_no` for its license,
+this only matters if that changes.
+
 ## Left for later
 
 - **Deletion candidates.** `ParkingMatcher` doesn't count for coverage, so no OSM car park becomes a deletion
@@ -151,5 +215,8 @@ intended.
   Wikidata IDs. Nothing yet adds `brand`, `capacity` or `fee`.
 - **Creates.** Car parks never become creates (`excluded_kind` in `pipeline::edits::create`), so ATP car parks that
   OSM lacks only show up as `missing_in_osm` rows.
+- **Access and size.** The two filters of [Other tags](#other-tags) for position matches.
+- **Street-side parking.** Matching ATP `parking=lane` to OSM streets with `parking:*` tags; see
+  [Street-side parking](#street-side-parking).
 - **Production numbers.** The numbers in "How close OSM is" come from Overpass and the ATP GeoJSON. Those of the
   planet are in the section above.
