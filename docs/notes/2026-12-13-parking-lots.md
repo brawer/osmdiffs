@@ -89,7 +89,9 @@ brand (`Repark`, `リパーク`, `三井のリパーク 南田中３丁目駐車
   this was 50 m; see [Tighter radii](#tighter-radii-2026-12-17). An OSM car park
   without brand or operator whose `name` names the ATP brand counts as the same brand.
 - No brand or operator in OSM: inside, or up to 5 m, scoring 0.8 inside down to 0 at 5 m (rule `position`). Until
-  2026-12-17, this was 10 m. An OSM
+  2026-12-17, this was 10 m. Since then, a car park without brand or operator doesn't match if OSM tags it
+  `access=private`, `customers`, `permit`, `delivery` or `no`, or if its area holds more than 150 m² per space of
+  the ATP `capacity`; see [Other tags](#other-tags). An OSM
   `name` that says another brand doesn't rule out a match, since names go stale when a lot changes hands.
 - Another brand or operator: no match.
 - An ATP car park without brand or operator, such as AS 24's truck stops, matches any car park by position.
@@ -194,9 +196,11 @@ For the matches above (with 10 m for both rules), I compared the tags of both si
   them: `capacity` is on 7% of the position matches, and only the Norwegian register gives `parking`. They could
   raise a score, not rule out a match. Note that `lane` in ATP often corresponds to `street_side` in OSM.
 
-Both filters together (access, and more than 150 m² per space) keep 741 of the 849 position matches within 5 m and
-drop 98 of the 198 chance ones, which raises the estimated share of right position matches from 77% to 87%. They are
-not in the matcher yet.
+Both filters together (access, and more than 150 m² per space) keep 743 of the 849 position matches within 5 m and
+drop 96 of the 198 chance ones, which raises the estimated share of right position matches from 77% to 86%. The
+matcher applies both since 2026-12-17, to car parks without brand or operator only: a private car park of the right
+brand still matches. Ruling out a mismatched `parking` type as well would add one point (87%), but only the Norwegian
+register gives it, and `import_atp` drops that spider for its license, so the matcher doesn't.
 
 ### Street-side parking
 
@@ -215,7 +219,6 @@ this only matters if that changes.
   Wikidata IDs. Nothing yet adds `brand`, `capacity` or `fee`.
 - **Creates.** Car parks never become creates (`excluded_kind` in `pipeline::edits::create`), so ATP car parks that
   OSM lacks only show up as `missing_in_osm` rows.
-- **Access and size.** The two filters of [Other tags](#other-tags) for position matches.
 - **Street-side parking.** Matching ATP `parking=lane` to OSM streets with `parking:*` tags; see
   [Street-side parking](#street-side-parking).
 - **Production numbers.** The numbers in "How close OSM is" come from Overpass and the ATP GeoJSON. Those of the

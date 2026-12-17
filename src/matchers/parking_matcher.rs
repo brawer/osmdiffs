@@ -7,14 +7,15 @@
 //! [NEAR_METERS] of its outline, is taken to be that car park. An OSM
 //! car park of the same brand or operator may be farther away, up to
 //! [SAME_BRAND_METERS]; one of another brand or operator never
-//! matches. See `docs/notes/2026-12-13-parking-lots.md` for the
+//! matches. A nameless car park that isn't public, or is far too large
+//! for the ATP capacity, doesn't match by position either. See `docs/notes/2026-12-13-parking-lots.md` for the
 //! measurements behind the numbers, and
 //! [brawer/osmdiffs#1183](https://github.com/brawer/osmdiffs/issues/1183)
 //! for what we want to do with the matches.
 
 use super::{Matcher, OsmCandidate, geo_point_distance, meters_to_chord_angle, parse_wikidata_ids};
 use crate::places::Place;
-use geo::{Closest, ClosestPoint};
+use geo::{ChamberlainDuquetteArea, Closest, ClosestPoint};
 use s2::{cell::Cell, cellid::CellID, latlng::LatLng, point::Point, s1::ChordAngle};
 
 /// An OSM car park without brand or operator matches if the ATP point
@@ -38,6 +39,19 @@ const SAME_BRAND_MIN_SCORE: f64 = 0.9;
 /// ATP point. Below [SAME_BRAND_MIN_SCORE], so that a car park of the
 /// right brand wins over a nameless one next to it.
 const POSITION_FACTOR: f64 = 0.8;
+
+/// OSM `access` values of car parks that the public can't use. AllThePlaces
+/// lists public car parks, so a nameless one with these is no match
+/// by position: within 5 m, such car parks make up 30% of the matches
+/// of ATP points moved 2 km, but 13% of the real ones.
+const NOT_PUBLIC: &[&str] = &["customers", "delivery", "no", "permit", "private"];
+
+/// A nameless OSM car park whose area holds more square meters per
+/// ATP parking space than this is no match by position. Real matches
+/// have 26 m² per space at the median; a coin lot of 5 spaces in a
+/// supermarket's 2,000 m² car park is likely a lot next to it. Within
+/// 5 m, this leaves out 22 real matches and 48 by chance.
+const MAX_SQUARE_METERS_PER_SPACE: f64 = 150.0;
 
 /// Spiders whose features are no car parks that OSM would map, so we
 /// leave them alone. `justpark_gb` and `yespark` list spaces that
@@ -182,6 +196,8 @@ enum Evidence {
 pub struct ParkingMatcher {
     center: Point,
     operator: Operator,
+    /// The ATP `capacity`, if any.
+    capacity: Option<f64>,
 }
 
 impl ParkingMatcher {
@@ -193,6 +209,11 @@ impl ParkingMatcher {
         Some(ParkingMatcher {
             center: Cell::from(CellID(place.s2_cell_id)).center(),
             operator: Operator::from_tags(tags()),
+            capacity: tags()
+                .find(|&(k, _)| k == "capacity")
+                .and_then(|(_, v)| v.trim().parse::<u32>().ok())
+                .filter(|&c| c > 0)
+                .map(f64::from),
         })
     }
 
@@ -223,11 +244,27 @@ impl ParkingMatcher {
         }
     }
 
-    /// Meters from our point to `candidate`: 0 inside its area,
-    /// otherwise to its outline or node. `None` if its geometry can't
-    /// be read.
-    fn distance(&self, candidate: &OsmCandidate) -> Option<f64> {
-        let geometry = candidate.geometry().ok()?;
+    /// Whether a car park without brand or operator can't be ours,
+    /// though close enough: it isn't open to the public
+    /// ([NOT_PUBLIC]), or it is far too large for our capacity
+    /// ([MAX_SQUARE_METERS_PER_SPACE]).
+    fn ruled_out(&self, candidate: &OsmCandidate, geometry: &geo::Geometry<f64>) -> bool {
+        let not_public = candidate
+            .tags()
+            .any(|(k, v)| k == "access" && NOT_PUBLIC.contains(&v.trim()));
+        let too_large = self.capacity.is_some_and(|capacity| {
+            matches!(
+                geometry,
+                geo::Geometry::Polygon(_) | geo::Geometry::MultiPolygon(_)
+            ) && geometry.chamberlain_duquette_unsigned_area() / capacity
+                > MAX_SQUARE_METERS_PER_SPACE
+        });
+        not_public || too_large
+    }
+
+    /// Meters from our point to `geometry`: 0 inside an area,
+    /// otherwise to its outline or node. `None` if it can't be told.
+    fn distance(&self, geometry: &geo::Geometry<f64>) -> Option<f64> {
         let ll = LatLng::from(self.center);
         let atp = geo::Point::new(ll.lng.deg(), ll.lat.deg());
         match geometry.closest_point(&atp) {
@@ -251,15 +288,22 @@ impl Matcher for ParkingMatcher {
         if !is_car_park(candidate.tags()) {
             return 0.0;
         }
-        let (max_meters, best, worst) = match self.evidence(candidate) {
+        let evidence = self.evidence(candidate);
+        let (max_meters, best, worst) = match evidence {
             Evidence::SameBrand => (SAME_BRAND_METERS, 1.0, SAME_BRAND_MIN_SCORE),
             Evidence::Position => (NEAR_METERS, POSITION_FACTOR, 0.0),
             Evidence::OtherBrand => return 0.0,
         };
-        let Some(meters) = self.distance(candidate) else {
+        let Ok(geometry) = candidate.geometry() else {
+            return 0.0;
+        };
+        let Some(meters) = self.distance(&geometry) else {
             return 0.0;
         };
         if meters > max_meters {
+            return 0.0;
+        }
+        if evidence == Evidence::Position && self.ruled_out(candidate, &geometry) {
             return 0.0;
         }
         // Linearly from `best` at 0 m down to `worst` at `max_meters`,
@@ -407,6 +451,11 @@ mod tests {
         ("capacity", "18"),
         ("ref", "REP0029240"),
     ];
+    const SMALL_REPARK: &[(&str, &str)] = &[
+        ("amenity", "parking"),
+        ("brand", "三井のリパーク"),
+        ("capacity", "2"),
+    ];
     const Q_PARK: &[(&str, &str)] = &[
         ("amenity", "parking"),
         ("name", "Q-Park Viroflay - Bibliothèque"),
@@ -528,6 +577,66 @@ mod tests {
             ],
             shape: Shape::Area(3.0),
             want: (0.96, 0.98, "brand"),
+        },
+        Case {
+            what: "a private car park without brand",
+            spider: "repark_jp",
+            atp: REPARK,
+            osm: &[("amenity", "parking"), ("access", "private")],
+            shape: Shape::Area(-5.0),
+            want: NO_MATCH,
+        },
+        Case {
+            what: "a car park for customers without brand",
+            spider: "repark_jp",
+            atp: REPARK,
+            osm: &[("amenity", "parking"), ("access", "customers")],
+            shape: Shape::Node(1.0),
+            want: NO_MATCH,
+        },
+        Case {
+            what: "a private car park of the same brand",
+            spider: "repark_jp",
+            atp: REPARK,
+            osm: &[
+                ("amenity", "parking"),
+                ("access", "private"),
+                ("brand", "三井のリパーク"),
+            ],
+            shape: Shape::Area(-5.0),
+            want: (1.0, 1.0, "brand"),
+        },
+        Case {
+            what: "a public car park without brand",
+            spider: "repark_jp",
+            atp: REPARK,
+            osm: &[("amenity", "parking"), ("access", "yes")],
+            shape: Shape::Area(-5.0),
+            want: (POSITION_FACTOR, POSITION_FACTOR, "position"),
+        },
+        Case {
+            what: "400 m² are too large for 2 spaces",
+            spider: "repark_jp",
+            atp: SMALL_REPARK,
+            osm: PLAIN,
+            shape: Shape::Area(-5.0),
+            want: NO_MATCH,
+        },
+        Case {
+            what: "a node says nothing about the size",
+            spider: "repark_jp",
+            atp: SMALL_REPARK,
+            osm: PLAIN,
+            shape: Shape::Node(1.0),
+            want: (0.63, 0.65, "position"),
+        },
+        Case {
+            what: "size doesn't matter for the same brand",
+            spider: "repark_jp",
+            atp: SMALL_REPARK,
+            osm: &[("amenity", "parking"), ("brand", "三井のリパーク")],
+            shape: Shape::Area(-5.0),
+            want: (1.0, 1.0, "brand"),
         },
         Case {
             what: "an OSM name that is part of our brand",
