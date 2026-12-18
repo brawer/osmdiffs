@@ -34,6 +34,7 @@ mod atp;
 mod brand_totals;
 mod conflate;
 mod conflated_tiles;
+mod cpustats;
 mod datapackage;
 mod diskstats;
 mod download;
@@ -704,15 +705,17 @@ async fn run_step_async<T>(
 struct StepLog<'a> {
     name: &'a str,
     start: Instant,
+    cpu_start: cpustats::Sample,
     finished: bool,
 }
 
 impl<'a> StepLog<'a> {
     fn start(name: &'a str) -> Self {
-        log_snapshot(name, "start", None);
+        log_snapshot(name, "start", None, None);
         StepLog {
             name,
             start: Instant::now(),
+            cpu_start: cpustats::Sample::now(),
             finished: false,
         }
     }
@@ -720,10 +723,18 @@ impl<'a> StepLog<'a> {
     fn finish<T>(mut self, result: &Result<T>) {
         self.finished = true;
         let name = self.name;
-        log_snapshot(name, "end", Some(self.start.elapsed().as_secs_f64()));
+        self.log_end();
         if let Err(e) = result {
             log::error!(step = name; "{name} failed: {e:#}");
         }
+    }
+}
+
+impl StepLog<'_> {
+    fn log_end(&self) {
+        let elapsed_seconds = self.start.elapsed().as_secs_f64();
+        let cpu = cpustats::Sample::now().usage_since(&self.cpu_start);
+        log_snapshot(self.name, "end", Some(elapsed_seconds), Some(&cpu));
     }
 }
 
@@ -731,7 +742,7 @@ impl Drop for StepLog<'_> {
     fn drop(&mut self) {
         if !self.finished {
             let name = self.name;
-            log_snapshot(name, "end", Some(self.start.elapsed().as_secs_f64()));
+            self.log_end();
             log::warn!(step = name; "{name} cancelled");
         }
     }
@@ -752,14 +763,31 @@ const CGROUP_WARN_THRESHOLD: f64 = 0.85;
 /// (e.g. `jq '.fields.elapsed_seconds'`) instead of parsing a string.
 /// `elapsed_seconds` is `None` for the "start" record -- there's no
 /// elapsed time to report yet -- and the step's wall-clock run time for
-/// "end".
-fn log_snapshot(name: &str, phase: &str, elapsed_seconds: Option<f64>) {
+/// "end". Likewise `cpu`, what the step used in CPU time, CPU steal
+/// and page faults ([`cpustats`]), which tells whether a step that took
+/// longer did more work or ran on a slower machine.
+fn log_snapshot(
+    name: &str,
+    phase: &str,
+    elapsed_seconds: Option<f64>,
+    cpu: Option<&cpustats::Usage>,
+) {
     let stats = memstats::snapshot();
     let disk = diskstats::snapshot();
+    let cpu = cpu.copied().unwrap_or_default();
     log::info!(
         step = name,
         phase = phase,
         elapsed_seconds = elapsed_seconds,
+        cpu_user_seconds = cpu.cpu_user_seconds,
+        cpu_system_seconds = cpu.cpu_system_seconds,
+        children_cpu_seconds = cpu.children_cpu_seconds,
+        cgroup_cpu_seconds = cpu.cgroup_cpu_seconds,
+        cgroup_throttled_seconds = cpu.cgroup_throttled_seconds,
+        host_steal_fraction = cpu.host_steal_fraction,
+        host_iowait_fraction = cpu.host_iowait_fraction,
+        host_busy_fraction = cpu.host_busy_fraction,
+        major_page_faults = cpu.major_page_faults,
         rss_bytes = stats.rss_bytes,
         rss_peak_bytes = stats.rss_peak_bytes,
         rss_anon_bytes = stats.rss_anon_bytes,

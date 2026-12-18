@@ -47,6 +47,16 @@ this week and last week as `spider-stats.parquet` and
   jq -c 'select(.fields.phase == "end") | [.fields.step, .fields.elapsed_seconds]' pipeline.log
   ```
 
+  If a step is slower, check whether it did more work or ran on a
+  slower machine. More CPU time per wall second than last week means
+  more work. A higher `host_steal_fraction` means the host was busier
+  with its other guests. Many more `major_page_faults` mean the page
+  cache was too small for the mmap'd tables:
+
+  ```sh
+  jq -c 'select(.fields.phase == "end") | [.fields.step, .fields.elapsed_seconds, ((.fields.cpu_user_seconds // 0) + (.fields.cpu_system_seconds // 0) + (.fields.children_cpu_seconds // 0)), .fields.host_steal_fraction, .fields.major_page_faults]' pipeline.log
+  ```
+
 ## 2. Read the warnings
 
 All warnings, grouped by message:
