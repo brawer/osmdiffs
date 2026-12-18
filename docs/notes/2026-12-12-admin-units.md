@@ -417,10 +417,55 @@ The v0.9.9 run of 2026-12-14 (planet 2026-12-07, ATP run
 
 So the table and the disk are as planned, but the time is not.
 `import_osm.admin` is eight times slower than expected, and lookups
-25 times slower than on the Swiss and Japanese extracts. The step
-logs no progress between its start and the finished table, so the
-next thing to measure is which part of it (way pass, stitching,
-simplifying and growing, covering) takes the time.
+25 times slower than on the Swiss and Japanese extracts.
+
+## Measured on the planet (v0.9.10, December 2026)
+
+*[#1229](https://github.com/brawer/osmdiffs/issues/1229).*
+
+Timing all 2,924 unit relations of the Swiss extract showed where the
+84 minutes went: 81% into assembling polygons, almost all of it in
+two loops that were quadratic in a ring's vertices (geo 0.33's
+polygon validity check and the duplicate-ring key), and 15% into the
+covering. v0.9.10 fixes both loops
+([#1233](https://github.com/brawer/osmdiffs/pull/1233), then geo 0.34
+in [#1235](https://github.com/brawer/osmdiffs/pull/1235)), covers each
+polygon of a unit on its own
+([#1234](https://github.com/brawer/osmdiffs/pull/1234)), simplifies
+every member way once before stitching
+([#1236](https://github.com/brawer/osmdiffs/pull/1236)), and drops the
+2,000-coordinate cap of the geometry builder, so large units keep
+their detail ([#1237](https://github.com/brawer/osmdiffs/pull/1237),
+[#1239](https://github.com/brawer/osmdiffs/pull/1239)).
+
+The v0.9.10 run of 2026-12-17 had the same inputs as v0.9.9 (planet
+2026-12-07, the same ATP run) and logged:
+
+| | v0.9.9 | v0.9.10 |
+|---|---|---|
+| `import_osm.admin` | 83.8 minutes | **10.7 minutes** |
+| `import_osm.prune` | 50.0 minutes | 57.0 minutes |
+| vertices before simplifying / after / after growing | 262.7 / 53.8 / 53.9 million | 211.2 / 72.0 / 64.5 million |
+| member lines | 2.60 GB | 1.38 GB |
+| table | 1.22 GB, 0.76 GB geometry, 28.41 million rows | 1.38 GB, 0.91 GB geometry, 28.79 million rows |
+| relations without geometry | 2,196 | 2,230 |
+| relations stitched along the antimeridian | 198 | 336 |
+| workdir peak | 198.1 GB | 199.2 GB |
+| lookup mean / p50 / p90 / p99 / max | 25 µs / 16 µs / 66 µs / 0.5 ms / 26 ms | 20 µs / 8 µs / 33 µs / 0.26 ms / 184 ms |
+| polygon tests per lookup | 8.6 | 7.8 |
+| edge tests | 256.5 million | 222.6 million |
+
+The step now takes the 10 minutes it was planned for. The table is
+13% larger because the big units keep more of their vertices. Lookups
+got faster but are still about 20 times slower than on the extracts.
+With 5.7 million lookups, that is about 2 CPU minutes per run, so it
+doesn't matter for the run time yet. It will once more columns depend
+on the lookups.
+
+Many other steps of this run were 1.3–1.5 times slower than in
+v0.9.9, on the same inputs and including ones whose code didn't
+change, so the host was probably slower too (see [`PRODUCTION.md`](../PRODUCTION.md)). The 10.7 minutes
+may be an overestimate.
 
 For `addr:city`, 2,331,769 ATP values are the exact name of a unit
 around the feature, 980,822 its current name in another form, 56,456
