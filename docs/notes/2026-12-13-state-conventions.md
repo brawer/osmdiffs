@@ -196,10 +196,76 @@ doesn't change.
    logged as `no_value` and not rewritten, instead of `?` or the
    form's label.
 
+## Measured on the planet (v0.9.10, December 2026)
+
+The v0.9.10 run, on the same planet and ATP data, shows that the four
+fixes work: 10,991 ATP values name the country (`Thailand` 1,419,
+`UK` 826); France and Germany fall under `no_convention`; 41,222
+values would change level and are held back (Italy 14,925, Russia
+13,849); only 306 have no value to write. The learning pass took 8.9
+minutes, as it now also learns city names (#1188).
+
+What learned rules would still get wrong: they copy odd spellings that
+OSM uses most for a unit (`İzmir→IZMIR`, `Ciudad de México→México`,
+`Oaxaca→Oax`); they follow units where OSM itself is split (Québec
+48%, Ontario 55%); a unit with 10 OSM values gets a rule even in a
+country that hardly uses the key (New Zealand has 83 values, yet
+`Canterbury→addr:province` 616 times); and Italy falls back to a
+country rule that fits 59% of its values.
+
+## A table written by hand
+
+So rather than rewriting by what each run learns, `conflate` now
+follows a table in the code (`src/pipeline/conflate/state_table.rs`),
+which is predictable and easy to fix. It was seeded from the v0.9.10
+logs and taginfo:
+
+| Country | Key | Form | Share of OSM's values (v0.9.10) |
+|---|---|---|---|
+| US | `addr:state` | ref | 0.999 |
+| AU | `addr:state` | ref | 1.0 |
+| PR | `addr:state` | ref | 1.0 |
+| IN | `addr:state` | name | 0.956 |
+| UY | `addr:state` | name | 1.0 |
+| JP | `addr:province` | name | 0.998 |
+| KR | `addr:province` | name | 1.0 |
+| ZA | `addr:province` | name | 0.999 |
+| PH | `addr:province` | name | 0.965 (0.997 by unit) |
+
+Countries where OSM is mixed get entries by unit, where OSM is
+consistent for that unit. In Canada, British Columbia uses
+`addr:province=BC` (94% in all of OSM) and Nova Scotia
+`addr:province=Nova Scotia` (100%); the other provinces are mixed, and
+are left out. Brazil has too few `addr:state` values in OSM, and its
+two-letter codes collide with other countries' in taginfo (`SC`,
+`PA`, `MA`), so no state could be checked; it is left out for now.
+Peru's `addr:province` names both departments (`admin_level=4`) and
+provinces (`6`), so it is left out too.
+
+The rules, for ATP's `addr:state`, else its `addr:province`:
+
+- Only in countries of the table. Elsewhere ATP's value stays.
+- The value must name a unit around the feature, which is not the
+  country, and is of the table's kind (`admin_level=4`).
+- The value written is the unit's `ref` or its `name`, never a
+  spelling learned from OSM.
+- It goes into the `address` column, and replaces ATP's `addr:state`
+  and `addr:province` in the OSM-ready tags.
+
+The learning pass still runs. `admin units: addr:state table against
+OSM in XX` logs, for each country of the table, the share of OSM's
+values that follow it and the units whose features mostly don't; and
+for each unit entry, the share of its features. `admin units: ATP
+addr:state by the convention table` logs what happened to ATP's
+values (`same`, `rewritten`, `names_country`, `other_level`,
+`no_convention`, ...), with the top rewrites by country.
+
 ## Not in this step
 
-- Rewriting ATP's `addr:state` in the `address` column.
+- Dropping values that name the country. The `address` column has no
+  way yet to say that a tag should go.
 - Adding a state where ATP has none, or dropping it in countries where
   OSM rarely uses one (Germany, Switzerland).
 - Picking a language for the `localized` form; a unit only says that
-  one of its `name:<lang>` matched, not which.
+  one of its `name:<lang>` matched, not which. CLDR's subdivision names
+  might help here.

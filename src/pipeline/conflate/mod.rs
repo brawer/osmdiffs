@@ -74,6 +74,7 @@ mod osm_addresses;
 mod s2_util;
 mod similar;
 mod state_conventions;
+mod state_table;
 mod writer;
 use address::Streets;
 use admin_units::AdminUnits;
@@ -208,8 +209,9 @@ pub fn conflate(
         None
     })
     .with_places(open_table(&places_path)?);
-    // The state conventions are for logging only (#1185); the city
-    // names normalize `addr:city` (#1188).
+    // The learned state conventions are for logging only, as a check
+    // of the hand-written `state_table` (#1185); the city names
+    // normalize `addr:city` (#1188).
     if let Some(table) = admin_units.table() {
         let learned = osm_addresses::learn(table, osm, progress)?;
         admin_units.set_state_conventions(learned.states);

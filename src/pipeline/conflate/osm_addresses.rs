@@ -101,6 +101,7 @@ pub(super) fn learn(
     bar.finish();
     let elapsed_ms = start.elapsed().as_millis() as u64;
     learned.states.log(elapsed_ms);
+    super::state_table::log_check(&learned.states);
     learned.cities.log(elapsed_ms);
     Ok(learned)
 }
