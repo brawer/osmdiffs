@@ -2887,6 +2887,50 @@ mod tests {
     }
 
     #[test]
+    fn test_grid_streets() {
+        let dir = tempfile::tempdir().unwrap();
+        // Salt Lake City, where OSM names a grid street `800 South`,
+        // with `name:full=West 800 South`; and Calgary.
+        let (slc, yyc) = ((40.7505, -111.896), (51.04, -114.07));
+        let streets = Streets::new(
+            Some(table(
+                dir.path(),
+                &[
+                    (slc.0, slc.1, "800 South", "800 South"),
+                    (slc.0, slc.1, "West 800 South", "West 800 South"),
+                    (slc.0, slc.1, "East 800 South", "East 800 South"),
+                    (yyc.0, yyc.1, "37 Street SW", "37 Street SW"),
+                    (yyc.0, yyc.1, "69 Street NW", "69 Street NW"),
+                ],
+            )),
+            None,
+        );
+        let found = |at: (f64, f64), line: &str| {
+            streets
+                .address(
+                    &place(at.0, at.1, &[("addr:street_address", line)]),
+                    None::<std::iter::Empty<_>>,
+                )
+                .map(|a| {
+                    let tag = |key: &str| {
+                        a.tags
+                            .iter()
+                            .find(|(k, _)| k == key)
+                            .map(|(_, v)| v.clone())
+                            .unwrap_or_default()
+                    };
+                    (tag("addr:street"), tag("addr:housenumber"))
+                })
+        };
+        let s = |street: &str, hn: &str| Some((street.to_string(), hn.to_string()));
+        assert_eq!(found(slc, "111 W 800 S"), s("West 800 South", "111"));
+        assert_eq!(found(slc, "111 WEST 800 SOUTH"), s("West 800 South", "111"));
+        assert_eq!(found(slc, "45 E 800 S"), s("East 800 South", "45"));
+        assert_eq!(found(yyc, "3404 37TH ST SW"), s("37 Street SW", "3404"));
+        assert_eq!(found(yyc, "11808 69 St NW"), s("69 Street NW", "11808"));
+    }
+
+    #[test]
     fn test_crossing() {
         let dir = tempfile::tempdir().unwrap();
         let (lat, lng) = (14.5839, 120.9853);
