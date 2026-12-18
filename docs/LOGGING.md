@@ -43,6 +43,25 @@ warning), see [`src/pipeline/inputs.rs`](../src/pipeline/inputs.rs);
 `import_osm` does it for its open/prune/assemble/index-build phases,
 see [`src/pipeline/osm/mod.rs`](../src/pipeline/osm/mod.rs).
 
+A step's `end` record also says what the step used besides wall time
+([`src/pipeline/cpustats.rs`](../src/pipeline/cpustats.rs)), so that a
+slower step can be put on the code or on the machine:
+
+| Field | Meaning |
+|---|---|
+| `cpu_user_seconds`, `cpu_system_seconds` | CPU time of the pipeline process, all threads |
+| `children_cpu_seconds` | CPU time of child processes that exited during the step, such as `tippecanoe` |
+| `cgroup_cpu_seconds` | CPU time of everything in the container (cgroup v2) |
+| `cgroup_throttled_seconds` | time the container's CPU quota held it back |
+| `host_steal_fraction` | share of the host's CPU time that the hypervisor gave to other guests |
+| `host_iowait_fraction`, `host_busy_fraction` | share of the host's CPU time waiting for I/O, and busy |
+| `major_page_faults` | page faults that read from disk, a sign that the mmap'd tables didn't fit in the page cache |
+
+These count for the whole process, so steps that overlap (the
+concurrent fetches, a sub-step and its parent) share them. They are
+missing where the platform doesn't provide them: only the CPU times
+and page faults exist on macOS.
+
 ## Where weekly-run logs end up
 
 Every pipeline run uploads its `pipeline.log` to `logs/<run-id>.log` on
