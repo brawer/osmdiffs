@@ -29,7 +29,7 @@ pub(crate) use turkish::{
     mend_turkish_street, neighbourhood_base, neighbourhood_key, turkish_neighbourhood,
     turkish_title_case,
 };
-pub(crate) use unit::{is_understood_unit, osm_unit, units};
+pub(crate) use unit::{canadian_unit_civic, hash_units, is_understood_unit, osm_unit, units};
 pub(crate) use unparsed::unparsed;
 
 fn find<'a>(tags: &[(&'a str, &'a str)], key: &str) -> Option<&'a str> {

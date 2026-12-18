@@ -250,6 +250,117 @@ pub(crate) fn units<'a>(line: &'a str, used: &[&str]) -> Vec<Unit<'a>> {
     out
 }
 
+/// Units written as `#` and a number, without a unit word, as in the
+/// US and Canada: `#100` in `121 Cheshire Ln #100`, `# B` in `2957
+/// Santa Patricia Ct # B`, `#2` in `#2, 1140 Richmond Ave`. Outside
+/// the slices of `used`, the street, house number and units already
+/// found. So that a store number such as `Wal-Mart #1866` isn't taken
+/// for a unit, the unit must come right after a slice of `used`, with
+/// nothing but spaces, commas or dots between them, or start the line
+/// right before one, with nothing but spaces, commas or hyphens
+/// between them. Callers use this only where `#` marks units; in
+/// Colombia, `Calle 5 # 10-20` is a house number.
+pub(crate) fn hash_units<'a>(line: &'a str, used: &[&str]) -> Vec<Unit<'a>> {
+    let base = line.as_ptr() as usize;
+    let mut used: Vec<(usize, usize)> = used
+        .iter()
+        .map(|u| {
+            let at = (u.as_ptr() as usize).wrapping_sub(base);
+            (at, at + u.len())
+        })
+        .filter(|&(s, e)| e <= line.len() && s < e)
+        .collect();
+    let words = words(line);
+    let text = |k: usize| &line[words[k].0..words[k].1];
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < words.len() {
+        let start = words[i].0;
+        // `#100`, or `# 100` as two words.
+        let (last, number) = match text(i).strip_prefix('#') {
+            Some("")
+                if i + 1 < words.len()
+                    && line[words[i].1..words[i + 1].0]
+                        .chars()
+                        .all(char::is_whitespace) =>
+            {
+                (i + 1, text(i + 1))
+            }
+            Some(rest) if !rest.is_empty() => (i, rest),
+            _ => {
+                i += 1;
+                continue;
+            }
+        };
+        let number_len = number.trim_end_matches(['.', ':', '/', '-']).len();
+        let end = words[last].1 - (number.len() - number_len);
+        let number = &line[end - number_len..end];
+        let overlaps = used.iter().any(|&(s, e)| start < e && s < end);
+        let after_used = used
+            .iter()
+            .filter(|&&(_, e)| e <= start)
+            .max_by_key(|&&(_, e)| e)
+            .is_some_and(|&(_, e)| {
+                line[e..start]
+                    .chars()
+                    .all(|c| c.is_whitespace() || matches!(c, ',' | '.'))
+            });
+        let before_used = line[..start].trim().is_empty()
+            && used
+                .iter()
+                .filter(|&&(s, _)| s >= end)
+                .min_by_key(|&&(s, _)| s)
+                .is_some_and(|&(s, _)| {
+                    line[end..s]
+                        .chars()
+                        .all(|c| c.is_whitespace() || matches!(c, ',' | '-'))
+                });
+        if !overlaps && is_unit_number(number) && (after_used || before_used) {
+            out.push(Unit {
+                text: &line[start..end],
+                values: numbers(number),
+            });
+            used.push((start, end));
+        }
+        i = last + 1;
+    }
+    out
+}
+
+/// A Canadian house number with its unit in front, as Canada Post
+/// writes them: `250-1765` in `250-1765 Sprucewood Ave` is unit `250`
+/// at number `1765`, and `5A-2401` is unit `5A` at `2401`. Returns the
+/// unit and the number. A range of house numbers, such as `469-471`
+/// or `1865-1871` (as many digits, the same parity, at most 100
+/// apart), is no unit; neither is a value in any other form. In the
+/// 2026-12-09 run, OSM's number was the second one for 567 of 632
+/// such Canadian addresses whose matched OSM feature has a number.
+pub(crate) fn canadian_unit_civic(housenumber: &str) -> Option<(&str, &str)> {
+    let (unit, number) = housenumber.split_once('-')?;
+    let (unit, number) = (unit.trim(), number.trim());
+    let digits = |s: &str| s.bytes().filter(u8::is_ascii_digit).count();
+    let is_unit = |s: &str| {
+        let core = s.trim_start_matches(|c: char| c.is_ascii_alphabetic());
+        let core = core.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+        !core.is_empty() && core.bytes().all(|b| b.is_ascii_digit()) && s.len() - core.len() <= 1
+    };
+    let is_number = |s: &str| {
+        let core = s.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+        !core.is_empty() && core.bytes().all(|b| b.is_ascii_digit()) && s.len() - core.len() <= 1
+    };
+    if !is_unit(unit) || !is_number(number) {
+        return None;
+    }
+    if let (Ok(a), Ok(b)) = (unit.parse::<u32>(), number.parse::<u32>())
+        && digits(unit) == digits(number)
+        && a % 2 == b % 2
+        && a.abs_diff(b) <= 100
+    {
+        return None;
+    }
+    Some((unit, number))
+}
+
 /// ATP's own `addr:unit`, as OSM would write it: the numbers of its
 /// units without the unit word, joined by `;` and without repeats,
 /// as [units] gives them for a line. `Suite 100` gives `100`, `Shop
@@ -423,6 +534,74 @@ mod tests {
         assert_eq!(values(line, &[&line[9..11], &line[12..]]), ["3"]);
         let line = "Calle Ancha, 4 Local 1A";
         assert_eq!(values(line, &[&line[0..11], &line[13..14]]), ["1A"]);
+    }
+
+    #[test]
+    fn hash_units_after_the_address() {
+        let hash = |line: &str, used: &[&str]| -> Vec<String> {
+            hash_units(line, used)
+                .into_iter()
+                .map(|u| format!("{}={}", u.text, u.values.join(";")))
+                .collect()
+        };
+        let line = "121 Cheshire Ln #100, Hopkins, MN 55305";
+        assert_eq!(hash(line, &[&line[0..3], &line[4..15]]), ["#100=100"]);
+        let line = "16820 Smokey Point Blvd., #101";
+        assert_eq!(hash(line, &[&line[0..5], &line[6..23]]), ["#101=101"]);
+        let line = "2957 Santa Patricia Ct # B";
+        assert_eq!(hash(line, &[&line[0..4], &line[5..22]]), ["# B=B"]);
+        let line = "1917 S 72nd St, #B29";
+        assert_eq!(hash(line, &[&line[0..4], &line[5..14]]), ["#B29=B29"]);
+        let line = "#2, 1140 Richmond Ave";
+        assert_eq!(hash(line, &[&line[4..8], &line[9..]]), ["#2=2"]);
+        let line = "# 119 - 1800 Market St";
+        assert_eq!(hash(line, &[&line[8..12], &line[13..]]), ["# 119=119"]);
+        // The same unit twice.
+        let line = "2520 NE University Vlg St #120, #120";
+        assert_eq!(
+            hash(line, &[&line[0..4], &line[5..25]]),
+            ["#120=120", "#120=120"]
+        );
+    }
+
+    #[test]
+    fn hash_not_units() {
+        let hash = |line: &str, used: &[&str]| hash_units(line, used).len();
+        // A store number, not after the address.
+        let line = "615 Wilton Rd, Wal-Mart #1866";
+        assert_eq!(hash(line, &[&line[0..3], &line[4..13]]), 0);
+        let line = "3220 39th St S, Love's Travel Stop, #353";
+        assert_eq!(hash(line, &[&line[0..4], &line[5..14]]), 0);
+        // Inside the street or house number that the split used.
+        let line = "Calle 5 # 10-20";
+        assert_eq!(hash(line, &[&line[0..7], &line[8..]]), 0);
+        // Not a unit number.
+        let line = "12 Main St #";
+        assert_eq!(hash(line, &[&line[0..2], &line[3..10]]), 0);
+        let line = "12 Main St #2nd";
+        assert_eq!(hash(line, &[&line[0..2], &line[3..10]]), 0);
+        assert_eq!(hash("#5 Main St", &[]), 0);
+    }
+
+    #[test]
+    fn canadian_units_before_numbers() {
+        assert_eq!(canadian_unit_civic("250-1765"), Some(("250", "1765")));
+        assert_eq!(canadian_unit_civic("2101-650"), Some(("2101", "650")));
+        assert_eq!(canadian_unit_civic("1 - 715"), Some(("1", "715")));
+        assert_eq!(canadian_unit_civic("5A-2401"), Some(("5A", "2401")));
+        assert_eq!(canadian_unit_civic("B5-2514"), Some(("B5", "2514")));
+        assert_eq!(canadian_unit_civic("200-350"), Some(("200", "350")));
+        assert_eq!(canadian_unit_civic("101-8075B"), Some(("101", "8075B")));
+        // Ranges.
+        assert_eq!(canadian_unit_civic("469-471"), None);
+        assert_eq!(canadian_unit_civic("1865-1871"), None);
+        assert_eq!(canadian_unit_civic("4700-4800"), None);
+        // Other forms.
+        assert_eq!(canadian_unit_civic("1765"), None);
+        assert_eq!(canadian_unit_civic("12A"), None);
+        assert_eq!(canadian_unit_civic("1-2-3"), None);
+        assert_eq!(canadian_unit_civic("ABC-12"), None);
+        assert_eq!(canadian_unit_civic("12/14"), None);
     }
 
     #[test]

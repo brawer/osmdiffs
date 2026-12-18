@@ -36,7 +36,10 @@
 //!
 //! Units in a one-line address, such as `Shop 22` or `Ste 100`, go to
 //! `addr:unit` ([units]), unless ATP gives `addr:unit` itself; then
-//! ATP's goes there, without its unit word ([osm_unit]).
+//! ATP's goes there, without its unit word ([osm_unit]). In the US and
+//! Canada, so does a bare `#100` right after the address
+//! ([hash_units]), and in Canada the unit in front of a house number,
+//! as in `250-1765 Sprucewood Ave` ([canadian_unit_civic]).
 //! Several units, as in `Shop 7 & 8`, are separated by `;`. Floors,
 //! such as `2. OG` or `Ground Floor`, go to `addr:floor` ([floors]),
 //! as numbers written in the line, unless ATP gives `addr:floor`.
@@ -53,10 +56,11 @@
 
 use super::evidence::house_number;
 use crate::matchers::address::{
-    Crossing, SplitAddress, block_number, estate_key, floors, mend_turkish_street,
-    microdistrict_key, neighbourhood_base, neighbourhood_key, osm_house_number, osm_postcode,
-    osm_unit, postcodes, ref_key, ref_keys, road_names, same_microdistrict, split_street_address,
-    tidy_milestone, turkish_neighbourhood, turkish_title_case, units, unparsed, village_key,
+    Crossing, SplitAddress, block_number, canadian_unit_civic, estate_key, floors, hash_units,
+    mend_turkish_street, microdistrict_key, neighbourhood_base, neighbourhood_key,
+    osm_house_number, osm_postcode, osm_unit, postcodes, ref_key, ref_keys, road_names,
+    same_microdistrict, split_street_address, tidy_milestone, turkish_neighbourhood,
+    turkish_title_case, units, unparsed, village_key,
 };
 use crate::matchers::street::{StreetWords, match_key, same_words, street_key};
 use crate::pipeline::osm::{PLACE_COARSE_LEVEL, PLACE_FINE_LEVEL};
@@ -362,9 +366,27 @@ impl<'a> Streets<'a> {
             }
             None => {}
         }
-        // `Shop 22`, `Ste 100`: as written, without the word.
+        let ll = s2::latlng::LatLng::from(CellID(atp.s2_cell_id));
+        let code = country(ll.lng.deg(), ll.lat.deg());
+        let code = code.as_ref().map_or("", |c| c.code());
+        // `250-1765 Sprucewood Ave`: unit 250 at number 1765.
+        let mut civic_unit = None;
+        if code == "CA"
+            && let Some((_, hn)) = tags.iter_mut().find(|(k, _)| k == "addr:housenumber")
+            && let Some((unit, number)) = canadian_unit_civic(hn)
+        {
+            civic_unit = Some(unit.to_string());
+            *hn = number.to_string();
+        }
+        // `Shop 22`, `Ste 100`: as written, without the word. In the US
+        // and Canada also `#100`.
         if let Some(line) = line {
-            let found = units(line, &used);
+            let mut found = units(line, &used);
+            if matches!(code, "US" | "CA") {
+                let mut taken = used.clone();
+                taken.extend(found.iter().map(|u| u.text));
+                found.extend(hash_units(line, &taken));
+            }
             if !found.is_empty() {
                 c.unit.fetch_add(1, Ordering::Relaxed);
                 let atp_unit = atp
@@ -418,6 +440,15 @@ impl<'a> Streets<'a> {
             tags.push(("addr:unit".to_string(), osm_unit(v)));
             tags.sort();
         }
+        // The unit in front of a Canadian house number, unless ATP or
+        // the line names units already.
+        if let Some(unit) = civic_unit
+            && !tags.iter().any(|(k, _)| k == "addr:unit")
+        {
+            c.unit.fetch_add(1, Ordering::Relaxed);
+            tags.push(("addr:unit".to_string(), unit));
+            tags.sort();
+        }
         // `2. OG`, `Ground Floor`: as numbers, as the line writes them.
         if let Some(line) = line {
             let found = floors(line, &used);
@@ -461,9 +492,6 @@ impl<'a> Streets<'a> {
             }
         }
         // `8200` in `Weiherweg 1, 8200 Schaffhausen`.
-        let ll = s2::latlng::LatLng::from(CellID(atp.s2_cell_id));
-        let code = country(ll.lng.deg(), ll.lat.deg());
-        let code = code.as_ref().map_or("", |c| c.code());
         if let Some(line) = line {
             let found = postcodes(line, &used, code);
             if !found.is_empty() {
@@ -2768,6 +2796,93 @@ mod tests {
                 ("addr:street".to_string(), "Main Street".to_string()),
                 ("addr:unit".to_string(), "4".to_string()),
             ]
+        );
+    }
+
+    #[test]
+    fn test_us_canada_units() {
+        let dir = tempfile::tempdir().unwrap();
+        // Minneapolis, Calgary and Johannesburg.
+        let (us, ca, za) = ((44.97, -93.26), (51.05, -114.07), (-26.2, 28.04));
+        let mut rows = Vec::new();
+        for (lat, lng) in [us, ca, za] {
+            rows.push((lat, lng, "Main Street", "Main Street"));
+            rows.push((lat, lng, "Sprucewood Avenue", "Sprucewood Avenue"));
+        }
+        let streets = Streets::new(Some(table(dir.path(), &rows)), None);
+        let address = |at: (f64, f64), t: &[(&str, &str)]| {
+            let a = streets
+                .address(&place(at.0, at.1, t), None::<std::iter::Empty<_>>)
+                .expect("found");
+            let tag = |key: &str| {
+                a.tags
+                    .iter()
+                    .find(|(k, _)| k == key)
+                    .map(|(_, v)| v.clone())
+                    .unwrap_or_default()
+            };
+            let unparsed: Vec<String> = a.unparsed.iter().map(|u| u.text.clone()).collect();
+            (tag("addr:housenumber"), tag("addr:unit"), unparsed)
+        };
+        let line = |line| [("addr:street_address", line)];
+        let s = |v: &str| v.to_string();
+        // `#100` after the street is a unit, in the US and Canada.
+        assert_eq!(
+            address(us, &line("121 Main St #100")),
+            (s("121"), s("100"), vec![])
+        );
+        assert_eq!(
+            address(us, &line("121 Main St, # B")),
+            (s("121"), s("B"), vec![])
+        );
+        assert_eq!(
+            address(ca, &line("#2, 1140 Main St")),
+            (s("1140"), s("2"), vec![])
+        );
+        // Not a store number elsewhere in the line.
+        assert_eq!(
+            address(us, &line("615 Main St, Wal-Mart #1866")),
+            (s("615"), s(""), vec![s("Wal-Mart #1866")])
+        );
+        // Not outside the US and Canada.
+        assert_eq!(
+            address(za, &line("121 Main St #100")),
+            (s("121"), s(""), vec![s("#100")])
+        );
+        // A unit word and `#` for the same unit.
+        assert_eq!(
+            address(us, &line("121 Main St Ste 100, #100")),
+            (s("121"), s("100"), vec![])
+        );
+        // In Canada, the unit in front of the house number.
+        assert_eq!(
+            address(ca, &line("250-1765 Sprucewood Ave")),
+            (s("1765"), s("250"), vec![])
+        );
+        assert_eq!(
+            address(ca, &line("5A - 2401 Main Street")),
+            (s("2401"), s("5A"), vec![])
+        );
+        // ... but not a range of house numbers.
+        assert_eq!(
+            address(ca, &line("469-471 Main St")),
+            (s("469-471"), s(""), vec![])
+        );
+        // ATP's own unit wins; the house number is still fixed.
+        assert_eq!(
+            address(
+                ca,
+                &[
+                    ("addr:street_address", "250-1765 Sprucewood Ave"),
+                    ("addr:unit", "Suite 250")
+                ]
+            ),
+            (s("1765"), s("250"), vec![])
+        );
+        // In the US, `39-07` in Queens is one house number.
+        assert_eq!(
+            address(us, &line("39-07 Main St")),
+            (s("39-07"), s(""), vec![])
         );
     }
 
