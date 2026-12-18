@@ -201,6 +201,8 @@ pub(super) fn classify<'t>(value: &str, units: &[AdminUnit<'t>]) -> Option<(usiz
 #[derive(Clone, Debug, Default)]
 pub(super) struct UnitCounts {
     pub(super) name: String,
+    /// Its `ref`, or `ISO3166-2` code; see `AdminUnit::reference`.
+    pub(super) reference: Option<String>,
     pub(super) kind: String,
     /// The country of the features, by the first one seen.
     pub(super) country: [u8; 2],
@@ -309,6 +311,7 @@ impl StateConventions {
             .entry(unit.feature_id())
             .or_insert_with(|| UnitCounts {
                 name: unit.name().to_string(),
+                reference: unit.reference().map(str::to_string),
                 kind: unit.kind().to_string(),
                 country,
                 ..Default::default()
@@ -375,6 +378,26 @@ impl StateConventions {
             return None;
         }
         majority(&counts.slots).map(|(slot, _)| slot)
+    }
+
+    /// In `country`, the OSM values that name a unit, and the share of
+    /// them in `slot`.
+    pub(super) fn country_share(&self, country: [u8; 2], slot: usize) -> (u64, f64) {
+        let Some(counts) = self.countries.get(&country) else {
+            return (0, 0.0);
+        };
+        let matched: u64 = counts.slots.iter().sum();
+        let share = if matched == 0 {
+            0.0
+        } else {
+            counts.slots[slot] as f64 / matched as f64
+        };
+        (matched, share)
+    }
+
+    /// The units of `country`.
+    pub(super) fn units_in(&self, country: [u8; 2]) -> impl Iterator<Item = &UnitCounts> {
+        self.units.values().filter(move |u| u.country == country)
     }
 
     /// The kind of unit that most values of `key` name in `country`,

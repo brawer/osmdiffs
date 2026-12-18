@@ -14,6 +14,11 @@
 use super::{Tags, collection_times, contact, opening_hours};
 use crate::matchers::address::{is_understood_unit, osm_unit};
 
+/// The keys of the state-level unit. If the `address` column has
+/// either, it replaces both of ATP's: ATP's `addr:state=東京都` becomes
+/// `addr:province=東京都` ([brawer/osmdiffs#1185](https://github.com/brawer/osmdiffs/issues/1185)).
+const STATE_KEYS: [&str; 2] = ["addr:state", "addr:province"];
+
 /// The address keys that the `address` column replaces: it gives the
 /// street and house number, which ATP may have written as one line in
 /// `addr:street_address` or `addr:full`.
@@ -30,8 +35,9 @@ const REPLACED_ADDRESS_KEYS: [&str; 4] = [
 /// then replace ATP's street, house number and one-line address, its
 /// `addr:city` (as OSM spells the city around the feature) replaces
 /// ATP's, its
-/// `addr:state` (the Swiss canton of a city such as `Stalden (VS)`) is
-/// added unless ATP has its own, and
+/// `addr:state` or `addr:province` (ATP's own, as OSM writes it in the
+/// country, or the Swiss canton of a city such as `Stalden (VS)`)
+/// replaces ATP's `addr:state` and `addr:province`, and
 /// its `addr:unit`, `addr:floor` and `addr:postcode`, found in that line, are added
 /// unless ATP has its own, and so is `addr:place`, the housing estate
 /// of a Bulgarian block address such as `ж.к. Люлин 6, бл. 612`. ATP's own `addr:unit` loses its unit word
@@ -45,6 +51,10 @@ pub(crate) fn osm_ready_tags(atp: &Tags, address: Option<&Tags>) -> Tags {
         .filter(|(k, _)| {
             k != "addr:city" || !address.is_some_and(|a| a.iter().any(|(a, _)| a == k))
         })
+        .filter(|(k, _)| {
+            !STATE_KEYS.contains(&k.as_str())
+                || !address.is_some_and(|a| a.iter().any(|(a, _)| STATE_KEYS.contains(&a.as_str())))
+        })
         .filter_map(|(k, v)| Some((k.clone(), osm_ready_value(k, v)?)))
         .collect();
     if let Some(address) = address {
@@ -55,10 +65,10 @@ pub(crate) fn osm_ready_tags(atp: &Tags, address: Option<&Tags>) -> Tags {
                     (k == "addr:street"
                         || k == "addr:housenumber"
                         || k == "addr:city"
+                        || STATE_KEYS.contains(&k.as_str())
                         || ((k == "addr:unit"
                             || k == "addr:floor"
                             || k == "addr:place"
-                            || k == "addr:state"
                             || k == "addr:postcode")
                             && !atp.iter().any(|(a, _)| a == k)))
                         && !v.trim().is_empty()
@@ -115,6 +125,38 @@ mod tests {
         t.iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect()
+    }
+
+    #[test]
+    fn state_from_the_address_column() {
+        let atp = tags(&[
+            ("addr:state", "東京都"),
+            ("addr:housenumber", "1"),
+            ("addr:street", "x"),
+        ]);
+        let address = tags(&[
+            ("addr:housenumber", "1"),
+            ("addr:province", "東京都"),
+            ("addr:street", "x"),
+        ]);
+        assert_eq!(
+            osm_ready_tags(&atp, Some(&address)),
+            tags(&[
+                ("addr:housenumber", "1"),
+                ("addr:province", "東京都"),
+                ("addr:street", "x"),
+            ])
+        );
+        // Without a state in the column, ATP's stays.
+        let address = tags(&[("addr:housenumber", "1"), ("addr:street", "x")]);
+        assert_eq!(
+            osm_ready_tags(&atp, Some(&address)),
+            tags(&[
+                ("addr:housenumber", "1"),
+                ("addr:state", "東京都"),
+                ("addr:street", "x"),
+            ])
+        );
     }
 
     #[test]
