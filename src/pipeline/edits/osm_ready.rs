@@ -38,7 +38,7 @@ const REPLACED_ADDRESS_KEYS: [&str; 4] = [
 /// `addr:state` or `addr:province` (ATP's own, as OSM writes it in the
 /// country, or the Swiss canton of a city such as `Stalden (VS)`)
 /// replaces ATP's `addr:state` and `addr:province`, and
-/// its `addr:unit`, `addr:floor` and `addr:postcode`, found in that line, are added
+/// its `addr:unit`, `addr:building`, `addr:floor` and `addr:postcode`, found in that line, are added
 /// unless ATP has its own, and so is `addr:place`, the housing estate
 /// of a Bulgarian block address such as `ж.к. Люлин 6, бл. 612`. ATP's own `addr:unit` loses its unit word
 /// (`Suite 100` gives `100`), as in the `address` column.
@@ -67,6 +67,7 @@ pub(crate) fn osm_ready_tags(atp: &Tags, address: Option<&Tags>) -> Tags {
                         || k == "addr:city"
                         || STATE_KEYS.contains(&k.as_str())
                         || ((k == "addr:unit"
+                            || k == "addr:building"
                             || k == "addr:floor"
                             || k == "addr:place"
                             || k == "addr:postcode")
@@ -272,6 +273,18 @@ mod tests {
                 ("addr:street", "Bahnhofstrasse")
             ])
         );
+    }
+
+    #[test]
+    fn building_from_the_address_column() {
+        let atp = tags(&[("addr:street_address", "6702 Main St Bldg B, Unit 204")]);
+        let address = tags(&[
+            ("addr:building", "B"),
+            ("addr:housenumber", "6702"),
+            ("addr:street", "Main Street"),
+            ("addr:unit", "204"),
+        ]);
+        assert_eq!(osm_ready_tags(&atp, Some(&address)), address);
     }
 
     #[test]

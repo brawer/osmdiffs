@@ -22,7 +22,7 @@ mod unit;
 mod unparsed;
 pub(crate) use corner::Crossing;
 pub(crate) use cyrillic::{block_number, estate_key, osm_house_number, village_key};
-pub(crate) use floor::floors;
+pub(crate) use floor::{floors, named_floors};
 pub(crate) use highway::highway;
 pub(crate) use microdistrict::{microdistrict_key, same_microdistrict};
 pub(crate) use milestone::{ref_key, ref_keys, road_names, tidy_milestone};
@@ -33,7 +33,9 @@ pub(crate) use turkish::{
     mend_turkish_street, neighbourhood_base, neighbourhood_key, turkish_neighbourhood,
     turkish_title_case,
 };
-pub(crate) use unit::{canadian_unit_civic, hash_units, is_understood_unit, osm_unit, units};
+pub(crate) use unit::{
+    bare_units, buildings, canadian_unit_civic, hash_units, is_understood_unit, osm_unit, units,
+};
 pub(crate) use unparsed::unparsed;
 
 fn find<'a>(tags: &[(&'a str, &'a str)], key: &str) -> Option<&'a str> {

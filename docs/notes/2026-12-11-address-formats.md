@@ -2304,10 +2304,75 @@ the address changes.
   nearby fits, as `find_untyped_street` already does for corners
   ([#1269](https://github.com/brawer/osmdiffs/issues/1269)). Highway
   names (8,412) are now matched; see above.
-- **Bare numbers after a comma** (`, 100`) and **buildings** (`Bldg
-  B`), above ([#1272](https://github.com/brawer/osmdiffs/issues/1272)).
 - **Mall and host-store names**, which could help `located_in`
   rather than the address ([#1274](https://github.com/brawer/osmdiffs/issues/1274)).
+
+### Units without a unit word, buildings and floor names (#1272)
+
+After `#100` became a unit (#1266), the most common unit-like
+leftovers in the US and Canada were a bare number or letter after a
+comma, buildings, unit words that the unit rule missed, and floor
+names (table above).
+
+#### The rules
+
+- **A bare number or letter as a comma part of its own**, right after
+  the street (`1501 50 Ave, 105`, `1330 Wayzata Blvd, B`) or before the
+  house number (`202, 2960 Dunmore Road SE`), becomes `addr:unit` in
+  the US and Canada, if the line names no other unit (`bare_units` in
+  `unit.rs`). At most four characters, so that a ZIP code isn't taken;
+  not `0`, nor `N`, `S`, `E` or `W`, which are mostly directions
+  (`1880 Winton Road, S.`); and not a number as long as the house
+  number and within 20 of it, which is more likely the end of a range
+  (`3165 Broadway, 3167`). Nothing says that it is a unit, so the row
+  gets the warning `unit_guessed`, with the part as its param, in the
+  `warnings` column of `conflated.parquet`. `#105` is a unit for sure
+  and gets no warning.
+- **Buildings and towers**, `Bldg B`, `Building #3`, `Bldg. E305`,
+  `Tower U`, become `addr:building` without the word: `B`, `3`,
+  `E305`, `U` (`buildings` in `unit.rs`), anywhere, unless AllThePlaces
+  gives `addr:building` itself. A suite in the same line stays in
+  `addr:unit`: `6702 Golden West Ave Bldg B, Unit 204` gives
+  `addr:building=B` and `addr:unit=204`. The word needs a number, or a
+  single capital letter, after it, so that `Tower Road` and `Trump
+  Tower` have none. OSM has two ways to tag this: US mappers mostly
+  write it into `addr:unit` with its word (`Bldg A` 77 times, `Bldg 1`
+  40 times, and hundreds of other values, on
+  [taginfo](https://taginfo.openstreetmap.org/keys/addr:unit),
+  2026-12-19), and `addr:building`, with 726 uses and no wiki page,
+  holds the building alone (`A`, `B`, `Building 3`). We chose
+  `addr:building`, since it keeps the building apart from the suite.
+- **More unit words**: `Suite# 105` and `Unit# 140` (a `#` glued to
+  the word), `Un. 113` (with its dot, since `un` is a word in French
+  and Spanish), Québec's `bureau 8`, and letters joined by `&` or `+`
+  (`Ste D&E` gives `D;E`). `Lot #2` stays unparsed, as lots are parts
+  of the address of their own.
+- **Floor names** without a number, `Lower Level`, `Mezzanine Level`,
+  `Concourse Level`, `Lobby Level`, `Main Floor`, `Upper Floor`, and
+  `Mezzanine` alone, become `addr:floor` as written, as OSM's mappers
+  write them (`Lower Level` 13 times, `Mezzanine Level` twice), when
+  neither the line nor AllThePlaces names a floor by number
+  (`named_floors` in `floor.rs`). The name must be capitalized, so
+  that `take the stairs to the lower level` has none.
+
+#### Results
+
+Measured as for #1271, on Alberta and New York:
+
+| | Alberta before | after | New York before | after |
+|---|---:|---:|---:|---:|
+| lines with something unparsed | 515 | 386 | 2,236 | 2,137 |
+| with `addr:unit` | 1,554 | 1,686 | 2,196 | 2,259 |
+| ... with `unit_guessed` | | 107 | | 62 |
+| with `addr:building` | | 18 | | 40 |
+| with a named `addr:floor` | | | | 11 |
+
+Of the guessed units whose matched OSM feature has an `addr:unit`, 23
+are the same, 2 more are the same unit written otherwise (`#110`, `553
+London Towne Square`), and 3 differ (`1A` for OSM's `1`, `300` for
+`9`, `9B` for `Rt 9`). In Alberta, `6455 Macleod Trail SW, 30F` now
+gives unit `30F` instead of floor 30, which is likelier in a mall. No
+street or house number changed.
 
 ## Canada
 
@@ -2389,8 +2454,7 @@ and `PQ` (84).
   `Sherbrooke W` for `Rue Sherbrooke Ouest`. `same_cut_any_order`
   could take French and English street types, as it takes Cyrillic
   ones ([#1273](https://github.com/brawer/osmdiffs/issues/1273)).
-- **`PQ`** for `QC` ([#1274](https://github.com/brawer/osmdiffs/issues/1274)), and **`bureau`**, French for
-  suite, as a unit word ([#1272](https://github.com/brawer/osmdiffs/issues/1272)).
+- **`PQ`** for `QC` ([#1274](https://github.com/brawer/osmdiffs/issues/1274)).
 - **Post boxes** (`Box 300`, `P.O. Box 26`), which aren't for OSM but
   could count as understood ([#1274](https://github.com/brawer/osmdiffs/issues/1274)).
 - As in the US, missing street types and directions

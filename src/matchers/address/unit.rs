@@ -14,9 +14,11 @@
 /// post box, `Store 1234` the number of a store in its chain, `SH 7`
 /// a state highway, `RM 1431` a Texas ranch-to-market road (and `RM13`
 /// a British postcode), and `Apt` an airport in Spain or an apartment
-/// building in Turkey.
+/// building in Turkey. `Bureau` is Québec's suite (`bureau 8`), and
+/// `Un.` takes its dot, since `un` is a word in French and Spanish.
 const UNIT_WORDS: &[&str] = &[
     "apartment",
+    "bureau",
     "flat",
     "lj",
     "local",
@@ -82,6 +84,14 @@ fn is_unit_number(word: &str) -> bool {
     }
     if word.chars().count() == 1 {
         return first.is_ascii_digit() || first.is_uppercase();
+    }
+    // `D&E`, `A+B`: several units by their letters.
+    if word.contains(['&', '+'])
+        && word
+            .split(['&', '+'])
+            .all(|p| p.chars().count() == 1 && p.chars().all(|c| c.is_ascii_uppercase()))
+    {
+        return true;
     }
     let lower = word.to_lowercase();
     let digits = lower.bytes().take_while(u8::is_ascii_digit).count();
@@ -173,9 +183,11 @@ pub(crate) fn units<'a>(line: &'a str, used: &[&str]) -> Vec<Unit<'a>> {
     let mut i = 0;
     while i < words.len() {
         let word = lower(i);
-        let word = word.trim_end_matches(['.', ':']);
+        // `Suite# 105`, `Un. 113`
+        let word = word.trim_end_matches(['.', ':', '#']);
+        let is_word = UNIT_WORDS.contains(&word) || (word == "un" && text(i).ends_with('.'));
         // The word with the unit's number, and where that starts.
-        let (first, value_start) = if UNIT_WORDS.contains(&word) && adjacent(i) {
+        let (first, value_start) = if is_word && adjacent(i) {
             let mut first = i + 1;
             if NUMBER_SIGNS.contains(&lower(first).as_str()) && adjacent(first) {
                 first += 1;
@@ -327,6 +339,139 @@ pub(crate) fn hash_units<'a>(line: &'a str, used: &[&str]) -> Vec<Unit<'a>> {
     out
 }
 
+/// Units written as nothing but their number or letter, as a comma
+/// part of their own, as in the US and Canada: `105` in `1501 50 Ave,
+/// 105`, `202` in `202, 2960 Dunmore Road SE`, `B` in `1330 Wayzata
+/// Blvd, B`. Outside the slices of `used`, the street, house number
+/// and units already found. Like [hash_units], the part must come
+/// right after a slice of `used`, with nothing but spaces and a comma
+/// between them, or start the line right before one; and it must be a
+/// [unit number](is_unit_number) of at most four characters, so that a
+/// ZIP code (`55305`) isn't taken for a unit; and not `0`, nor a
+/// direction (`S`). Since nothing says that
+/// it is a unit, callers should flag it for a reviewer
+/// ([brawer/osmdiffs#1272](https://github.com/brawer/osmdiffs/issues/1272)).
+pub(crate) fn bare_units<'a>(line: &'a str, used: &[&str]) -> Vec<Unit<'a>> {
+    let base = line.as_ptr() as usize;
+    let mut used: Vec<(usize, usize)> = used
+        .iter()
+        .map(|u| {
+            let at = (u.as_ptr() as usize).wrapping_sub(base);
+            (at, at + u.len())
+        })
+        .filter(|&(s, e)| e <= line.len() && s < e)
+        .collect();
+    let mut out = Vec::new();
+    let mut at = 0;
+    for part in line.split(',') {
+        let part_start = at;
+        at += part.len() + 1;
+        let text = part.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let start = part_start + (part.len() - part.trim_start().len());
+        let end = start + text.len();
+        let number = text.trim_end_matches('.');
+        // Not `0`, nor a direction such as `S` in `1880 Winton Road, S.`
+        let is_unit = number.chars().count() <= 4
+            && !matches!(number, "0" | "N" | "S" | "E" | "W")
+            && !number.contains(char::is_whitespace)
+            && is_unit_number(number)
+            && !number.contains(['/', '&', '+', '.']);
+        if !is_unit || used.iter().any(|&(s, e)| start < e && s < end) {
+            continue;
+        }
+        let after_used = used
+            .iter()
+            .filter(|&&(_, e)| e <= start)
+            .max_by_key(|&&(_, e)| e)
+            .is_some_and(|&(_, e)| {
+                let between = &line[e..start];
+                between.contains(',')
+                    && between
+                        .chars()
+                        .all(|c| c.is_whitespace() || matches!(c, ',' | '.'))
+            });
+        let before_used = line[..start].trim().is_empty()
+            && used
+                .iter()
+                .filter(|&&(s, _)| s >= end)
+                .min_by_key(|&&(s, _)| s)
+                .is_some_and(|&(s, _)| {
+                    let between = &line[end..s];
+                    between.contains(',') && between.chars().all(|c| c.is_whitespace() || c == ',')
+                });
+        if after_used || before_used {
+            out.push(Unit {
+                text: &line[start..start + number.len()],
+                values: vec![number],
+            });
+            used.push((start, end));
+        }
+    }
+    out
+}
+
+/// Words that name a building of a site, before its number or letter:
+/// `Bldg B`, `Building 2`, `BLDG 1300`, `Tower U`. Lowercase, without
+/// a trailing dot.
+const BUILDING_WORDS: &[&str] = &["bldg", "bld", "building", "tower", "twr"];
+
+/// The buildings in `line`, outside the slices of `used`, for
+/// `addr:building`: `Bldg B` gives `B`, `Building #3` gives `3`, and
+/// `Bldg. E305` gives `E305`. The word needs a [unit
+/// number](is_unit_number) after it, so `Tower Road` and `Trump Tower`
+/// have none
+/// ([brawer/osmdiffs#1272](https://github.com/brawer/osmdiffs/issues/1272)).
+pub(crate) fn buildings<'a>(line: &'a str, used: &[&str]) -> Vec<Unit<'a>> {
+    let base = line.as_ptr() as usize;
+    let used: Vec<(usize, usize)> = used
+        .iter()
+        .map(|u| {
+            let at = (u.as_ptr() as usize).wrapping_sub(base);
+            (at, at + u.len())
+        })
+        .filter(|&(s, e)| e <= line.len() && s <= e)
+        .collect();
+    let words = words(line);
+    let text = |k: usize| &line[words[k].0..words[k].1];
+    let adjacent = |k: usize| {
+        words
+            .get(k + 1)
+            .is_some_and(|&(next, _)| line[words[k].1..next].chars().all(char::is_whitespace))
+    };
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < words.len() {
+        let word = text(i).to_lowercase();
+        if !BUILDING_WORDS.contains(&word.trim_end_matches('.')) || !adjacent(i) {
+            i += 1;
+            continue;
+        }
+        let mut k = i + 1;
+        if NUMBER_SIGNS.contains(&text(k).to_lowercase().as_str()) && adjacent(k) {
+            k += 1;
+        }
+        let number = text(k).strip_prefix('#').unwrap_or(text(k));
+        let number = number.trim_end_matches(['.', ':']);
+        let start = words[i].0;
+        let end = words[k].0 + text(k).len()
+            - (text(k).len() - text(k).trim_end_matches(['.', ':']).len());
+        let overlaps = used.iter().any(|&(s, e)| start < e && s < end);
+        if is_unit_number(number) && !number.contains(['/', '&', '+']) && !overlaps {
+            out.push(Unit {
+                text: &line[start..end],
+                values: vec![number],
+            });
+            i = k + 1;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
 /// A Canadian house number with its unit in front, as Canada Post
 /// writes them: `250-1765` in `250-1765 Sprucewood Ave` is unit `250`
 /// at number `1765`, and `5A-2401` is unit `5A` at `2401`. Returns the
@@ -465,6 +610,13 @@ mod tests {
         assert_eq!(values("Sala 02 - Av. Gustavo Paiva, 5395", &[]), ["02"]);
         assert_eq!(values("Calle Mayor S/N, Local 3", &[]), ["3"]);
         assert_eq!(values("ul. Długa 12 lok. U1", &[]), ["U1"]);
+        // https://github.com/brawer/osmdiffs/issues/1272
+        assert_eq!(values("12 Main St, Suite# 105", &[]), ["105"]);
+        assert_eq!(values("Unit# 140, 1 Iron Gate Drive", &[]), ["140"]);
+        assert_eq!(values("3292 Dunmore Rd. Se., Un. 113", &[]), ["113"]);
+        assert_eq!(values("1000 rue Sherbrooke, bureau 8", &[]), ["8"]);
+        assert_eq!(values("12 Main St, Ste D&E", &[]), ["D;E"]);
+        assert!(values("Un 5 de Mayo", &[]).is_empty());
     }
 
     #[test]
@@ -581,6 +733,85 @@ mod tests {
         let line = "12 Main St #2nd";
         assert_eq!(hash(line, &[&line[0..2], &line[3..10]]), 0);
         assert_eq!(hash("#5 Main St", &[]), 0);
+    }
+
+    #[test]
+    fn bare_units_after_the_address() {
+        let bare = |line: &str, used: &[&str]| -> Vec<String> {
+            bare_units(line, used)
+                .into_iter()
+                .map(|u| u.text.to_string())
+                .collect()
+        };
+        let line = "1501 50 Ave, 105";
+        assert_eq!(bare(line, &[&line[0..4], &line[5..11]]), ["105"]);
+        let line = "1330 Wayzata Blvd, B";
+        assert_eq!(bare(line, &[&line[0..4], &line[5..17]]), ["B"]);
+        let line = "202, 2960 Dunmore Road SE";
+        assert_eq!(bare(line, &[&line[5..9], &line[10..]]), ["202"]);
+        let line = "U4, 6200 46th Ave";
+        assert_eq!(bare(line, &[&line[4..8], &line[9..]]), ["U4"]);
+        let line = "1941 Strachan Road, 101, Southland Crossing";
+        assert_eq!(bare(line, &[&line[0..4], &line[5..18]]), ["101"]);
+        let line = "805 E Lake Blvd NE, 1A, Airdrie, AB";
+        assert_eq!(bare(line, &[&line[0..3], &line[4..18]]), ["1A"]);
+    }
+
+    #[test]
+    fn bare_not_units() {
+        let bare = |line: &str, used: &[&str]| bare_units(line, used).len();
+        // A ZIP code.
+        let line = "121 Cheshire Ln, 55305";
+        assert_eq!(bare(line, &[&line[0..3], &line[4..15]]), 0);
+        // Not right after the address.
+        let line = "121 Cheshire Ln, Hopkins, 12";
+        assert_eq!(bare(line, &[&line[0..3], &line[4..15]]), 0);
+        // Not a part of its own.
+        let line = "121 Cheshire Ln 100";
+        assert_eq!(bare(line, &[&line[0..3], &line[4..15]]), 0);
+        // Zero, or a direction.
+        let line = "818 3rd Ave, 0";
+        assert_eq!(bare(line, &[&line[0..3], &line[4..12]]), 0);
+        let line = "1880 Winton Road, S.";
+        assert_eq!(bare(line, &[&line[0..4], &line[5..16]]), 0);
+        // An ordinal, or a word.
+        let line = "121 Cheshire Ln, 2nd";
+        assert_eq!(bare(line, &[&line[0..3], &line[4..15]]), 0);
+        let line = "121 Cheshire Ln, Mall";
+        assert_eq!(bare(line, &[&line[0..3], &line[4..15]]), 0);
+        // The house number itself.
+        let line = "7, Main St";
+        assert_eq!(bare(line, &[&line[0..1], &line[3..]]), 0);
+    }
+
+    #[test]
+    fn buildings_as_written() {
+        let b = |line: &str| -> Vec<String> {
+            buildings(line, &[])
+                .into_iter()
+                .map(|u| format!("{}={}", u.text, u.values.join(";")))
+                .collect()
+        };
+        assert_eq!(b("11501 BUFFALO RUN BLVD BLDG B"), ["BLDG B=B"]);
+        assert_eq!(
+            b("2967 Main Street South Building B Unit 102"),
+            ["Building B=B"]
+        );
+        assert_eq!(
+            b("11658 Sarcee Trail NW Bldg. E305, Unit No. 120"),
+            ["Bldg. E305=E305"]
+        );
+        assert_eq!(
+            b("6004 COUNTRY HILLS BLVD NE BLDG 1300"),
+            ["BLDG 1300=1300"]
+        );
+        assert_eq!(b("Bldg 7, 12712 167 Avenue"), ["Bldg 7=7"]);
+        assert_eq!(b("12 Main St, Building #3."), ["Building #3=3"]);
+        assert_eq!(b("12 Main St, Tower U"), ["Tower U=U"]);
+        assert!(b("12 Tower Road").is_empty());
+        assert!(b("Trump Tower, 725 5th Ave").is_empty());
+        assert!(b("Bldg Cru 3").is_empty());
+        assert!(b("Tower 2nd Floor").is_empty());
     }
 
     #[test]
