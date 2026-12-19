@@ -2094,7 +2094,7 @@ Most changed lines are in Utah (3,875) and Wisconsin (1,390).
   MAIN ST` for `North Main Street`. The likely cause is that the
   street index has only the names and refs of ways, and many US roads
   have no `name`. Adding the `addr:street` values of OSM's own
-  addresses to the index would find these.
+  addresses to the index would find these ([#1268](https://github.com/brawer/osmdiffs/issues/1268)).
 - **Spelling differences** between the split street and the matched
   OSM feature's `addr:street`, among the 37,517 lines where they
   differ: a missing or other street type (8,681, `S Walnut` for
@@ -2104,13 +2104,14 @@ Most changed lines are in Utah (3,875) and Wisconsin (1,390).
   direction on the other side (1,140, `N 12TH ST` for `12th Street
   North`). A type or a direction could be left out of the match where
   just one street nearby fits, as `find_untyped_street` already does
-  for corners. Highways need a table of equivalent names.
+  for corners ([#1269](https://github.com/brawer/osmdiffs/issues/1269)). Highways need a table of equivalent names
+  ([#1270](https://github.com/brawer/osmdiffs/issues/1270)).
 - **Tulsa's** street names with their side after the type (`South
-  Lewis Avenue East`).
+  Lewis Avenue East`, [#1271](https://github.com/brawer/osmdiffs/issues/1271)).
 - **Bare numbers after a comma** (`, 100`) and **buildings** (`Bldg
-  B`), above.
+  B`), above ([#1272](https://github.com/brawer/osmdiffs/issues/1272)).
 - **Mall and host-store names**, which could help `located_in`
-  rather than the address.
+  rather than the address ([#1274](https://github.com/brawer/osmdiffs/issues/1274)).
 
 ## Canada
 
@@ -2191,10 +2192,11 @@ and `PQ` (84).
 - **Québec's word order**: `Lemire Blvd.` for `Boulevard Lemire`,
   `Sherbrooke W` for `Rue Sherbrooke Ouest`. `same_cut_any_order`
   could take French and English street types, as it takes Cyrillic
-  ones.
-- **`PQ`** for `QC`, and **`bureau`**, French for suite, as a unit
-  word.
+  ones ([#1273](https://github.com/brawer/osmdiffs/issues/1273)).
+- **`PQ`** for `QC` ([#1274](https://github.com/brawer/osmdiffs/issues/1274)), and **`bureau`**, French for
+  suite, as a unit word ([#1272](https://github.com/brawer/osmdiffs/issues/1272)).
 - **Post boxes** (`Box 300`, `P.O. Box 26`), which aren't for OSM but
-  could count as understood.
+  could count as understood ([#1274](https://github.com/brawer/osmdiffs/issues/1274)).
 - As in the US, streets that the lookup should find by OSM's own
-  `addr:street`, and missing street types and directions.
+  `addr:street` ([#1268](https://github.com/brawer/osmdiffs/issues/1268)), and missing street types and directions
+  ([#1269](https://github.com/brawer/osmdiffs/issues/1269)).
