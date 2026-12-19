@@ -664,10 +664,170 @@ fn split_segment(seg: &str) -> Option<(&str, &str)> {
     None
 }
 
+/// Street types that follow a numbered street, as in `69 St NW` in
+/// Calgary or `100 Avenue` in Edmonton: a number before one of these
+/// names the street, not a unit or a second house number. Lowercase,
+/// without a trailing dot. Highways are left out, since `2813 325 HWY`
+/// may be a highway's number.
+const NUMBERED_STREET_TYPES: &[&str] = &[
+    "av",
+    "ave",
+    "avenue",
+    "blvd",
+    "boulevard",
+    "cl",
+    "close",
+    "cres",
+    "crescent",
+    "dr",
+    "drive",
+    "line",
+    "rd",
+    "road",
+    "st",
+    "street",
+    "tr",
+    "trail",
+    "way",
+];
+
+/// Directions of the street grids of Utah and Idaho, as in `288 S 100
+/// E`, `1375 North 400 West`. Lowercase, without a trailing dot.
+const GRID_DIRECTIONS: &[&str] = &["e", "east", "n", "north", "s", "south", "w", "west"];
+
+/// Directions after a street's type, as in `69 St NW` or `100 Avenue
+/// North West`. Lowercase, without a trailing dot.
+const STREET_DIRECTIONS: &[&str] = &[
+    "e", "east", "n", "ne", "north", "nw", "s", "se", "south", "sw", "w", "west",
+];
+
+/// Whether `words` start with a number and a street type that ends the
+/// street, but for directions: `69 St NW`, `100 Street`, `46th St`,
+/// but not `1225 St Marys Rd`, where `St` is a saint, or `491 Avenue
+/// 42`. A unit or a comma may follow.
+fn is_numbered_street<'a>(mut words: impl Iterator<Item = &'a str>, ordinal: bool) -> bool {
+    let Some(number) = words.next().map(str::to_lowercase) else {
+        return false;
+    };
+    let digits = number.bytes().take_while(u8::is_ascii_digit).count();
+    let suffix = number[digits..].trim_end_matches('.');
+    if digits == 0 || !(suffix.is_empty() || ordinal && matches!(suffix, "st" | "nd" | "rd" | "th"))
+    {
+        return false;
+    }
+    let Some(kind) = words.next() else {
+        return false;
+    };
+    if !is_one_of(kind.trim_end_matches(','), NUMBERED_STREET_TYPES) {
+        return false;
+    }
+    if kind.ends_with(',') {
+        return true;
+    }
+    for word in words {
+        if is_one_of(word.trim_end_matches(','), STREET_DIRECTIONS) {
+            if word.ends_with(',') {
+                return true;
+            }
+            continue;
+        }
+        return unit_end(word).is_some()
+            || UNIT_WORDS.contains(&word.trim_end_matches('.').to_lowercase().as_str());
+    }
+    true
+}
+
+/// Whether `word`, without a trailing dot and in any case, is one of
+/// `words`.
+fn is_one_of(word: &str, words: &[&str]) -> bool {
+    words.contains(&word.trim_end_matches('.').to_lowercase().as_str())
+}
+
+/// Whether `street` is a street of a Utah-style grid, a direction, a
+/// number and a direction, as in `S 100 E` or `West 800 South`, which
+/// may have no word of two letters.
+fn is_grid_street(street: &str) -> bool {
+    let words: Vec<&str> = street.split_whitespace().collect();
+    matches!(
+        words.as_slice(),
+        [from, number, to] if is_one_of(from, GRID_DIRECTIONS)
+            && is_one_of(to, GRID_DIRECTIONS)
+            && number.bytes().all(|b| b.is_ascii_digit())
+    )
+}
+
+/// The length of a house number of the grids of Wisconsin and Upper
+/// Michigan, which start with a direction: `N64W24678`, `W12742`,
+/// `E21815`. At least three digits, so that a British postcode such
+/// as `N1` or `E14` isn't taken for one; 0 if there is none.
+fn grid_house_number_len(s: &str) -> usize {
+    let b = s.as_bytes();
+    let mut pos = 0;
+    let mut digits = 0;
+    for part in 0..2 {
+        if !b.get(pos).is_some_and(|c| b"NSEW".contains(c)) {
+            if part == 0 {
+                return 0;
+            }
+            break;
+        }
+        let n = b[pos + 1..]
+            .iter()
+            .take_while(|c| c.is_ascii_digit())
+            .count();
+        if n == 0 {
+            if part == 0 {
+                return 0;
+            }
+            break;
+        }
+        pos += 1 + n;
+        digits += n;
+    }
+    if digits >= 3 && ends_word(s, pos) {
+        pos
+    } else {
+        0
+    }
+}
+
+/// A house number, a dash and a numbered street, as Edmonton and
+/// Calgary write them: `9123 - 100 Street`, `5520-46th St`, `2338 -
+/// 23 Avenue NW`. Not `250-1765 Sprucewood Ave`, a unit in front of a
+/// Canadian house number, since `Sprucewood` is no street type.
+fn number_dash_numbered_street(seg: &str) -> Option<(&str, &str)> {
+    let b = seg.as_bytes();
+    let mut n = b.iter().take_while(|c| c.is_ascii_digit()).count();
+    if n == 0 {
+        return None;
+    }
+    if b.get(n).is_some_and(u8::is_ascii_alphabetic) && ends_word(seg, n + 1) {
+        n += 1;
+    }
+    let rest = seg[n..].trim_start();
+    let rest = rest
+        .strip_prefix('-')
+        .or_else(|| rest.strip_prefix('–'))?
+        .trim_start();
+    if !is_numbered_street(rest.split_whitespace(), true) {
+        return None;
+    }
+    let street =
+        strip_trailing_unit(rest).trim_end_matches(|c: char| c.is_whitespace() || c == ',');
+    Some((street, &seg[..n]))
+}
+
 /// `123 Main St`, `12 bis rue X`, `45-47 High Street`, `123 Main St
-/// Ste 100`, `100 5th Ave`.
+/// Ste 100`, `100 5th Ave`, `11808 69 St NW`, `288 S 100 E`,
+/// `N64W24678 Main St`, `9123 - 100 Street`.
 fn number_first(seg: &str) -> Option<(&str, &str)> {
-    let n = house_number_len(seg, false);
+    if let Some(split) = number_dash_numbered_street(seg) {
+        return Some(split);
+    }
+    let n = match grid_house_number_len(seg) {
+        0 => house_number_len(seg, false),
+        n => n,
+    };
     if n == 0 || !seg[n..].starts_with(char::is_whitespace) {
         return None;
     }
@@ -678,21 +838,23 @@ fn number_first(seg: &str) -> Option<(&str, &str)> {
     if matches!(first_word.as_str(), "de" | "del") || MONTHS.contains(&first_word.as_str()) {
         return None;
     }
-    let starts_ok = rest.starts_with(char::is_alphabetic) || {
+    let digits = first_word.bytes().take_while(u8::is_ascii_digit).count();
+    let starts_ok = rest.starts_with(char::is_alphabetic)
         // An ordinal, as in `5th Ave`.
-        let digits = first_word.bytes().take_while(u8::is_ascii_digit).count();
-        digits > 0
+        || (digits > 0
             && matches!(
                 first_word[digits..].trim_end_matches('.'),
                 "st" | "nd" | "rd" | "th"
-            )
-    };
+            ))
+        // A numbered street, as in `69 St NW`.
+        || is_numbered_street(rest.split_whitespace(), false);
     if !starts_ok {
         return None;
     }
     let street =
         strip_trailing_unit(rest).trim_end_matches(|c: char| c.is_whitespace() || c == ',');
-    (has_word(street) && unit_end(street).is_none()).then_some((street, &seg[..n]))
+    ((has_word(street) || is_grid_street(street)) && unit_end(street).is_none())
+        .then_some((street, &seg[..n]))
 }
 
 /// `Hauptstr. 5`, `Ruhlebener Str. 1 a`, `ul. Długa 12/3`, `Via Roma
@@ -780,6 +942,83 @@ mod tests {
         );
         assert_eq!(split("1st Avenue"), None);
         assert_eq!(split("42"), None);
+    }
+
+    // The test addresses below are from AllThePlaces, run 2026-12-09.
+
+    #[test]
+    fn grids() {
+        // Utah and Idaho.
+        assert_eq!(split("288 S 100 E"), Some(("S 100 E", "288")));
+        assert_eq!(split("1519 W 5400 S"), Some(("W 5400 S", "1519")));
+        assert_eq!(
+            split("1375 North 400 West"),
+            Some(("North 400 West", "1375"))
+        );
+        assert_eq!(
+            split("3505 East 105 North, Ucon, ID 83401"),
+            Some(("East 105 North", "3505"))
+        );
+        // Wisconsin and Upper Michigan.
+        assert_eq!(split("N64W24678 Main St"), Some(("Main St", "N64W24678")));
+        assert_eq!(
+            split("W12742 COUNTY ROAD M"),
+            Some(("COUNTY ROAD M", "W12742"))
+        );
+        assert_eq!(
+            split("E21815 GRAND MARAIS AVE"),
+            Some(("GRAND MARAIS AVE", "E21815"))
+        );
+        // Not a British postcode.
+        assert_eq!(split("N1 Centre"), None);
+        assert_eq!(split("N12 Main St"), None);
+    }
+
+    #[test]
+    fn numbered_streets() {
+        assert_eq!(split("11808 69 St NW"), Some(("69 St NW", "11808")));
+        assert_eq!(split("2203 110 STREET"), Some(("110 STREET", "2203")));
+        assert_eq!(split("1920 4 St Sw"), Some(("4 St Sw", "1920")));
+        assert_eq!(split("6708 137 Avenue NW"), Some(("137 Avenue NW", "6708")));
+        assert_eq!(
+            split("5015 111 St NW Unit 460"),
+            Some(("111 St NW", "5015"))
+        );
+        assert_eq!(split("9123-100 Street"), Some(("100 Street", "9123")));
+        assert_eq!(
+            split("2338 - 23 Avenue NW, Edmonton, AB T6T 0R1, Canada"),
+            Some(("23 Avenue NW", "2338"))
+        );
+        assert_eq!(split("5520-46th St, Box 640"), Some(("46th St", "5520")));
+        assert_eq!(
+            split("6675 - 50th Street N"),
+            Some(("50th Street N", "6675"))
+        );
+        // A unit in front of a Canadian house number, and ranges.
+        assert_eq!(
+            split("250-1765 Sprucewood Ave"),
+            Some(("Sprucewood Ave", "250-1765"))
+        );
+        assert_eq!(split("101-5016 50TH AVE"), Some(("50TH AVE", "101-5016")));
+        assert_eq!(
+            split("1865-1871 100 Street"),
+            Some(("100 Street", "1865-1871"))
+        );
+        assert_eq!(
+            split("200 - 204 Murray St"),
+            Some(("Murray St", "200 - 204"))
+        );
+        // A highway's number is left alone, and so is a saint.
+        assert_eq!(split("2813 325 HWY"), None);
+        assert_eq!(
+            split("86-1225 St Marys Rd"),
+            Some(("St Marys Rd", "86-1225"))
+        );
+        assert_eq!(
+            split("82-491 Avenue 42, Indio"),
+            Some(("Avenue 42", "82-491"))
+        );
+        assert_eq!(split("12 100 St Albert Trail"), None);
     }
 
     #[test]

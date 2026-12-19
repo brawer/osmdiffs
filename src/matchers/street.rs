@@ -392,11 +392,13 @@ fn tokens(s: &str) -> Vec<(String, Option<String>)> {
             .filter(|a| *a != word);
         let stem_len = word.chars().count();
         // Not off a word of the dictionaries: `northwest` isn't
-        // `northwe` and the Swedish `st` for `stig`.
+        // `northwe` and the Swedish `st` for `stig`, and `first` isn't
+        // `fir` and `st`.
         let suffix = dict.suffixes.iter().find(|sx| {
             word.ends_with(sx.as_str())
                 && stem_len >= sx.chars().count() + MIN_STEM_CHARS
                 && !dict.phrases.contains_key(&word)
+                && !dict.numbers.contains_key(&word)
         });
         match suffix {
             Some(sx) if !word.chars().all(|c| c.is_numeric()) => {
@@ -452,6 +454,11 @@ fn cut(tokens: &[(String, Option<String>)], phrases: bool) -> Vec<StreetWord> {
         let (word, alt) = &tokens[i];
         let mut forms = dict.phrases.get(word).cloned().unwrap_or_default();
         forms.extend(dict.numbers(word).iter().map(u32::to_string));
+        // `37th` for `37`, as in `37th St SW` for `37 Street SW` in
+        // Calgary; and `1st` for `first`, a number word for 1.
+        if let Some(digits) = english_ordinal(word) {
+            forms.push(digits.to_string());
+        }
         if let Some(alt) = alt {
             forms.push(alt.clone());
         }
@@ -459,6 +466,13 @@ fn cut(tokens: &[(String, Option<String>)], phrases: bool) -> Vec<StreetWord> {
         i += 1;
     }
     out
+}
+
+/// The digits of an English ordinal such as `37th`, `1st`, `2nd` or
+/// `3rd`.
+fn english_ordinal(word: &str) -> Option<&str> {
+    let digits = word.bytes().take_while(u8::is_ascii_digit).count();
+    (digits > 0 && matches!(&word[digits..], "st" | "nd" | "rd" | "th")).then(|| &word[..digits])
 }
 
 /// Whether two cuts of street names are the same, word by word.
@@ -628,6 +642,17 @@ mod tests {
         ] {
             assert!(!same_street(a, b), "{a} | {b}");
         }
+    }
+
+    #[test]
+    fn test_ordinals() {
+        assert!(same_street("37TH ST SW", "37 Street SW"));
+        assert!(same_street("120th St", "120 Street"));
+        assert!(same_street("23rd St NE", "23 Street NE"));
+        assert!(same_street("1st St", "First Street"));
+        assert!(same_street("N Fifth St", "North 5th Street"));
+        assert!(!same_street("37th St SW", "38 Street SW"));
+        assert!(!same_street("1st St", "Second Street"));
     }
 
     #[test]

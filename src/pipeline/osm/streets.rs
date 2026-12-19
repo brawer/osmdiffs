@@ -32,6 +32,11 @@
 //! 309+314` finds `Strada Statale 16 Adriatica`; see
 //! `matchers::address::milestone`.
 //!
+//! A street with `name:full`, as Utah tags its grid streets (`name=800
+//! South`, `name:full=West 800 South`), can also be found by its full
+//! name, which then is the name that `conflate` writes; see
+//! [full_names].
+//!
 //! `conflate` looks streets up in the index for the `address` column of
 //! `conflated.parquet`; see `pipeline::conflate::address`.
 
@@ -417,6 +422,26 @@ pub(super) fn match_names<'t>(
     names
 }
 
+/// The full names of a street, as Utah tags its grid streets: `name`
+/// is `800 South`, and `name:full` is `West 800 South`, as addresses
+/// write it, with the `name:prefix` that tells the street's east and
+/// west parts apart. The index files a full name under itself, so
+/// that `conflate` spells the street as the address does, as OSM's own
+/// addresses there do too.
+pub(super) fn full_names<'t>(tags: &[(&'t str, &'t str)]) -> Vec<&'t str> {
+    let mut names = Vec::new();
+    for (key, value) in tags {
+        if *key == "name:full" {
+            for full in value.split(';').map(str::trim) {
+                if !full.is_empty() && !names.contains(&full) {
+                    names.push(full);
+                }
+            }
+        }
+    }
+    names
+}
+
 /// Whether `key` is `name:` and a language tag, such as `name:fr`,
 /// `name:sr-Latn` or `name:zh-Hant-TW`, unlike `name:etymology` or
 /// `name:left`.
@@ -554,9 +579,16 @@ pub(super) fn build<'a>(
                         .unwrap_or_default()
                         .into_iter()
                         .map(|match_name| (name.unwrap_or_default(), match_name));
+                    // `West 800 South` for a street named `800 South`.
+                    let full_names = name
+                        .map(|_| full_names(&tags))
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|full| (full, full));
                     // A way that outlines a street relation, such as a
                     // square, also carries the relation's names.
                     let names: Vec<(&str, &str)> = way_names
+                        .chain(full_names)
                         .chain(relation_names.iter().map(|(n, m)| (n.as_str(), m.as_str())))
                         .collect();
                     for cell in cells {
@@ -851,6 +883,23 @@ mod tests {
                 ]
             ),
             ["Strada Statale 16 Adriatica", "SS16", "E55"]
+        );
+    }
+
+    #[test]
+    fn test_full_names() {
+        let tags = [
+            ("highway", "residential"),
+            ("name", "800 South"),
+            ("name:prefix", "West"),
+            ("name:full", "West 800 South"),
+        ];
+        assert_eq!(full_names(&tags), ["West 800 South"]);
+        assert_eq!(index_names("800 South", &tags), ["800 South"]);
+        assert!(full_names(&[("name", "Main Street")]).is_empty());
+        assert_eq!(
+            full_names(&[("name:full", "South 300 West; South 3rd West")]),
+            ["South 300 West", "South 3rd West"]
         );
     }
 
