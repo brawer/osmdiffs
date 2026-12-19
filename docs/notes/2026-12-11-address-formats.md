@@ -2147,19 +2147,81 @@ the index takes 2.
 New York's address-street index has 72,438 rows (1.8 MB), next to
 519,784 rows (11 MB) in its street index.
 
+### Highway names (#1270)
+
+8,412 US lines and 340 Canadian lines without an address named a
+highway differently from the matched OSM feature's `addr:street`:
+`US HWY 27 S` for `US 27 South`, `Highway 11W` for `US 11W`, `SR-33
+S` for `Highway 33 South`, `VT 253` for `Vermont Route 253`, `W FM
+487` for `FM 487`, `Cty Rd 43` for `County Road 43`, and in Canada
+`NB-10` for `Route 10`.
+
+#### The rule
+
+`highway` in `matchers/address/highway.rs` reads a numbered highway
+from a street name: its class, its number with any letters joined to
+it (`9W`, `25A`), and a `Business`, `Bypass`, `Alternate`, `Spur`,
+`Truck` or `Loop`, which make a road of their own. Directions before
+or after it are the side of the road and don't count, as doesn't a
+`Road` after the number (`Fm 1960 Rd W`). The classes:
+
+| class | written |
+|---|---|
+| Interstate | `I-95`, `Interstate 95` |
+| US | `US 27`, `US Hwy 27`, `U.S. Route 27`, `United States Highway 27` |
+| state | `SR 33`, `State Route 33`, `State Hwy 33`, `St Rt 33`, `NYS Route 33`, `NY 33`, `NY-33`, `NY Route 33`, `Vermont Route 33`, `New York State Route 33`; in Canada `ON-401`, `NB-10` |
+| US or state | `Route 33`, `Rte 33`, `Highway 33`, `Hwy 33` |
+| farm to market | `FM 487`, `FM Road 487`, `Farm to Market Road 487`, `Farm Road 487` |
+| ranch to market | `RM 12`, `Ranch to Market Road 12`, `Ranch Road 12` |
+| county | `CR 43`, `County Road 43`, `County Route 43`, `Cty Rd 43`, `Co Rd 43` |
+
+Two highways are the same if their numbers and qualifiers are, and
+their classes are, where a bare `Route` or `Highway` may be a US or a
+state highway. A named road with a prefix, such as `Yellowhead Hwy
+16`, isn't read as a highway.
+
+When neither the street index nor the address-street index has a
+street of the split name nearby, and the feature is in the US or
+Canada, `conflate` looks for the one highway nearby that is the same:
+first among OSM's addresses, as they spell it, then among the roads,
+by their name or `ref`. A road with a name and a `ref` gives its
+name: `842 Route 25A` becomes `addr:street=Fort Salonga Road`, the
+name of the road with `ref=NY 25A`. A US and a state highway with
+the same number nearby, for a bare `Highway 13`, make the lookup
+ambiguous. The run log counts the finds as `highway`.
+
+#### Results
+
+On New York, as for #1268:
+
+| | before | after |
+|---|---:|---:|
+| found | 60,888 | 61,818 (+930) |
+| no street nearby | 71,428 | 70,350 |
+| ambiguous | 591 | 739 |
+| same street and number as the matched OSM feature | 16,344 | 16,481 |
+| other street than the matched OSM feature | 1,407 | 1,483 |
+
+No address that was found before was lost or changed. Of the 930 new
+ones, 176 match an OSM feature with its own `addr:street`: 113 agree
+exactly, such as `Rte 211` for `State Route 211 East` and `County Rd
+66` for `County Route 66`. Most of the other 63 name the same road in
+yet another way (`NY 12` for our `State Route 12`, `US-6`, `U.S. 11`),
+or the matched feature has the road's local name (`Lake George Road`
+for `Route 9`). The 148 more ambiguous lookups found nothing before.
+
 ### Not yet handled
 
 - **Spelling differences** between the split street and the matched
   OSM feature's `addr:street`, among the 37,517 lines where they
   differ: a missing or other street type (8,681, `S Walnut` for
   `South Walnut Street`), a missing or extra direction (8,441, `W
-  Division St` for `Division Street`), highway names (8,412, `US HWY
-  27 S` for `US 27 South`, `VT 253` for `Vermont Route 253`), the
-  direction on the other side (1,140, `N 12TH ST` for `12th Street
-  North`). A type or a direction could be left out of the match where
-  just one street nearby fits, as `find_untyped_street` already does
-  for corners ([#1269](https://github.com/brawer/osmdiffs/issues/1269)). Highways need a table of equivalent names
-  ([#1270](https://github.com/brawer/osmdiffs/issues/1270)).
+  Division St` for `Division Street`), the direction on the other
+  side (1,140, `N 12TH ST` for `12th Street North`). A type or a
+  direction could be left out of the match where just one street
+  nearby fits, as `find_untyped_street` already does for corners
+  ([#1269](https://github.com/brawer/osmdiffs/issues/1269)). Highway
+  names (8,412) are now matched; see above.
 - **Tulsa's** street names with their side after the type (`South
   Lewis Avenue East`, [#1271](https://github.com/brawer/osmdiffs/issues/1271)).
 - **Bare numbers after a comma** (`, 100`) and **buildings** (`Bldg

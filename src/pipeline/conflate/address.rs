@@ -57,7 +57,7 @@
 use super::evidence::house_number;
 use crate::matchers::address::{
     Crossing, SplitAddress, block_number, canadian_unit_civic, estate_key, floors, hash_units,
-    mend_turkish_street, microdistrict_key, neighbourhood_base, neighbourhood_key,
+    highway, mend_turkish_street, microdistrict_key, neighbourhood_base, neighbourhood_key,
     osm_house_number, osm_postcode, osm_unit, postcodes, ref_key, ref_keys, road_names,
     same_microdistrict, split_street_address, tidy_milestone, turkish_neighbourhood,
     turkish_title_case, units, unparsed, village_key,
@@ -190,6 +190,9 @@ pub(super) struct Counts {
     /// one street in the address-street index. One address may count
     /// more than once, as for a corner.
     addr_street: AtomicU64,
+    /// Street lookups that found a numbered highway written in another
+    /// way; see [Streets::find_highway].
+    highway: AtomicU64,
     /// Found, and the matched OSM feature has `addr:street` and
     /// `addr:housenumber` that are the same.
     osm_same: AtomicU64,
@@ -1007,33 +1010,72 @@ impl<'a> Streets<'a> {
         // `BARBAROS CADDE Sİ`, a word broken by a space.
         let wanted = street_key(&mend_turkish_street(street));
         let cell = CellID(atp.s2_cell_id);
-        match Self::find_in(table, cell, &wanted) {
+        let same = |name: &str| same_words(&wanted, &Self::key(name));
+        match Self::find_in(table, cell, same) {
             Err(Lookup::NoStreet) => {}
             found => return found,
         }
-        let Some(addr_streets) = &self.addr_streets else {
-            return Err(Lookup::NoStreet);
-        };
-        let found = Self::find_in(addr_streets, cell, &wanted);
-        if found.is_ok() {
-            self.counts.addr_street.fetch_add(1, Ordering::Relaxed);
+        if let Some(addr_streets) = &self.addr_streets {
+            match Self::find_in(addr_streets, cell, same) {
+                Err(Lookup::NoStreet) => {}
+                found => {
+                    if found.is_ok() {
+                        self.counts.addr_street.fetch_add(1, Ordering::Relaxed);
+                    }
+                    return found;
+                }
+            }
         }
-        found
+        self.find_highway(atp, street)
     }
 
-    /// The name of the one street in `table` near `cell` whose words
-    /// are `wanted`, or [Lookup::NoStreet] or [Lookup::Ambiguous].
+    /// The OSM name of the one numbered highway near `atp` in the US or
+    /// Canada that `street` names in another way, such as `US 27 South`
+    /// for `US HWY 27 S`, or `State Route 31` for `Route 31`; see
+    /// [highway]. First as OSM's addresses nearby spell it, then as
+    /// OSM's roads do, which may be a `ref` such as `NY 25A`
+    /// ([brawer/osmdiffs#1270](https://github.com/brawer/osmdiffs/issues/1270)).
+    fn find_highway(&self, atp: &Place, street: &str) -> Result<&'a str, Lookup> {
+        let Some(wanted) = highway(street) else {
+            return Err(Lookup::NoStreet);
+        };
+        let cell = CellID(atp.s2_cell_id);
+        let ll = s2::latlng::LatLng::from(cell);
+        if !country(ll.lng.deg(), ll.lat.deg()).is_some_and(|c| matches!(c.code(), "US" | "CA")) {
+            return Err(Lookup::NoStreet);
+        }
+        let same = |name: &str| highway(name).is_some_and(|h| h.same(&wanted));
+        let mut result = Err(Lookup::NoStreet);
+        for table in [self.addr_streets.as_ref(), self.table.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            match Self::find_in(table, cell, same) {
+                Ok(name) => {
+                    self.counts.highway.fetch_add(1, Ordering::Relaxed);
+                    return Ok(name);
+                }
+                Err(Lookup::Ambiguous) => result = Err(Lookup::Ambiguous),
+                Err(_) => {}
+            }
+        }
+        result
+    }
+
+    /// The name of the one street in `table` near `cell` whose
+    /// `match_name` is `same`, or [Lookup::NoStreet] or
+    /// [Lookup::Ambiguous].
     fn find_in(
         table: &StreetTable<'a>,
         cell: CellID,
-        wanted: &StreetWords,
+        same: impl Fn(&str) -> bool,
     ) -> Result<&'a str, Lookup> {
         let mut found: Option<&str> = None;
         for candidate in table.near_cell(cell) {
             if Some(candidate.name) == found {
                 continue;
             }
-            if !same_words(wanted, &Self::key(candidate.match_name)) {
+            if !same(candidate.match_name) {
                 continue;
             }
             if found.is_some() {
@@ -1377,6 +1419,7 @@ impl<'a> Streets<'a> {
             ambiguous = get(&c.ambiguous),
             found = get(&c.found),
             addr_street = get(&c.addr_street),
+            highway = get(&c.highway),
             osm_same = get(&c.osm_same),
             osm_other_street = get(&c.osm_other_street),
             osm_other_housenumber = get(&c.osm_other_housenumber),
@@ -2341,6 +2384,66 @@ mod tests {
             Lookup::NoStreet
         );
         assert_eq!(streets.counts.addr_street.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn test_lookup_highways() {
+        // https://github.com/brawer/osmdiffs/issues/1270
+        let dir = tempfile::tempdir().unwrap();
+        let (lat, lng) = (35.3871, -78.0055);
+        let streets = Streets::new(
+            Some(table(
+                dir.path(),
+                &[
+                    (lat, lng, "US 70", "US 70"),
+                    (lat, lng, "NC 581", "NC 581"),
+                    (lat, lng, "County Road 43", "County Road 43"),
+                    (lat, lng, "US 13", "US 13"),
+                    (lat, lng, "NC 13", "NC 13"),
+                ],
+            )),
+            None,
+        )
+        .with_addr_streets(Some(table_at(
+            dir.path(),
+            "addr-streets.table",
+            &[(lat, lng, "Highway 581 North", "Highway 581 North")],
+        )));
+        let lookup = |t: &[(&str, &str)]| streets.lookup(&place(lat, lng, t));
+        assert_eq!(
+            lookup(&[("addr:street", "1801 US HWY 70 W")]),
+            tags(&[("addr:housenumber", "1801"), ("addr:street", "US 70")])
+        );
+        // As OSM's addresses spell it.
+        assert_eq!(
+            lookup(&[("addr:street", "12 State Rte 581")]),
+            tags(&[
+                ("addr:housenumber", "12"),
+                ("addr:street", "Highway 581 North")
+            ])
+        );
+        assert_eq!(
+            lookup(&[("addr:street", "5 Cty Rd 43")]),
+            tags(&[("addr:housenumber", "5"), ("addr:street", "County Road 43")])
+        );
+        // A US and a state highway with the same number.
+        assert_eq!(
+            lookup(&[("addr:street", "7 Highway 13")]),
+            Lookup::Ambiguous
+        );
+        assert_eq!(lookup(&[("addr:street", "7 Route 71")]), Lookup::NoStreet);
+        // `Cty Rd` already matches `County Road` word by word.
+        assert_eq!(streets.counts.highway.load(Ordering::Relaxed), 2);
+        // Only in the US and Canada.
+        let (lat, lng) = (47.1665, 8.5155);
+        let swiss = Streets::new(
+            Some(table(dir.path(), &[(lat, lng, "US 70", "US 70")])),
+            None,
+        );
+        assert_eq!(
+            swiss.lookup(&place(lat, lng, &[("addr:street", "1801 US HWY 70")])),
+            Lookup::NoStreet
+        );
     }
 
     #[test]
