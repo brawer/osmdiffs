@@ -2233,9 +2233,9 @@ roads, then among OSM's addresses. A direction is `N`, `S`, `E`, `W`,
 the four quadrants, or these written out. If two streets fit, as
 `Main Street North` and `Main Street South` near the line between
 them, the lookup is ambiguous. A direction in front, as in `Lewis
-Ave` for `South Lewis Avenue`, still doesn't match
-([#1269](https://github.com/brawer/osmdiffs/issues/1269)). The run log
-counts the finds as `without_side`.
+Ave` for `South Lewis Avenue`, is matched by a later rule; see
+"Missing types and directions (#1269)" below. The run log counts the
+finds as `without_side`.
 
 #### Results
 
@@ -2292,18 +2292,57 @@ above, and 30 get `side_nearby`; in New York, 2 and 13. The warnings
 also go into the tiles and into `edits.parquet`, where they come with
 the address changes.
 
+### Missing types and directions (#1269)
+
+Among the 37,517 US lines without an address whose split street
+differed from the matched OSM feature's `addr:street`, a street type
+was missing or other (8,681, `S Walnut` for `South Walnut Street`), a
+direction was missing or extra (8,441, `W Division St` for `Division
+Street`), or on the other side (1,140, `N 12TH ST` for `12th Street
+North`).
+
+#### The rule
+
+When no other rule finds the street of a street and house number,
+and the feature is in the US or Canada, `conflate` compares the
+streets nearby by their name alone (`loose_key` in `loose.rs`): a
+direction in front, and a type and directions at the end, in either
+order, are taken off, ordinals become numbers (`12th` and `Twelfth`
+are `12`), and a leading `St` is `Saint`. Two names may be the same
+street if the rest is the same; their types are the same, or one has
+none; and their directions are the same, or one has none. Since `Main
+Street` and `West Main Street` can both exist, the lookup takes a
+street only if just one fits: first one with the same directions (`N
+12TH ST` for `12th Street North`); else one where a side lacks the
+directions, as long as no other street of the name nearby has other
+directions (`E Main St` is no street when both `Main Street` and
+`West Main Street` are nearby). This is only for a street with a
+house number, not for corners, whose cross street may lie on either
+side of the line between `East` and `West`. The run log counts the
+finds as `loose`.
+
+#### Results
+
+Measured as for #1271, with Montréal as for #1273:
+
+| | New York before | after | Alberta before | after | Montréal before | after |
+|---|---:|---:|---:|---:|---:|---:|
+| found | 61,923 | 62,619 (+696) | 8,888 | 8,930 (+42) | 2,215 | 2,218 (+3) |
+| ambiguous | 760 | 821 | 155 | 208 | 64 | 65 |
+| same street and number as the matched OSM feature | 16,506 | 16,730 | 2,215 | 2,225 | 601 | 601 |
+| other street than the matched OSM feature | 1,494 | 1,542 | 330 | 334 | 84 | 84 |
+
+None of the addresses found before changed. In New York, of the new
+ones whose matched OSM feature has `addr:street`, 97 agree exactly.
+Most of the other 21 are the same street spelled otherwise in OSM
+(`Madison` for `Madison Avenue`, `West 45th`, `Boices Lane`), and at
+least 2 are wrong: `594 N. Troy Road` gave `Troy Road`, where the
+matched feature is on `North Greenbush Road`, and `600 Franklin St.`
+gave `North Franklin Street`, where it is on `Franklin Avenue`.
+`1105 Broadway Ave` gives `Broadway`, which has no type.
+
 ### Not yet handled
 
-- **Spelling differences** between the split street and the matched
-  OSM feature's `addr:street`, among the 37,517 lines where they
-  differ: a missing or other street type (8,681, `S Walnut` for
-  `South Walnut Street`), a missing or extra direction (8,441, `W
-  Division St` for `Division Street`), the direction on the other
-  side (1,140, `N 12TH ST` for `12th Street North`). A type or a
-  direction could be left out of the match where just one street
-  nearby fits, as `find_untyped_street` already does for corners
-  ([#1269](https://github.com/brawer/osmdiffs/issues/1269)). Highway
-  names (8,412) are now matched; see above.
 - **Mall and host-store names**, which could help `located_in`
   rather than the address ([#1274](https://github.com/brawer/osmdiffs/issues/1274)).
 
@@ -2506,8 +2545,7 @@ Road` for `St. Albert Trail`, whose `name:fr` is `Chemin St. Albert`.
 - **`PQ`** for `QC` ([#1274](https://github.com/brawer/osmdiffs/issues/1274)).
 - **Post boxes** (`Box 300`, `P.O. Box 26`), which aren't for OSM but
   could count as understood ([#1274](https://github.com/brawer/osmdiffs/issues/1274)).
-- As in the US, missing street types and directions
-  ([#1269](https://github.com/brawer/osmdiffs/issues/1269)). Streets
-  that only OSM's own `addr:street` names are now found, as in the US
-  ([#1268](https://github.com/brawer/osmdiffs/issues/1268)), but we
-  didn't measure this in Canada.
+- Streets that only OSM's own `addr:street` names are now found, as
+  in the US ([#1268](https://github.com/brawer/osmdiffs/issues/1268)),
+  but we didn't measure this in Canada. Missing types and directions
+  are matched as in the US (#1269, above).

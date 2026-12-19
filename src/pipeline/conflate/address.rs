@@ -58,11 +58,11 @@ use super::evidence::house_number;
 use super::warning::{Warning, osm_element};
 use crate::matchers::address::{
     Crossing, SplitAddress, bare_units, block_number, buildings, canadian_unit_civic, directions,
-    estate_key, floors, hash_units, highway, mend_turkish_street, microdistrict_key, named_floors,
-    neighbourhood_base, neighbourhood_key, only_directions, osm_house_number, osm_postcode,
-    osm_unit, postcodes, ref_key, ref_keys, road_names, same_french_street, same_microdistrict,
-    split_street_address, street_base, street_side, tidy_milestone, turkish_neighbourhood,
-    turkish_title_case, units, unparsed, village_key,
+    estate_key, floors, hash_units, highway, loose_key, mend_turkish_street, microdistrict_key,
+    named_floors, neighbourhood_base, neighbourhood_key, only_directions, osm_house_number,
+    osm_postcode, osm_unit, postcodes, ref_key, ref_keys, road_names, same_french_street,
+    same_microdistrict, split_street_address, street_base, street_side, tidy_milestone,
+    turkish_neighbourhood, turkish_title_case, units, unparsed, village_key,
 };
 use crate::matchers::street::{
     StreetWords, match_key, same_but_trailing_direction, same_words, street_key,
@@ -227,6 +227,9 @@ pub(super) struct Counts {
     /// Street lookups that found a street in the other word order, as
     /// in Québec; see [Streets::find_french_order].
     french_order: AtomicU64,
+    /// Street lookups that found a street with another type or
+    /// direction, or without one; see [Streets::find_loose].
+    loose: AtomicU64,
     /// Found addresses with the warning [SIDE_CONFLICT].
     side_conflict: AtomicU64,
     /// Found addresses with the warning [SIDE_NEARBY].
@@ -1052,7 +1055,13 @@ impl<'a> Streets<'a> {
             }
         };
         used.extend([street, housenumber]);
-        match self.find_street(atp, street) {
+        // Only for a plain street and house number: at a corner, the
+        // other street may be on another side of the same name.
+        let found = match self.find_street(atp, street) {
+            Err(Lookup::NoStreet) => self.find_loose(atp, street),
+            found => found,
+        };
+        match found {
             Ok(name) => Lookup::Found(vec![
                 (
                     "addr:housenumber".to_string(),
@@ -1259,6 +1268,63 @@ impl<'a> Streets<'a> {
             found => return found,
         }
         self.find_french_order(atp, street)
+    }
+
+    /// The OSM name of the one street near `atp` in the US or Canada
+    /// that `street` names with another type or direction, or without
+    /// one: `South Walnut Street` for `S Walnut`, `Division Street` for
+    /// `W Division St`, `12th Street North` for `N 12TH ST`; see
+    /// [loose_key]. Since `Main Street` and `West Main Street` can both
+    /// exist, only if just one street nearby fits. First among the
+    /// roads, then among OSM's addresses. Only for a street with a
+    /// house number, not for corners, other lookups or the cross
+    /// streets of corners
+    /// ([brawer/osmdiffs#1269](https://github.com/brawer/osmdiffs/issues/1269)).
+    fn find_loose(&self, atp: &Place, street: &str) -> Result<&'a str, Lookup> {
+        let Some(wanted) = loose_key(street) else {
+            return Err(Lookup::NoStreet);
+        };
+        let cell = CellID(atp.s2_cell_id);
+        let ll = s2::latlng::LatLng::from(cell);
+        if !country(ll.lng.deg(), ll.lat.deg()).is_some_and(|c| matches!(c.code(), "US" | "CA")) {
+            return Err(Lookup::NoStreet);
+        }
+        // First with the same directions, as `12th Street North` for
+        // `N 12TH ST`; then with one side lacking them, as long as no
+        // other street of the name has other directions: `E Main St`
+        // isn't `Main Street` if `West Main Street` is nearby too.
+        let same_directions = |name: &str| {
+            loose_key(name).is_some_and(|k| wanted.may_be(&k) && wanted.same_directions(&k))
+        };
+        let any_directions =
+            |name: &str| loose_key(name).is_some_and(|k| wanted.may_be_elsewhere(&k));
+        let mut result = Err(Lookup::NoStreet);
+        for table in [self.table.as_ref(), self.addr_streets.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            let found = match Self::find_in(table, cell, same_directions) {
+                Err(Lookup::NoStreet) => {
+                    Self::find_in(table, cell, any_directions).and_then(|name| {
+                        if loose_key(name).is_some_and(|k| wanted.may_be(&k)) {
+                            Ok(name)
+                        } else {
+                            Err(Lookup::NoStreet)
+                        }
+                    })
+                }
+                found => found,
+            };
+            match found {
+                Ok(name) => {
+                    self.counts.loose.fetch_add(1, Ordering::Relaxed);
+                    return Ok(name);
+                }
+                Err(Lookup::Ambiguous) => result = Err(Lookup::Ambiguous),
+                Err(_) => {}
+            }
+        }
+        result
     }
 
     /// The OSM name of the one street near `atp` in Canada that
@@ -1720,6 +1786,7 @@ impl<'a> Streets<'a> {
             highway = get(&c.highway),
             without_side = get(&c.without_side),
             french_order = get(&c.french_order),
+            loose = get(&c.loose),
             side_conflict = get(&c.side_conflict),
             side_nearby = get(&c.side_nearby),
             osm_same = get(&c.osm_same),
@@ -2794,6 +2861,39 @@ mod tests {
         );
         assert_eq!(lookup(&[("addr:street", "8 Main St")]), Lookup::Ambiguous);
         assert_eq!(streets.counts.without_side.load(Ordering::Relaxed), 3);
+    }
+
+    #[test]
+    fn test_lookup_loose() {
+        // https://github.com/brawer/osmdiffs/issues/1269
+        let dir = tempfile::tempdir().unwrap();
+        let (lat, lng) = (40.70, -73.90); // New York
+        let streets = Streets::new(
+            Some(table(
+                dir.path(),
+                &[
+                    (lat, lng, "South Walnut Street", "South Walnut Street"),
+                    (lat, lng, "Division Street", "Division Street"),
+                    (lat, lng, "12th Street North", "12th Street North"),
+                    (lat, lng, "Main Street", "Main Street"),
+                    (lat, lng, "West Main Street", "West Main Street"),
+                    (lat, lng, "Elm Avenue", "Elm Avenue"),
+                    (lat, lng, "Elm Road", "Elm Road"),
+                ],
+            )),
+            None,
+        );
+        let lookup = |line: &str| streets.lookup(&place(lat, lng, &[("addr:street", line)]));
+        let found = |street: &str| tags(&[("addr:housenumber", "1"), ("addr:street", street)]);
+        assert_eq!(lookup("1 S Walnut"), found("South Walnut Street"));
+        assert_eq!(lookup("1 W Division St"), found("Division Street"));
+        assert_eq!(lookup("1 N 12TH ST"), found("12th Street North"));
+        // Two streets fit.
+        assert_eq!(lookup("1 E Main St"), Lookup::Ambiguous);
+        assert_eq!(lookup("1 Elm"), Lookup::Ambiguous);
+        // Another type isn't the same street.
+        assert_eq!(lookup("1 Walnut Ave"), Lookup::NoStreet);
+        assert_eq!(streets.counts.loose.load(Ordering::Relaxed), 3);
     }
 
     #[test]
