@@ -70,6 +70,10 @@ address                                      STRUCT, nullable — null unless OS
   tags        MAP<UTF8, UTF8>                non-null map, non-null keys and values
   line        UTF8                           nullable — the one-line address that tags came from
   unparsed    LIST<UINT32>                   non-null — run lengths, empty if all of line was understood
+
+warnings      LIST<STRUCT>                   non-null, mostly empty — what a reviewer should check, see below
+  code        UTF8                           non-null, such as "side_nearby"
+  params      LIST<UTF8>                     non-null, may be empty — details, such as "way/123"
 ```
 
 A few things worth calling out that aren’t obvious from the above:
@@ -546,6 +550,26 @@ also filled for `missing_in_osm` and `located_in` rows, and for
 street furniture such as post boxes, whose address in AllThePlaces
 is usually that of a nearby building. See
 [the design note](../notes/2026-12-08-address-splitting.md).
+
+## Warnings
+
+`warnings` says what a human reviewer should check before taking a
+row's data into OpenStreetMap. Most rows have none. Each warning has a
+`code`, which says what to check, and `params`, plain strings whose
+meaning depends on the code. A tool that shows rows to reviewers can
+show the warnings beside them and link the OpenStreetMap elements in
+the params. Tools should ignore codes they don't know, since we will
+add more.
+
+| `code` | Meaning | `params` |
+| --- | --- | --- |
+| `side_conflict` | The street in `address` ends in a side of town, such as `Memorial Drive NE`, that the AllThePlaces address doesn't give, and the address names another direction that went into no tag, as `2836 Memorial Drive, SE`. The street is probably on the wrong side. | The directions that the address names, such as `SE`. |
+| `side_nearby` | The street in `address` ends in a side of town that the AllThePlaces address doesn't give, and a street of the same name with another side, or with none, is within about 2 km, as `Main Street SE` near the `Main Street S` that we found for `2700 Main Street`. Check which one the place is on. | The OpenStreetMap elements of those other streets, one for each name, nearest first, such as `way/82546462` or `relation/456`; none if OpenStreetMap knows a street only from the `addr:street` of its addresses. |
+
+Both are only checked in the United States and Canada, where streets
+of the same name on several sides of town are common, as in Tulsa,
+Calgary and Edmonton
+([#1271](https://github.com/brawer/osmdiffs/issues/1271)).
 
 ## Geometry
 

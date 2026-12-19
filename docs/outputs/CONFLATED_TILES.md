@@ -223,9 +223,12 @@ with `--no-tile-size-limit`.
   OpenStreetMap (see [below](#atp-tags-ready-for-openstreetmap)) —
   z13–14 `atp` detail features only.
 - `warnings` — what couldn't be made ready for OpenStreetMap in the
-  `atp:*` tags, joined with `;`; see
-  [below](#atp-tags-ready-for-openstreetmap). On z13–14 `part: "atp"`
-  features only, and only where there is any.
+  `atp:*` tags (see [below](#atp-tags-ready-for-openstreetmap)),
+  followed by the row's `warnings` in `conflated.parquet` (see
+  [there](CONFLATED_PARQUET.md#warnings)), joined with `;`. A warning
+  with params has them after a colon, separated by commas, as
+  `side_nearby:way/123,way/456`. On z13–14 `part: "atp"` features
+  only, and only where there is any.
 - `part` (`"atp"` | `"osm"` | `"link"`) — z13–14 detail features only,
   identifying which of the (up to) three a given feature is.
 

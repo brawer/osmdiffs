@@ -15,6 +15,7 @@ mod microdistrict;
 mod milestone;
 mod nonumber;
 mod postcode;
+mod side;
 mod split;
 mod turkish;
 mod unit;
@@ -26,6 +27,7 @@ pub(crate) use highway::highway;
 pub(crate) use microdistrict::{microdistrict_key, same_microdistrict};
 pub(crate) use milestone::{ref_key, ref_keys, road_names, tidy_milestone};
 pub(crate) use postcode::{osm_postcode, postcodes};
+pub(crate) use side::{base as street_base, directions, only_directions, side as street_side};
 pub(crate) use split::{SplitAddress, split_street_address};
 pub(crate) use turkish::{
     mend_turkish_street, neighbourhood_base, neighbourhood_key, turkish_neighbourhood,

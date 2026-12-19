@@ -32,6 +32,18 @@ use std::sync::Mutex;
 /// The topic of these edits in `edits.parquet`.
 pub(super) const TOPIC: &str = "address";
 
+/// The codes of the warnings in `conflated.parquet` that are about its
+/// `address`, which go with the address changes: the street may be on
+/// another side of town
+/// ([brawer/osmdiffs#1271](https://github.com/brawer/osmdiffs/issues/1271)).
+const ADDRESS_WARNINGS: [&str; 2] = ["side_conflict", "side_nearby"];
+
+/// Whether `warning`, as `side_nearby:way/123`, is about the address.
+pub(super) fn is_address_warning(warning: &str) -> bool {
+    let code = warning.split_once(':').map_or(warning, |(code, _)| code);
+    ADDRESS_WARNINGS.contains(&code)
+}
+
 /// The country, by ISO 3166-1 alpha-2 code, in which `object:street`
 /// and `object:housenumber` of street furniture are pre-approved.
 const OBJECT_APPROVED_COUNTRY: &str = "DE";

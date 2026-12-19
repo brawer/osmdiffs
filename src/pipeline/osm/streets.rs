@@ -49,6 +49,7 @@
 
 use super::BlobReader;
 use super::prune::Prunings;
+use super::{RelationMemberType, encode_feature_id};
 use crate::make_progress_bar;
 use crate::matchers::street::match_key;
 use crate::pipeline::{EXTERNAL_SORT_CHUNK_BYTES, earliest_modified};
@@ -348,32 +349,41 @@ pub(super) fn index_names<'t>(name: &'t str, tags: &[(&'t str, &'t str)]) -> Vec
 
 /// The names of the streets that OSM maps as relations
 /// ([street_relation_name]), by the IDs of their outer member ways:
-/// for each way, the `(name, match_name)` pairs of [index_names] of the
-/// relations it outlines. The planet has some 58,000 such relations
-/// (December 2026), so this fits in memory.
+/// for each way, the `(relation, name, match_name)` triples of
+/// [index_names] of the relations it outlines, where `relation` is the
+/// relation's feature ID ([encode_feature_id]). The planet has some
+/// 58,000 such relations (December 2026), so this fits in memory.
 pub struct StreetRelations {
     path: PathBuf,
     relations: u64,
-    ways: HashMap<u64, Vec<(String, String)>>,
+    ways: HashMap<u64, Vec<(u64, String, String)>>,
 }
 
+/// The first line of a [StreetRelations] file, before the count of
+/// relations. Files from before the relation IDs start with
+/// `# relations\t` and have no relation column.
+const STREET_RELATIONS_HEADER: &str = "# street-relations\t";
+
 impl StreetRelations {
-    /// Writes `rows`, of `(way_id, name, match_name)`, to `path` as
-    /// lines `way_id\tname\tmatch_name`, and opens the result.
-    /// `relations` is how many relations the rows come from, for
-    /// logging. Names with a tab or a line break are left out.
+    /// Writes `rows`, of `(way_id, relation_id, name, match_name)`, to
+    /// `path` as lines `way_id\trelation\tname\tmatch_name`, where
+    /// `relation` is the relation's feature ID ([encode_feature_id]),
+    /// and opens the result. `relations` is how many relations the rows
+    /// come from, for logging. Names with a tab or a line break are
+    /// left out.
     pub(super) fn create(
-        rows: impl Iterator<Item = (u64, String, String)>,
+        rows: impl Iterator<Item = (u64, u64, String, String)>,
         relations: u64,
         path: &Path,
     ) -> Result<StreetRelations> {
         let tmp = path.with_extension("tmp");
         let mut writer = BufWriter::new(File::create(&tmp)?);
-        writeln!(writer, "# relations\t{relations}")?;
+        writeln!(writer, "{STREET_RELATIONS_HEADER}{relations}")?;
         let bad = |s: &str| s.contains(['\t', '\n', '\r']);
-        for (way, name, match_name) in rows {
+        for (way, relation, name, match_name) in rows {
             if !bad(&name) && !bad(&match_name) {
-                writeln!(writer, "{way}\t{name}\t{match_name}")?;
+                let relation = encode_feature_id(RelationMemberType::Relation, relation);
+                writeln!(writer, "{way}\t{relation}\t{name}\t{match_name}")?;
             }
         }
         writer.flush()?;
@@ -385,21 +395,31 @@ impl StreetRelations {
     /// Opens a file written by [StreetRelations::create].
     pub(super) fn open(path: &Path) -> Result<StreetRelations> {
         let mut relations = 0;
-        let mut ways: HashMap<u64, Vec<(String, String)>> = HashMap::new();
+        let mut with_ids = false;
+        let mut ways: HashMap<u64, Vec<(u64, String, String)>> = HashMap::new();
         for line in BufReader::new(File::open(path)?).lines() {
             let line = line?;
+            if let Some(count) = line.strip_prefix(STREET_RELATIONS_HEADER) {
+                relations = count.parse()?;
+                with_ids = true;
+                continue;
+            }
             if let Some(count) = line.strip_prefix("# relations\t") {
                 relations = count.parse()?;
                 continue;
             }
-            let mut fields = line.splitn(3, '\t');
-            if let (Some(way), Some(name), Some(match_name)) =
-                (fields.next(), fields.next(), fields.next())
-            {
-                let pair = (name.to_string(), match_name.to_string());
+            let (way, rest) = line.split_once('\t').unwrap_or_default();
+            let (relation, rest) = if with_ids {
+                let (relation, rest) = rest.split_once('\t').unwrap_or_default();
+                (relation.parse()?, rest)
+            } else {
+                (0, rest)
+            };
+            if let Some((name, match_name)) = rest.split_once('\t') {
+                let triple = (relation, name.to_string(), match_name.to_string());
                 let names = ways.entry(way.parse()?).or_default();
-                if !names.contains(&pair) {
-                    names.push(pair);
+                if !names.contains(&triple) {
+                    names.push(triple);
                 }
             }
         }
@@ -425,9 +445,10 @@ impl StreetRelations {
         self.ways.contains_key(&way)
     }
 
-    /// The `(name, match_name)` pairs of the street relations that
-    /// `way` outlines; empty if it outlines none.
-    pub(super) fn names(&self, way: u64) -> &[(String, String)] {
+    /// The `(relation, name, match_name)` triples of the street
+    /// relations that `way` outlines, with `relation` as a feature ID
+    /// ([encode_feature_id]); empty if it outlines none.
+    pub(super) fn names(&self, way: u64) -> &[(u64, String, String)] {
         self.ways.get(&way).map(Vec::as_slice).unwrap_or_default()
     }
 
@@ -638,7 +659,7 @@ pub(super) fn build<'a>(
         let progress_bar = &progress_bar;
         let num_workers = usize::from(thread::available_parallelism()?);
         let (blob_tx, blob_rx) = sync_channel::<Blob>(num_workers);
-        let (rows_tx, rows_rx) = sync_channel::<(u64, String, String)>(64 * 1024);
+        let (rows_tx, rows_rx) = sync_channel::<(u64, String, String, u64)>(64 * 1024);
         let (nb_tx, nb_rx) = sync_channel::<(u64, String, String)>(64 * 1024);
         let (places_tx, places_rx) = sync_channel::<(u64, String, String)>(64 * 1024);
         let (addr_tx, addr_rx) = sync_channel::<(u64, String)>(64 * 1024);
@@ -726,26 +747,36 @@ pub(super) fn build<'a>(
                     cells.sort_unstable();
                     cells.dedup();
                     let tags: Vec<(&str, &str)> = way.tags().collect();
+                    let way_id = encode_feature_id(RelationMemberType::Way, way.id);
                     let way_names = name
                         .map(|name| index_names(name, &tags))
                         .unwrap_or_default()
                         .into_iter()
-                        .map(|match_name| (name.unwrap_or_default(), match_name));
+                        .map(|match_name| (name.unwrap_or_default(), match_name, way_id));
                     // `West 800 South` for a street named `800 South`.
                     let full_names = name
                         .map(|_| full_names(&tags))
                         .unwrap_or_default()
                         .into_iter()
-                        .map(|full| (full, full));
+                        .map(|full| (full, full, way_id));
                     // A way that outlines a street relation, such as a
                     // square, also carries the relation's names.
-                    let names: Vec<(&str, &str)> = way_names
+                    let names: Vec<(&str, &str, u64)> = way_names
                         .chain(full_names)
-                        .chain(relation_names.iter().map(|(n, m)| (n.as_str(), m.as_str())))
+                        .chain(
+                            relation_names
+                                .iter()
+                                .map(|(r, n, m)| (n.as_str(), m.as_str(), *r)),
+                        )
                         .collect();
                     for cell in cells {
-                        for (name, match_name) in &names {
-                            rows_tx.send((cell, name.to_string(), match_name.to_string()))?;
+                        for (name, match_name, element) in &names {
+                            rows_tx.send((
+                                cell,
+                                name.to_string(),
+                                match_name.to_string(),
+                                *element,
+                            ))?;
                         }
                     }
                 }
@@ -766,7 +797,7 @@ pub(super) fn build<'a>(
             )
         });
         let writer = s.spawn(|| {
-            table = Some(StreetTable::create(
+            table = Some(StreetTable::create_with_elements(
                 rows_rx.into_iter(),
                 workdir,
                 &out,
@@ -942,11 +973,24 @@ mod tests {
         assert_eq!(
             relations.names(101),
             [
-                ("Piazza Grande".to_string(), "Piazza Grande".to_string()),
-                ("Piazza Grande".to_string(), "Grosser Platz".to_string())
+                (
+                    2013,
+                    "Piazza Grande".to_string(),
+                    "Piazza Grande".to_string()
+                ),
+                (
+                    2013,
+                    "Piazza Grande".to_string(),
+                    "Grosser Platz".to_string()
+                )
             ]
         );
         let table = build(&mut reader, &prunings, &progress, workdir.path())?;
+        // Each row knows its OSM element: the square is relation 201.
+        let mut elements: Vec<u64> = table.near(46.001, 8.001).map(|s| s.osm).collect();
+        elements.sort_unstable();
+        elements.dedup();
+        assert_eq!(elements, [2013]);
         let near = |lat, lng| {
             let mut found: Vec<(String, String)> = table
                 .near(lat, lng)
@@ -976,14 +1020,14 @@ mod tests {
         let workdir = TempDir::new()?;
         let path = relations_path(workdir.path());
         let rows = [
-            (7, "Plaza Mayor", "Plaza Mayor"),
-            (7, "Plaza Mayor", "Plaza Mayor"),
-            (8, "Plaza Mayor", "Plaza Mayor"),
-            (8, "Tab\tSquare", "Tab\tSquare"),
-            (8, "Rynek", "Rynek"),
+            (7, 70, "Plaza Mayor", "Plaza Mayor"),
+            (7, 70, "Plaza Mayor", "Plaza Mayor"),
+            (8, 70, "Plaza Mayor", "Plaza Mayor"),
+            (8, 71, "Tab\tSquare", "Tab\tSquare"),
+            (8, 72, "Rynek", "Rynek"),
         ]
         .into_iter()
-        .map(|(w, n, m)| (w, n.to_string(), m.to_string()));
+        .map(|(w, r, n, m)| (w, r, n.to_string(), m.to_string()));
         let relations = StreetRelations::create(rows, 2, &path)?;
         assert_eq!(relations.relations(), 2);
         assert_eq!(relations.way_count(), 2);
@@ -993,6 +1037,15 @@ mod tests {
         assert!(!path.with_extension("tmp").exists());
         let again = StreetRelations::open(&path)?;
         assert_eq!(again.names(8), relations.names(8));
+        assert_eq!(again.names(7)[0].0, 703);
+
+        // A file from before the relation IDs has none.
+        std::fs::write(&path, "# relations\t1\n7\tRynek\tRynek\n")?;
+        let old = StreetRelations::open(&path)?;
+        assert_eq!(
+            old.names(7),
+            [(0, "Rynek".to_string(), "Rynek".to_string())]
+        );
         Ok(())
     }
 

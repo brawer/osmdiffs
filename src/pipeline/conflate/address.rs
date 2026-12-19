@@ -55,17 +55,21 @@
 //! addresses spell the city around the feature; see `city_names`.
 
 use super::evidence::house_number;
+use super::warning::{Warning, osm_element};
 use crate::matchers::address::{
-    Crossing, SplitAddress, block_number, canadian_unit_civic, estate_key, floors, hash_units,
-    highway, mend_turkish_street, microdistrict_key, neighbourhood_base, neighbourhood_key,
-    osm_house_number, osm_postcode, osm_unit, postcodes, ref_key, ref_keys, road_names,
-    same_microdistrict, split_street_address, tidy_milestone, turkish_neighbourhood,
-    turkish_title_case, units, unparsed, village_key,
+    Crossing, SplitAddress, block_number, canadian_unit_civic, directions, estate_key, floors,
+    hash_units, highway, mend_turkish_street, microdistrict_key, neighbourhood_base,
+    neighbourhood_key, only_directions, osm_house_number, osm_postcode, osm_unit, postcodes,
+    ref_key, ref_keys, road_names, same_microdistrict, split_street_address, street_base,
+    street_side, tidy_milestone, turkish_neighbourhood, turkish_title_case, units, unparsed,
+    village_key,
 };
-use crate::matchers::street::{StreetWords, match_key, same_words, street_key};
+use crate::matchers::street::{
+    StreetWords, match_key, same_but_trailing_direction, same_words, street_key,
+};
 use crate::pipeline::osm::{PLACE_COARSE_LEVEL, PLACE_FINE_LEVEL};
 use crate::places::Place;
-use crate::tables::{AdminLookupStats, AdminTable, AdminUnit, StreetTable};
+use crate::tables::{AdminLookupStats, AdminTable, AdminUnit, STREET_CELL_LEVEL, StreetTable};
 use crate::utils::countries::country;
 use s2::cellid::CellID;
 use std::borrow::Cow;
@@ -126,7 +130,25 @@ pub(super) struct Address {
     /// The parts of `line` that went into none of `tags`, and aren't
     /// the feature's city, postcode or such either; see [unparsed].
     pub(super) unparsed: Vec<UnparsedPart>,
+    /// What a reviewer should check before taking `tags`, such as
+    /// [SIDE_CONFLICT]; mostly empty. They go into the `warnings`
+    /// column of the row.
+    pub(super) warnings: Vec<Warning>,
 }
+
+/// Warning: the street's side, a direction after its type, isn't in
+/// the address, and the address names another direction that went
+/// into no tag, as `2836 Memorial Drive, SE` for `Memorial Drive NE`.
+/// Its params are the directions that the address names, such as `SE`.
+pub(super) const SIDE_CONFLICT: &str = "side_conflict";
+
+/// Warning: the street's side isn't in the address, and a street of
+/// the same name with another side, or with none, is within about 2
+/// km, as `Main Street SE` near the `Main Street S` that we found for
+/// `2700 Main Street`. Its params are the OSM elements of those
+/// streets, one for each name, such as `way/123`, nearest first; none
+/// if OSM knows them only from the `addr:street` of its addresses.
+pub(super) const SIDE_NEARBY: &str = "side_nearby";
 
 impl Address {
     /// [Address::unparsed] as run lengths in code points of `line`,
@@ -193,6 +215,13 @@ pub(super) struct Counts {
     /// Street lookups that found a numbered highway written in another
     /// way; see [Streets::find_highway].
     highway: AtomicU64,
+    /// Street lookups that found a street but for a direction after
+    /// its type; see [Streets::find_without_side].
+    without_side: AtomicU64,
+    /// Found addresses with the warning [SIDE_CONFLICT].
+    side_conflict: AtomicU64,
+    /// Found addresses with the warning [SIDE_NEARBY].
+    side_nearby: AtomicU64,
     /// Found, and the matched OSM feature has `addr:street` and
     /// `addr:housenumber` that are the same.
     osm_same: AtomicU64,
@@ -640,11 +669,123 @@ impl<'a> Streets<'a> {
             }
             None => Vec::new(),
         };
+        let warnings = if matches!(code, "US" | "CA") {
+            let written = line.or_else(|| {
+                atp.tags
+                    .iter()
+                    .find(|(k, _)| k == "addr:street")
+                    .map(|(_, v)| v.as_str())
+            });
+            self.side_warnings(atp, &tags, written.unwrap_or_default(), &used, &unparsed)
+        } else {
+            Vec::new()
+        };
+        for warning in &warnings {
+            let counter = match warning.code.as_str() {
+                SIDE_CONFLICT => &c.side_conflict,
+                _ => &c.side_nearby,
+            };
+            counter.fetch_add(1, Ordering::Relaxed);
+        }
         Some(Address {
             tags,
             line: line.map(str::to_string),
             unparsed,
+            warnings,
         })
+    }
+
+    /// The warnings about the side of the street in `tags`, a direction
+    /// after its type, if `written`, the address as ATP gives it,
+    /// doesn't name it: [SIDE_CONFLICT] if the `used` parts of the line
+    /// name a direction that the street doesn't (`MAIN STREET N.E.` for
+    /// `Main Street North`), or an `unparsed` part is nothing but
+    /// another direction (`, SE`); and [SIDE_NEARBY] if a street of the
+    /// same name with another side, or none, is within about 2 km of
+    /// `atp`. Directions in other unparsed parts don't count, since
+    /// they are mostly in names, as in `West Edmonton Mall`.
+    /// Tulsa and Calgary have streets of the same name on several
+    /// sides, and addresses often leave the side out
+    /// ([brawer/osmdiffs#1271](https://github.com/brawer/osmdiffs/issues/1271)).
+    fn side_warnings(
+        &self,
+        atp: &Place,
+        tags: &[(String, String)],
+        written: &str,
+        used: &[&str],
+        unparsed: &[UnparsedPart],
+    ) -> Vec<Warning> {
+        let Some((_, street)) = tags.iter().find(|(k, _)| k == "addr:street") else {
+            return Vec::new();
+        };
+        let Some((side, base)) = street_side(street) else {
+            return Vec::new();
+        };
+        if directions(written).contains(&side) {
+            return Vec::new();
+        }
+        let mut warnings = Vec::new();
+        let own = directions(street);
+        let mut conflicting: Vec<&str> = used
+            .iter()
+            .flat_map(|u| directions(u))
+            .filter(|d| !own.contains(d))
+            .chain(
+                unparsed
+                    .iter()
+                    .flat_map(|u| only_directions(&u.text))
+                    .filter(|d| *d != side),
+            )
+            .collect();
+        if !conflicting.is_empty() {
+            conflicting.sort_unstable();
+            conflicting.dedup();
+            let params = conflicting.into_iter().map(str::to_string).collect();
+            warnings.push(Warning::new(SIDE_CONFLICT, params));
+        }
+        // The 5 × 5 cells around the feature's, about 2 km each way,
+        // nearest first.
+        let cell = CellID(atp.s2_cell_id).parent(STREET_CELL_LEVEL);
+        let mut cells = vec![cell];
+        let mut ring = vec![cell];
+        for _ in 0..2 {
+            ring = ring
+                .iter()
+                .flat_map(|c| c.all_neighbors(STREET_CELL_LEVEL))
+                .filter(|c| !cells.contains(c))
+                .collect();
+            ring.sort_unstable_by_key(|c| c.0);
+            ring.dedup();
+            cells.extend(&ring);
+        }
+        let other_side = |name: &str| match street_side(name) {
+            Some((s, b)) => s != side && b == base,
+            None => street_base(name) == base,
+        };
+        // The nearest element of each street on another side.
+        let mut found = false;
+        let mut elements: Vec<(&str, u64)> = Vec::new();
+        for table in [self.table.as_ref(), self.addr_streets.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            for s in cells.iter().flat_map(|c| table.in_cell(c.0)) {
+                if other_side(s.name) {
+                    found = true;
+                    if s.osm != 0 && !elements.iter().any(|(n, _)| *n == s.name) {
+                        elements.push((s.name, s.osm));
+                    }
+                }
+            }
+        }
+        if found {
+            let params = elements
+                .into_iter()
+                .filter_map(|(_, osm)| osm_element(osm))
+                .collect();
+            warnings.push(Warning::new(SIDE_NEARBY, params));
+        }
+        warnings
     }
 
     /// The places around `atp` whose names a one-line address may
@@ -1026,7 +1167,46 @@ impl<'a> Streets<'a> {
                 }
             }
         }
-        self.find_highway(atp, street)
+        match self.find_highway(atp, street) {
+            Err(Lookup::NoStreet) => {}
+            found => return found,
+        }
+        self.find_without_side(atp, &wanted)
+    }
+
+    /// The OSM name of the one street near `atp` in the US or Canada
+    /// that `wanted` names but for a direction after the street type,
+    /// which one of them leaves out: Tulsa writes the side of town
+    /// there (`South Lewis Avenue East`, `East 41st Street South`) and
+    /// Calgary its quadrant (`Lake Bonavista Drive SE`), but addresses
+    /// often leave it out (`S Lewis Ave`)
+    /// ([brawer/osmdiffs#1271](https://github.com/brawer/osmdiffs/issues/1271)).
+    /// First among the roads, then among OSM's addresses.
+    fn find_without_side(&self, atp: &Place, wanted: &StreetWords) -> Result<&'a str, Lookup> {
+        let cell = CellID(atp.s2_cell_id);
+        let ll = s2::latlng::LatLng::from(cell);
+        if !country(ll.lng.deg(), ll.lat.deg()).is_some_and(|c| matches!(c.code(), "US" | "CA")) {
+            return Err(Lookup::NoStreet);
+        }
+        let same = |name: &str| {
+            let key = Self::key(name);
+            same_but_trailing_direction(wanted, &key) || same_but_trailing_direction(&key, wanted)
+        };
+        let mut result = Err(Lookup::NoStreet);
+        for table in [self.table.as_ref(), self.addr_streets.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            match Self::find_in(table, cell, same) {
+                Ok(name) => {
+                    self.counts.without_side.fetch_add(1, Ordering::Relaxed);
+                    return Ok(name);
+                }
+                Err(Lookup::Ambiguous) => result = Err(Lookup::Ambiguous),
+                Err(_) => {}
+            }
+        }
+        result
     }
 
     /// The OSM name of the one numbered highway near `atp` in the US or
@@ -1420,6 +1600,9 @@ impl<'a> Streets<'a> {
             found = get(&c.found),
             addr_street = get(&c.addr_street),
             highway = get(&c.highway),
+            without_side = get(&c.without_side),
+            side_conflict = get(&c.side_conflict),
+            side_nearby = get(&c.side_nearby),
             osm_same = get(&c.osm_same),
             osm_other_street = get(&c.osm_other_street),
             osm_other_housenumber = get(&c.osm_other_housenumber),
@@ -1770,7 +1953,6 @@ fn compare<'t>(
 mod tests {
     use super::*;
     use crate::matchers::street::MATCH_KEY_VERSION;
-    use crate::tables::STREET_CELL_LEVEL;
 
     fn place(lat: f64, lng: f64, tags: &[(&str, &str)]) -> Place {
         let coord = geo::Coord { x: lng, y: lat };
@@ -2447,6 +2629,108 @@ mod tests {
     }
 
     #[test]
+    fn test_lookup_without_side() {
+        // https://github.com/brawer/osmdiffs/issues/1271
+        let dir = tempfile::tempdir().unwrap();
+        let (lat, lng) = (36.10, -95.95);
+        let streets = Streets::new(
+            Some(table(
+                dir.path(),
+                &[
+                    (
+                        lat,
+                        lng,
+                        "South Lewis Avenue East",
+                        "South Lewis Avenue East",
+                    ),
+                    (lat, lng, "East 41st Street South", "East 41st Street South"),
+                    (lat, lng, "Main Street North", "Main Street North"),
+                    (lat, lng, "Main Street South", "Main Street South"),
+                    (lat, lng, "Elm Street", "Elm Street"),
+                ],
+            )),
+            None,
+        );
+        let lookup = |t: &[(&str, &str)]| streets.lookup(&place(lat, lng, t));
+        assert_eq!(
+            lookup(&[("addr:street", "1919 S Lewis Ave")]),
+            tags(&[
+                ("addr:housenumber", "1919"),
+                ("addr:street", "South Lewis Avenue East")
+            ])
+        );
+        assert_eq!(
+            lookup(&[("addr:street", "10207 E 41st St")]),
+            tags(&[
+                ("addr:housenumber", "10207"),
+                ("addr:street", "East 41st Street South")
+            ])
+        );
+        // An address with a side that OSM's street doesn't have.
+        assert_eq!(
+            lookup(&[("addr:street", "4 Elm St W")]),
+            tags(&[("addr:housenumber", "4"), ("addr:street", "Elm Street")])
+        );
+        assert_eq!(lookup(&[("addr:street", "8 Main St")]), Lookup::Ambiguous);
+        assert_eq!(streets.counts.without_side.load(Ordering::Relaxed), 3);
+    }
+
+    #[test]
+    fn test_side_warnings() {
+        // https://github.com/brawer/osmdiffs/issues/1271
+        let dir = tempfile::tempdir().unwrap();
+        let (lat, lng) = (51.04, -114.05); // Calgary
+        let here =
+            CellID::from(s2::latlng::LatLng::from_degrees(lat, lng)).parent(STREET_CELL_LEVEL);
+        // Two cells away: too far for the lookup, near enough to warn.
+        let away = s2::latlng::LatLng::from(here.edge_neighbors()[0].edge_neighbors()[0]);
+        let (far_lat, far_lng) = (away.lat.deg(), away.lng.deg());
+        // Ways 1 to 4.
+        let rows: Vec<(u64, String, String, u64)> = [
+            (lat, lng, "Memorial Drive NE"),
+            (lat, lng, "Main Street S"),
+            (far_lat, far_lng, "Main Street SE"),
+            (lat, lng, "Lake Bonavista Drive SE"),
+        ]
+        .iter()
+        .enumerate()
+        .map(|(i, &(lat, lng, name))| {
+            let cell =
+                CellID::from(s2::latlng::LatLng::from_degrees(lat, lng)).parent(STREET_CELL_LEVEL);
+            (
+                cell.0,
+                name.to_string(),
+                name.to_string(),
+                10 * i as u64 + 12,
+            )
+        })
+        .collect();
+        let out = dir.path().join("streets.table");
+        let table =
+            StreetTable::create_with_elements(rows.into_iter(), dir.path(), &out, 1 << 20).unwrap();
+        let streets = Streets::new(Some(table), None);
+        let warnings = |line: &str| {
+            let p = place(lat, lng, &[("addr:street_address", line)]);
+            streets
+                .address(&p, None::<std::iter::Empty<_>>)
+                .map(|a| a.warnings)
+        };
+        assert_eq!(
+            warnings("2836 Memorial Drive, SE"),
+            Some(vec![Warning::new(SIDE_CONFLICT, vec!["SE".to_string()])])
+        );
+        assert_eq!(
+            warnings("2700 Main Street"),
+            Some(vec![Warning::new(SIDE_NEARBY, vec!["way/3".to_string()])])
+        );
+        assert_eq!(warnings("12 Lake Bonavista Dr"), Some(vec![]));
+        // A direction in a name, not the street's side.
+        assert_eq!(warnings("12 Lake Bonavista Dr, West Mall"), Some(vec![]));
+        // The address names the side.
+        assert_eq!(warnings("2700 Main St S"), Some(vec![]));
+    }
+
+    #[test]
     fn test_tidy_housenumber() {
         assert_eq!(tidy_housenumber("2 - 4"), "2-4");
         assert_eq!(tidy_housenumber("7 / 9"), "7/9");
@@ -2740,6 +3024,7 @@ mod tests {
                     end,
                 })
                 .collect(),
+            warnings: Vec::new(),
         };
         let line = "Calle Mayor 5, 2º Izda., Tienda";
         assert_eq!(address(line, &[]).unparsed_runs(), Vec::<u32>::new());

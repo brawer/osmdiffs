@@ -512,6 +512,42 @@ pub(crate) fn same_words(a: &StreetWords, b: &StreetWords) -> bool {
         .any(|a| b.cuts().any(|b| same_cut(a, b) || same_cut_any_order(a, b)))
 }
 
+/// Whether `a` is `b` without the direction at its end: `South Lewis
+/// Avenue` for `South Lewis Avenue East` in Tulsa, which puts the side
+/// of town after the street type, or `Lake Bonavista Dr` for `Lake
+/// Bonavista Drive SE` in Calgary, which puts the quadrant there.
+pub(crate) fn same_but_trailing_direction(a: &StreetWords, b: &StreetWords) -> bool {
+    const DIRECTIONS: &[&str] = &[
+        "n",
+        "s",
+        "e",
+        "w",
+        "ne",
+        "nw",
+        "se",
+        "sw",
+        "n e",
+        "n w",
+        "s e",
+        "s w",
+        "north",
+        "south",
+        "east",
+        "west",
+        "northeast",
+        "northwest",
+        "southeast",
+        "southwest",
+    ];
+    a.cuts().any(|a| {
+        b.cuts().any(|b| {
+            b.len() == a.len() + 1
+                && DIRECTIONS.contains(&b[a.len()].text.as_str())
+                && same_cut(a, &b[..a.len()])
+        })
+    })
+}
+
 /// Whether `a` and `b` name the same street. A leading `ul.` or
 /// `ulica` is ignored, because Polish street names in OSM leave it
 /// out: `ul. Tucholska` is `Tucholska`.
@@ -540,6 +576,19 @@ pub(crate) fn contains_street(text: &StreetWords, street: &StreetWords) -> bool 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_same_but_trailing_direction() {
+        let same = |a: &str, b: &str| same_but_trailing_direction(&street_key(a), &street_key(b));
+        assert!(same("S Lewis Ave", "South Lewis Avenue East"));
+        assert!(same("E 41st St", "East 41st Street South"));
+        assert!(same("Lake Bonavista Dr", "Lake Bonavista Drive SE"));
+        assert!(same("Macleod Trail", "Macleod Trail S.E."));
+        assert!(!same("South Lewis Avenue East", "S Lewis Ave"));
+        assert!(!same("Lewis Ave", "Lewis Avenue Extension"));
+        assert!(!same("Lewis Ave", "South Lewis Avenue"));
+        assert!(!same("Lewis Ave", "Lewis Avenue"));
+    }
 
     /// Pins what [match_key] does. If this fails because the folding
     /// changed on purpose, update it and bump [MATCH_KEY_VERSION].
