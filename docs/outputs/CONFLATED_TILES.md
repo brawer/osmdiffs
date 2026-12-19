@@ -255,7 +255,9 @@ the tiles change.
   AllThePlaces' `addr:street`, `addr:housenumber`,
   `addr:street_address` and `addr:full`, and its `addr:city` (as
   OpenStreetMap spells the city around the feature) replaces
-  AllThePlaces' `addr:city`. `addr:postcode`, `addr:country` and the
+  AllThePlaces' `addr:city`. Its `addr:unit`, `addr:building`,
+  `addr:floor` and `addr:postcode`, found in the one-line address, are
+  added unless AllThePlaces gives its own. `addr:country` and the
   other parts stay as they are.
   Where there is no `address` (no unique street nearby, a street
   corner, no house number), the address stays as AllThePlaces gives it.

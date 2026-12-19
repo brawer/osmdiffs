@@ -466,6 +466,22 @@ case), and is otherwise left in `unparsed`, to flag the mismatch:
 {"tags": {"addr:housenumber": "123", "addr:street": "Main Street", "addr:unit": "100"}}
 ```
 
+In the US and Canada, a bare number or letter as a comma part of its
+own, right after the street or before the house number, as `105` in
+`1501 50 Ave, 105`, is also taken for `addr:unit` if the line names no
+other unit, with the warning `unit_guessed` (see
+[Warnings](#warnings)).
+
+For a one-line address that names a building of a site, such as
+`Bldg B`, `Building #3` or `Tower U`, `address` also has
+`addr:building`, without the word: `B`, `3`, `U`. A suite in the same
+line stays in `addr:unit`, so that `6702 Golden West Ave Bldg B, Unit
+204` gives:
+
+```text
+{"tags": {"addr:building": "B", "addr:housenumber": "6702", "addr:street": "Golden West Avenue", "addr:unit": "204"}}
+```
+
 For a one-line address that names a floor, such as `2. OG` in
 `Hauptstrasse 5, 2. OG`, `Ground Floor`, `G/F`, `1er étage` or `Kat:
 2`, `address` also has `addr:floor`, as the number that the line
@@ -476,7 +492,10 @@ country counts as the first. Ground floors (`Ground Floor`, `EG`,
 Several floors, as in `Ground & 1st Floor`, are separated by `;`:
 `0;1`. As with units, if AllThePlaces gives `addr:floor` itself, that
 one is kept, and the line's floor counts as understood only if it
-names the same numbers (`2` or `2nd Floor` for `2. OG`):
+names the same numbers (`2` or `2nd Floor` for `2. OG`). A floor with
+a name but no number, such as `Lower Level`, `Mezzanine Level` or
+`Main Floor`, goes into `addr:floor` as written, if the line and
+AllThePlaces name no other floor:
 
 ```text
 {"tags": {"addr:floor": "2", "addr:housenumber": "5", "addr:street": "Hauptstrasse"}}
@@ -564,9 +583,10 @@ add more.
 | `code` | Meaning | `params` |
 | --- | --- | --- |
 | `side_conflict` | The street in `address` ends in a side of town, such as `Memorial Drive NE`, that the AllThePlaces address doesn't give, and the address names another direction that went into no tag, as `2836 Memorial Drive, SE`. The street is probably on the wrong side. | The directions that the address names, such as `SE`. |
+| `unit_guessed` | `addr:unit` in `address` was a comma part of nothing but a number or letter, as `105` in `1501 50 Ave, 105`. That is most likely a unit, but nothing in the address says so; it might also be a store number. | The part as written, such as `105`. |
 | `side_nearby` | The street in `address` ends in a side of town that the AllThePlaces address doesn't give, and a street of the same name with another side, or with none, is within about 2 km, as `Main Street SE` near the `Main Street S` that we found for `2700 Main Street`. Check which one the place is on. | The OpenStreetMap elements of those other streets, one for each name, nearest first, such as `way/82546462` or `relation/456`; none if OpenStreetMap knows a street only from the `addr:street` of its addresses. |
 
-Both are only checked in the United States and Canada, where streets
+All three are only checked in the United States and Canada, where streets
 of the same name on several sides of town are common, as in Tulsa,
 Calgary and Edmonton
 ([#1271](https://github.com/brawer/osmdiffs/issues/1271)).

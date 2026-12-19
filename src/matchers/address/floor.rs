@@ -518,6 +518,75 @@ fn fold(word: &str) -> String {
     word.nfd().filter(|c| !is_combining_mark(*c)).collect()
 }
 
+/// Names of floors that go before `Level` or `Floor`: `Lower Level`,
+/// `Mezzanine Level`, `Concourse Level`, `Main Floor`. Lowercase.
+const FLOOR_NAMES: &[&str] = &[
+    "concourse",
+    "lobby",
+    "lower",
+    "main",
+    "mezzanine",
+    "plaza",
+    "promenade",
+    "street",
+    "upper",
+];
+
+/// The floors in `line` that have a name and no number, outside the
+/// slices of `used`: `Lower Level`, `Mezzanine Level`, `Main Floor`,
+/// and `Mezzanine` alone; capitalized, so that `take the stairs to the
+/// lower level` has none. OSM writes these in `addr:floor` as the
+/// address does, since they have no number to give
+/// ([brawer/osmdiffs#1272](https://github.com/brawer/osmdiffs/issues/1272)).
+pub(crate) fn named_floors<'a>(line: &'a str, used: &[&str]) -> Vec<&'a str> {
+    let base = line.as_ptr() as usize;
+    let used: Vec<(usize, usize)> = used
+        .iter()
+        .map(|u| {
+            let at = (u.as_ptr() as usize).wrapping_sub(base);
+            (at, at + u.len())
+        })
+        .filter(|&(s, e)| e <= line.len() && s <= e)
+        .collect();
+    let words = words(line);
+    let lower = |k: usize| bare(&line[words[k].start..words[k].end]).to_lowercase();
+    let adjacent = |k: usize| {
+        words
+            .get(k + 1)
+            .is_some_and(|w| line[words[k].end..w.start].chars().all(char::is_whitespace))
+    };
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < words.len() {
+        let name = lower(i);
+        let floor_word = |k: usize| {
+            k < words.len() && matches!(lower(k).as_str(), "level" | "floor" | "lvl" | "flr")
+        };
+        // Capitalized, as a name: not `the lower level` in a sentence.
+        let capital = line[words[i].start..].starts_with(char::is_uppercase);
+        let last = if !capital {
+            None
+        } else if FLOOR_NAMES.contains(&name.as_str()) && adjacent(i) && floor_word(i + 1) {
+            Some(i + 1)
+        } else if name == "mezzanine" {
+            Some(i)
+        } else {
+            None
+        };
+        let Some(last) = last else {
+            i += 1;
+            continue;
+        };
+        let start = words[i].start;
+        let end = words[last].start + bare(&line[words[last].start..words[last].end]).len();
+        if !used.iter().any(|&(s, e)| start < e && s < end) {
+            out.push(&line[start..end]);
+        }
+        i = last + 1;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -665,5 +734,33 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["2nd Floor"]
         );
+    }
+
+    #[test]
+    fn floors_by_name() {
+        assert_eq!(
+            named_floors("726 58th St, Lower Level", &[]),
+            ["Lower Level"]
+        );
+        assert_eq!(
+            named_floors("24 West 40th Street, Mezzanine Level", &[]),
+            ["Mezzanine Level"]
+        );
+        assert_eq!(
+            named_floors("30 Rockefeller Plaza, Concourse Level", &[]),
+            ["Concourse Level"]
+        );
+        assert_eq!(named_floors("12 Main St, Main Floor", &[]), ["Main Floor"]);
+        assert_eq!(named_floors("12 Main St, Mezzanine", &[]), ["Mezzanine"]);
+        assert_eq!(
+            named_floors("12 Main St, Lbby Level", &[]),
+            Vec::<&str>::new()
+        );
+        assert!(named_floors("12 Main Street", &[]).is_empty());
+        assert!(named_floors("take the stairs to the lower level, 12 Main St", &[]).is_empty());
+        assert!(named_floors("12 Upper Street", &[]).is_empty());
+        // The street's own words.
+        let line = "12 Lower Level Road";
+        assert!(named_floors(line, &[&line[3..]]).is_empty());
     }
 }

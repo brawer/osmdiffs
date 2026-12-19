@@ -57,12 +57,12 @@
 use super::evidence::house_number;
 use super::warning::{Warning, osm_element};
 use crate::matchers::address::{
-    Crossing, SplitAddress, block_number, canadian_unit_civic, directions, estate_key, floors,
-    hash_units, highway, mend_turkish_street, microdistrict_key, neighbourhood_base,
-    neighbourhood_key, only_directions, osm_house_number, osm_postcode, osm_unit, postcodes,
-    ref_key, ref_keys, road_names, same_microdistrict, split_street_address, street_base,
-    street_side, tidy_milestone, turkish_neighbourhood, turkish_title_case, units, unparsed,
-    village_key,
+    Crossing, SplitAddress, bare_units, block_number, buildings, canadian_unit_civic, directions,
+    estate_key, floors, hash_units, highway, mend_turkish_street, microdistrict_key, named_floors,
+    neighbourhood_base, neighbourhood_key, only_directions, osm_house_number, osm_postcode,
+    osm_unit, postcodes, ref_key, ref_keys, road_names, same_microdistrict, split_street_address,
+    street_base, street_side, tidy_milestone, turkish_neighbourhood, turkish_title_case, units,
+    unparsed, village_key,
 };
 use crate::matchers::street::{
     StreetWords, match_key, same_but_trailing_direction, same_words, street_key,
@@ -141,6 +141,12 @@ pub(super) struct Address {
 /// into no tag, as `2836 Memorial Drive, SE` for `Memorial Drive NE`.
 /// Its params are the directions that the address names, such as `SE`.
 pub(super) const SIDE_CONFLICT: &str = "side_conflict";
+
+/// Warning: the unit in `addr:unit` was a comma part of nothing but a
+/// number or letter, as `105` in `1501 50 Ave, 105`, which is most
+/// likely a unit but might be something else, such as a store number
+/// ([bare_units]). Its params are the parts as written, such as `105`.
+pub(super) const UNIT_GUESSED: &str = "unit_guessed";
 
 /// Warning: the street's side isn't in the address, and a street of
 /// the same name with another side, or with none, is within about 2
@@ -273,6 +279,12 @@ pub(super) struct Counts {
     /// ... where ATP gives an `addr:unit` of its own that doesn't name
     /// all of the line's units.
     unit_atp_other: AtomicU64,
+    /// ... where the unit is nothing but a number after a comma, with
+    /// a [UNIT_GUESSED] warning.
+    unit_guessed: AtomicU64,
+    /// Found from a one-line address that names a building, with
+    /// `addr:building` ([buildings]).
+    building: AtomicU64,
     /// Found from a one-line address that names a floor, with
     /// `addr:floor` ([floors]).
     floor: AtomicU64,
@@ -428,12 +440,52 @@ impl<'a> Streets<'a> {
         }
         // `Shop 22`, `Ste 100`: as written, without the word. In the US
         // and Canada also `#100`.
+        // `Bldg B`, `Tower 2`: the building of a site, without the word.
+        if let Some(line) = line {
+            let found = buildings(line, &used);
+            let atp_building = atp
+                .tags
+                .iter()
+                .any(|(k, v)| k == "addr:building" && !v.trim().is_empty());
+            if !found.is_empty() && !atp_building {
+                c.building.fetch_add(1, Ordering::Relaxed);
+                used.extend(found.iter().map(|b| b.text));
+                let mut values: Vec<&str> = Vec::new();
+                for value in found.iter().flat_map(|b| &b.values) {
+                    if !values.contains(value) {
+                        values.push(value);
+                    }
+                }
+                tags.push(("addr:building".to_string(), values.join(";")));
+                tags.sort();
+            }
+        }
+        let mut warnings = Vec::new();
         if let Some(line) = line {
             let mut found = units(line, &used);
+            // `105` in `1501 50 Ave, 105`, which only might be a unit.
+            let mut guessed = Vec::new();
             if matches!(code, "US" | "CA") {
                 let mut taken = used.clone();
                 taken.extend(found.iter().map(|u| u.text));
                 found.extend(hash_units(line, &taken));
+                if found.is_empty() {
+                    // Not `3167` in `3165 Broadway, 3167`, which is
+                    // more likely the end of a range of house numbers.
+                    let number = tags
+                        .iter()
+                        .find(|(k, _)| k == "addr:housenumber")
+                        .and_then(|(_, v)| v.parse::<u32>().ok().map(|n| (n, v.len())));
+                    guessed = bare_units(line, &taken);
+                    guessed.retain(|u| {
+                        let text = u.text;
+                        !number.is_some_and(|(n, len)| {
+                            text.len() == len
+                                && text.parse::<u32>().is_ok_and(|t| t.abs_diff(n) <= 20)
+                        })
+                    });
+                    found.extend(guessed.iter().cloned());
+                }
             }
             if !found.is_empty() {
                 c.unit.fetch_add(1, Ordering::Relaxed);
@@ -474,6 +526,11 @@ impl<'a> Streets<'a> {
                         }
                         tags.push(("addr:unit".to_string(), values.join(";")));
                         tags.sort();
+                        if !guessed.is_empty() {
+                            c.unit_guessed.fetch_add(1, Ordering::Relaxed);
+                            let params = guessed.iter().map(|u| u.text.to_string()).collect();
+                            warnings.push(Warning::new(UNIT_GUESSED, params));
+                        }
                     }
                 }
             }
@@ -537,6 +594,29 @@ impl<'a> Streets<'a> {
                         tags.sort();
                     }
                 }
+            }
+        }
+        // `Lower Level`, `Mezzanine`: as written, since they have no
+        // number, unless the line or ATP gives a floor already.
+        if let Some(line) = line
+            && !tags.iter().any(|(k, _)| k == "addr:floor")
+            && !atp
+                .tags
+                .iter()
+                .any(|(k, v)| k == "addr:floor" && !v.trim().is_empty())
+        {
+            let found = named_floors(line, &used);
+            if !found.is_empty() {
+                c.floor.fetch_add(1, Ordering::Relaxed);
+                used.extend(found.iter().copied());
+                let mut values: Vec<&str> = Vec::new();
+                for value in found {
+                    if !values.contains(&value) {
+                        values.push(value);
+                    }
+                }
+                tags.push(("addr:floor".to_string(), values.join(";")));
+                tags.sort();
             }
         }
         // `8200` in `Weiherweg 1, 8200 Schaffhausen`.
@@ -669,23 +749,23 @@ impl<'a> Streets<'a> {
             }
             None => Vec::new(),
         };
-        let warnings = if matches!(code, "US" | "CA") {
+        if matches!(code, "US" | "CA") {
             let written = line.or_else(|| {
                 atp.tags
                     .iter()
                     .find(|(k, _)| k == "addr:street")
                     .map(|(_, v)| v.as_str())
             });
-            self.side_warnings(atp, &tags, written.unwrap_or_default(), &used, &unparsed)
-        } else {
-            Vec::new()
-        };
-        for warning in &warnings {
-            let counter = match warning.code.as_str() {
-                SIDE_CONFLICT => &c.side_conflict,
-                _ => &c.side_nearby,
-            };
-            counter.fetch_add(1, Ordering::Relaxed);
+            let side =
+                self.side_warnings(atp, &tags, written.unwrap_or_default(), &used, &unparsed);
+            for warning in &side {
+                let counter = match warning.code.as_str() {
+                    SIDE_CONFLICT => &c.side_conflict,
+                    _ => &c.side_nearby,
+                };
+                counter.fetch_add(1, Ordering::Relaxed);
+            }
+            warnings.extend(side);
         }
         Some(Address {
             tags,
@@ -1627,6 +1707,8 @@ impl<'a> Streets<'a> {
             cross_street_osm_other_street = get(&c.cross_street_osm_other_street),
             unit = get(&c.unit),
             unit_atp_other = get(&c.unit_atp_other),
+            unit_guessed = get(&c.unit_guessed),
+            building = get(&c.building),
             floor = get(&c.floor),
             floor_atp_other = get(&c.floor_atp_other),
             postcode = get(&c.postcode),
@@ -3370,6 +3452,107 @@ mod tests {
         assert_eq!(
             address(us, &line("39-07 Main St")),
             (s("39-07"), s(""), vec![])
+        );
+        // A bare number after a comma is a unit, with a warning.
+        // https://github.com/brawer/osmdiffs/issues/1272
+        let warnings = |at: (f64, f64), t: &[(&str, &str)]| {
+            streets
+                .address(&place(at.0, at.1, t), None::<std::iter::Empty<_>>)
+                .expect("found")
+                .warnings
+        };
+        assert_eq!(
+            address(ca, &line("1501 Main St, 105")),
+            (s("1501"), s("105"), vec![])
+        );
+        assert_eq!(
+            warnings(ca, &line("1501 Main St, 105")),
+            [Warning::new(UNIT_GUESSED, vec![s("105")])]
+        );
+        assert_eq!(
+            address(us, &line("202, 1330 Main St")),
+            (s("1330"), s("202"), vec![])
+        );
+        // ... but not with `#`, which says it is a unit.
+        assert!(warnings(us, &line("121 Main St #100")).is_empty());
+        // ... and not besides a unit with its word.
+        assert_eq!(
+            address(us, &line("121 Main St Ste 100, 7")),
+            (s("121"), s("100"), vec![s("7")])
+        );
+        // ... and not when ATP gives the unit.
+        assert!(
+            warnings(
+                us,
+                &[
+                    ("addr:street_address", "1501 Main St, 105"),
+                    ("addr:unit", "105")
+                ]
+            )
+            .is_empty()
+        );
+        // ... nor the end of a range of house numbers.
+        assert_eq!(
+            address(us, &line("3165 Main St, 3167")),
+            (s("3165"), s(""), vec![s("3167")])
+        );
+        // ... nor outside the US and Canada.
+        assert_eq!(
+            address(za, &line("1501 Main St, 105")),
+            (s("1501"), s(""), vec![s("105")])
+        );
+    }
+
+    #[test]
+    fn test_buildings() {
+        // https://github.com/brawer/osmdiffs/issues/1272
+        let dir = tempfile::tempdir().unwrap();
+        let (lat, lng) = (51.05, -114.07); // Calgary
+        let rows = [(lat, lng, "Main Street", "Main Street")];
+        let streets = Streets::new(Some(table(dir.path(), &rows)), None);
+        let address = |t: &[(&str, &str)]| {
+            let a = streets
+                .address(&place(lat, lng, t), None::<std::iter::Empty<_>>)
+                .expect("found");
+            let unparsed: Vec<String> = a.unparsed.iter().map(|u| u.text.clone()).collect();
+            (a.tags, unparsed)
+        };
+        let tags = |t: &[(&str, &str)]| -> Vec<(String, String)> {
+            t.iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        assert_eq!(
+            address(&[("addr:street_address", "6702 Main St Bldg B, Unit 204")]),
+            (
+                tags(&[
+                    ("addr:building", "B"),
+                    ("addr:housenumber", "6702"),
+                    ("addr:street", "Main Street"),
+                    ("addr:unit", "204"),
+                ]),
+                vec![]
+            )
+        );
+        assert_eq!(
+            address(&[("addr:street_address", "Bldg 7, 12 Main St")]),
+            (
+                tags(&[
+                    ("addr:building", "7"),
+                    ("addr:housenumber", "12"),
+                    ("addr:street", "Main Street"),
+                ]),
+                vec![]
+            )
+        );
+        // ATP's own `addr:building` stays; the line's is unparsed.
+        assert_eq!(
+            address(&[
+                ("addr:street_address", "12 Main St, Tower 2"),
+                ("addr:building", "North")
+            ])
+            .1,
+            ["Tower 2"]
         );
     }
 
