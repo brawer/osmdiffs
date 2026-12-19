@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.9.11](https://github.com/brawer/osmdiffs/compare/v0.9.10...v0.9.11) (2026-12-19)
+
+
+### 🆕 Enhancements
+
+* **address:** find streets by the addr:street of OSM's own addresses ([#1275](https://github.com/brawer/osmdiffs/issues/1275)) ([4be7291](https://github.com/brawer/osmdiffs/commit/4be72914c1138b389a48a96af21c0568c6f96ff8))
+* **address:** match Québec street names in either word order ([#1279](https://github.com/brawer/osmdiffs/issues/1279)) ([630a5e3](https://github.com/brawer/osmdiffs/commit/630a5e377e5c316eec84bd06092249224091fb0d))
+* **address:** match streets with a direction after the type, warn reviewers about the side ([#1277](https://github.com/brawer/osmdiffs/issues/1277)) ([8bb7ac9](https://github.com/brawer/osmdiffs/commit/8bb7ac93f005fa45f47fd87d9c18127e9cbd4ee0))
+* **address:** match US and Canadian highway names written differently ([#1276](https://github.com/brawer/osmdiffs/issues/1276)) ([f3b94de](https://github.com/brawer/osmdiffs/commit/f3b94de8eb6b06dbfc9308f5fd67f2493840fba8))
+* **address:** match US and Canadian streets with a missing type or direction ([#1280](https://github.com/brawer/osmdiffs/issues/1280)) ([c4ac197](https://github.com/brawer/osmdiffs/commit/c4ac197f5505eafb47b9d96b5ca74fe002747201))
+* **address:** split grid and numbered-street addresses of the US and Canada ([#1267](https://github.com/brawer/osmdiffs/issues/1267)) ([a2cdebb](https://github.com/brawer/osmdiffs/commit/a2cdebb4fdbfad07658c9ea2fe0d3b1706aba9cf))
+* **address:** units without a unit word, buildings and floor names ([#1278](https://github.com/brawer/osmdiffs/issues/1278)) ([5e0cfbc](https://github.com/brawer/osmdiffs/commit/5e0cfbc06aa36d838b63c745b746482829197646))
+* **address:** write addr:state as OSM does, by a hand-written table ([#1264](https://github.com/brawer/osmdiffs/issues/1264)) ([d504c54](https://github.com/brawer/osmdiffs/commit/d504c5461facfccbd48e6a6761498ac5787d6735))
+* **logging:** log CPU time, CPU steal and page faults with each step ([#1263](https://github.com/brawer/osmdiffs/issues/1263)) ([8a59b18](https://github.com/brawer/osmdiffs/commit/8a59b187688dbcca93477b83cf8dc01e995e7581))
+
+
+### 🐞 Bug Fixes
+
+* **address:** split Canadian unit-civic numbers, read bare # units in the US and Canada ([#1266](https://github.com/brawer/osmdiffs/issues/1266)) ([7c1702f](https://github.com/brawer/osmdiffs/commit/7c1702f195117893a639618d3598c1ccf3ee6b2d))
+
+
+### 📚 Documentation
+
+* measurements from the v0.9.10 planet run ([#1261](https://github.com/brawer/osmdiffs/issues/1261)) ([e07a97f](https://github.com/brawer/osmdiffs/commit/e07a97f9d9c7abac060f2db07f0d26ec1f29040d))
+
 ## [0.9.10](https://github.com/brawer/osmdiffs/compare/v0.9.9...v0.9.10) (2026-12-17)
 
 
