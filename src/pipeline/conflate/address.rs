@@ -186,6 +186,10 @@ pub(super) struct Counts {
     no_street: AtomicU64,
     ambiguous: AtomicU64,
     found: AtomicU64,
+    /// Street lookups that found nothing in the street-name index, but
+    /// one street in the address-street index. One address may count
+    /// more than once, as for a corner.
+    addr_street: AtomicU64,
     /// Found, and the matched OSM feature has `addr:street` and
     /// `addr:housenumber` that are the same.
     osm_same: AtomicU64,
@@ -289,6 +293,10 @@ pub(super) struct Streets<'a> {
     /// The place-name index, for the cities, towns and villages that
     /// OSM maps as nodes; see [Streets::places_around].
     places: Option<StreetTable<'a>>,
+    /// The address-street index, the `addr:street` of OSM's addresses,
+    /// for streets that the street-name index doesn't know; see
+    /// [Streets::find_street].
+    addr_streets: Option<StreetTable<'a>>,
     counts: Counts,
 }
 
@@ -302,6 +310,7 @@ impl<'a> Streets<'a> {
             neighbourhoods,
             admin: None,
             places: None,
+            addr_streets: None,
             counts: Counts::default(),
         }
     }
@@ -317,6 +326,13 @@ impl<'a> Streets<'a> {
     /// recognising the names of nearby places in one-line addresses.
     pub(super) fn with_places(mut self, places: Option<StreetTable<'a>>) -> Self {
         self.places = places;
+        self
+    }
+
+    /// With `addr_streets`, the address-street index of `import_osm`,
+    /// for streets that only OSM's addresses name.
+    pub(super) fn with_addr_streets(mut self, addr_streets: Option<StreetTable<'a>>) -> Self {
+        self.addr_streets = addr_streets;
         self
     }
 
@@ -979,7 +995,11 @@ impl<'a> Streets<'a> {
     }
 
     /// The OSM name of the one street near `atp` that `street` names, or
-    /// [Lookup::NoStreet] or [Lookup::Ambiguous].
+    /// [Lookup::NoStreet] or [Lookup::Ambiguous]. If the street-name
+    /// index has no street of that name nearby, the `addr:street` of
+    /// OSM's addresses nearby, as for a road that OSM only knows by its
+    /// `ref` (`US 70`) while addresses on it say `Highway 70 S`
+    /// ([brawer/osmdiffs#1268](https://github.com/brawer/osmdiffs/issues/1268)).
     fn find_street(&self, atp: &Place, street: &str) -> Result<&'a str, Lookup> {
         let Some(table) = &self.table else {
             return Err(Lookup::NoStreet);
@@ -987,12 +1007,33 @@ impl<'a> Streets<'a> {
         // `BARBAROS CADDE Sİ`, a word broken by a space.
         let wanted = street_key(&mend_turkish_street(street));
         let cell = CellID(atp.s2_cell_id);
+        match Self::find_in(table, cell, &wanted) {
+            Err(Lookup::NoStreet) => {}
+            found => return found,
+        }
+        let Some(addr_streets) = &self.addr_streets else {
+            return Err(Lookup::NoStreet);
+        };
+        let found = Self::find_in(addr_streets, cell, &wanted);
+        if found.is_ok() {
+            self.counts.addr_street.fetch_add(1, Ordering::Relaxed);
+        }
+        found
+    }
+
+    /// The name of the one street in `table` near `cell` whose words
+    /// are `wanted`, or [Lookup::NoStreet] or [Lookup::Ambiguous].
+    fn find_in(
+        table: &StreetTable<'a>,
+        cell: CellID,
+        wanted: &StreetWords,
+    ) -> Result<&'a str, Lookup> {
         let mut found: Option<&str> = None;
         for candidate in table.near_cell(cell) {
             if Some(candidate.name) == found {
                 continue;
             }
-            if !same_words(&wanted, &Self::key(candidate.match_name)) {
+            if !same_words(wanted, &Self::key(candidate.match_name)) {
                 continue;
             }
             if found.is_some() {
@@ -1335,6 +1376,7 @@ impl<'a> Streets<'a> {
             no_street = get(&c.no_street),
             ambiguous = get(&c.ambiguous),
             found = get(&c.found),
+            addr_street = get(&c.addr_street),
             osm_same = get(&c.osm_same),
             osm_other_street = get(&c.osm_other_street),
             osm_other_housenumber = get(&c.osm_other_housenumber),
@@ -1372,6 +1414,7 @@ impl<'a> Streets<'a> {
             osm_same_neighbourhood = get(&c.osm_same_neighbourhood),
             osm_other_neighbourhood = get(&c.osm_other_neighbourhood),
             street_index = self.table.is_some(),
+            addr_street_index = self.addr_streets.is_some(),
             admin_index = self.admin.is_some(),
             neighbourhood_index = self.neighbourhoods.is_some();
             "conflate.address: street lookups"
@@ -2242,6 +2285,62 @@ mod tests {
             Lookup::Corner
         );
         assert_eq!(lookup(&[("name", "Migros")]), Lookup::NoAddress);
+    }
+
+    #[test]
+    fn test_lookup_addr_streets() {
+        // https://github.com/brawer/osmdiffs/issues/1268
+        let dir = tempfile::tempdir().unwrap();
+        let (lat, lng) = (35.3871, -78.0055);
+        let streets = Streets::new(
+            Some(table(
+                dir.path(),
+                &[
+                    (lat, lng, "US 70", "US 70"),
+                    (lat, lng, "North Main Street", "North Main Street"),
+                ],
+            )),
+            None,
+        )
+        .with_addr_streets(Some(table_at(
+            dir.path(),
+            "addr-streets.table",
+            &[
+                (lat, lng, "Highway 70 South", "Highway 70 South"),
+                // The street-name index knows it as `North Main Street`.
+                (lat, lng, "N Main St", "N Main St"),
+                (lat, lng, "Peachtree Parkway", "Peachtree Parkway"),
+                (lat, lng, "Peachtree Pkwy", "Peachtree Pkwy"),
+                // Too far away.
+                (lat + 0.1, lng, "Farm Road 12", "Farm Road 12"),
+            ],
+        )));
+        let lookup = |t: &[(&str, &str)]| streets.lookup(&place(lat, lng, t));
+        assert_eq!(
+            lookup(&[("addr:street", "1801 Highway 70 South")]),
+            tags(&[
+                ("addr:housenumber", "1801"),
+                ("addr:street", "Highway 70 South")
+            ])
+        );
+        // The street-name index goes first.
+        assert_eq!(
+            lookup(&[("addr:street", "12 N MAIN ST")]),
+            tags(&[
+                ("addr:housenumber", "12"),
+                ("addr:street", "North Main Street")
+            ])
+        );
+        // Two spellings of OSM's addresses.
+        assert_eq!(
+            lookup(&[("addr:street", "5 Peachtree Pkwy")]),
+            Lookup::Ambiguous
+        );
+        assert_eq!(
+            lookup(&[("addr:street", "7 Farm Road 12")]),
+            Lookup::NoStreet
+        );
+        assert_eq!(streets.counts.addr_street.load(Ordering::Relaxed), 1);
     }
 
     #[test]
