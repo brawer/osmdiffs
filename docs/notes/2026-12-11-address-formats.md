@@ -2336,10 +2336,30 @@ None of the addresses found before changed. In New York, of the new
 ones whose matched OSM feature has `addr:street`, 97 agree exactly.
 Most of the other 21 are the same street spelled otherwise in OSM
 (`Madison` for `Madison Avenue`, `West 45th`, `Boices Lane`), and at
-least 2 are wrong: `594 N. Troy Road` gave `Troy Road`, where the
-matched feature is on `North Greenbush Road`, and `600 Franklin St.`
-gave `North Franklin Street`, where it is on `Franklin Avenue`.
+least 3 are wrong: `594 N. Troy Road` gave `Troy Road`, where the
+matched feature is on `North Greenbush Road`, `600 Franklin St.`
+gave `North Franklin Street`, where it is on `Franklin Avenue`, and
+`2160 South Merrick Mall` gave `Merrick Mall`.
 `1105 Broadway Ave` gives `Broadway`, which has no type.
+
+#### Warning for reviewers
+
+All the wrong finds above lack a direction on one side, so a street
+found this way whose directions differ from the address's gets the
+warning `direction_differs` in the `warnings` column of
+`conflated.parquet`, with the address's directions as its params
+(`N` for `594 N. Troy Road`; none for `600 Franklin St.`). A
+direction moved to the other end, as in `N 12TH ST` for `12th Street
+North`, gets none. A possessive `s`, as in `Boice's Lane`, is no
+direction.
+
+In New York, 162 of the 696 new finds get the warning, and in
+Alberta 13 of 42. Of the flagged New York finds whose matched OSM
+feature has `addr:street`, 23 agree and 4 don't, among them all 3
+wrong ones: `594 N. Troy Road`, `600 Franklin St.` and `2160 South
+Merrick Mall` (`Merrick Mall`, where the feature is on `Johnston
+Place`). Of the unflagged ones, 74 agree, and the 17 that don't are
+OSM's own spellings (`Madison`, `West 45th`, `Ridge Road West`).
 
 ### Not yet handled
 

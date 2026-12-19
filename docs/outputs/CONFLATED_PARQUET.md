@@ -584,9 +584,10 @@ add more.
 | --- | --- | --- |
 | `side_conflict` | The street in `address` ends in a side of town, such as `Memorial Drive NE`, that the AllThePlaces address doesn't give, and the address names another direction that went into no tag, as `2836 Memorial Drive, SE`. The street is probably on the wrong side. | The directions that the address names, such as `SE`. |
 | `unit_guessed` | `addr:unit` in `address` was a comma part of nothing but a number or letter, as `105` in `1501 50 Ave, 105`. That is most likely a unit, but nothing in the address says so; it might also be a store number. | The part as written, such as `105`. |
+| `direction_differs` | The street in `address` was found by its name alone, since no street nearby has the name as the address writes it, and its directions differ from the address's: `Troy Road` for `594 N. Troy Road`, or `North Franklin Street` for `600 Franklin St.`. The place may be on another street of that name that OpenStreetMap doesn't have, or that is farther away. | The directions that the address gives, such as `N`; none if it gives none. |
 | `side_nearby` | The street in `address` ends in a side of town that the AllThePlaces address doesn't give, and a street of the same name with another side, or with none, is within about 2 km, as `Main Street SE` near the `Main Street S` that we found for `2700 Main Street`. Check which one the place is on. | The OpenStreetMap elements of those other streets, one for each name, nearest first, such as `way/82546462` or `relation/456`; none if OpenStreetMap knows a street only from the `addr:street` of its addresses. |
 
-All three are only checked in the United States and Canada, where streets
+All of these are only checked in the United States and Canada, where streets
 of the same name on several sides of town are common, as in Tulsa,
 Calgary and Edmonton
 ([#1271](https://github.com/brawer/osmdiffs/issues/1271)).

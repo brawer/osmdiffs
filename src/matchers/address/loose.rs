@@ -117,7 +117,11 @@ impl LooseKey {
 /// Bonavista Dr SE`), and the rest as its name. `None` if no name is
 /// left, as for `North Street`, which is `North` with a type.
 pub(crate) fn loose_key(street: &str) -> Option<LooseKey> {
-    let mut w: Vec<String> = words(street).collect();
+    // `Boice's Lane`, whose `s` is no direction.
+    let street = ["'s", "’s", "'S", "’S"]
+        .iter()
+        .fold(street.to_string(), |s, p| s.replace(p, ""));
+    let mut w: Vec<String> = words(&street).collect();
     let mut directions = Vec::new();
     // Directions and the type at the end, in either order.
     let mut kind = None;
@@ -194,6 +198,7 @@ mod tests {
             ("E Moore", "Moore Avenue"),
             ("First Ave", "1st Avenue"),
             ("St Charles", "Saint Charles Street"),
+            ("Boice's Lane", "Boice Lane"),
         ] {
             assert!(may_be(atp, osm), "{atp} / {osm}");
         }
@@ -208,5 +213,7 @@ mod tests {
         // `North Street` is a name, not a direction.
         assert!(loose_key("North St").is_some_and(|k| k.name == ["north"]));
         assert!(!may_be("North St", "Street"));
+        // A possessive `s` is no direction.
+        assert!(loose_key("Boice's Lane").is_some_and(|k| k.directions.is_empty()));
     }
 }
