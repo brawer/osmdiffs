@@ -2210,6 +2210,61 @@ yet another way (`NY 12` for our `State Route 12`, `US-6`, `U.S. 11`),
 or the matched feature has the road's local name (`Lake George Road`
 for `Route 9`). The 148 more ambiguous lookups found nothing before.
 
+### A direction after the street type (#1271)
+
+Tulsa names its streets with the side of town after the type: `South
+Lewis Avenue East`, `East 41st Street South`. Addresses leave the
+suffix out: `1919 South Wheeling Ave`, `10207 E 41st St`. This isn't
+only Tulsa: Calgary and Edmonton put the quadrant there (`Lake
+Bonavista Drive SE`, `137 Avenue NW`), as do many towns in Alberta
+(`Caxton Street West`, `Railway Avenue North`), and addresses often
+leave it out too (`4250 137 Ave.`). Sometimes it is the other way
+round: the address has a side that OSM's street doesn't (`Green Acres
+Road W` for `Green Acres Road`).
+
+#### The rule
+
+When neither index nor the highway rule finds a street of the split
+name nearby, and the feature is in the US or Canada, `conflate`
+looks for the one street nearby whose name is the split name with a
+direction added at its end, or without the one at its end
+(`same_but_trailing_direction` in `street.rs`): first among the
+roads, then among OSM's addresses. A direction is `N`, `S`, `E`, `W`,
+the four quadrants, or these written out. If two streets fit, as
+`Main Street North` and `Main Street South` near the line between
+them, the lookup is ambiguous. A direction in front, as in `Lewis
+Ave` for `South Lewis Avenue`, still doesn't match
+([#1269](https://github.com/brawer/osmdiffs/issues/1269)). The run log
+counts the finds as `without_side`.
+
+#### Results
+
+The mirrors had no extract of Oklahoma, so we measured on Alberta
+(`download.openstreetmap.fr`, 19 December 2026, the 183,594 ATP
+features in its bounding box) and on New York, as for #1268.
+
+| | Alberta before | after | New York before | after |
+|---|---:|---:|---:|---:|
+| found | 8,014 | 8,873 (+859) | 61,818 | 61,923 (+105) |
+| no street nearby | 3,351 | 2,420 | 70,350 | 70,224 |
+| ambiguous | 83 | 155 | 739 | 760 |
+| same street and number as the matched OSM feature | 2,051 | 2,214 | 16,481 | 16,506 |
+| other street than the matched OSM feature | 297 | 330 | 1,483 | 1,494 |
+
+In Alberta, 859 more lines have an address, and 20 corner addresses
+have their cross street now (`153 Avenue NW` and `127 Street NW`).
+Most new finds are Edmonton's and Calgary's numbered streets (`4845
+167 Avenue` for `167 Avenue NW`). Of the new ones whose matched OSM
+feature has `addr:street`, 153 agree exactly. Most of the other 29
+are the same street spelled another way in OSM (`50 St Nw`, `177
+Street North-west`), but at least 2 are on the wrong side: `2836 Memorial
+Drive, SE` became `Memorial Drive NE`, because the split street lost
+the `SE` after the comma, and only the `NE` part was within reach;
+`Main Street` gave `Main Street S` where OSM has `Main Street SE`.
+`1ST & MAIN STREET` now gives `1 Street West` instead of `1 Avenue`
+for its first street, both guesses. In New York, none of the lines
+found before changed.
+
 ### Not yet handled
 
 - **Spelling differences** between the split street and the matched
@@ -2222,8 +2277,6 @@ for `Route 9`). The 148 more ambiguous lookups found nothing before.
   nearby fits, as `find_untyped_street` already does for corners
   ([#1269](https://github.com/brawer/osmdiffs/issues/1269)). Highway
   names (8,412) are now matched; see above.
-- **Tulsa's** street names with their side after the type (`South
-  Lewis Avenue East`, [#1271](https://github.com/brawer/osmdiffs/issues/1271)).
 - **Bare numbers after a comma** (`, 100`) and **buildings** (`Bldg
   B`), above ([#1272](https://github.com/brawer/osmdiffs/issues/1272)).
 - **Mall and host-store names**, which could help `located_in`

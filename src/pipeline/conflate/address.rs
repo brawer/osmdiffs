@@ -62,7 +62,9 @@ use crate::matchers::address::{
     same_microdistrict, split_street_address, tidy_milestone, turkish_neighbourhood,
     turkish_title_case, units, unparsed, village_key,
 };
-use crate::matchers::street::{StreetWords, match_key, same_words, street_key};
+use crate::matchers::street::{
+    StreetWords, match_key, same_but_trailing_direction, same_words, street_key,
+};
 use crate::pipeline::osm::{PLACE_COARSE_LEVEL, PLACE_FINE_LEVEL};
 use crate::places::Place;
 use crate::tables::{AdminLookupStats, AdminTable, AdminUnit, StreetTable};
@@ -193,6 +195,9 @@ pub(super) struct Counts {
     /// Street lookups that found a numbered highway written in another
     /// way; see [Streets::find_highway].
     highway: AtomicU64,
+    /// Street lookups that found a street but for a direction after
+    /// its type; see [Streets::find_without_side].
+    without_side: AtomicU64,
     /// Found, and the matched OSM feature has `addr:street` and
     /// `addr:housenumber` that are the same.
     osm_same: AtomicU64,
@@ -1026,7 +1031,46 @@ impl<'a> Streets<'a> {
                 }
             }
         }
-        self.find_highway(atp, street)
+        match self.find_highway(atp, street) {
+            Err(Lookup::NoStreet) => {}
+            found => return found,
+        }
+        self.find_without_side(atp, &wanted)
+    }
+
+    /// The OSM name of the one street near `atp` in the US or Canada
+    /// that `wanted` names but for a direction after the street type,
+    /// which one of them leaves out: Tulsa writes the side of town
+    /// there (`South Lewis Avenue East`, `East 41st Street South`) and
+    /// Calgary its quadrant (`Lake Bonavista Drive SE`), but addresses
+    /// often leave it out (`S Lewis Ave`)
+    /// ([brawer/osmdiffs#1271](https://github.com/brawer/osmdiffs/issues/1271)).
+    /// First among the roads, then among OSM's addresses.
+    fn find_without_side(&self, atp: &Place, wanted: &StreetWords) -> Result<&'a str, Lookup> {
+        let cell = CellID(atp.s2_cell_id);
+        let ll = s2::latlng::LatLng::from(cell);
+        if !country(ll.lng.deg(), ll.lat.deg()).is_some_and(|c| matches!(c.code(), "US" | "CA")) {
+            return Err(Lookup::NoStreet);
+        }
+        let same = |name: &str| {
+            let key = Self::key(name);
+            same_but_trailing_direction(wanted, &key) || same_but_trailing_direction(&key, wanted)
+        };
+        let mut result = Err(Lookup::NoStreet);
+        for table in [self.table.as_ref(), self.addr_streets.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            match Self::find_in(table, cell, same) {
+                Ok(name) => {
+                    self.counts.without_side.fetch_add(1, Ordering::Relaxed);
+                    return Ok(name);
+                }
+                Err(Lookup::Ambiguous) => result = Err(Lookup::Ambiguous),
+                Err(_) => {}
+            }
+        }
+        result
     }
 
     /// The OSM name of the one numbered highway near `atp` in the US or
@@ -1420,6 +1464,7 @@ impl<'a> Streets<'a> {
             found = get(&c.found),
             addr_street = get(&c.addr_street),
             highway = get(&c.highway),
+            without_side = get(&c.without_side),
             osm_same = get(&c.osm_same),
             osm_other_street = get(&c.osm_other_street),
             osm_other_housenumber = get(&c.osm_other_housenumber),
@@ -2444,6 +2489,53 @@ mod tests {
             swiss.lookup(&place(lat, lng, &[("addr:street", "1801 US HWY 70")])),
             Lookup::NoStreet
         );
+    }
+
+    #[test]
+    fn test_lookup_without_side() {
+        // https://github.com/brawer/osmdiffs/issues/1271
+        let dir = tempfile::tempdir().unwrap();
+        let (lat, lng) = (36.10, -95.95);
+        let streets = Streets::new(
+            Some(table(
+                dir.path(),
+                &[
+                    (
+                        lat,
+                        lng,
+                        "South Lewis Avenue East",
+                        "South Lewis Avenue East",
+                    ),
+                    (lat, lng, "East 41st Street South", "East 41st Street South"),
+                    (lat, lng, "Main Street North", "Main Street North"),
+                    (lat, lng, "Main Street South", "Main Street South"),
+                    (lat, lng, "Elm Street", "Elm Street"),
+                ],
+            )),
+            None,
+        );
+        let lookup = |t: &[(&str, &str)]| streets.lookup(&place(lat, lng, t));
+        assert_eq!(
+            lookup(&[("addr:street", "1919 S Lewis Ave")]),
+            tags(&[
+                ("addr:housenumber", "1919"),
+                ("addr:street", "South Lewis Avenue East")
+            ])
+        );
+        assert_eq!(
+            lookup(&[("addr:street", "10207 E 41st St")]),
+            tags(&[
+                ("addr:housenumber", "10207"),
+                ("addr:street", "East 41st Street South")
+            ])
+        );
+        // An address with a side that OSM's street doesn't have.
+        assert_eq!(
+            lookup(&[("addr:street", "4 Elm St W")]),
+            tags(&[("addr:housenumber", "4"), ("addr:street", "Elm Street")])
+        );
+        assert_eq!(lookup(&[("addr:street", "8 Main St")]), Lookup::Ambiguous);
+        assert_eq!(streets.counts.without_side.load(Ordering::Relaxed), 3);
     }
 
     #[test]
