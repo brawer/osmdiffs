@@ -35,8 +35,10 @@ pub(super) const TOPIC: &str = "address";
 /// The codes of the warnings in `conflated.parquet` that are about its
 /// `address`, which go with the address changes: the street may be on
 /// another side of town
-/// ([brawer/osmdiffs#1271](https://github.com/brawer/osmdiffs/issues/1271)).
-const ADDRESS_WARNINGS: [&str; 2] = ["side_conflict", "side_nearby"];
+/// ([brawer/osmdiffs#1271](https://github.com/brawer/osmdiffs/issues/1271)),
+/// or another street of the name
+/// ([brawer/osmdiffs#1269](https://github.com/brawer/osmdiffs/issues/1269)).
+const ADDRESS_WARNINGS: [&str; 3] = ["direction_differs", "side_conflict", "side_nearby"];
 
 /// Whether `warning`, as `side_nearby:way/123`, is about the address.
 pub(super) fn is_address_warning(warning: &str) -> bool {
