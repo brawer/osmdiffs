@@ -60,9 +60,9 @@ use crate::matchers::address::{
     Crossing, SplitAddress, bare_units, block_number, buildings, canadian_unit_civic, directions,
     estate_key, floors, hash_units, highway, mend_turkish_street, microdistrict_key, named_floors,
     neighbourhood_base, neighbourhood_key, only_directions, osm_house_number, osm_postcode,
-    osm_unit, postcodes, ref_key, ref_keys, road_names, same_microdistrict, split_street_address,
-    street_base, street_side, tidy_milestone, turkish_neighbourhood, turkish_title_case, units,
-    unparsed, village_key,
+    osm_unit, postcodes, ref_key, ref_keys, road_names, same_french_street, same_microdistrict,
+    split_street_address, street_base, street_side, tidy_milestone, turkish_neighbourhood,
+    turkish_title_case, units, unparsed, village_key,
 };
 use crate::matchers::street::{
     StreetWords, match_key, same_but_trailing_direction, same_words, street_key,
@@ -224,6 +224,9 @@ pub(super) struct Counts {
     /// Street lookups that found a street but for a direction after
     /// its type; see [Streets::find_without_side].
     without_side: AtomicU64,
+    /// Street lookups that found a street in the other word order, as
+    /// in Québec; see [Streets::find_french_order].
+    french_order: AtomicU64,
     /// Found addresses with the warning [SIDE_CONFLICT].
     side_conflict: AtomicU64,
     /// Found addresses with the warning [SIDE_NEARBY].
@@ -1251,7 +1254,42 @@ impl<'a> Streets<'a> {
             Err(Lookup::NoStreet) => {}
             found => return found,
         }
-        self.find_without_side(atp, &wanted)
+        match self.find_without_side(atp, &wanted) {
+            Err(Lookup::NoStreet) => {}
+            found => return found,
+        }
+        self.find_french_order(atp, street)
+    }
+
+    /// The OSM name of the one street near `atp` in Canada that
+    /// `street` names in the other word order, or with an English
+    /// street type, as in Québec: `Rue Sherbrooke Ouest` for
+    /// `Sherbrooke St W` or `Sherbrooke W`, `Boulevard Lemire` for
+    /// `Lemire Blvd.`; see [same_french_street]. First among the
+    /// roads, then among OSM's addresses
+    /// ([brawer/osmdiffs#1273](https://github.com/brawer/osmdiffs/issues/1273)).
+    fn find_french_order(&self, atp: &Place, street: &str) -> Result<&'a str, Lookup> {
+        let cell = CellID(atp.s2_cell_id);
+        let ll = s2::latlng::LatLng::from(cell);
+        if !country(ll.lng.deg(), ll.lat.deg()).is_some_and(|c| c.code() == "CA") {
+            return Err(Lookup::NoStreet);
+        }
+        let same = |name: &str| same_french_street(street, name);
+        let mut result = Err(Lookup::NoStreet);
+        for table in [self.table.as_ref(), self.addr_streets.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            match Self::find_in(table, cell, same) {
+                Ok(name) => {
+                    self.counts.french_order.fetch_add(1, Ordering::Relaxed);
+                    return Ok(name);
+                }
+                Err(Lookup::Ambiguous) => result = Err(Lookup::Ambiguous),
+                Err(_) => {}
+            }
+        }
+        result
     }
 
     /// The OSM name of the one street near `atp` in the US or Canada
@@ -1681,6 +1719,7 @@ impl<'a> Streets<'a> {
             addr_street = get(&c.addr_street),
             highway = get(&c.highway),
             without_side = get(&c.without_side),
+            french_order = get(&c.french_order),
             side_conflict = get(&c.side_conflict),
             side_nearby = get(&c.side_nearby),
             osm_same = get(&c.osm_same),
@@ -2755,6 +2794,36 @@ mod tests {
         );
         assert_eq!(lookup(&[("addr:street", "8 Main St")]), Lookup::Ambiguous);
         assert_eq!(streets.counts.without_side.load(Ordering::Relaxed), 3);
+    }
+
+    #[test]
+    fn test_lookup_french_order() {
+        // https://github.com/brawer/osmdiffs/issues/1273
+        let dir = tempfile::tempdir().unwrap();
+        let (lat, lng) = (45.52, -73.58); // Montréal
+        let streets = Streets::new(
+            Some(table(
+                dir.path(),
+                &[
+                    (lat, lng, "Rue Sherbrooke Ouest", "Rue Sherbrooke Ouest"),
+                    (lat, lng, "Rue Sherbrooke Est", "Rue Sherbrooke Est"),
+                    (lat, lng, "Boulevard Lemire", "Boulevard Lemire"),
+                    (lat, lng, "Rue Saint-Denis", "Rue Saint-Denis"),
+                    (lat, lng, "Rue Laurier", "Rue Laurier"),
+                    (lat, lng, "Avenue Laurier", "Avenue Laurier"),
+                ],
+            )),
+            None,
+        );
+        let lookup = |line: &str| streets.lookup(&place(lat, lng, &[("addr:street", line)]));
+        let found = |street: &str| tags(&[("addr:housenumber", "1"), ("addr:street", street)]);
+        assert_eq!(lookup("1 Lemire Blvd."), found("Boulevard Lemire"));
+        assert_eq!(lookup("1 St-Denis Street"), found("Rue Saint-Denis"));
+        assert_eq!(lookup("1 Sherbrooke St. W"), found("Rue Sherbrooke Ouest"));
+        assert_eq!(lookup("1 Sherbrooke E"), found("Rue Sherbrooke Est"));
+        // Two streets fit.
+        assert_eq!(lookup("1 Laurier"), Lookup::Ambiguous);
+        assert_eq!(streets.counts.french_order.load(Ordering::Relaxed), 4);
     }
 
     #[test]

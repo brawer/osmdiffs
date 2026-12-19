@@ -2448,12 +2448,61 @@ Versailles`, `Garden City Shopping Centre`), `#` units (716, now
 rule misses (300, `Box 300`, `Un. 8`, `bureau 8`), buildings (164),
 and `PQ` (84).
 
+### Québec's word order (#1273)
+
+Some spiders write Québec's French street names in English order, or
+with English types: `Lemire Blvd.` for `Boulevard Lemire`, `Saint-Denis
+Street` for `Rue Saint-Denis`, `Sherbrooke St. W` and `SHERBROOKE EST`
+for `Rue Sherbrooke Ouest` and `Est`.
+
+#### The rule
+
+When no other rule finds the street, and the feature is in Canada,
+`conflate` reads the split street and the names of the streets nearby
+in either order (`same_french_street` in `quebec.rs`): a type at the
+front (`Rue`, `Boulevard`, `Boul`, `Avenue`, `Chemin`, `Place`,
+`Côte`, `Montée`, `Route`, `Croissant`) or at the end (`Street`, `St`,
+`Blvd`, `Ave`, `Road`, `Rd`, `Crescent`), each standing for its French
+type (`Street` is `rue`, `Road` is `chemin`), and a direction at the
+end, in French or English (`E`, `East`, `Est`; `W`, `O`, `West`,
+`Ouest`). `St` and `Ste` in the name are `Saint` and `Sainte`, and
+articles in front of the name (`de la`, `des`, `du`) are left out, so
+that `Côte-Vertu Blvd` is `Boulevard de la Côte-Vertu`. The address may
+leave out the type (`SHERBROOKE EST`, `5330 DECARIE`), but OSM's name
+must have one, and the direction must be the same. As for the other
+rules, just one street nearby may fit, first among the roads, then
+among OSM's addresses. The run log counts the finds as
+`french_order`.
+
+#### Results
+
+We measured on Montréal (`download.openstreetmap.fr`, 19 December
+2026, the 32,263 ATP features in a box around the island; streets
+off the island are not in the extract):
+
+| | before | after |
+|---|---:|---:|
+| found | 1,707 | 2,215 (+508) |
+| no street nearby | 1,942 | 1,423 |
+| ambiguous | 53 | 64 |
+| same street and number as the matched OSM feature | 427 | 601 |
+| other street than the matched OSM feature | 63 | 84 |
+
+None of the addresses found before changed. Of the new ones whose
+matched OSM feature has `addr:street`, 150 agree exactly. Of the 22
+others, most are OSM's own spellings (`Rue Saint-Jacques` for the
+`Rue Saint-Jacques Ouest` we found, `Mont-royal est`, `Rue Du
+Collège`), and 3 are the wrong street: `757 Mont Royal`, without type
+or direction, gave `Boulevard du Mont-Royal`, the only street of that
+name nearby without a direction, where OSM has `Avenue du Mont-Royal
+Est`; `400 St Catherine St E` gave a way that OSM calls `Rue
+Saint-Catherine Est`, a misspelling; and `5005 Jean Talon Est` is
+`Boulevard Viau` in OSM, a corner. In Alberta, 15 more addresses were
+found, as `Buffalo Run` for `Buffalo Run Boulevard` and `St Albert
+Road` for `St. Albert Trail`, whose `name:fr` is `Chemin St. Albert`.
+
 ### Not yet handled
 
-- **Québec's word order**: `Lemire Blvd.` for `Boulevard Lemire`,
-  `Sherbrooke W` for `Rue Sherbrooke Ouest`. `same_cut_any_order`
-  could take French and English street types, as it takes Cyrillic
-  ones ([#1273](https://github.com/brawer/osmdiffs/issues/1273)).
 - **`PQ`** for `QC` ([#1274](https://github.com/brawer/osmdiffs/issues/1274)).
 - **Post boxes** (`Box 300`, `P.O. Box 26`), which aren't for OSM but
   could count as understood ([#1274](https://github.com/brawer/osmdiffs/issues/1274)).
