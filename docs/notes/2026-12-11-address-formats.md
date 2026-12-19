@@ -1990,3 +1990,211 @@ about 2 GB of data, a large addition to the container for that.
   places found. That needs a per-country choice of which kind of
   place goes into which tag, which #1188 and #1185 work out from the
   logs of the admin-unit table.
+
+## United States
+
+### The format
+
+US addresses put the house number first, then the street with an
+optional direction before or after it and a street type, and then
+the unit: `16820 Smokey Point Blvd., #101`, `1101 2nd St S #102`,
+`123 Main St Ste 100`. The general rules split most of them. Four
+forms need more:
+
+- **Utah and Idaho grids.** Streets are numbered by their distance
+  from the meridian: `288 S 100 E` is number 288 on South 100 East,
+  and `1375 North 400 West`. OSM names these streets `name=800
+  South`, with `name:prefix=West` and `name:full=West 800 South`
+  (downtown Salt Lake City, checked on 2026-12-19; `Main Street` has
+  `name:full=South Main Street` there, too). OSM's own addresses
+  there use the full name, as the lines do.
+- **Wisconsin and Upper Michigan grids.** The house number starts
+  with a direction: `N64W24678 Main St`, `W12742 COUNTY ROAD M`,
+  `E21815 GRAND MARAIS AVE`. OSM writes these as `addr:housenumber`
+  without spaces (`W1714`, `N4050`).
+- **Units without a word.** `#100` and `# B` after the street are
+  the most common form of unit in the US: `121 Cheshire Ln #100`.
+- **Hyphenated house numbers** are house numbers: `39-07 57th St` in
+  Queens, `94-1308 Kahuanui St` in Hawaii. So are ranges, `1826-30
+  Chestnut St`. This is unlike Canada, below.
+
+Street names in OSM mostly spell out the direction and the type, as
+the TIGER import left them (`West Main Street`), while addresses
+abbreviate them (`W Main St`). `street.rs` already matches these
+abbreviations. Some places have their own conventions. Tulsa writes
+the street's side after the type (`South Lewis Avenue East`, `East
+41st Street South`), which addresses leave out. Many highways have
+only a `ref` (`US 70`), while addresses write a name (`Highway 70 S`,
+`State Route 54`, `FM 802`).
+
+### The rule
+
+- `#` and a unit number right after the address, or right before
+  the house number at the start of the line, go to `addr:unit`
+  (`unit.rs`, [#1266](https://github.com/brawer/osmdiffs/pull/1266)).
+  Only where the feature lies in the US or Canada, since `Calle 5 #
+  10-20` in Colombia is a house number. A `#` elsewhere in the line,
+  as in `615 Wilton Rd, Wal-Mart #1866`, is a store number and stays
+  unparsed.
+- A house number may be followed by a grid street, a direction, a
+  number and a direction (`S 100 E`), although that has no word of
+  two letters (`split.rs`).
+- A grid house number starts with `N`, `S`, `E` or `W` and has at
+  least three digits, once or twice (`N64W24678`, `W12742`), so that
+  a British postcode such as `N1` or `E14` isn't taken for one.
+- The street index files a street under its `name:full` too, with
+  the full name as the name (`streets.rs`), so that `W 800 S` finds
+  `West 800 South` and `conflate` writes that.
+- An English ordinal matches its number: `5th` is `5`, and `1st` is
+  `first`.
+
+### How we measured
+
+`conflated-20261209-7b3cda9c.parquet`, from the planet run of release
+v0.9.10 (2026-12-17): its 1,471,041 rows with `addr:country=US`.
+The splitter and `same_street` of the branch ran on the 372,392 US
+and Canadian lines that got no `address`, before and after the
+change. Where the matched OSM feature (`relation=same`) has its own
+`addr:street` and `addr:housenumber`, a split agrees if `same_street`
+takes the two streets for one and the house numbers are equal. This
+doesn't count the street lookup, so it leaves out the effect of
+`name:full`, which needs a planet run. The scripts are in the project
+files, under `address-usca/`.
+
+### Results
+
+Before these changes, 1,143,149 US lines had a street found, and 3.4%
+of them had something unparsed. About 298,000 lines got no address,
+around 20% of the lines. Some states were much worse: Utah 79%,
+Oklahoma 41%, Mississippi 40%, Alabama 34%.
+
+What was left in `address.unparsed`, in parts:
+
+| leftover | parts | examples |
+|---|---:|---|
+| mall, plaza, airport or gas station | 10,809 | `Alderwood Plaza`, `Wal-Mart #1866` |
+| host store before the street | ~7,500 | `Ross Dress for Less, 3719 116th St NE` (`amazon_locker_us`) |
+| `#` unit, now `addr:unit` | 7,675 | `#100`, `# B` |
+| bare number or letter after a comma | 2,161 | `9450 Fairway Drive, 100` (mostly `starbucks_us`) |
+| building or tower | 1,875 | `Bldg B`, `Building 2`, `Tower U` |
+| unit words that the unit rule misses | 1,332 | `Suite# 105`, `Ste D&E`, `Lot #2`, `P.O. Box 526` |
+| floor names | 115 | `Lower Level`, `Mezzanine Level`, `Main Floor` |
+
+Lines without an address that split and agree with OSM's street and
+house number went from 52,270 to 55,002, and none that agreed before
+stopped agreeing. 6,109 US lines split now and didn't before.
+Most changed lines are in Utah (3,875) and Wisconsin (1,390).
+
+### Not yet handled
+
+- **The lookup misses streets that it should find.** In 21,727 lines
+  without an address, the split street is the matched OSM feature's
+  own `addr:street` by `same_street`, but no street of that name was
+  found near the feature: `Highway 70 S`, `FM 802`, `Route 42`, `N
+  MAIN ST` for `North Main Street`. The likely cause is that the
+  street index has only the names and refs of ways, and many US roads
+  have no `name`. Adding the `addr:street` values of OSM's own
+  addresses to the index would find these.
+- **Spelling differences** between the split street and the matched
+  OSM feature's `addr:street`, among the 37,517 lines where they
+  differ: a missing or other street type (8,681, `S Walnut` for
+  `South Walnut Street`), a missing or extra direction (8,441, `W
+  Division St` for `Division Street`), highway names (8,412, `US HWY
+  27 S` for `US 27 South`, `VT 253` for `Vermont Route 253`), the
+  direction on the other side (1,140, `N 12TH ST` for `12th Street
+  North`). A type or a direction could be left out of the match where
+  just one street nearby fits, as `find_untyped_street` already does
+  for corners. Highways need a table of equivalent names.
+- **Tulsa's** street names with their side after the type (`South
+  Lewis Avenue East`).
+- **Bare numbers after a comma** (`, 100`) and **buildings** (`Bldg
+  B`), above.
+- **Mall and host-store names**, which could help `located_in`
+  rather than the address.
+
+## Canada
+
+### The format
+
+Canada writes the unit first, joined to the house number by a dash:
+`250-1765 Sprucewood Ave` is unit 250 at number 1765, as Canada
+Post's addressing guidelines write it.
+`#2, 1140 Richmond Ave` and `Unit 5` occur too. A range such as
+`469-471 Main St` is a range, as elsewhere.
+
+Calgary, Edmonton, Surrey and other prairie and BC cities number most
+streets: `11808 69 St NW`, `2203 110 STREET`, also with a dash
+between the house number and the street, `9123 - 100 Street` or
+`5520-46th St`. OSM writes the number without an ordinal: `4 Street
+SW`, `37 Street SW` (central Calgary, checked on 2026-12-19), where
+addresses often write `37TH ST SW`.
+
+Québec puts the type first and often a comma after the house number
+(`6905, RUE SHERBROOKE OUEST`, `1400, Lemire Blvd.`), and some
+spiders write French names in English order (`Lemire Blvd.` for
+`Boulevard Lemire`, `Saint-Denis Street` for `Rue Saint-Denis`).
+`td_bank` still writes the province as `PQ`, its old code.
+
+### The rule
+
+- In Canada, `250-1765` gives `addr:housenumber=1765` and
+  `addr:unit=250` (`canadian_unit_civic` in `unit.rs`,
+  [#1266](https://github.com/brawer/osmdiffs/pull/1266)), unless ATP
+  gives `addr:unit`. Two numbers with as many digits, the same parity
+  and at most 100 apart are a range, and stay as they are.
+- A house number may be followed by a numbered street, a number and a
+  street type that ends the street, but for directions, a unit or a
+  comma: `69 St NW`, `110 STREET`, `100 Avenue North West`
+  (`split.rs`). So `86-1225 St Marys Rd`, where `St` is a saint, and
+  `82-491 Avenue 42` are still a unit and a number, and `2813 325
+  HWY`, where `325` may be the highway, stays unsplit.
+- A house number, a dash and such a numbered street, with or without
+  an ordinal, split there: `9123 - 100 Street` gives `9123` and `100
+  Street`, where it gave `9123-100` and `Street` before.
+- `#` units and ordinals as in the US.
+
+### How we measured
+
+As for the United States, on the 114,710 rows with
+`addr:country=CA`. To check the unit rule, we looked at the 632 found
+lines with a dash in the house number whose matched OSM feature has
+a number.
+
+### Results
+
+Before these changes, 58,744 Canadian lines had a street found, and
+7.2% of them had something unparsed; 2,388 of them had the unit in
+`addr:housenumber`. About 24,000 lines got no address, most of them
+in Alberta (7,000), Ontario (5,500) and Québec (4,500). In Alberta,
+half of all lines got none.
+
+Of the 632 checked lines that the rule reads as a unit and a
+number, OSM's number was the second part for 567, the whole value for
+15 (where OSM has the same mistake), the first part for 5, and
+another number for 45. Of the 60 that the rule reads as a range,
+OSM had the second part for 37 and the first for 12, so some of these
+are units, too.
+
+Lines without an address that split and agree with OSM's street and
+house number went from 1,271 to 2,645, and none that agreed before
+stopped agreeing. Most of the changed lines are in Alberta (3,484),
+BC (892) and Saskatchewan (251).
+
+What was left in `address.unparsed`: mall names (976, `Place
+Versailles`, `Garden City Shopping Centre`), `#` units (716, now
+`addr:unit`), bare numbers after a comma (396), unit words the unit
+rule misses (300, `Box 300`, `Un. 8`, `bureau 8`), buildings (164),
+and `PQ` (84).
+
+### Not yet handled
+
+- **Québec's word order**: `Lemire Blvd.` for `Boulevard Lemire`,
+  `Sherbrooke W` for `Rue Sherbrooke Ouest`. `same_cut_any_order`
+  could take French and English street types, as it takes Cyrillic
+  ones.
+- **`PQ`** for `QC`, and **`bureau`**, French for suite, as a unit
+  word.
+- **Post boxes** (`Box 300`, `P.O. Box 26`), which aren't for OSM but
+  could count as understood.
+- As in the US, streets that the lookup should find by OSM's own
+  `addr:street`, and missing street types and directions.
