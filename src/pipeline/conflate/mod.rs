@@ -75,6 +75,7 @@ mod s2_util;
 mod similar;
 mod state_conventions;
 mod state_table;
+mod warning;
 mod writer;
 use address::Streets;
 use admin_units::AdminUnits;

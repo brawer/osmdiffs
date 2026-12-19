@@ -14,7 +14,7 @@ use crate::tables::{RecordReader, RecordWriter};
 use crate::utils::countries::Country;
 use crate::utils::parquet::{
     get_binary, get_f32, get_f32_if_present, get_optional_f32, get_optional_string, get_string,
-    get_string_if_present, get_struct, get_tags, get_u32, get_u64,
+    get_string_if_present, get_struct, get_tags, get_u32, get_u64, get_warnings_if_present,
 };
 use anyhow::{Context, Result};
 use arrow::array::{
@@ -318,6 +318,7 @@ fn first_pass_row(
         tags: rule_tags(&atp_tags),
         service_tags,
         address: address_tags(batch, row)?,
+        warnings: get_warnings_if_present(batch, row)?,
     };
     let country = match (source.relation.as_str(), source.atp_point) {
         ("same", Some(point)) => create::feature_country(&source.tags, point),
@@ -417,6 +418,7 @@ fn create_row(
         tags: atp_tags,
         service_tags: None,
         address: address_tags(batch, row)?,
+        warnings: get_warnings_if_present(batch, row)?,
     };
     let (similar_m, similar_name_m) = similar_m(evidence, row)?;
     Ok(Some(FirstPassRow::Create(Box::new(Candidate {

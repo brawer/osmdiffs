@@ -76,7 +76,7 @@ use super::tiles::round_importance;
 use crate::matchers::is_kind_key;
 use crate::utils::parquet::{
     get_binary, get_f32, get_f32_if_present, get_optional_f32, get_optional_string, get_string,
-    get_string_if_present, get_struct, get_tags, get_u32, get_u64,
+    get_string_if_present, get_struct, get_tags, get_u32, get_u64, get_warnings_if_present,
 };
 use crate::{TileLayer, make_progress_bar};
 use anyhow::{Context, Result};
@@ -245,6 +245,9 @@ struct ConflatedTileRow {
     /// `addr:housenumber`, or `None` if the row has none or the file
     /// predates the column.
     address: Option<Vec<(String, String)>>,
+    /// The `warnings` column, as `side_nearby:way/123`; empty if there
+    /// are none, or the file predates them.
+    warnings: Vec<String>,
     atp_geometry_wkb: Vec<u8>,
     osm: Option<OsmSide>,
     /// `match.evidence.position`: how the ATP position was corrected
@@ -462,8 +465,11 @@ impl ConflatedTileRow {
         for (k, v) in osm_ready_tags(&self.atp_tags, self.address.as_ref()) {
             properties.insert(format!("atp:{k}"), Value::String(v));
         }
-        // What couldn't be cleaned, such as `addr:unit=Level 2` (#1207).
-        let warnings = osm_ready_warnings(&self.atp_tags);
+        // What couldn't be cleaned, such as `addr:unit=Level 2` (#1207),
+        // and what conflation asks to check, such as the street's side
+        // (#1271).
+        let mut warnings: Vec<&str> = osm_ready_warnings(&self.atp_tags);
+        warnings.extend(self.warnings.iter().map(String::as_str));
         if !warnings.is_empty() {
             properties.insert("warnings".to_string(), Value::String(warnings.join(";")));
         }
@@ -985,6 +991,7 @@ fn extract_conflated_tile_row(batch: &RecordBatch, row: usize) -> Result<TileRow
         importance: get_f32(batch, "importance", row)?,
         atp_tags: get_tags(atp, "tags", row)?,
         address: address_tags(batch, row)?,
+        warnings: get_warnings_if_present(batch, row)?,
         atp_geometry_wkb: get_binary(batch, "atp_geometry", row)?,
         osm,
         // Not in files from before the camera correction.
@@ -1173,6 +1180,7 @@ mod tests {
             relation: "missing_in_osm".to_string(),
             importance: 0.5,
             address: None,
+            warnings: Vec::new(),
             atp_tags: vec![("shop".to_string(), "bakery".to_string())],
             atp_geometry_wkb: encode_point(8.5, 47.2),
             osm: None,
@@ -1203,6 +1211,7 @@ mod tests {
             relation: "same".to_string(),
             importance: 0.5,
             address: None,
+            warnings: Vec::new(),
             atp_tags: vec![("shop".to_string(), "bakery".to_string())],
             atp_geometry_wkb: encode_point(8.5, 47.2),
             osm: Some(OsmSide {
@@ -1243,6 +1252,7 @@ mod tests {
             relation: "missing_in_osm".to_string(),
             importance: 0.98765,
             address: None,
+            warnings: Vec::new(),
             atp_tags: vec![],
             atp_geometry_wkb: encode_point(8.5, 47.2),
             osm: None,
@@ -1267,6 +1277,7 @@ mod tests {
             relation: "missing_in_osm".to_string(),
             importance: 0.5,
             address: None,
+            warnings: Vec::new(),
             atp_tags: vec![],
             atp_geometry_wkb: encode_point(8.123_456_789, 47.987_654_321),
             osm: None,
@@ -1304,6 +1315,7 @@ mod tests {
             relation: "same".to_string(),
             importance: 0.5,
             address: None,
+            warnings: Vec::new(),
             atp_tags: vec![("name".to_string(), "Acme ATP".to_string())],
             atp_geometry_wkb: encode_point(8.5, 47.2),
             osm: None, // unused; osm side passed explicitly below
@@ -1380,6 +1392,7 @@ mod tests {
             relation: "same".to_string(),
             importance: 0.5,
             address: None,
+            warnings: Vec::new(),
             atp_tags: vec![],
             atp_geometry_wkb: encode_point(8.5, 47.2),
             osm: None,
@@ -1413,6 +1426,7 @@ mod tests {
             relation: "missing_in_osm".to_string(),
             importance: 0.5,
             address: None,
+            warnings: Vec::new(),
             atp_tags: vec![
                 ("name".to_string(), "Acme Foods".to_string()),
                 ("addr:city".to_string(), "Zürich".to_string()),
@@ -1456,6 +1470,7 @@ mod tests {
                 ("addr:housenumber", "10"),
                 ("addr:street", "Müllerstraße"),
             ])),
+            warnings: Vec::new(),
             atp_tags: tags(&[
                 ("addr:street_address", "Müllerstr. 10"),
                 ("addr:postcode", "13353"),
@@ -1498,12 +1513,30 @@ mod tests {
         assert!(props.get("warnings").is_none(), "{props}");
     }
 
+    #[test]
+    fn atp_detail_carries_conflation_warnings() {
+        let mut row = located_in_row();
+        row.atp_tags
+            .push(("addr:unit".to_string(), "Level 2".to_string()));
+        row.address = Some(vec![
+            ("addr:housenumber".to_string(), "2700".to_string()),
+            ("addr:street".to_string(), "Main Street S".to_string()),
+        ]);
+        row.warnings = vec!["side_nearby:way/123".to_string()];
+        let value = parse(&row.to_unmatched_detail_geojson_line(1).expect("line"));
+        assert_eq!(
+            value["properties"]["warnings"],
+            "unparsed_unit;side_nearby:way/123"
+        );
+    }
+
     fn located_in_row() -> ConflatedTileRow {
         ConflatedTileRow {
             spider: "publix".to_string(),
             relation: "located_in".to_string(),
             importance: 0.5,
             address: None,
+            warnings: Vec::new(),
             atp_tags: vec![("amenity".to_string(), "pharmacy".to_string())],
             atp_geometry_wkb: encode_point(8.5, 47.2),
             osm: Some(osm_side_far_from(8.5, 47.2)),
@@ -1737,6 +1770,7 @@ mod tests {
             relation: "same".to_string(),
             importance: 0.5,
             address: None,
+            warnings: Vec::new(),
             atp_tags: vec![("name".to_string(), "Acme".to_string())],
             atp_geometry_wkb: encode_point(8.5, 47.2),
             osm: None,

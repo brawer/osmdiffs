@@ -2265,6 +2265,33 @@ the `SE` after the comma, and only the `NE` part was within reach;
 for its first street, both guesses. In New York, none of the lines
 found before changed.
 
+#### Warnings for reviewers
+
+A wrong side can't always be avoided, since the address doesn't say
+it, so `conflate` warns reviewers in the new `warnings` column of
+`conflated.parquet` (see [its docs](../outputs/CONFLATED_PARQUET.md#warnings)),
+when the street it found ends in a side that the address doesn't
+give:
+
+- `side_conflict` if the address names another direction that went
+  into no tag (`2836 Memorial Drive, SE` for `Memorial Drive NE`,
+  param `SE`), or a direction in its street part that the found street
+  doesn't have (`401 MAIN STREET N.E.` for `Main Street North`).
+  Directions inside other leftover parts don't count, since they are
+  mostly in names, as in `West Edmonton Mall`.
+- `side_nearby` if a street of the same name with another side, or
+  with none, is within the 5 × 5 street cells around the feature,
+  about 2 km each way (`2700 Main Street` for `Main Street S`, with
+  `Main Street SE` nearby). The params are those streets' OSM
+  elements, nearest first, so that a reviewer can look at them; for
+  this, each row of the street-name index now records the way, or the
+  relation of a square, that it comes from.
+
+In Alberta, 4 rows get `side_conflict`, among them both wrong sides
+above, and 30 get `side_nearby`; in New York, 2 and 13. The warnings
+also go into the tiles and into `edits.parquet`, where they come with
+the address changes.
+
 ### Not yet handled
 
 - **Spelling differences** between the split street and the matched

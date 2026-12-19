@@ -12,20 +12,26 @@
 //! them; callers normalize them when they compare, so a better
 //! normalizer needs no new table.
 //!
+//! Each row also has the OSM element that it comes from, as a feature
+//! ID (`pipeline::osm::encode_feature_id`): one of the ways or
+//! relations of that name in the cell, or 0 if unknown, as for a name
+//! taken from addresses.
+//!
 //! Rows are sorted by cell, which follows a Hilbert curve, so lookups
 //! that come in the same order touch neighbouring pages of the table.
 //!
 //! # File format
 //!
 //! ```text
-//! byte 0..8:   magic "streets0"
+//! byte 0..8:   magic "streets1" ("streets0" before the OSM elements,
+//!              which then read as 0)
 //! byte 8..16:  row count, u64 little-endian
 //! byte 16..24: string count, u64 little-endian
 //! byte 24..32: offset of the cells array, u64 little-endian
 //! byte 32..40: offset of the names array, u64 little-endian
 //! byte 40..48: offset of the starts array, u64 little-endian
 //! byte 48..56: offset of the chars array, u64 little-endian
-//! byte 56..64: reserved, zero-filled
+//! byte 56..64: offset of the elements array, u64 little-endian
 //!
 //! cells array:  `row count` S2 cell ids, u64 little-endian each,
 //!               sorted ascending
@@ -37,9 +43,13 @@
 //!               chars array
 //! chars array:  the UTF-8 bytes of every string, concatenated, in
 //!               ascending byte order of the strings
+//! elements array: `row count` feature IDs, u64 little-endian each,
+//!               aligned 1:1 with the cells array
 //! ```
 //!
-//! Rows are unique. Within one cell, they are sorted by string index.
+//! Rows are unique by cell and names; of several elements, the one
+//! with the lowest feature ID stays. Within one cell, rows are sorted
+//! by string index.
 
 use anyhow::{Context, Result};
 use ext_sort::{
@@ -67,7 +77,14 @@ pub const STREET_CELL_LEVEL: u64 = 13;
 const HEADER_SIZE: usize = 8 * 8;
 
 /// Magic bytes identifying a `StreetTable` file.
-const FILE_SIGNATURE: &[u8; 8] = b"streets0";
+const FILE_SIGNATURE: &[u8; 8] = b"streets1";
+
+/// Magic bytes of the format before the OSM elements.
+const FILE_SIGNATURE_V0: &[u8; 8] = b"streets0";
+
+/// A row while the table is built: cell, the string indices of `name`
+/// and the name to match, and the OSM element.
+type Row = (u64, u32, u32, u64);
 
 /// A street near a place, as found in a [StreetTable].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,6 +95,9 @@ pub struct StreetName<'a> {
     /// The name to compare with an address: `name` itself, or another
     /// name of the same street, such as its `name:sr-Latn`.
     pub match_name: &'a str,
+    /// The OSM way or relation, as a feature ID
+    /// (`pipeline::osm::encode_feature_id`), or 0 if unknown.
+    pub osm: u64,
 }
 
 /// Read-only, memory-mapped table of street names by S2 cell; see the
@@ -86,6 +106,8 @@ pub struct StreetTable<'a> {
     _mmap: Mmap,
     cells: &'a [u64],
     names: &'a [u32],
+    /// Empty in files from before the OSM elements.
+    elements: &'a [u64],
     strings: Strings<'a>,
 }
 
@@ -105,15 +127,32 @@ impl<'a> StreetTable<'a> {
         out: &Path,
         chunk_bytes: usize,
     ) -> Result<StreetTable<'a>> {
+        Self::create_with_elements(
+            rows.map(|(cell, name, match_name)| (cell, name, match_name, 0)),
+            workdir,
+            out,
+            chunk_bytes,
+        )
+    }
+
+    /// Like [StreetTable::create], with rows of (S2 cell id, `name`,
+    /// name to match, OSM element as a feature ID or 0).
+    pub fn create_with_elements(
+        rows: impl Iterator<Item = (u64, String, String, u64)>,
+        workdir: &Path,
+        out: &Path,
+        chunk_bytes: usize,
+    ) -> Result<StreetTable<'a>> {
         let spool_path = tmp_path(out, "rows.tmp");
         let strings_path = tmp_path(out, "strings.tmp");
 
         // 1. Spool the rows, and sort their names.
         let mut spool = RecordWriter::create(&spool_path)?;
         let mut spool_error: Option<anyhow::Error> = None;
-        let names = rows.flat_map(|(cell, name, match_name)| {
-            let mut record = Vec::with_capacity(16 + name.len() + match_name.len());
+        let names = rows.flat_map(|(cell, name, match_name, element)| {
+            let mut record = Vec::with_capacity(24 + name.len() + match_name.len());
             record.extend_from_slice(&cell.to_le_bytes());
+            record.extend_from_slice(&element.to_le_bytes());
             record.extend_from_slice(&(name.len() as u32).to_le_bytes());
             record.extend_from_slice(name.as_bytes());
             record.extend_from_slice(match_name.as_bytes());
@@ -158,20 +197,19 @@ impl<'a> StreetTable<'a> {
             Ok(i as u32)
         };
         let spool_reader = RecordReader::open(&spool_path)?;
-        let decoded = spool_reader
-            .iter()?
-            .map(|record| -> Result<(u64, u32, u32)> {
-                let record = record?;
-                anyhow::ensure!(
-                    record.len() >= 12,
-                    "short record in {}",
-                    spool_path.display()
-                );
-                let cell = u64::from_le_bytes(record[0..8].try_into()?);
-                let name_len = u32::from_le_bytes(record[8..12].try_into()?) as usize;
-                let (name, match_name) = record[12..].split_at(name_len);
-                Ok((cell, index(name)?, index(match_name)?))
-            });
+        let decoded = spool_reader.iter()?.map(|record| -> Result<Row> {
+            let record = record?;
+            anyhow::ensure!(
+                record.len() >= 20,
+                "short record in {}",
+                spool_path.display()
+            );
+            let cell = u64::from_le_bytes(record[0..8].try_into()?);
+            let element = u64::from_le_bytes(record[8..16].try_into()?);
+            let name_len = u32::from_le_bytes(record[16..20].try_into()?) as usize;
+            let (name, match_name) = record[20..].split_at(name_len);
+            Ok((cell, index(name)?, index(match_name)?, element))
+        });
         let mut decode_error: Option<anyhow::Error> = None;
         let decoded = decoded.filter_map(|row| match row {
             Ok(row) => Some(std::io::Result::Ok(row)),
@@ -180,7 +218,6 @@ impl<'a> StreetTable<'a> {
                 None
             }
         });
-        type Row = (u64, u32, u32);
         let sorter: ExternalSorter<Row, std::io::Error, LimitedBufferBuilder> =
             ExternalSorterBuilder::new()
                 .with_tmp_dir(workdir)
@@ -194,19 +231,23 @@ impl<'a> StreetTable<'a> {
         // 3. Write the file: header, cells, names, then the strings.
         let cells_path = tmp_path(out, "cells.tmp");
         let names_path = tmp_path(out, "names.tmp");
+        let elements_path = tmp_path(out, "elements.tmp");
         let mut cells = BufWriter::new(File::create(&cells_path)?);
         let mut names = BufWriter::new(File::create(&names_path)?);
+        let mut elements = BufWriter::new(File::create(&elements_path)?);
         let mut row_count = 0_u64;
-        let mut last: Option<Row> = None;
+        let mut last: Option<(u64, u32, u32)> = None;
         for row in sorted {
             let row = row?;
-            if last == Some(row) {
+            // Sorted by element too, so the first of a row is the lowest.
+            if last == Some((row.0, row.1, row.2)) {
                 continue;
             }
-            last = Some(row);
+            last = Some((row.0, row.1, row.2));
             cells.write_all(&row.0.to_le_bytes())?;
             names.write_all(&row.1.to_le_bytes())?;
             names.write_all(&row.2.to_le_bytes())?;
+            elements.write_all(&row.3.to_le_bytes())?;
             row_count += 1;
         }
         if let Some(err) = decode_error {
@@ -214,13 +255,16 @@ impl<'a> StreetTable<'a> {
         }
         cells.flush()?;
         names.flush()?;
-        drop((cells, names, strings_mmap, strings_file));
+        elements.flush()?;
+        drop((cells, names, elements, strings_mmap, strings_file));
         remove_file(&spool_path)?;
 
         let cells_offset = HEADER_SIZE as u64;
         let names_offset = cells_offset + row_count * 8;
         let starts_offset = align8(names_offset + row_count * 8);
         let chars_offset = starts_offset + (string_count + 1) * 8;
+        let chars_len = std::fs::metadata(&strings_path)?.len() - (string_count + 1) * 8;
+        let elements_offset = align8(chars_offset + chars_len);
         let tmp_out = tmp_path(out, "tmp");
         let mut writer = BufWriter::new(File::create(&tmp_out)?);
         writer.write_all(FILE_SIGNATURE)?;
@@ -231,7 +275,7 @@ impl<'a> StreetTable<'a> {
             names_offset,
             starts_offset,
             chars_offset,
-            0,
+            elements_offset,
         ] {
             writer.write_all(&value.to_le_bytes())?;
         }
@@ -239,6 +283,10 @@ impl<'a> StreetTable<'a> {
             std::io::copy(&mut File::open(path)?, &mut writer)?;
             remove_file(path)?;
         }
+        let padding = elements_offset - chars_offset - chars_len;
+        writer.write_all(&vec![0; padding as usize])?;
+        std::io::copy(&mut File::open(&elements_path)?, &mut writer)?;
+        remove_file(&elements_path)?;
         writer.flush()?;
         drop(writer);
         rename(&tmp_out, out)?;
@@ -251,9 +299,12 @@ impl<'a> StreetTable<'a> {
         let file = File::open(path)?;
         // SAFETY: We don't modify the file while it is mapped into memory.
         let mmap = unsafe { Mmap::map(&file)? };
-        if mmap.len() < HEADER_SIZE || &mmap[0..8] != FILE_SIGNATURE {
+        if mmap.len() < HEADER_SIZE
+            || (&mmap[0..8] != FILE_SIGNATURE && &mmap[0..8] != FILE_SIGNATURE_V0)
+        {
             anyhow::bail!("not a StreetTable: {}", path.display());
         }
+        let has_elements = &mmap[0..8] == FILE_SIGNATURE;
         let header = |i: usize| -> Result<usize> {
             let bytes: [u8; 8] = mmap[i * 8..i * 8 + 8].try_into()?;
             Ok(usize::try_from(u64::from_le_bytes(bytes))?)
@@ -267,10 +318,17 @@ impl<'a> StreetTable<'a> {
             .with_context(|| format!("bad names array in {}", path.display()))?;
         let strings = Strings::open(&mmap, starts_offset, chars_offset, strings)
             .with_context(|| format!("bad strings in {}", path.display()))?;
+        let elements: &'a [u64] = if has_elements {
+            slice(&mmap, header(7)?, rows)
+                .with_context(|| format!("bad elements array in {}", path.display()))?
+        } else {
+            &[]
+        };
         Ok(StreetTable {
             _mmap: mmap,
             cells,
             names,
+            elements,
             strings,
         })
     }
@@ -295,6 +353,7 @@ impl<'a> StreetTable<'a> {
         (start..end).map(move |i| StreetName {
             name: self.string(self.names[2 * i]),
             match_name: self.string(self.names[2 * i + 1]),
+            osm: self.elements.get(i).map_or(0, |e| u64::from_le(*e)),
         })
     }
 
@@ -364,7 +423,8 @@ mod tests {
             zurich_streets,
             [StreetName {
                 name: "Bahnhofstrasse",
-                match_name: "Bahnhofstrasse"
+                match_name: "Bahnhofstrasse",
+                osm: 0,
             }]
         );
         let mut biel_matches: Vec<_> = table.in_cell(biel).map(|s| s.match_name).collect();
@@ -387,6 +447,38 @@ mod tests {
             .collect::<std::io::Result<_>>()?;
         files.sort();
         assert_eq!(files, ["streets"]);
+        Ok(())
+    }
+
+    #[test]
+    fn test_elements() -> Result<()> {
+        let workdir = TempDir::new()?;
+        let path = workdir.path().join("streets");
+        let zurich = cell(47.3769, 8.5417);
+        let rows = vec![
+            (
+                zurich,
+                "Bahnhofstrasse".to_string(),
+                "Bahnhofstrasse".to_string(),
+                72,
+            ),
+            (
+                zurich,
+                "Bahnhofstrasse".to_string(),
+                "Bahnhofstrasse".to_string(),
+                52,
+            ),
+            (
+                zurich,
+                "Paradeplatz".to_string(),
+                "Paradeplatz".to_string(),
+                93,
+            ),
+        ];
+        StreetTable::create_with_elements(rows.into_iter(), workdir.path(), &path, 1 << 20)?;
+        let table = StreetTable::open(&path)?;
+        let found: Vec<(&str, u64)> = table.in_cell(zurich).map(|s| (s.name, s.osm)).collect();
+        assert_eq!(found, [("Bahnhofstrasse", 52), ("Paradeplatz", 93)]);
         Ok(())
     }
 

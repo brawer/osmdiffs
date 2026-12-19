@@ -206,6 +206,10 @@ pub(crate) struct Source {
     /// The `address` column: `addr:street` and `addr:housenumber`, the
     /// street spelled as in OSM; see [address].
     pub address: Option<Tags>,
+    /// The `warnings` column of `conflated.parquet`, what a reviewer
+    /// should check, as `side_nearby:way/123`.
+    #[serde(default)]
+    pub warnings: Vec<String>,
 }
 
 impl Source {
@@ -475,6 +479,15 @@ pub(crate) fn decide(element: &mut Element, ctx: &RuleContext) -> Option<Decisio
     if !changes.is_empty() {
         decision.topics.push(address::TOPIC);
         decision.changes.extend(changes);
+        // Such as `side_nearby`: the street may be on another side.
+        decision.warnings.extend(
+            business
+                .iter()
+                .filter(|s| s.address.is_some())
+                .flat_map(|s| &s.warnings)
+                .filter(|w| address::is_address_warning(w))
+                .cloned(),
+        );
     }
 
     // A postal partner, ATM or money transfer agent, in its host or on
@@ -982,6 +995,15 @@ mod tests {
         let decision = ctx_decide(&mut element).expect("decision");
         assert_eq!(decision.topics, ["address"]);
         assert_eq!(decision.changes.len(), 2);
+        assert!(decision.warnings.is_empty());
+        // The address's warnings go with its changes.
+        migros.warnings = vec![
+            "side_nearby:way/123".to_string(),
+            "something_else".to_string(),
+        ];
+        element.sources = vec![migros.clone()];
+        let decision = ctx_decide(&mut element).expect("decision");
+        assert_eq!(decision.warnings, ["side_nearby:way/123"]);
         migros.atp_point = Some((13.4, 52.5)); // Berlin, Germany
         element.sources = vec![migros];
         assert_eq!(ctx_decide(&mut element), None);

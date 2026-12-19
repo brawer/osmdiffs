@@ -28,6 +28,7 @@ use std::{
 use super::ConflatedFeature;
 use super::address::Address;
 use super::similar::Similar;
+use super::warning::Warning;
 use crate::{
     geometry::GeometryTally,
     matchers::{OsmCandidate, Rules},
@@ -93,6 +94,8 @@ pub struct ParquetWriter {
     address_tags: MapBuilder<StringBuilder, StringBuilder>,
     address_lines: StringBuilder,
     address_unparsed: ListBuilder<UInt32Builder>,
+
+    warnings: ListBuilder<StructBuilder>,
 }
 
 /// A builder for a list of non-null strings, such as
@@ -284,6 +287,26 @@ fn append_similar(builder: &mut ListBuilder<StructBuilder>, similar: &[Similar])
     builder.append(true);
 }
 
+/// Appends `warnings` as one entry of the `warnings` column.
+fn append_warnings(builder: &mut ListBuilder<StructBuilder>, warnings: &[Warning]) {
+    let entries = builder.values();
+    for warning in warnings {
+        entries
+            .field_builder::<StringBuilder>(0)
+            .expect("warnings.code")
+            .append_value(&warning.code);
+        let params = entries
+            .field_builder::<ListBuilder<StringBuilder>>(1)
+            .expect("warnings.params");
+        for param in &warning.params {
+            params.values().append_value(param);
+        }
+        params.append(true);
+        entries.append(true);
+    }
+    builder.append(true);
+}
+
 /// A single row in the conflated parquet file.
 #[derive(Debug, DeepSizeOf, Deserialize, Serialize)]
 pub struct ParquetRow {
@@ -338,6 +361,8 @@ pub struct ParquetRow {
     /// The `address` column: `addr:*` tags sorted by key, and what of
     /// the line wasn't understood; see `conflate::address`.
     address: Option<Address>,
+    /// The `warnings` column; see `conflate::warning`.
+    warnings: Vec<Warning>,
 }
 
 /// Key under which the CycloneDX provenance BOM (see `pipeline::provenance`)
@@ -486,6 +511,18 @@ impl ParquetWriter {
             address_unparsed: ListBuilder::new(UInt32Builder::new()).with_field(Field::new(
                 "item",
                 DataType::UInt32,
+                /* nullable */ false,
+            )),
+            warnings: ListBuilder::new(StructBuilder::new(
+                schema::warning_fields(),
+                vec![
+                    Box::new(StringBuilder::new()), // code
+                    Box::new(list_of_strings()),    // params
+                ],
+            ))
+            .with_field(Field::new(
+                "item",
+                DataType::Struct(schema::warning_fields()),
                 /* nullable */ false,
             )),
         })
@@ -709,6 +746,8 @@ impl ParquetWriter {
                 append_unparsed(&mut self.address_unparsed, None);
             }
         }
+
+        append_warnings(&mut self.warnings, &row.warnings);
 
         self.rows_in_group += 1;
         Ok(())
@@ -936,6 +975,7 @@ impl ParquetWriter {
                 Arc::new(match_struct) as ArrayRef,
                 Arc::new(self.importance.finish()) as ArrayRef,
                 Arc::new(address_struct) as ArrayRef,
+                Arc::new(self.warnings.finish()) as ArrayRef,
             ],
         )?;
 
@@ -1132,6 +1172,11 @@ impl ParquetRow {
             distance_m,
             agreeing,
             disagreeing,
+            warnings: cf
+                .address
+                .as_ref()
+                .map(|a| a.warnings.clone())
+                .unwrap_or_default(),
             address: cf.address,
         })
     }
@@ -1304,6 +1349,14 @@ mod schema {
             NULLABLE,
         );
 
+        // What a human reviewer should check before taking the row's
+        // data into OSM; mostly empty. See `conflate::warning`.
+        let warnings = Field::new_list(
+            "warnings",
+            Field::new("item", DataType::Struct(warning_fields()), NOT_NULLABLE),
+            NOT_NULLABLE,
+        );
+
         Schema::new(vec![
             atp,
             atp_geometry,
@@ -1312,6 +1365,20 @@ mod schema {
             matching,
             importance,
             address,
+            warnings,
+        ])
+    }
+
+    /// The fields of one `warnings` list entry: its `code`, such as
+    /// `side_nearby`, and its `params`, such as `way/123`.
+    pub fn warning_fields() -> Fields {
+        Fields::from(vec![
+            Field::new("code", DataType::Utf8, NOT_NULLABLE),
+            Field::new_list(
+                "params",
+                Field::new("item", DataType::Utf8, NOT_NULLABLE),
+                NOT_NULLABLE,
+            ),
         ])
     }
 

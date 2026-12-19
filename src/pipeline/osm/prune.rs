@@ -287,7 +287,7 @@ fn prune_relations_pass_1<'a>(
         let (keep_tx, keep_rx) = sync_channel::<u64>(1024);
         let (edge_tx, edge_rx) = sync_channel::<Edge>(1024);
         let (admin_tx, admin_rx) = sync_channel::<u64>(64 * 1024);
-        let (street_tx, street_rx) = sync_channel::<(u64, String, String)>(64 * 1024);
+        let (street_tx, street_rx) = sync_channel::<(u64, u64, String, String)>(64 * 1024);
         let street_relation_count = &street_relation_count;
         let blob_producer = s.spawn(|| reader.send_relation_blobs(blob_tx));
         let blob_consumer = s.spawn(move || {
@@ -329,6 +329,7 @@ fn prune_relations_pass_1<'a>(
                                     for match_name in &names {
                                         street_tx.send((
                                             member_id,
+                                            rel.id,
                                             name.to_string(),
                                             match_name.to_string(),
                                         ))?;
