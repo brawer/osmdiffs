@@ -2085,16 +2085,70 @@ house number went from 52,270 to 55,002, and none that agreed before
 stopped agreeing. 6,109 US lines split now and didn't before.
 Most changed lines are in Utah (3,875) and Wisconsin (1,390).
 
+### Streets from OSM's own addresses (#1268)
+
+In 21,727 US lines and 376 Canadian lines without an address, the
+split street was the matched OSM feature's own `addr:street` by
+`same_street`, but no street of that name was found near the feature:
+`Highway 70 S`, `FM 802`, `Route 42`, `State Route 54`. The street
+index has only the names and refs of ways, and many US roads have no
+`name`, only `ref=US 70`, while addresses, OSM's own too, use the
+postal name.
+
+#### The rule
+
+- `import_osm` also builds an address-street index,
+  `osm-addr-streets.table`, from the `addr:street` of OSM's nodes and
+  ways (a way at its first node), by the same cells of about 1 km as
+  the street index.
+- A name goes into a cell only if at least 2 of OSM's addresses there
+  have it, so that a single typo doesn't become a street. Names that
+  the street index already has in that cell are left out.
+- `conflate` asks the address-street index only when the street index
+  has no street of that name nearby. When the street index finds one,
+  or finds several, nothing changes. As in the street index, just one
+  name nearby may fit, so two spellings of OSM's addresses
+  (`Peachtree Pkwy` and `Peachtree Parkway`) make the lookup
+  ambiguous. The run log counts the finds as `addr_street`.
+
+#### How we measured
+
+We ran the pipeline before and after the change on New York
+(`download.openstreetmap.fr`, 19 December 2026) with the ATP features
+in New York's bounding box (run 2026-12-05, 144,778 features), and
+compared the `address` column by feature. Scripts are in the project
+files under `addr-street-index-1268/`.
+
+#### Results
+
+| | before | after |
+|---|---:|---:|
+| found | 57,513 | 60,888 (+3,375, +5.9%) |
+| no street nearby | 74,866 | 71,428 |
+| ambiguous | 528 | 591 |
+| same street and number as the matched OSM feature | 15,700 | 16,344 |
+| other street than the matched OSM feature | 1,103 | 1,407 |
+
+No address that was found before was lost or changed. Most new finds
+are numbered roads: `State Route 281`, `Route 25A`, `NYS Route 9N`,
+`Route 62`. Of the 3,375 new ones, 686 match an OSM feature with its
+own `addr:street`. 471 of these agree exactly. Most of the other 215
+name the same road another way (`Route 3` and `State Route 3`, `Route
+52` and `NY-52`, `Crossbay Boulevard` and `Cross Bay Boulevard`,
+`Lenox Avenue` and `Malcolm X Boulevard`). A few are real misses,
+such as `Frederick Douglas Boulevard`, a typo that at least 2 of OSM's
+addresses there share.
+
+With 1 address per cell instead of 2, 348 more addresses were found,
+but 136 that 2 finds were lost: a lone other spelling nearby, as
+`Route 59 E` next to `East Route 59`, made the lookup ambiguous. So
+the index takes 2.
+
+New York's address-street index has 72,438 rows (1.8 MB), next to
+519,784 rows (11 MB) in its street index.
+
 ### Not yet handled
 
-- **The lookup misses streets that it should find.** In 21,727 lines
-  without an address, the split street is the matched OSM feature's
-  own `addr:street` by `same_street`, but no street of that name was
-  found near the feature: `Highway 70 S`, `FM 802`, `Route 42`, `N
-  MAIN ST` for `North Main Street`. The likely cause is that the
-  street index has only the names and refs of ways, and many US roads
-  have no `name`. Adding the `addr:street` values of OSM's own
-  addresses to the index would find these ([#1268](https://github.com/brawer/osmdiffs/issues/1268)).
 - **Spelling differences** between the split street and the matched
   OSM feature's `addr:street`, among the 37,517 lines where they
   differ: a missing or other street type (8,681, `S Walnut` for
@@ -2197,6 +2251,8 @@ and `PQ` (84).
   suite, as a unit word ([#1272](https://github.com/brawer/osmdiffs/issues/1272)).
 - **Post boxes** (`Box 300`, `P.O. Box 26`), which aren't for OSM but
   could count as understood ([#1274](https://github.com/brawer/osmdiffs/issues/1274)).
-- As in the US, streets that the lookup should find by OSM's own
-  `addr:street` ([#1268](https://github.com/brawer/osmdiffs/issues/1268)), and missing street types and directions
-  ([#1269](https://github.com/brawer/osmdiffs/issues/1269)).
+- As in the US, missing street types and directions
+  ([#1269](https://github.com/brawer/osmdiffs/issues/1269)). Streets
+  that only OSM's own `addr:street` names are now found, as in the US
+  ([#1268](https://github.com/brawer/osmdiffs/issues/1268)), but we
+  didn't measure this in Canada.
