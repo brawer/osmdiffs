@@ -37,6 +37,13 @@
 //! name, which then is the name that `conflate` writes; see
 //! [full_names].
 //!
+//! Many roads in the US have no `name`, only a `ref` (`US 70`), while
+//! addresses, OSM's own too, use the postal name (`Highway 70 S`).
+//! So the `addr:street` of OSM's nodes and ways goes into an index of
+//! its own, the address-street index ([addr_streets_path]), which
+//! `conflate` asks when no street nearby has the name
+//! ([brawer/osmdiffs#1268](https://github.com/brawer/osmdiffs/issues/1268)).
+//!
 //! `conflate` looks streets up in the index for the `address` column of
 //! `conflated.parquet`; see `pipeline::conflate::address`.
 
@@ -47,6 +54,7 @@ use crate::matchers::street::match_key;
 use crate::pipeline::{EXTERNAL_SORT_CHUNK_BYTES, earliest_modified};
 use crate::tables::{STREET_CELL_LEVEL, StreetTable};
 use anyhow::{Ok, Result};
+use ext_sort::{ExternalSorter, ExternalSorterBuilder, buffer::mem::MemoryLimitedBufferBuilder};
 use indicatif::MultiProgress;
 use osm_pbf_iter::{Blob, Primitive, PrimitiveBlock};
 use rayon::prelude::*;
@@ -86,6 +94,41 @@ pub(crate) fn neighbourhoods_path(workdir: &Path) -> PathBuf {
 /// the nodes anyway.
 pub(super) fn neighbourhood_nodes_path(workdir: &Path) -> PathBuf {
     workdir.join("osm-prune.neighbourhood-nodes")
+}
+
+/// Path, within `workdir`, of the address-street index, a
+/// [StreetTable] of the `addr:street` values of OSM's nodes and ways,
+/// by S2 cell, each with itself as `match_name`. A name goes into a
+/// cell only if at least [MIN_ADDRESSES_PER_STREET] addresses there
+/// have it, so that a single typo doesn't become a street. `conflate`
+/// asks it for a street that the street-name index doesn't know, as
+/// a road that OSM only knows by its `ref`
+/// ([brawer/osmdiffs#1268](https://github.com/brawer/osmdiffs/issues/1268)).
+pub(crate) fn addr_streets_path(workdir: &Path) -> PathBuf {
+    workdir.join("osm-addr-streets.table")
+}
+
+/// Path, within `workdir`, of the `addr:street` of nodes, one
+/// `cell\tname` line each, which `prune.rs` collects while it reads
+/// the nodes anyway.
+pub(super) fn addr_street_nodes_path(workdir: &Path) -> PathBuf {
+    workdir.join("osm-prune.addr-street-nodes")
+}
+
+/// How many of OSM's addresses in a cell of the address-street index
+/// need to have an `addr:street` for it to go into the index.
+pub(crate) const MIN_ADDRESSES_PER_STREET: usize = 2;
+
+/// The `addr:street` of an OSM element with `tags`, trimmed, if it
+/// has one; `None` if it is empty or has a tab or line break.
+pub(super) fn addr_street<'t>(tags: impl Iterator<Item = (&'t str, &'t str)>) -> Option<&'t str> {
+    for (key, value) in tags {
+        if key == "addr:street" {
+            let value = value.trim();
+            return (!value.is_empty() && !value.contains(['\t', '\n', '\r'])).then_some(value);
+        }
+    }
+    None
 }
 
 /// Path, within `workdir`, of the place-name index, a [StreetTable] of
@@ -467,6 +510,86 @@ pub(super) fn kept_nodes(refs: &[i64]) -> impl Iterator<Item = u64> + '_ {
         .map(|(_, id)| *id as u64)
 }
 
+/// Counts the `(cell, addr:street)` pairs of `rows`, one for each of
+/// OSM's addresses, and writes those that at least
+/// [MIN_ADDRESSES_PER_STREET] addresses have to `out`, one
+/// `cell\tname` line each, sorted. `chunk_bytes` bounds the memory of
+/// the external sort, which spills to `workdir`.
+fn count_addr_streets(
+    rows: impl Iterator<Item = (u64, String)>,
+    workdir: &Path,
+    out: &Path,
+    chunk_bytes: usize,
+) -> Result<()> {
+    let sorter: ExternalSorter<String, std::io::Error, MemoryLimitedBufferBuilder> =
+        ExternalSorterBuilder::new()
+            .with_tmp_dir(workdir)
+            .with_buffer(MemoryLimitedBufferBuilder::new(chunk_bytes as u64))
+            .build()?;
+    let lines = rows.map(|(cell, name)| std::io::Result::Ok(format!("{cell}\t{name}")));
+    let mut tmp = out.to_path_buf();
+    tmp.add_extension("tmp");
+    let mut writer = BufWriter::new(File::create(&tmp)?);
+    let mut last: Option<(String, usize)> = None;
+    let flush = |last: Option<(String, usize)>, w: &mut BufWriter<File>| -> Result<()> {
+        if let Some((line, count)) = last
+            && count >= MIN_ADDRESSES_PER_STREET
+        {
+            writeln!(w, "{line}")?;
+        }
+        Ok(())
+    };
+    for line in sorter.sort(lines)? {
+        let line = line?;
+        match &mut last {
+            Some((l, count)) if *l == line => *count += 1,
+            _ => flush(last.replace((line, 1)), &mut writer)?,
+        }
+    }
+    flush(last, &mut writer)?;
+    writer.flush()?;
+    drop(writer);
+    std::fs::rename(&tmp, out)?;
+    Ok(())
+}
+
+/// Writes the address-street index to `out` from `counted`, as
+/// written by [count_addr_streets], leaving out the names that
+/// `streets`, the street-name index, already has in the same cell, by
+/// `name` or `match_name`: `conflate` only asks the address-street
+/// index when the street-name index has no street of that name nearby.
+fn write_addr_streets<'a>(
+    counted: &Path,
+    streets: &StreetTable,
+    workdir: &Path,
+    out: &Path,
+    chunk_bytes: usize,
+) -> Result<StreetTable<'a>> {
+    let mut error = None;
+    let rows = BufReader::new(File::open(counted)?)
+        .lines()
+        .map_while(|line| match line {
+            std::result::Result::Ok(line) => Some(line),
+            Err(err) => {
+                error.get_or_insert(err);
+                None
+            }
+        })
+        .filter_map(|line| {
+            let (cell, name) = line.split_once('\t')?;
+            let cell = cell.parse::<u64>().ok()?;
+            let known = streets
+                .in_cell(cell)
+                .any(|s| s.name == name || s.match_name == name);
+            (!known).then(|| (cell, name.to_string(), name.to_string()))
+        });
+    let table = StreetTable::create(rows, workdir, out, chunk_bytes)?;
+    if let Some(err) = error {
+        return Err(err.into());
+    }
+    Ok(table)
+}
+
 /// Builds the street-name index from `prunings.street_coords`, or opens
 /// it if it is newer than its inputs.
 pub(super) fn build<'a>(
@@ -480,18 +603,24 @@ pub(super) fn build<'a>(
     let nb_nodes = neighbourhood_nodes_path(workdir);
     let places_out = places_path(workdir);
     let place_nodes = place_nodes_path(workdir);
+    let addr_out = addr_streets_path(workdir);
+    let addr_nodes = addr_street_nodes_path(workdir);
+    let mut addr_counted = addr_out.clone();
+    addr_counted.add_extension("counted");
     let coords = &prunings.street_coords;
     let relations = &prunings.street_relations;
     if out.exists()
         && nb_out.exists()
         && places_out.exists()
-        && earliest_modified(&[&out, &nb_out, &places_out])?
+        && addr_out.exists()
+        && earliest_modified(&[&out, &nb_out, &places_out, &addr_out])?
             >= reader
                 .modified()?
                 .max(coords.modified()?)
                 .max(relations.modified()?)
                 .max(earliest_modified(&[&nb_nodes])?)
                 .max(earliest_modified(&[&place_nodes])?)
+                .max(earliest_modified(&[&addr_nodes])?)
     {
         return StreetTable::open(&out);
     }
@@ -512,6 +641,7 @@ pub(super) fn build<'a>(
         let (rows_tx, rows_rx) = sync_channel::<(u64, String, String)>(64 * 1024);
         let (nb_tx, nb_rx) = sync_channel::<(u64, String, String)>(64 * 1024);
         let (places_tx, places_rx) = sync_channel::<(u64, String, String)>(64 * 1024);
+        let (addr_tx, addr_rx) = sync_channel::<(u64, String)>(64 * 1024);
         let producer = s.spawn(|| reader.send_way_blobs(blob_tx));
         // The place nodes, from the node pass of prune.
         let place_nodes_reader = s.spawn(move || {
@@ -542,6 +672,19 @@ pub(super) fn build<'a>(
             }
             Ok(())
         });
+        // The `addr:street` of nodes, from the node pass of prune.
+        let addr_tx_nodes = addr_tx.clone();
+        let addr_nodes_reader = s.spawn(move || {
+            for line in BufReader::new(File::open(&addr_nodes)?).lines() {
+                let line = line?;
+                if let Some((cell, name)) = line.split_once('\t')
+                    && let std::result::Result::Ok(cell) = cell.parse::<u64>()
+                {
+                    addr_tx_nodes.send((cell, name.to_string()))?;
+                }
+            }
+            Ok(())
+        });
         let consumer = s.spawn(move || {
             blob_rx.into_iter().par_bridge().try_for_each(|blob| {
                 let data = blob.into_data(); // decompress
@@ -560,6 +703,15 @@ pub(super) fn build<'a>(
                         for name in neighbourhoods {
                             nb_tx.send((cell(c.y, c.x), name.to_string(), name.to_string()))?;
                         }
+                    }
+                    // A building with an address, at its first node.
+                    if let Some(street) = addr_street(way.tags())
+                        && let Some(c) = way
+                            .refs()
+                            .find(|id| *id > 0)
+                            .and_then(|id| coords.get(id as u64))
+                    {
+                        addr_tx.send((cell(c.y, c.x), street.to_string()))?;
                     }
                     let name = street_name(way.tags());
                     let relation_names = relations.names(way.id);
@@ -601,8 +753,18 @@ pub(super) fn build<'a>(
                 Ok(())
             })
         });
-        // The three tables sort concurrently, so they split the chunk
-        // budget; the street names are by far the largest.
+        // The tables sort concurrently, so they split the chunk
+        // budget; the street names are by far the largest. The
+        // address streets are counted here, and filed in a table once
+        // the street-name index is done; see [write_addr_streets].
+        let addr_counter = s.spawn(|| {
+            count_addr_streets(
+                addr_rx.into_iter(),
+                workdir,
+                &addr_counted,
+                EXTERNAL_SORT_CHUNK_BYTES / 4,
+            )
+        });
         let writer = s.spawn(|| {
             table = Some(StreetTable::create(
                 rows_rx.into_iter(),
@@ -617,7 +779,7 @@ pub(super) fn build<'a>(
                 nb_rx.into_iter(),
                 workdir,
                 &nb_out,
-                EXTERNAL_SORT_CHUNK_BYTES / 4,
+                EXTERNAL_SORT_CHUNK_BYTES / 8,
             )?);
             Ok(())
         });
@@ -626,13 +788,19 @@ pub(super) fn build<'a>(
                 places_rx.into_iter(),
                 workdir,
                 &places_out,
-                EXTERNAL_SORT_CHUNK_BYTES / 4,
+                EXTERNAL_SORT_CHUNK_BYTES / 8,
             )?);
             Ok(())
         });
         writer.join().expect("panic in writer")?;
         nb_writer.join().expect("panic in neighbourhood writer")?;
         places_writer.join().expect("panic in place writer")?;
+        addr_counter
+            .join()
+            .expect("panic in address-street counter")?;
+        addr_nodes_reader
+            .join()
+            .expect("panic in address-street nodes reader")?;
         place_nodes_reader
             .join()
             .expect("panic in place nodes reader")?;
@@ -645,6 +813,14 @@ pub(super) fn build<'a>(
     })?;
 
     let table = table.expect("table");
+    let addr_table = write_addr_streets(
+        &addr_counted,
+        &table,
+        workdir,
+        &addr_out,
+        EXTERNAL_SORT_CHUNK_BYTES,
+    )?;
+    std::fs::remove_file(&addr_counted)?;
     let bytes = std::fs::metadata(&out)?.len();
     progress_bar.finish_with_message(format!(
         "blobs → {} rows, {} names, {} bytes",
@@ -675,6 +851,12 @@ pub(super) fn build<'a>(
         bytes = std::fs::metadata(&places_out)?.len();
         "built place-name index"
     );
+    log::info!(
+        rows = addr_table.len(),
+        names = addr_table.string_count(),
+        bytes = std::fs::metadata(&addr_out)?.len();
+        "built address-street index"
+    );
     Ok(table)
 }
 
@@ -694,9 +876,10 @@ mod tests {
         let prunings = Prunings::create(&mut reader, &progress, workdir.path())?;
         let table = build(&mut reader, &prunings, &progress, workdir.path())?;
         // The test extract, around Rotkreuz ZG, has five named streets
-        // and the motorway A14, known by its `ref`, with 30 kept nodes.
+        // and the motorway A14, known by its `ref`, with 30 kept nodes;
+        // the other 46 are the first nodes of buildings with addresses.
         // Hinterbergstrasse also has `ref=F`.
-        assert_eq!(prunings.street_coords.len(), 30);
+        assert_eq!(prunings.street_coords.len(), 76);
         assert_eq!(table.len(), 14);
         assert_eq!(table.string_count(), 7);
         // The extract has no neighbourhood names, but the empty index
@@ -707,6 +890,11 @@ mod tests {
         // Nor any place nodes.
         let places = StreetTable::open(&places_path(workdir.path()))?;
         assert_eq!(places.len(), 0);
+        // The extract cuts off the ways of two streets that its
+        // buildings have as `addr:street`.
+        let addr_streets = StreetTable::open(&addr_streets_path(workdir.path()))?;
+        let names: Vec<_> = addr_streets.near(47.1890, 8.4800).map(|s| s.name).collect();
+        assert_eq!(names, ["Riedstrasse", "Schlossbergstrasse"]);
         let near: std::collections::BTreeSet<_> =
             table.near(47.1890, 8.4800).map(|s| s.name).collect();
         assert_eq!(
@@ -901,6 +1089,60 @@ mod tests {
             full_names(&[("name:full", "South 300 West; South 3rd West")]),
             ["South 300 West", "South 3rd West"]
         );
+    }
+
+    #[test]
+    fn test_addr_street() {
+        let street = |tags: &[(&'static str, &'static str)]| addr_street(tags.iter().copied());
+        assert_eq!(
+            street(&[("addr:street", " Highway 70 S "), ("building", "yes")]),
+            Some("Highway 70 S")
+        );
+        assert_eq!(street(&[("addr:street", " ")]), None);
+        assert_eq!(street(&[("addr:street", "Main\tSt")]), None);
+        assert_eq!(street(&[("addr:place", "Aksai")]), None);
+    }
+
+    #[test]
+    fn test_addr_streets() -> Result<()> {
+        let workdir = TempDir::new()?;
+        let dir = workdir.path();
+        let (a, b) = (cell(35.3871, -78.0055), cell(35.5, -78.0));
+        let streets = StreetTable::create(
+            [(a, "US 70".to_string(), "US 70".to_string())].into_iter(),
+            dir,
+            &dir.join("streets.table"),
+            1 << 20,
+        )?;
+        let row = |c: u64, name: &str| (c, name.to_string());
+        let rows = vec![
+            row(a, "Highway 70 South"),
+            row(b, "Highway 70 South"),
+            row(a, "Highway 70 South"),
+            // A typo, at one address only.
+            row(a, "Higway 70 South"),
+            // Known to the street-name index.
+            row(a, "US 70"),
+            row(a, "US 70"),
+            row(b, "US 70"),
+            row(b, "US 70"),
+        ];
+        let counted = dir.join("counted");
+        count_addr_streets(rows.into_iter(), dir, &counted, 1 << 20)?;
+        let out = dir.join("addr-streets.table");
+        let table = write_addr_streets(&counted, &streets, dir, &out, 1 << 20)?;
+        let rows: Vec<(u64, &str, &str)> = [a, b]
+            .into_iter()
+            .flat_map(|c| table.in_cell(c).map(move |s| (c, s.name, s.match_name)))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (a, "Highway 70 South", "Highway 70 South"),
+                (b, "US 70", "US 70")
+            ]
+        );
+        Ok(())
     }
 
     #[test]

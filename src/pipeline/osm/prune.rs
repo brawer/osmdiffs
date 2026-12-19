@@ -621,9 +621,10 @@ fn prune_ways<'a>(
                                 }
                             }
                         }
-                        // The neighbourhood-name index places a way at
-                        // its first node.
-                        if !streets::neighbourhood_names(way.tags()).is_empty()
+                        // The neighbourhood-name and address-street
+                        // indices place a way at its first node.
+                        if (!streets::neighbourhood_names(way.tags()).is_empty()
+                            || streets::addr_street(way.tags()).is_some())
                             && let Some(node_id) = way.refs().find(|id| *id > 0)
                         {
                             street_nodes_tx.send(node_id as u64)?;
@@ -776,7 +777,8 @@ fn prune_nodes<'a>(
     let admin_coords_path = PathBuf::from(workdir).join("osm-prune.admin-coords");
     let neighbourhood_nodes_path = streets::neighbourhood_nodes_path(workdir);
     let place_nodes_path = streets::place_nodes_path(workdir);
-    let output_paths: [&Path; 7] = [
+    let addr_street_nodes_path = streets::addr_street_nodes_path(workdir);
+    let output_paths: [&Path; 8] = [
         &keep_nodes_path,
         &coords_path,
         &strings_path,
@@ -784,6 +786,7 @@ fn prune_nodes<'a>(
         &admin_coords_path,
         &neighbourhood_nodes_path,
         &place_nodes_path,
+        &addr_street_nodes_path,
     ];
     if output_paths.iter().all(|p| p.exists()) {
         let input_modified = reader
@@ -827,6 +830,7 @@ fn prune_nodes<'a>(
         let (strings_tx, strings_rx) = sync_channel::<(String, u64)>(64 * 1024);
         let (neighbourhood_tx, neighbourhood_rx) = sync_channel::<(u64, String)>(64 * 1024);
         let (place_tx, place_rx) = sync_channel::<(u64, String, String)>(64 * 1024);
+        let (addr_street_tx, addr_street_rx) = sync_channel::<(u64, String)>(64 * 1024);
         let producer = s.spawn(|| reader.send_node_blobs(blob_tx));
 
         let strings_tx_1 = strings_tx.clone(); // ownership moved into consumer
@@ -853,6 +857,10 @@ fn prune_nodes<'a>(
                         for name in streets::neighbourhood_names(node.tags.iter().copied()) {
                             let cell = streets::cell(node.lat, node.lon);
                             neighbourhood_tx.send((cell, name.to_string()))?;
+                        }
+                        if let Some(street) = streets::addr_street(node.tags.iter().copied()) {
+                            let cell = streets::cell(node.lat, node.lon);
+                            addr_street_tx.send((cell, street.to_string()))?;
                         }
                         for (cell, name, key) in
                             streets::place_rows(node.lat, node.lon, node.tags.iter().copied())
@@ -940,6 +948,21 @@ fn prune_nodes<'a>(
             std::fs::rename(&tmp, &place_nodes_path)?;
             Ok(())
         });
+        // Not deduplicated: the address-street index counts how many
+        // addresses have each street.
+        let addr_street_writer = s.spawn(|| {
+            use std::io::Write;
+            let mut tmp = addr_street_nodes_path.clone();
+            tmp.add_extension("tmp");
+            let mut out = std::io::BufWriter::new(File::create(&tmp)?);
+            for (cell, name) in addr_street_rx {
+                writeln!(out, "{cell}\t{name}")?;
+            }
+            out.flush()?;
+            drop(out);
+            std::fs::rename(&tmp, &addr_street_nodes_path)?;
+            Ok(())
+        });
         let street_coords_writer = s.spawn(|| {
             CoordTable::create(
                 street_coords_rx.into_iter(),
@@ -986,6 +1009,9 @@ fn prune_nodes<'a>(
             .join()
             .expect("panic in neighbourhood_writer")?;
         place_writer.join().expect("panic in place_writer")?;
+        addr_street_writer
+            .join()
+            .expect("panic in addr_street_writer")?;
         keep_nodes_writer
             .join()
             .expect("panic in keep_nodes_writer")?;
