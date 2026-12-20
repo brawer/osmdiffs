@@ -23,7 +23,7 @@
 //! 8 bytes.
 //!
 //! ```text
-//! byte 0..8:     magic "admunit5"
+//! byte 0..8:     magic "admunit6"
 //! byte 8..16:    unit count
 //! byte 16..24:   row count
 //! byte 24..32:   string count
@@ -43,7 +43,7 @@
 //! byte 136..144: match key count
 //! byte 144..152: offset of the hashes array
 //! byte 152..160: offset of the outputs array
-//! byte 160..168: ISO 3166-2 code count
+//! byte 160..168: ISO 3166 code count
 //! byte 168..176: offset of the codes array
 //!
 //! units:  `unit count` records of 48 bytes: OSM feature id (u64, as
@@ -62,9 +62,10 @@
 //! outputs: `match key count` string indices (u32), aligned 1:1 with
 //!         the hashes, with the [NameKind] in the top two bits: the
 //!         name that a match on the key gives
-//! codes:  `ISO 3166-2 code count` pairs (u32, u32) of a unit index
-//!         and the string index of the unit's ISO 3166-2 code, such
-//!         as `CH-ZH`; sorted by unit, only for units with a code
+//! codes:  `ISO 3166 code count` pairs (u32, u32) of a unit index
+//!         and the string index of an ISO 3166-1 code of the unit,
+//!         such as `CH`, or of an ISO 3166-2 code, such as `CH-ZH`;
+//!         sorted by unit, only for units with a code
 //! names:  each unit's names in single languages, as pairs of string
 //!         indices (u32): the language, such as `fr`, and the name
 //! kinds:  `kind count` string indices (u32)
@@ -136,7 +137,7 @@ const FULL_TURN: i64 = 3_600_000_000;
 const POLYGON_HEADER_SIZE: usize = 32;
 
 /// Magic bytes identifying an `AdminTable` file.
-const FILE_SIGNATURE: &[u8; 8] = b"admunit5";
+const FILE_SIGNATURE: &[u8; 8] = b"admunit6";
 
 /// Size of the file header, in bytes.
 const HEADER_SIZE: usize = 22 * 8;
@@ -198,6 +199,8 @@ pub struct NewAdminUnit<'n> {
     /// from its `wikidata` tag; never 0. The table keeps it in 32 bits,
     /// which will last for a long while; one beyond is left out.
     pub wikidata_id: Option<u64>,
+    /// The unit's ISO 3166-1 alpha-2 code, such as `CH`, if it has one.
+    pub iso3166_1: Option<&'n str>,
     /// The unit's ISO 3166-2 code, such as `CH-ZH`, if it has one.
     pub iso3166_2: Option<&'n str>,
     /// The unit's polygons, simplified and grown; they must not
@@ -231,7 +234,8 @@ pub struct AdminTableWriter {
     key_version: u64,
     hashes: Vec<u128>,
     outputs: Vec<u32>,
-    /// See [NewAdminUnit::iso3166_2]: (unit index, string index).
+    /// See [NewAdminUnit::iso3166_1] and [NewAdminUnit::iso3166_2]:
+    /// (unit index, string index).
     iso_codes: Vec<(u32, u32)>,
 }
 
@@ -318,7 +322,7 @@ impl AdminTableWriter {
         self.geoms.write_all(&polygon)?;
 
         let index = self.unit_count;
-        if let Some(code) = unit.iso3166_2 {
+        for code in [unit.iso3166_1, unit.iso3166_2].into_iter().flatten() {
             let code = self.intern(code);
             self.iso_codes.push((index, code));
         }
@@ -463,7 +467,7 @@ pub struct AdminTable<'a> {
     key_version: u64,
     hashes: &'a [u128],
     outputs: &'a [u32],
-    /// Pairs of unit index and string index; see [AdminUnit::iso3166_2].
+    /// Pairs of unit index and string index; see [AdminUnit::iso_codes].
     iso_codes: &'a [u32],
 }
 
@@ -690,16 +694,29 @@ impl<'a> AdminUnit<'a> {
         (id != 0).then_some(u64::from(id))
     }
 
+    /// The unit's ISO 3166-1 alpha-2 code, such as `CH` for
+    /// Switzerland, from its `ISO3166-1:alpha2` or `ISO3166-1` tag, if it
+    /// has one.
+    pub fn iso3166_1(&self) -> Option<&'a str> {
+        self.iso_codes().find(|c| !c.contains('-'))
+    }
+
     /// The unit's ISO 3166-2 code, such as `CH-ZH` for the canton of
     /// Zürich, from its `ISO3166-2` tag, if it has one.
-    #[allow(dead_code)] // for `address.context`, to come
     pub fn iso3166_2(&self) -> Option<&'a str> {
+        self.iso_codes().find(|c| c.contains('-'))
+    }
+
+    /// The unit's ISO 3166 codes, of either kind.
+    fn iso_codes(&self) -> impl Iterator<Item = &'a str> + 'a {
         let table = self.table;
+        let index = self.index;
         let pairs = table.iso_codes.as_chunks::<2>().0;
-        let i = pairs
-            .binary_search_by_key(&self.index, |[unit, _]| u32::from_le(*unit))
-            .ok()?;
-        Some(table.string(u32::from_le(pairs[i][1])))
+        let start = pairs.partition_point(|[unit, _]| u32::from_le(*unit) < index);
+        pairs[start..]
+            .iter()
+            .take_while(move |[unit, _]| u32::from_le(*unit) == index)
+            .map(move |[_, code]| table.string(u32::from_le(*code)))
     }
 
     /// The range of the unit's match keys in the hashes and outputs.
@@ -1054,6 +1071,7 @@ mod tests {
             localized: &[],
             keys: &[],
             wikidata_id: None,
+            iso3166_1: None,
             iso3166_2: None,
             geometry,
             covering: &covering,
@@ -1237,6 +1255,7 @@ mod tests {
                 ("kanton zug", NameKind::Alternative, "Zug"),
             ],
             wikidata_id: Some(11933),
+            iso3166_1: None,
             iso3166_2: Some("CH-ZG"),
             geometry: &canton,
             covering: &[(cell(47.5, 8.5, 9), true), (cell(47.05, 8.05, 6), false)],
@@ -1251,6 +1270,7 @@ mod tests {
             keys: &[],
             // Beyond what the table keeps, so left out.
             wikidata_id: Some(u64::from(u32::MAX) + 1),
+            iso3166_1: None,
             iso3166_2: None,
             geometry: &town,
             covering: &[(cell(47.05, 8.05, 6), false)],
@@ -1301,6 +1321,7 @@ mod tests {
         assert_eq!(units[0].wikidata_id(), Some(11933));
         assert_eq!(units[0].admin_level(), Some(4));
         assert_eq!(units[0].iso3166_2(), Some("CH-ZG"));
+        assert_eq!(units[0].iso3166_1(), None);
         assert!(units[0].contains(47.5, 8.5));
         assert_eq!((stats.interior_hits, stats.polygon_tests), (1, 0));
         // Outside every cell.
@@ -1359,6 +1380,7 @@ mod tests {
             localized: &[],
             keys: &[],
             wikidata_id: None,
+            iso3166_1: None,
             iso3166_2: None,
             geometry: &fiji,
             covering: &[

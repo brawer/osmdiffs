@@ -298,6 +298,7 @@ mod tests {
                 localized: &[],
                 keys: &keys,
                 wikidata_id: None,
+                iso3166_1: None,
                 iso3166_2: None,
                 geometry: &square,
                 covering: &covering,

@@ -27,7 +27,7 @@ use std::{
 
 use super::ConflatedFeature;
 use super::address::Address;
-use super::address_context::AddressContext;
+use super::address_context::{AddressContext, Region};
 use super::similar::Similar;
 use super::warning::Warning;
 use crate::{
@@ -96,8 +96,8 @@ pub struct ParquetWriter {
     address_lines: StringBuilder,
     address_unparsed: ListBuilder<UInt32Builder>,
     context_present: NullBufferBuilder,
-    context_country_present: NullBufferBuilder,
-    context_country_codes: StringBuilder,
+    context_country: RegionBuilder,
+    context_state: RegionBuilder,
 
     warnings: ListBuilder<StructBuilder>,
 }
@@ -242,6 +242,46 @@ impl MatchInfo {
             position_shift_deg: None,
             similar: Vec::new(),
         }
+    }
+}
+
+/// Builds a country or state of `address.context`: its `code`, and
+/// its `wikidata_id` as a Wikidata item id, such as `Q39`.
+struct RegionBuilder {
+    present: NullBufferBuilder,
+    codes: StringBuilder,
+    wikidata_ids: StringBuilder,
+}
+
+impl RegionBuilder {
+    fn new(capacity: usize) -> RegionBuilder {
+        RegionBuilder {
+            present: NullBufferBuilder::new(capacity),
+            codes: StringBuilder::with_capacity(capacity, 0),
+            wikidata_ids: StringBuilder::with_capacity(capacity, 0),
+        }
+    }
+
+    fn append(&mut self, region: Option<&Region>) {
+        self.present.append(region.is_some());
+        self.codes
+            .append_value(region.map(|r| r.code.as_str()).unwrap_or_default());
+        self.wikidata_ids.append_option(
+            region
+                .and_then(|r| r.wikidata_id)
+                .map(|id| format!("Q{id}")),
+        );
+    }
+
+    fn finish(&mut self, fields: arrow_schema::Fields) -> Result<StructArray> {
+        Ok(StructArray::try_new(
+            fields,
+            vec![
+                Arc::new(self.codes.finish()) as ArrayRef,
+                Arc::new(self.wikidata_ids.finish()) as ArrayRef,
+            ],
+            self.present.finish(),
+        )?)
     }
 }
 
@@ -520,8 +560,8 @@ impl ParquetWriter {
                 /* nullable */ false,
             )),
             context_present: NullBufferBuilder::new(max_rows_per_group),
-            context_country_present: NullBufferBuilder::new(max_rows_per_group),
-            context_country_codes: StringBuilder::with_capacity(max_rows_per_group, 0),
+            context_country: RegionBuilder::new(max_rows_per_group),
+            context_state: RegionBuilder::new(max_rows_per_group),
             warnings: ListBuilder::new(StructBuilder::new(
                 schema::warning_fields(),
                 vec![
@@ -543,13 +583,13 @@ impl ParquetWriter {
     }
 
     /// Appends `address.context`: null without a context, and in it
-    /// `country` null if unknown.
+    /// `country` and `state` null if unknown.
     fn append_context(&mut self, context: Option<&AddressContext>) {
         self.context_present.append(context.is_some());
-        let code = context.and_then(|c| c.country_code.as_deref());
-        self.context_country_present.append(code.is_some());
-        self.context_country_codes
-            .append_value(code.unwrap_or_default());
+        self.context_country
+            .append(context.and_then(|c| c.country.as_ref()));
+        self.context_state
+            .append(context.and_then(|c| c.state.as_ref()));
     }
 
     fn new_key_value_map_builder(capacity: usize) -> MapBuilder<StringBuilder, StringBuilder> {
@@ -997,14 +1037,14 @@ impl ParquetWriter {
             },
             None => panic!("field \"address.context\" must have \"{name}\""),
         };
-        let country_struct = StructArray::try_new(
-            child_fields("country"),
-            vec![Arc::new(self.context_country_codes.finish()) as ArrayRef],
-            self.context_country_present.finish(),
-        )?;
+        let country_struct = self.context_country.finish(child_fields("country"))?;
+        let state_struct = self.context_state.finish(child_fields("state"))?;
         let context_struct = StructArray::try_new(
             context_fields.clone(),
-            vec![Arc::new(country_struct) as ArrayRef],
+            vec![
+                Arc::new(country_struct) as ArrayRef,
+                Arc::new(state_struct) as ArrayRef,
+            ],
             self.context_present.finish(),
         )?;
         let address_struct = StructArray::try_new(
@@ -1390,16 +1430,23 @@ mod schema {
         // one-line address they came from, if any, and `unparsed` the
         // parts of it that went into no tag. See `conflate::address`.
         // `context` is what a formatter needs besides, looked up at the
-        // feature's location: for now, the country's code. See
+        // feature's location: for now, the country and the state, by
+        // ISO 3166 code and Wikidata item. See
         // `conflate::address_context`.
         // `address` is null if there is neither.
+        let region = |name: &str| {
+            Field::new_struct(
+                name,
+                vec![
+                    Field::new("code", DataType::Utf8, NOT_NULLABLE),
+                    Field::new("wikidata_id", DataType::Utf8, NULLABLE),
+                ],
+                NULLABLE,
+            )
+        };
         let context = Field::new_struct(
             "context",
-            vec![Field::new_struct(
-                "country",
-                vec![Field::new("code", DataType::Utf8, NOT_NULLABLE)],
-                NULLABLE,
-            )],
+            vec![region("country"), region("state")],
             NULLABLE,
         );
         let address = Field::new_struct(
@@ -1565,12 +1612,18 @@ mod tests {
         let path = dir.path().join("conflated.parquet");
         let mut writer = ParquetWriter::create(&path, 10, "{}")?;
         let mut ch = conflated_node_687015806(0);
+        let region = |code: &str, wikidata_id| Region {
+            code: code.to_string(),
+            wikidata_id,
+        };
         ch.address_context = Some(AddressContext {
-            country_code: Some("CH".to_string()),
+            country: Some(region("CH", Some(39))),
+            state: Some(region("CH-ZH", Some(11943))),
         });
         let mut gb = conflated_node_687015806(0);
         gb.address_context = Some(AddressContext {
-            country_code: Some("GB".to_string()),
+            country: Some(region("GB", None)),
+            state: None,
         });
         for mut cf in [ch, gb, conflated_node_687015806(0)] {
             cf.osm = None; // an ATP-only row
@@ -1598,6 +1651,19 @@ mod tests {
         let code = country.as_struct().column_by_name("code").expect("code");
         assert_eq!(code.as_string::<i32>().value(0), "CH");
         assert_eq!(code.as_string::<i32>().value(1), "GB");
+        let wikidata = country.as_struct().column_by_name("wikidata_id");
+        let wikidata = wikidata.expect("wikidata_id").as_string::<i32>();
+        assert_eq!(wikidata.value(0), "Q39");
+        assert!(wikidata.is_null(1));
+        let state = context.column_by_name("state").expect("state").as_struct();
+        assert!(state.is_valid(0) && state.is_null(1) && state.is_null(2));
+        let code = state.column_by_name("code").expect("code");
+        assert_eq!(code.as_string::<i32>().value(0), "CH-ZH");
+        let wikidata = state.column_by_name("wikidata_id");
+        assert_eq!(
+            wikidata.expect("wikidata_id").as_string::<i32>().value(0),
+            "Q11943"
+        );
         Ok(())
     }
 

@@ -1390,7 +1390,23 @@ fn send_row(
         let ll = s2::latlng::LatLng::from(s2::cellid::CellID(atp.s2_cell_id));
         (ll.lat.deg(), ll.lng.deg())
     });
-    let address_context = address_context::AddressContext::at(lat, lng);
+    let units = match rows.admin_units.table() {
+        Some(table) => table.units_at(lat, lng, &mut crate::tables::AdminLookupStats::default()),
+        None => Vec::new(),
+    };
+    // Near a border, the feature's own `addr:country` and `addr:state`
+    // pick among the units found: OSM's, or else ATP's.
+    let atp_tags: Vec<(&str, &str)> = atp
+        .tags
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    let hints = osm_tags
+        .as_deref()
+        .map(address_context::Hints::from_tags)
+        .unwrap_or_default()
+        .or(address_context::Hints::from_tags(&atp_tags));
+    let address_context = address_context::AddressContext::at(lat, lng, &units, hints);
     let conflated = ConflatedFeature {
         atp: Some(atp.deep_clone()),
         osm: feature,
