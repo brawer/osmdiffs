@@ -2267,6 +2267,7 @@ mod tests {
                 ("ж к люлин 6", NameKind::Current, "ж.к. Люлин 6"),
             ],
             wikidata_id: None,
+            iso3166_2: None,
             geometry: &geo::MultiPolygon::new(vec![geo::Polygon::new(
                 geo::LineString::from(vec![
                     (lng - 0.01, lat - 0.01),
@@ -2346,6 +2347,7 @@ mod tests {
                 "Аксай 4-й микрорайон",
             )],
             wikidata_id: None,
+            iso3166_2: None,
             geometry: &geo::MultiPolygon::new(vec![geo::Polygon::new(
                 geo::LineString::from(vec![
                     (glng - 0.01, glat - 0.01),
@@ -2438,6 +2440,7 @@ mod tests {
             localized: &[],
             keys: &[("еганово", NameKind::Current, "Еганово")],
             wikidata_id: None,
+            iso3166_2: None,
             geometry: &geo::MultiPolygon::new(vec![geo::Polygon::new(
                 geo::LineString::from(vec![
                     (lng - 0.01, lat - 0.01),
@@ -2596,6 +2599,7 @@ mod tests {
                 localized: &[],
                 keys,
                 wikidata_id: None,
+                iso3166_2: None,
                 geometry: &square,
                 covering: &[(cell, false)],
             })?;
@@ -3245,6 +3249,7 @@ mod tests {
             localized: &[],
             keys: &[("sakarya mahallesi", NameKind::Current, "Sakarya Mahallesi")],
             wikidata_id: None,
+            iso3166_2: None,
             geometry: &geo::MultiPolygon::new(vec![geo::Polygon::new(
                 geo::LineString::from(vec![
                     (lng - 0.01, lat - 0.01),

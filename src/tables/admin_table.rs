@@ -23,7 +23,7 @@
 //! 8 bytes.
 //!
 //! ```text
-//! byte 0..8:     magic "admunit4"
+//! byte 0..8:     magic "admunit5"
 //! byte 8..16:    unit count
 //! byte 16..24:   row count
 //! byte 24..32:   string count
@@ -43,6 +43,8 @@
 //! byte 136..144: match key count
 //! byte 144..152: offset of the hashes array
 //! byte 152..160: offset of the outputs array
+//! byte 160..168: ISO 3166-2 code count
+//! byte 168..176: offset of the codes array
 //!
 //! units:  `unit count` records of 48 bytes: OSM feature id (u64, as
 //!         encoded by `pipeline::osm::encode_feature_id`), polygon
@@ -60,6 +62,9 @@
 //! outputs: `match key count` string indices (u32), aligned 1:1 with
 //!         the hashes, with the [NameKind] in the top two bits: the
 //!         name that a match on the key gives
+//! codes:  `ISO 3166-2 code count` pairs (u32, u32) of a unit index
+//!         and the string index of the unit's ISO 3166-2 code, such
+//!         as `CH-ZH`; sorted by unit, only for units with a code
 //! names:  each unit's names in single languages, as pairs of string
 //!         indices (u32): the language, such as `fr`, and the name
 //! kinds:  `kind count` string indices (u32)
@@ -131,10 +136,10 @@ const FULL_TURN: i64 = 3_600_000_000;
 const POLYGON_HEADER_SIZE: usize = 32;
 
 /// Magic bytes identifying an `AdminTable` file.
-const FILE_SIGNATURE: &[u8; 8] = b"admunit4";
+const FILE_SIGNATURE: &[u8; 8] = b"admunit5";
 
 /// Size of the file header, in bytes.
-const HEADER_SIZE: usize = 20 * 8;
+const HEADER_SIZE: usize = 22 * 8;
 
 /// The bits of a name reference that hold its [NameKind].
 const NAME_KIND_SHIFT: u32 = 30;
@@ -193,6 +198,8 @@ pub struct NewAdminUnit<'n> {
     /// from its `wikidata` tag; never 0. The table keeps it in 32 bits,
     /// which will last for a long while; one beyond is left out.
     pub wikidata_id: Option<u64>,
+    /// The unit's ISO 3166-2 code, such as `CH-ZH`, if it has one.
+    pub iso3166_2: Option<&'n str>,
     /// The unit's polygons, simplified and grown; they must not
     /// overlap.
     pub geometry: &'n MultiPolygon,
@@ -224,6 +231,8 @@ pub struct AdminTableWriter {
     key_version: u64,
     hashes: Vec<u128>,
     outputs: Vec<u32>,
+    /// See [NewAdminUnit::iso3166_2]: (unit index, string index).
+    iso_codes: Vec<(u32, u32)>,
 }
 
 impl AdminTableWriter {
@@ -249,6 +258,7 @@ impl AdminTableWriter {
             key_version,
             hashes: Vec::new(),
             outputs: Vec::new(),
+            iso_codes: Vec::new(),
         })
     }
 
@@ -308,6 +318,10 @@ impl AdminTableWriter {
         self.geoms.write_all(&polygon)?;
 
         let index = self.unit_count;
+        if let Some(code) = unit.iso3166_2 {
+            let code = self.intern(code);
+            self.iso_codes.push((index, code));
+        }
         self.units.write_all(&unit.feature_id.to_le_bytes())?;
         self.units.write_all(&self.geoms_len.to_le_bytes())?;
         self.units
@@ -358,7 +372,9 @@ impl AdminTableWriter {
         let units_offset = HEADER_SIZE as u64;
         let hashes_offset = units_offset + unit_count * UNIT_SIZE as u64;
         let outputs_offset = hashes_offset + key_count * 16;
-        let names_offset = outputs_offset + key_count * 4;
+        let iso_count = self.iso_codes.len() as u64;
+        let iso_offset = outputs_offset + key_count * 4;
+        let names_offset = iso_offset + iso_count * 8;
         let kinds_offset = names_offset + name_count * 4;
         let cells_offset = align8(kinds_offset + kind_count * 4);
         let rows_offset = cells_offset + row_count * 8;
@@ -389,6 +405,8 @@ impl AdminTableWriter {
             key_count,
             hashes_offset,
             outputs_offset,
+            iso_count,
+            iso_offset,
         ] {
             w.write_all(&value.to_le_bytes())?;
         }
@@ -398,6 +416,10 @@ impl AdminTableWriter {
         }
         for o in &self.outputs {
             w.write_all(&o.to_le_bytes())?;
+        }
+        for (unit, code) in &self.iso_codes {
+            w.write_all(&unit.to_le_bytes())?;
+            w.write_all(&code.to_le_bytes())?;
         }
         for n in &self.names {
             w.write_all(&n.to_le_bytes())?;
@@ -441,6 +463,8 @@ pub struct AdminTable<'a> {
     key_version: u64,
     hashes: &'a [u128],
     outputs: &'a [u32],
+    /// Pairs of unit index and string index; see [AdminUnit::iso3166_2].
+    iso_codes: &'a [u32],
 }
 
 /// One unit of an [AdminTable].
@@ -503,7 +527,10 @@ impl<'a> AdminTable<'a> {
             slice(&mmap, header(18)?, key_count).with_context(|| bad("hashes"))?;
         let outputs: &'a [u32] =
             slice(&mmap, header(19)?, key_count).with_context(|| bad("outputs"))?;
+        let iso_codes: &'a [u32] =
+            slice(&mmap, header(21)?, 2 * header(20)?).with_context(|| bad("codes"))?;
         Ok(AdminTable {
+            iso_codes,
             key_version,
             hashes,
             outputs,
@@ -661,6 +688,18 @@ impl<'a> AdminUnit<'a> {
     pub fn wikidata_id(&self) -> Option<u64> {
         let id = self.u32_at(44);
         (id != 0).then_some(u64::from(id))
+    }
+
+    /// The unit's ISO 3166-2 code, such as `CH-ZH` for the canton of
+    /// Zürich, from its `ISO3166-2` tag, if it has one.
+    #[allow(dead_code)] // for `address.context`, to come
+    pub fn iso3166_2(&self) -> Option<&'a str> {
+        let table = self.table;
+        let pairs = table.iso_codes.as_chunks::<2>().0;
+        let i = pairs
+            .binary_search_by_key(&self.index, |[unit, _]| u32::from_le(*unit))
+            .ok()?;
+        Some(table.string(u32::from_le(pairs[i][1])))
     }
 
     /// The range of the unit's match keys in the hashes and outputs.
@@ -1015,6 +1054,7 @@ mod tests {
             localized: &[],
             keys: &[],
             wikidata_id: None,
+            iso3166_2: None,
             geometry,
             covering: &covering,
         })?;
@@ -1197,6 +1237,7 @@ mod tests {
                 ("kanton zug", NameKind::Alternative, "Zug"),
             ],
             wikidata_id: Some(11933),
+            iso3166_2: Some("CH-ZG"),
             geometry: &canton,
             covering: &[(cell(47.5, 8.5, 9), true), (cell(47.05, 8.05, 6), false)],
         })?;
@@ -1210,6 +1251,7 @@ mod tests {
             keys: &[],
             // Beyond what the table keeps, so left out.
             wikidata_id: Some(u64::from(u32::MAX) + 1),
+            iso3166_2: None,
             geometry: &town,
             covering: &[(cell(47.05, 8.05, 6), false)],
         })?;
@@ -1258,6 +1300,7 @@ mod tests {
         assert_eq!(units[0].feature_id(), 7);
         assert_eq!(units[0].wikidata_id(), Some(11933));
         assert_eq!(units[0].admin_level(), Some(4));
+        assert_eq!(units[0].iso3166_2(), Some("CH-ZG"));
         assert!(units[0].contains(47.5, 8.5));
         assert_eq!((stats.interior_hits, stats.polygon_tests), (1, 0));
         // Outside every cell.
@@ -1270,6 +1313,9 @@ mod tests {
             units.iter().map(|u| u.wikidata_id()).collect::<Vec<_>>()
         };
         assert_eq!(wikidata(47.05, 8.05), [Some(11933), None]);
+        let codes = reopened.units_at(47.05, 8.05, &mut AdminLookupStats::default());
+        let codes: Vec<_> = codes.iter().map(|u| u.iso3166_2()).collect();
+        assert_eq!(codes, [Some("CH-ZG"), None]);
         assert_eq!(
             names_at(&reopened, 47.05, 8.05),
             ["admin_level=4 Zug", "admin_level=8 Cham"]
@@ -1313,6 +1359,7 @@ mod tests {
             localized: &[],
             keys: &[],
             wikidata_id: None,
+            iso3166_2: None,
             geometry: &fiji,
             covering: &[
                 (cell(-16.5, -179.5, 5), false),
