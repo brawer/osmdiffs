@@ -297,6 +297,7 @@ mod tests {
                 reference: *reference,
                 localized: &[],
                 keys: &keys,
+                wikidata_id: None,
                 geometry: &square,
                 covering: &covering,
             })?;

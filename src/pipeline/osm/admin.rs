@@ -368,6 +368,8 @@ pub(super) struct Names {
     localized: Vec<(String, String)>,
     /// See [match_keys].
     keys: Vec<(String, NameKind, String)>,
+    /// See [wikidata_id].
+    wikidata_id: Option<u64>,
 }
 
 impl Names {
@@ -387,13 +389,26 @@ impl Names {
         Some(Names {
             name: first.value.to_string(),
             reference: unit_ref(kind, tags.clone()).map(String::from),
-            localized: localized_names(tags)
+            localized: localized_names(tags.clone())
                 .into_iter()
                 .map(|(l, n)| (l.to_string(), n.to_string()))
                 .collect(),
             keys: match_keys(&names),
+            wikidata_id: wikidata_id(tags),
         })
     }
+}
+
+/// The number of the unit's Wikidata item, such as 39 for
+/// `wikidata=Q39` (Switzerland), if its `wikidata` tag names exactly
+/// one item.
+pub(super) fn wikidata_id<'t>(mut tags: impl Iterator<Item = (&'t str, &'t str)>) -> Option<u64> {
+    let (_, value) = tags.find(|(k, _)| *k == "wikidata")?;
+    let digits = value.trim().strip_prefix('Q')?;
+    if digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok().filter(|id| *id > 0)
 }
 
 /// `geometry` simplified with the Douglas–Peucker algorithm, with a
@@ -1002,6 +1017,7 @@ fn write_unit(writer: &mut AdminTableWriter, counts: &mut Counts, unit: Unit) ->
         reference: n.reference.as_deref(),
         localized: &localized,
         keys: &keys,
+        wikidata_id: n.wikidata_id,
         geometry: &unit.geometry,
         covering: &unit.covering,
     })?;
@@ -1405,6 +1421,16 @@ mod tests {
             localized_names(tags(&biel)),
             [("de", "Biel"), ("fr", "Bienne")]
         );
+        let wikidata = |value: &'static str| wikidata_id([("wikidata", value)].into_iter());
+        assert_eq!(wikidata("Q39"), Some(39));
+        assert_eq!(wikidata(" Q11933 "), Some(11933));
+        assert_eq!(wikidata("Q1;Q2"), None);
+        assert_eq!(wikidata("39"), None);
+        assert_eq!(wikidata("Q0"), None);
+        assert_eq!(wikidata("Q039"), None);
+        assert_eq!(wikidata("Q99999999999"), Some(99999999999));
+        assert_eq!(wikidata("Q99999999999999999999"), None);
+        assert_eq!(wikidata_id(tags(&biel)), None);
     }
 
     #[test]

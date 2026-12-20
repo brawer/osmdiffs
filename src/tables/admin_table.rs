@@ -23,7 +23,7 @@
 //! 8 bytes.
 //!
 //! ```text
-//! byte 0..8:     magic "admunit1"
+//! byte 0..8:     magic "admunit4"
 //! byte 8..16:    unit count
 //! byte 16..24:   row count
 //! byte 24..32:   string count
@@ -51,7 +51,9 @@
 //!         unit's first match key (u32), string index of its `name`
 //!         (u32), string index of its `ref` or u32::MAX (u32), index of
 //!         its first name in a single language in the names array
-//!         (u32), count of those names (u32), reserved (u32)
+//!         (u32), count of those names (u32), number of its Wikidata
+//!         item, such as 39 for Q39, or 0 for none or one beyond
+//!         u32::MAX (u32)
 //! hashes: `match key count` hashes (u128) of the units' match keys,
 //!         see [key_hash]; each unit's sorted. The units array is a
 //!         multiple of 16 bytes long, so this array starts at one
@@ -129,7 +131,7 @@ const FULL_TURN: i64 = 3_600_000_000;
 const POLYGON_HEADER_SIZE: usize = 32;
 
 /// Magic bytes identifying an `AdminTable` file.
-const FILE_SIGNATURE: &[u8; 8] = b"admunit3";
+const FILE_SIGNATURE: &[u8; 8] = b"admunit4";
 
 /// Size of the file header, in bytes.
 const HEADER_SIZE: usize = 20 * 8;
@@ -187,6 +189,10 @@ pub struct NewAdminUnit<'n> {
     /// match should give. A key from several names keeps the one of the
     /// first kind.
     pub keys: &'n [(&'n str, NameKind, &'n str)],
+    /// The number of the unit's Wikidata item, such as 39 for `Q39`,
+    /// from its `wikidata` tag; never 0. The table keeps it in 32 bits,
+    /// which will last for a long while; one beyond is left out.
+    pub wikidata_id: Option<u64>,
     /// The unit's polygons, simplified and grown; they must not
     /// overlap.
     pub geometry: &'n MultiPolygon,
@@ -314,7 +320,9 @@ impl AdminTableWriter {
             reference,
             first_localized,
             localized_count,
-            0,
+            unit.wikidata_id
+                .and_then(|id| u32::try_from(id).ok())
+                .unwrap_or(0),
         ] {
             self.units.write_all(&value.to_le_bytes())?;
         }
@@ -626,6 +634,13 @@ impl<'a> AdminUnit<'a> {
             .string(self.table.kinds[self.kind_index() as usize])
     }
 
+    /// The unit's `admin_level`, such as 8 for `admin_level=8`, or
+    /// `None` for a place area such as `place=suburb`.
+    #[allow(dead_code)] // for `address.context`, to come
+    pub fn admin_level(&self) -> Option<u8> {
+        self.kind().strip_prefix("admin_level=")?.parse().ok()
+    }
+
     /// The unit's `name`, as OSM spells it.
     pub fn name(&self) -> &'a str {
         self.table.string(self.u32_at(28).to_le())
@@ -638,6 +653,14 @@ impl<'a> AdminUnit<'a> {
     pub fn reference(&self) -> Option<&'a str> {
         let r = self.u32_at(32);
         (r != NO_REF).then(|| self.table.string(r.to_le()))
+    }
+
+    /// The number of the unit's Wikidata item, such as 39 for `Q39`
+    /// (Switzerland), from its `wikidata` tag, if it has one.
+    #[allow(dead_code)] // for `address.context`, to come
+    pub fn wikidata_id(&self) -> Option<u64> {
+        let id = self.u32_at(44);
+        (id != 0).then_some(u64::from(id))
     }
 
     /// The range of the unit's match keys in the hashes and outputs.
@@ -991,6 +1014,7 @@ mod tests {
             reference: None,
             localized: &[],
             keys: &[],
+            wikidata_id: None,
             geometry,
             covering: &covering,
         })?;
@@ -1172,6 +1196,7 @@ mod tests {
                 ("zug", NameKind::Historic, "Zug"),
                 ("kanton zug", NameKind::Alternative, "Zug"),
             ],
+            wikidata_id: Some(11933),
             geometry: &canton,
             covering: &[(cell(47.5, 8.5, 9), true), (cell(47.05, 8.05, 6), false)],
         })?;
@@ -1183,6 +1208,8 @@ mod tests {
             reference: None,
             localized: &[],
             keys: &[],
+            // Beyond what the table keeps, so left out.
+            wikidata_id: Some(u64::from(u32::MAX) + 1),
             geometry: &town,
             covering: &[(cell(47.05, 8.05, 6), false)],
         })?;
@@ -1229,6 +1256,8 @@ mod tests {
             [("fr", "Zoug"), ("de", "Zug")]
         );
         assert_eq!(units[0].feature_id(), 7);
+        assert_eq!(units[0].wikidata_id(), Some(11933));
+        assert_eq!(units[0].admin_level(), Some(4));
         assert!(units[0].contains(47.5, 8.5));
         assert_eq!((stats.interior_hits, stats.polygon_tests), (1, 0));
         // Outside every cell.
@@ -1236,6 +1265,11 @@ mod tests {
 
         let reopened = AdminTable::open(&path)?;
         assert_eq!(reopened.len(), 2);
+        let wikidata = |lat, lng| {
+            let units = reopened.units_at(lat, lng, &mut AdminLookupStats::default());
+            units.iter().map(|u| u.wikidata_id()).collect::<Vec<_>>()
+        };
+        assert_eq!(wikidata(47.05, 8.05), [Some(11933), None]);
         assert_eq!(
             names_at(&reopened, 47.05, 8.05),
             ["admin_level=4 Zug", "admin_level=8 Cham"]
@@ -1278,6 +1312,7 @@ mod tests {
             reference: None,
             localized: &[],
             keys: &[],
+            wikidata_id: None,
             geometry: &fiji,
             covering: &[
                 (cell(-16.5, -179.5, 5), false),
