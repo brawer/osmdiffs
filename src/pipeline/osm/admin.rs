@@ -369,7 +369,7 @@ pub(super) struct Names {
     /// See [match_keys].
     keys: Vec<(String, NameKind, String)>,
     /// See [wikidata_id].
-    wikidata_id: Option<u32>,
+    wikidata_id: Option<u64>,
 }
 
 impl Names {
@@ -402,7 +402,7 @@ impl Names {
 /// The number of the unit's Wikidata item, such as 39 for
 /// `wikidata=Q39` (Switzerland), if its `wikidata` tag names exactly
 /// one item.
-pub(super) fn wikidata_id<'t>(mut tags: impl Iterator<Item = (&'t str, &'t str)>) -> Option<u32> {
+pub(super) fn wikidata_id<'t>(mut tags: impl Iterator<Item = (&'t str, &'t str)>) -> Option<u64> {
     let (_, value) = tags.find(|(k, _)| *k == "wikidata")?;
     let digits = value.trim().strip_prefix('Q')?;
     if digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit()) {
@@ -1428,7 +1428,8 @@ mod tests {
         assert_eq!(wikidata("39"), None);
         assert_eq!(wikidata("Q0"), None);
         assert_eq!(wikidata("Q039"), None);
-        assert_eq!(wikidata("Q99999999999"), None);
+        assert_eq!(wikidata("Q99999999999"), Some(99999999999));
+        assert_eq!(wikidata("Q99999999999999999999"), None);
         assert_eq!(wikidata_id(tags(&biel)), None);
     }
 

@@ -52,7 +52,8 @@
 //!         (u32), string index of its `ref` or u32::MAX (u32), index of
 //!         its first name in a single language in the names array
 //!         (u32), count of those names (u32), number of its Wikidata
-//!         item, such as 39 for Q39, or 0 (u32)
+//!         item, such as 39 for Q39, or 0 for none or one beyond
+//!         u32::MAX (u32)
 //! hashes: `match key count` hashes (u128) of the units' match keys,
 //!         see [key_hash]; each unit's sorted. The units array is a
 //!         multiple of 16 bytes long, so this array starts at one
@@ -189,8 +190,9 @@ pub struct NewAdminUnit<'n> {
     /// first kind.
     pub keys: &'n [(&'n str, NameKind, &'n str)],
     /// The number of the unit's Wikidata item, such as 39 for `Q39`,
-    /// from its `wikidata` tag; never 0.
-    pub wikidata_id: Option<u32>,
+    /// from its `wikidata` tag; never 0. The table keeps it in 32 bits,
+    /// which will last for a long while; one beyond is left out.
+    pub wikidata_id: Option<u64>,
     /// The unit's polygons, simplified and grown; they must not
     /// overlap.
     pub geometry: &'n MultiPolygon,
@@ -318,7 +320,9 @@ impl AdminTableWriter {
             reference,
             first_localized,
             localized_count,
-            unit.wikidata_id.unwrap_or(0),
+            unit.wikidata_id
+                .and_then(|id| u32::try_from(id).ok())
+                .unwrap_or(0),
         ] {
             self.units.write_all(&value.to_le_bytes())?;
         }
@@ -654,9 +658,9 @@ impl<'a> AdminUnit<'a> {
     /// The number of the unit's Wikidata item, such as 39 for `Q39`
     /// (Switzerland), from its `wikidata` tag, if it has one.
     #[allow(dead_code)] // for `address.context`, to come
-    pub fn wikidata_id(&self) -> Option<u32> {
+    pub fn wikidata_id(&self) -> Option<u64> {
         let id = self.u32_at(44);
-        (id != 0).then_some(id)
+        (id != 0).then_some(u64::from(id))
     }
 
     /// The range of the unit's match keys in the hashes and outputs.
@@ -1204,7 +1208,8 @@ mod tests {
             reference: None,
             localized: &[],
             keys: &[],
-            wikidata_id: None,
+            // Beyond what the table keeps, so left out.
+            wikidata_id: Some(u64::from(u32::MAX) + 1),
             geometry: &town,
             covering: &[(cell(47.05, 8.05, 6), false)],
         })?;
