@@ -713,6 +713,7 @@ mod tests {
                 ("germany", NameKind::Current, "Germany"),
             ],
             wikidata_id: None,
+            iso3166_2: None,
             geometry: &square(12.0, 52.0, 2.0),
             covering: &berlin,
         })?;
@@ -724,6 +725,7 @@ mod tests {
             localized: &[],
             keys: &[("berlin", NameKind::Current, "Berlin")],
             wikidata_id: None,
+            iso3166_2: None,
             geometry: &square(13.0, 52.3, 0.8),
             covering: &berlin,
         })?;
@@ -735,6 +737,7 @@ mod tests {
             localized: &[],
             keys: &[("charlottenburg", NameKind::Current, "Charlottenburg")],
             wikidata_id: None,
+            iso3166_2: None,
             geometry: &square(13.2, 52.4, 0.2),
             covering: &berlin,
         })?;
@@ -750,6 +753,7 @@ mod tests {
                 ("zh", NameKind::Current, "ZH"),
             ],
             wikidata_id: None,
+            iso3166_2: None,
             geometry: &square(8.3, 47.2, 0.5),
             covering: &zurich,
         })?;
@@ -764,6 +768,7 @@ mod tests {
                 ("zuerich", NameKind::Historic, "Zürich"),
             ],
             wikidata_id: None,
+            iso3166_2: None,
             geometry: &square(8.45, 47.32, 0.15),
             covering: &zurich,
         })?;
@@ -775,6 +780,7 @@ mod tests {
             localized: &[],
             keys: &[("oerlikon", NameKind::Current, "Oerlikon")],
             wikidata_id: None,
+            iso3166_2: None,
             geometry: &square(8.53, 47.40, 0.03),
             covering: &zurich,
         })?;

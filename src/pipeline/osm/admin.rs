@@ -370,6 +370,8 @@ pub(super) struct Names {
     keys: Vec<(String, NameKind, String)>,
     /// See [wikidata_id].
     wikidata_id: Option<u64>,
+    /// See [iso3166_2].
+    iso3166_2: Option<String>,
 }
 
 impl Names {
@@ -394,9 +396,26 @@ impl Names {
                 .map(|(l, n)| (l.to_string(), n.to_string()))
                 .collect(),
             keys: match_keys(&names),
-            wikidata_id: wikidata_id(tags),
+            wikidata_id: wikidata_id(tags.clone()),
+            iso3166_2: iso3166_2(tags).map(String::from),
         })
     }
+}
+
+/// The unit's ISO 3166-2 code, such as `CH-ZH`, from its `ISO3166-2`
+/// tag, if that is one code: two capital letters for the country, a
+/// hyphen, and one to three capital letters or digits.
+pub(super) fn iso3166_2<'t>(mut tags: impl Iterator<Item = (&'t str, &'t str)>) -> Option<&'t str> {
+    let (_, value) = tags.find(|(k, _)| *k == "ISO3166-2")?;
+    let value = value.trim();
+    let (country, code) = value.split_once('-')?;
+    let valid = country.len() == 2
+        && country.bytes().all(|b| b.is_ascii_uppercase())
+        && (1..=3).contains(&code.len())
+        && code
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit());
+    valid.then_some(value)
 }
 
 /// The number of the unit's Wikidata item, such as 39 for
@@ -1018,6 +1037,7 @@ fn write_unit(writer: &mut AdminTableWriter, counts: &mut Counts, unit: Unit) ->
         localized: &localized,
         keys: &keys,
         wikidata_id: n.wikidata_id,
+        iso3166_2: n.iso3166_2.as_deref(),
         geometry: &unit.geometry,
         covering: &unit.covering,
     })?;
@@ -1431,6 +1451,14 @@ mod tests {
         assert_eq!(wikidata("Q99999999999"), Some(99999999999));
         assert_eq!(wikidata("Q99999999999999999999"), None);
         assert_eq!(wikidata_id(tags(&biel)), None);
+        let iso = |value: &'static str| iso3166_2([("ISO3166-2", value)].into_iter());
+        assert_eq!(iso("CH-ZH"), Some("CH-ZH"));
+        assert_eq!(iso(" FR-01 "), Some("FR-01"));
+        assert_eq!(iso("US-CA;US-NV"), None);
+        assert_eq!(iso("ch-zh"), None);
+        assert_eq!(iso("CH"), None);
+        assert_eq!(iso("CH-ZHXX"), None);
+        assert_eq!(iso3166_2(tags(&biel)), None);
     }
 
     #[test]

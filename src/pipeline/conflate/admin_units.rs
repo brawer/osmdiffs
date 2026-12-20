@@ -897,6 +897,7 @@ mod tests {
                 ("zuerich", NameKind::Historic, "Zürich"),
             ],
             wikidata_id: None,
+            iso3166_2: None,
             geometry: &square(8.4, 47.3, 0.2),
             covering: &covering,
         })?;
@@ -911,6 +912,7 @@ mod tests {
                 ("zh", NameKind::Current, "ZH"),
             ],
             wikidata_id: None,
+            iso3166_2: None,
             geometry: &square(8.3, 47.2, 0.5),
             covering: &covering,
         })?;
@@ -972,6 +974,7 @@ mod tests {
                 ("zh", NameKind::Current, "ZH"),
             ],
             wikidata_id: None,
+            iso3166_2: None,
             geometry: &square(8.3, 47.2, 0.5),
             covering: &covering,
         })?;
@@ -1023,6 +1026,7 @@ mod tests {
                 localized: &[],
                 keys: &[(key, NameKind::Current, name)],
                 wikidata_id: None,
+                iso3166_2: None,
                 geometry: &square(9.0, 45.0, 1.0),
                 covering: &covering,
             })
@@ -1084,6 +1088,7 @@ mod tests {
             localized: &[],
             keys: &[("東京都", NameKind::Current, "東京都")],
             wikidata_id: None,
+            iso3166_2: None,
             geometry: &square(139.0, 35.0, 1.0),
             covering: &covering,
         })?;
@@ -1132,6 +1137,7 @@ mod tests {
             localized: &[],
             keys: &[("valais wallis", NameKind::Current, "Valais/Wallis")],
             wikidata_id: None,
+            iso3166_2: None,
             geometry: &square(7.0, 46.0, 1.0),
             covering: &covering,
         })?;
@@ -1143,6 +1149,7 @@ mod tests {
             localized: &[],
             keys: &[("stalden vs", NameKind::Current, "Stalden (VS)")],
             wikidata_id: None,
+            iso3166_2: None,
             geometry: &square(7.8, 46.2, 0.1),
             covering: &covering,
         })?;
