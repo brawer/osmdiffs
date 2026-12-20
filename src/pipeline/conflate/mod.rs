@@ -63,6 +63,7 @@ macro_rules! info_with_memory {
 }
 
 mod address;
+mod address_context;
 mod admin_units;
 mod city_names;
 pub(super) mod deletion;
@@ -317,6 +318,8 @@ struct ConflatedFeature {
     matching: MatchInfo,
     /// The `address` column; see [address].
     address: Option<address::Address>,
+    /// Its `context`; see [address_context].
+    address_context: Option<address_context::AddressContext>,
 }
 
 /// What [send_row] needs besides the features themselves.
@@ -987,6 +990,7 @@ fn send_deletion_candidates(
             score,
             matching,
             address: None,
+            address_context: None,
         };
         out.send(ParquetRow::from_conflated(conflated, &osm.strings)?)?;
         Ok(())
@@ -1368,12 +1372,28 @@ fn send_row(
         address.tags.extend(tags);
         address.tags.sort();
     }
+    // The OSM feature's centroid, or else ATP's location, which is
+    // usually less accurate.
+    let osm_centroid = feature.as_ref().and_then(|feature| {
+        let candidate = OsmCandidate {
+            feature,
+            strings: &osm.strings,
+        };
+        let centroid = candidate.geometry().ok()?.centroid()?;
+        Some((centroid.y(), centroid.x()))
+    });
+    let (lat, lng) = osm_centroid.unwrap_or_else(|| {
+        let ll = s2::latlng::LatLng::from(s2::cellid::CellID(atp.s2_cell_id));
+        (ll.lat.deg(), ll.lng.deg())
+    });
+    let address_context = rows.admin_units.context(lat, lng);
     let conflated = ConflatedFeature {
         atp: Some(atp.deep_clone()),
         osm: feature,
         score,
         matching,
         address,
+        address_context,
     };
     out.send(ParquetRow::from_conflated(conflated, &osm.strings)?)?;
     Ok(())

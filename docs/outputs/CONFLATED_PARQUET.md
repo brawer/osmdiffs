@@ -66,10 +66,15 @@ match                                        STRUCT, non-null
 
 importance    FLOAT                          non-null, 0.0 to 1.0
 
-address                                      STRUCT, nullable — null unless OSM confirmed the street, see below
-  tags        MAP<UTF8, UTF8>                non-null map, non-null keys and values
+address                                      STRUCT, nullable — null without tags and context, see below
+  tags        MAP<UTF8, UTF8>                non-null map, non-null keys and values; empty unless OSM confirmed the street
   line        UTF8                           nullable — the one-line address that tags came from
   unparsed    LIST<UINT32>                   non-null — run lengths, empty if all of line was understood
+  context     STRUCT                         nullable — looked up at the feature's location, see below
+    country   STRUCT                         nullable
+      code    UTF8                           non-null, ISO 3166-1, such as "CH"
+    city      STRUCT                         nullable
+      names   MAP<UTF8, UTF8>                non-null, BCP 47 language tag to name, such as {"de": "Biel", "fr": "Bienne"}
 
 warnings      LIST<STRUCT>                   non-null, mostly empty — what a reviewer should check, see below
   code        UTF8                           non-null, such as "side_nearby"
@@ -561,14 +566,50 @@ Africa` or `Suisse`; and any value of the feature's `addr:postcode`,
 flagged until we split those too; see "What we didn't parse" in the
 note on address formats.
 
-`address` is null when there is no address, when no street or
+`address.tags` is empty when there is no address, when no street or
 several different streets nearby match, when the address names a
 street corner whose streets aren't both found nearby, or when no house
-number could be found. The row's `relation` doesn't matter: `address` is
+number could be found. So to find the rows with an address, test
+`cardinality(address.tags) > 0`, not `address IS NOT NULL`: most
+rows have an `address` for its `context` alone (see below). The row's `relation` doesn't matter: `address` is
 also filled for `missing_in_osm` and `located_in` rows, and for
 street furniture such as post boxes, whose address in AllThePlaces
 is usually that of a nearby building. See
 [the design note](../notes/2026-12-08-address-splitting.md).
+
+### Context
+
+`address.context` is what a formatter needs to write the address
+besides its tags, such as the city where the feature has no
+`addr:city`. It is looked up at the centroid of the OpenStreetMap
+feature, or for rows without one at the AllThePlaces location, which
+is usually less accurate. `deletion_candidate` rows, which have no
+AllThePlaces feature, have none yet.
+
+```text
+{"country": {"code": "CH"}, "city": {"names": {"de": "Biel", "fr": "Bienne"}}}
+```
+
+`country.code` comes from the country borders that the pipeline has
+built in. `city` is the most local administrative unit around the
+location that OpenStreetMap's own features name as their `addr:city`
+at least half of the time: Berlin, not its district Neukölln.
+`city` is null if there is none, as in Great Britain, where
+`addr:city` is a post town. Near a border, a city's polygon is grown
+by up to 200 m, so this may be the city next door.
+
+`city.names` has the city's names in the languages that are official
+there, plus a Latin version for those that have one in
+OpenStreetMap. A language counts as official if the country's `name`
+in OpenStreetMap is, or holds, its name in that language:
+`Schweiz/Suisse/Svizzera/Svizra` gives `de`, `fr`, `it` and `rm`.
+The city has the names in those languages that are, or are part of,
+its own `name`: `Biel/Bienne` gives `de` and `fr`, but `Zürich` only
+`de`, not `fr` for the exonym `Zurich`. In Japan, `千代田区` gives
+`{"ja": "千代田区", "ja-Latn": "Chiyoda-ku"}`, the latter from
+OpenStreetMap's `name:ja_rm`. A city whose `name` is in no official
+language, for lack of names in single languages, gets that language
+if the country has only one, else `und` (undetermined).
 
 ## Warnings
 

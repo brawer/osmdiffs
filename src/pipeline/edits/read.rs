@@ -333,8 +333,8 @@ fn first_pass_row(
     }))))
 }
 
-/// The `address.tags` of `row`, or `None` if the row has no address,
-/// or the file no `address` column.
+/// The `address.tags` of `row`, or `None` if the row has no address
+/// tags, or the file no `address` column.
 fn address_tags(batch: &RecordBatch, row: usize) -> Result<Option<Tags>> {
     let Some(address) = batch.column_by_name("address") else {
         return Ok(None);
@@ -346,7 +346,9 @@ fn address_tags(batch: &RecordBatch, row: usize) -> Result<Option<Tags>> {
     if address.is_null(row) {
         return Ok(None);
     }
-    Ok(Some(get_tags(address, "tags", row)?))
+    // An address with only a `context` has no tags, and counts as none.
+    let tags = get_tags(address, "tags", row)?;
+    Ok((!tags.is_empty()).then_some(tags))
 }
 
 /// `atp.fetched.timestamp` of `row`, in Unix milliseconds.

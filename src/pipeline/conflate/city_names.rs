@@ -410,6 +410,27 @@ impl CityNames {
             .max_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(b.2.cmp(&a.2)))
             .map(|(.., spelling)| spelling)
     }
+
+    /// The city around a point where the admin-unit table found
+    /// `units`: the most local of them that has a share of at least
+    /// [CITY_SHARE], the highest share on a tie, for `address.context`.
+    /// A place area counts as more local than any boundary. Near a
+    /// border, where the grown polygons of two cities overlap, this may
+    /// be the neighbouring city.
+    pub(super) fn city_unit<'u, 't>(
+        &self,
+        units: &'u [AdminUnit<'t>],
+    ) -> Option<&'u AdminUnit<'t>> {
+        units
+            .iter()
+            .filter_map(|u| {
+                let level = admin_level(u.kind()).unwrap_or(u16::MAX);
+                let share = self.unit(u.feature_id())?.share()?;
+                (share >= CITY_SHARE).then_some((level, share, u.feature_id(), u))
+            })
+            .max_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(b.2.cmp(&a.2)))
+            .map(|(.., unit)| unit)
+    }
 }
 
 impl CityNames {
@@ -896,6 +917,21 @@ mod tests {
         assert_eq!(cities.countries[&de].no_match, 1);
         assert_eq!(cities.countries[&de].no_units, 1);
         assert_eq!(cities.countries[&ch].kinds["admin_level=8"], 12);
+
+        // The city around a point: Berlin, not Charlottenburg; the city
+        // of Zürich, not its canton or Oerlikon.
+        let city = |units: &[AdminUnit]| cities.city_unit(units).map(|u| u.feature_id());
+        assert_eq!(city(&charlottenburg), Some(2));
+        assert_eq!(city(&zh), Some(5));
+        assert_eq!(city(&[]), None);
+        // ... and its names, for `address.context`. Germany's name in
+        // the table is in no language, so Berlin's isn't either.
+        use super::super::address_context::AddressContext;
+        let context = AddressContext::new(Some("DE"), &charlottenburg, Some(&cities));
+        let context = context.expect("a context");
+        assert_eq!(context.country_code.as_deref(), Some("DE"));
+        assert_eq!(context.city_names, [("und".into(), "Berlin".into())]);
+        assert_eq!(AddressContext::new(None, &[], Some(&cities)), None);
 
         let no_places = |_: &str| Vec::new();
         let norm = |v: &str, units: &[AdminUnit]| cities.normalize(v, units, no_places);

@@ -27,6 +27,7 @@ use std::{
 
 use super::ConflatedFeature;
 use super::address::Address;
+use super::address_context::AddressContext;
 use super::similar::Similar;
 use super::warning::Warning;
 use crate::{
@@ -94,6 +95,11 @@ pub struct ParquetWriter {
     address_tags: MapBuilder<StringBuilder, StringBuilder>,
     address_lines: StringBuilder,
     address_unparsed: ListBuilder<UInt32Builder>,
+    context_present: NullBufferBuilder,
+    context_country_present: NullBufferBuilder,
+    context_country_codes: StringBuilder,
+    context_city_present: NullBufferBuilder,
+    context_city_names: MapBuilder<StringBuilder, StringBuilder>,
 
     warnings: ListBuilder<StructBuilder>,
 }
@@ -361,6 +367,8 @@ pub struct ParquetRow {
     /// The `address` column: `addr:*` tags sorted by key, and what of
     /// the line wasn't understood; see `conflate::address`.
     address: Option<Address>,
+    /// `address.context`; see `conflate::address_context`.
+    address_context: Option<AddressContext>,
     /// The `warnings` column; see `conflate::warning`.
     warnings: Vec<Warning>,
 }
@@ -513,6 +521,11 @@ impl ParquetWriter {
                 DataType::UInt32,
                 /* nullable */ false,
             )),
+            context_present: NullBufferBuilder::new(max_rows_per_group),
+            context_country_present: NullBufferBuilder::new(max_rows_per_group),
+            context_country_codes: StringBuilder::with_capacity(max_rows_per_group, 0),
+            context_city_present: NullBufferBuilder::new(max_rows_per_group),
+            context_city_names: Self::new_key_value_map_builder(max_rows_per_group),
             warnings: ListBuilder::new(StructBuilder::new(
                 schema::warning_fields(),
                 vec![
@@ -531,6 +544,24 @@ impl ParquetWriter {
     fn column_path(name: &str) -> ColumnPath {
         let parts: Vec<String> = name.split('.').map(String::from).collect();
         ColumnPath::from(parts)
+    }
+
+    /// Appends `address.context`: null without a context, and in it
+    /// `country` and `city` null if unknown.
+    fn append_context(&mut self, context: Option<&AddressContext>) -> Result<()> {
+        self.context_present.append(context.is_some());
+        let code = context.and_then(|c| c.country_code.as_deref());
+        self.context_country_present.append(code.is_some());
+        self.context_country_codes
+            .append_value(code.unwrap_or_default());
+        let names = context.map(|c| c.city_names.as_slice()).unwrap_or_default();
+        self.context_city_present.append(!names.is_empty());
+        for (lang, name) in names {
+            self.context_city_names.keys().append_value(lang);
+            self.context_city_names.values().append_value(name);
+        }
+        self.context_city_names.append(!names.is_empty())?;
+        Ok(())
     }
 
     fn new_key_value_map_builder(capacity: usize) -> MapBuilder<StringBuilder, StringBuilder> {
@@ -728,8 +759,10 @@ impl ParquetWriter {
 
         self.importance.append_value(importance);
 
-        match row.address {
-            Some(address) => {
+        // An address with only a context has no tags, no line, and
+        // nothing unparsed.
+        match (row.address, &row.address_context) {
+            (Some(address), _) => {
                 self.address_present.append_non_null();
                 for (key, value) in &address.tags {
                     self.address_tags.keys().append_value(key);
@@ -739,13 +772,20 @@ impl ParquetWriter {
                 append_unparsed(&mut self.address_unparsed, Some(&address));
                 self.address_lines.append_option(address.line);
             }
-            None => {
+            (None, Some(_)) => {
+                self.address_present.append_non_null();
+                self.address_tags.append(true)?;
+                self.address_lines.append_null();
+                append_unparsed(&mut self.address_unparsed, None);
+            }
+            (None, None) => {
                 self.address_present.append_null();
                 self.address_tags.append(false)?;
                 self.address_lines.append_null();
                 append_unparsed(&mut self.address_unparsed, None);
             }
         }
+        self.append_context(row.address_context.as_ref())?;
 
         append_warnings(&mut self.warnings, &row.warnings);
 
@@ -955,12 +995,45 @@ impl ParquetWriter {
             DataType::Struct(fields) => fields,
             _ => panic!("field \"address\" must be DataType::Struct"),
         };
+        let context_fields = match address_fields.find("context") {
+            Some((_, field)) => match field.data_type() {
+                DataType::Struct(fields) => fields,
+                _ => panic!("field \"address.context\" must be DataType::Struct"),
+            },
+            None => panic!("field \"address\" must have \"context\""),
+        };
+        let child_fields = |name: &str| match context_fields.find(name) {
+            Some((_, field)) => match field.data_type() {
+                DataType::Struct(fields) => fields.clone(),
+                _ => panic!("field \"address.context.{name}\" must be DataType::Struct"),
+            },
+            None => panic!("field \"address.context\" must have \"{name}\""),
+        };
+        let country_struct = StructArray::try_new(
+            child_fields("country"),
+            vec![Arc::new(self.context_country_codes.finish()) as ArrayRef],
+            self.context_country_present.finish(),
+        )?;
+        let city_struct = StructArray::try_new(
+            child_fields("city"),
+            vec![Arc::new(self.context_city_names.finish()) as ArrayRef],
+            self.context_city_present.finish(),
+        )?;
+        let context_struct = StructArray::try_new(
+            context_fields.clone(),
+            vec![
+                Arc::new(country_struct) as ArrayRef,
+                Arc::new(city_struct) as ArrayRef,
+            ],
+            self.context_present.finish(),
+        )?;
         let address_struct = StructArray::try_new(
             address_fields.clone(),
             vec![
                 Arc::new(self.address_tags.finish()) as ArrayRef,
                 Arc::new(self.address_lines.finish()) as ArrayRef,
                 Arc::new(self.address_unparsed.finish()) as ArrayRef,
+                Arc::new(context_struct) as ArrayRef,
             ],
             self.address_present.finish(),
         )?;
@@ -1178,6 +1251,7 @@ impl ParquetRow {
                 .map(|a| a.warnings.clone())
                 .unwrap_or_default(),
             address: cf.address,
+            address_context: cf.address_context,
         })
     }
 
@@ -1332,9 +1406,25 @@ mod schema {
         );
 
         // The street and house number of the ATP feature, as OSM would
-        // tag them; null unless OSM confirmed the street. `line` is the
+        // tag them; empty unless OSM confirmed the street. `line` is the
         // one-line address they came from, if any, and `unparsed` the
         // parts of it that went into no tag. See `conflate::address`.
+        // `context` is what a formatter needs besides, looked up at the
+        // feature's location: the country's code, and the city's names
+        // by BCP 47 language tag. See `conflate::address_context`.
+        // `address` is null if there is neither.
+        let context = Field::new_struct(
+            "context",
+            vec![
+                Field::new_struct(
+                    "country",
+                    vec![Field::new("code", DataType::Utf8, NOT_NULLABLE)],
+                    NULLABLE,
+                ),
+                Field::new_struct("city", vec![new_key_value_field("names")], NULLABLE),
+            ],
+            NULLABLE,
+        );
         let address = Field::new_struct(
             "address",
             vec![
@@ -1345,6 +1435,7 @@ mod schema {
                     Field::new("item", DataType::UInt32, NOT_NULLABLE),
                     NOT_NULLABLE,
                 ),
+                context,
             ],
             NULLABLE,
         );
@@ -1482,7 +1573,72 @@ mod tests {
             score: 0.0,
             matching: super::MatchInfo::same(1.0, "test", Rules::default()),
             address: None,
+            address_context: None,
         }
+    }
+
+    /// A row with only an `address.context` gets an `address` with
+    /// empty tags; a row with neither gets none.
+    #[test]
+    fn writes_address_context() -> Result<()> {
+        use arrow::array::{Array, AsArray};
+        use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+        let dir = TempDir::new()?;
+        let pool = new_string_pool(&dir);
+        let path = dir.path().join("conflated.parquet");
+        let mut writer = ParquetWriter::create(&path, 10, "{}")?;
+        let mut with_context = conflated_node_687015806(0);
+        with_context.address_context = Some(AddressContext {
+            country_code: Some("CH".to_string()),
+            city_names: vec![
+                ("de".to_string(), "Biel".to_string()),
+                ("fr".to_string(), "Bienne".to_string()),
+            ],
+        });
+        let mut country_only = conflated_node_687015806(0);
+        country_only.address_context = Some(AddressContext {
+            country_code: Some("GB".to_string()),
+            city_names: Vec::new(),
+        });
+        for mut cf in [with_context, country_only, conflated_node_687015806(0)] {
+            cf.osm = None; // an ATP-only row
+            writer.write(ParquetRow::from_conflated(cf, &pool)?, 0.5)?;
+        }
+        writer.close()?;
+
+        let file = File::open(&path)?;
+        let batch = ParquetRecordBatchReaderBuilder::try_new(file)?
+            .build()?
+            .next()
+            .expect("a batch")?;
+        let address = batch.column_by_name("address").expect("address");
+        let address = address.as_struct();
+        assert_eq!(
+            (0..3).map(|i| address.is_valid(i)).collect::<Vec<_>>(),
+            [true, true, false]
+        );
+        let tags = address.column_by_name("tags").expect("tags").as_map();
+        assert_eq!((tags.value_length(0), tags.value_length(1)), (0, 0));
+        let context = address.column_by_name("context").expect("context");
+        let context = context.as_struct();
+        assert!(context.is_valid(0) && context.is_valid(1) && context.is_null(2));
+        let country = context.column_by_name("country").expect("country");
+        let code = country.as_struct().column_by_name("code").expect("code");
+        assert_eq!(code.as_string::<i32>().value(0), "CH");
+        assert_eq!(code.as_string::<i32>().value(1), "GB");
+        let city = context.column_by_name("city").expect("city").as_struct();
+        assert!(city.is_valid(0) && city.is_null(1) && city.is_null(2));
+        let names = city.column_by_name("names").expect("names").as_map();
+        let entries = names.value(0);
+        let keys = entries.column(0).as_string::<i32>();
+        let values = entries.column(1).as_string::<i32>();
+        assert_eq!(
+            (0..keys.len())
+                .map(|i| (keys.value(i), values.value(i)))
+                .collect::<Vec<_>>(),
+            [("de", "Biel"), ("fr", "Bienne")]
+        );
+        Ok(())
     }
 
     #[test]

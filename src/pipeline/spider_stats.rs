@@ -1038,7 +1038,12 @@ fn address_state(
         tags.iter()
             .any(|(k, v)| keys.contains(&k.as_str()) && !v.trim().is_empty())
     };
-    if address.is_null(row) {
+    // An address with only a `context`, and no tags, is none either.
+    let tags = match address.is_null(row) {
+        true => Vec::new(),
+        false => get_tags(address, "tags", row)?,
+    };
+    if tags.is_empty() {
         return Ok(Some(if has(atp_tags, &FINE_ATP_KEYS) {
             AddressState::FineUnparsed
         } else if has(atp_tags, &COARSE_KEYS) {
@@ -1047,7 +1052,7 @@ fn address_state(
             AddressState::NoAddress
         }));
     }
-    if !has(&get_tags(address, "tags", row)?, &FINE_KEYS) {
+    if !has(&tags, &FINE_KEYS) {
         return Ok(Some(AddressState::Coarse));
     }
     let unparsed = address
