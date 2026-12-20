@@ -286,23 +286,16 @@ pub(super) fn unit_names<'t>(
 }
 
 /// The unit's names in single languages, such as `("fr", "Bienne")`
-/// for `name:fr=Bienne`, for output. Japan's romanized names, which
-/// OSM tags as `name:ja_rm`, are given as `ja-Latn`, their BCP 47 tag,
-/// unless the unit also has a `name:ja-Latn`.
+/// for `name:fr=Bienne`, for output.
 pub(super) fn localized_names<'t>(
-    tags: impl Iterator<Item = (&'t str, &'t str)> + Clone,
+    tags: impl Iterator<Item = (&'t str, &'t str)>,
 ) -> Vec<(&'t str, &'t str)> {
-    let has_ja_latn = tags.clone().any(|(k, _)| k == "name:ja-Latn");
-    tags.filter_map(|(k, v)| {
-        let lang = match k {
-            "name:ja_rm" if !has_ja_latn => "ja-Latn",
-            _ if is_language_name_key(k) => &k["name:".len()..],
-            _ => return None,
-        };
-        let v = v.trim();
-        (!v.is_empty()).then_some((lang, v))
-    })
-    .collect()
+    tags.filter(|(k, _)| is_language_name_key(k))
+        .filter_map(|(k, v)| {
+            let v = v.trim();
+            (!v.is_empty()).then(|| (&k["name:".len()..], v))
+        })
+        .collect()
 }
 
 /// The code that addresses use for a unit with `tags`, if it is at
@@ -1412,18 +1405,6 @@ mod tests {
             localized_names(tags(&biel)),
             [("de", "Biel"), ("fr", "Bienne")]
         );
-        let tokyo = [
-            ("name", "東京都"),
-            ("name:ja", "東京都"),
-            ("name:ja_rm", "Tōkyō-to"),
-            ("name:ja_kana", "とうきょうと"),
-        ];
-        assert_eq!(
-            localized_names(tags(&tokyo)),
-            [("ja", "東京都"), ("ja-Latn", "Tōkyō-to")]
-        );
-        let both = [("name:ja_rm", "Tōkyō-to"), ("name:ja-Latn", "Tokyo-to")];
-        assert_eq!(localized_names(tags(&both)), [("ja-Latn", "Tokyo-to")]);
     }
 
     #[test]

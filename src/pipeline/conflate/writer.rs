@@ -98,8 +98,6 @@ pub struct ParquetWriter {
     context_present: NullBufferBuilder,
     context_country_present: NullBufferBuilder,
     context_country_codes: StringBuilder,
-    context_city_present: NullBufferBuilder,
-    context_city_names: MapBuilder<StringBuilder, StringBuilder>,
 
     warnings: ListBuilder<StructBuilder>,
 }
@@ -524,8 +522,6 @@ impl ParquetWriter {
             context_present: NullBufferBuilder::new(max_rows_per_group),
             context_country_present: NullBufferBuilder::new(max_rows_per_group),
             context_country_codes: StringBuilder::with_capacity(max_rows_per_group, 0),
-            context_city_present: NullBufferBuilder::new(max_rows_per_group),
-            context_city_names: Self::new_key_value_map_builder(max_rows_per_group),
             warnings: ListBuilder::new(StructBuilder::new(
                 schema::warning_fields(),
                 vec![
@@ -547,21 +543,13 @@ impl ParquetWriter {
     }
 
     /// Appends `address.context`: null without a context, and in it
-    /// `country` and `city` null if unknown.
-    fn append_context(&mut self, context: Option<&AddressContext>) -> Result<()> {
+    /// `country` null if unknown.
+    fn append_context(&mut self, context: Option<&AddressContext>) {
         self.context_present.append(context.is_some());
         let code = context.and_then(|c| c.country_code.as_deref());
         self.context_country_present.append(code.is_some());
         self.context_country_codes
             .append_value(code.unwrap_or_default());
-        let names = context.map(|c| c.city_names.as_slice()).unwrap_or_default();
-        self.context_city_present.append(!names.is_empty());
-        for (lang, name) in names {
-            self.context_city_names.keys().append_value(lang);
-            self.context_city_names.values().append_value(name);
-        }
-        self.context_city_names.append(!names.is_empty())?;
-        Ok(())
     }
 
     fn new_key_value_map_builder(capacity: usize) -> MapBuilder<StringBuilder, StringBuilder> {
@@ -785,7 +773,7 @@ impl ParquetWriter {
                 append_unparsed(&mut self.address_unparsed, None);
             }
         }
-        self.append_context(row.address_context.as_ref())?;
+        self.append_context(row.address_context.as_ref());
 
         append_warnings(&mut self.warnings, &row.warnings);
 
@@ -1014,17 +1002,9 @@ impl ParquetWriter {
             vec![Arc::new(self.context_country_codes.finish()) as ArrayRef],
             self.context_country_present.finish(),
         )?;
-        let city_struct = StructArray::try_new(
-            child_fields("city"),
-            vec![Arc::new(self.context_city_names.finish()) as ArrayRef],
-            self.context_city_present.finish(),
-        )?;
         let context_struct = StructArray::try_new(
             context_fields.clone(),
-            vec![
-                Arc::new(country_struct) as ArrayRef,
-                Arc::new(city_struct) as ArrayRef,
-            ],
+            vec![Arc::new(country_struct) as ArrayRef],
             self.context_present.finish(),
         )?;
         let address_struct = StructArray::try_new(
@@ -1410,19 +1390,16 @@ mod schema {
         // one-line address they came from, if any, and `unparsed` the
         // parts of it that went into no tag. See `conflate::address`.
         // `context` is what a formatter needs besides, looked up at the
-        // feature's location: the country's code, and the city's names
-        // by BCP 47 language tag. See `conflate::address_context`.
+        // feature's location: for now, the country's code. See
+        // `conflate::address_context`.
         // `address` is null if there is neither.
         let context = Field::new_struct(
             "context",
-            vec![
-                Field::new_struct(
-                    "country",
-                    vec![Field::new("code", DataType::Utf8, NOT_NULLABLE)],
-                    NULLABLE,
-                ),
-                Field::new_struct("city", vec![new_key_value_field("names")], NULLABLE),
-            ],
+            vec![Field::new_struct(
+                "country",
+                vec![Field::new("code", DataType::Utf8, NOT_NULLABLE)],
+                NULLABLE,
+            )],
             NULLABLE,
         );
         let address = Field::new_struct(
@@ -1587,20 +1564,15 @@ mod tests {
         let pool = new_string_pool(&dir);
         let path = dir.path().join("conflated.parquet");
         let mut writer = ParquetWriter::create(&path, 10, "{}")?;
-        let mut with_context = conflated_node_687015806(0);
-        with_context.address_context = Some(AddressContext {
+        let mut ch = conflated_node_687015806(0);
+        ch.address_context = Some(AddressContext {
             country_code: Some("CH".to_string()),
-            city_names: vec![
-                ("de".to_string(), "Biel".to_string()),
-                ("fr".to_string(), "Bienne".to_string()),
-            ],
         });
-        let mut country_only = conflated_node_687015806(0);
-        country_only.address_context = Some(AddressContext {
+        let mut gb = conflated_node_687015806(0);
+        gb.address_context = Some(AddressContext {
             country_code: Some("GB".to_string()),
-            city_names: Vec::new(),
         });
-        for mut cf in [with_context, country_only, conflated_node_687015806(0)] {
+        for mut cf in [ch, gb, conflated_node_687015806(0)] {
             cf.osm = None; // an ATP-only row
             writer.write(ParquetRow::from_conflated(cf, &pool)?, 0.5)?;
         }
@@ -1626,18 +1598,6 @@ mod tests {
         let code = country.as_struct().column_by_name("code").expect("code");
         assert_eq!(code.as_string::<i32>().value(0), "CH");
         assert_eq!(code.as_string::<i32>().value(1), "GB");
-        let city = context.column_by_name("city").expect("city").as_struct();
-        assert!(city.is_valid(0) && city.is_null(1) && city.is_null(2));
-        let names = city.column_by_name("names").expect("names").as_map();
-        let entries = names.value(0);
-        let keys = entries.column(0).as_string::<i32>();
-        let values = entries.column(1).as_string::<i32>();
-        assert_eq!(
-            (0..keys.len())
-                .map(|i| (keys.value(i), values.value(i)))
-                .collect::<Vec<_>>(),
-            [("de", "Biel"), ("fr", "Bienne")]
-        );
         Ok(())
     }
 

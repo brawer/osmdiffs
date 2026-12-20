@@ -1372,7 +1372,7 @@ fn send_row(
         address.tags.extend(tags);
         address.tags.sort();
     }
-    // The OSM feature's centroid, or else ATP's location, which is
+    // The OSM feature's centroid, or else the ATP feature's, which is
     // usually less accurate.
     let osm_centroid = feature.as_ref().and_then(|feature| {
         let candidate = OsmCandidate {
@@ -1382,11 +1382,15 @@ fn send_row(
         let centroid = candidate.geometry().ok()?.centroid()?;
         Some((centroid.y(), centroid.x()))
     });
-    let (lat, lng) = osm_centroid.unwrap_or_else(|| {
+    let atp_centroid = || {
+        let centroid = atp.shape().centroid()?;
+        Some((centroid.y(), centroid.x()))
+    };
+    let (lat, lng) = osm_centroid.or_else(atp_centroid).unwrap_or_else(|| {
         let ll = s2::latlng::LatLng::from(s2::cellid::CellID(atp.s2_cell_id));
         (ll.lat.deg(), ll.lng.deg())
     });
-    let address_context = rows.admin_units.context(lat, lng);
+    let address_context = address_context::AddressContext::at(lat, lng);
     let conflated = ConflatedFeature {
         atp: Some(atp.deep_clone()),
         osm: feature,

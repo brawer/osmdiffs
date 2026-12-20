@@ -14,7 +14,6 @@
 //! [StateConventions] learned from OSM, it also logs how ATP's
 //! `addr:state` and `addr:province` compare to them (#1185).
 
-use super::address_context::AddressContext;
 use super::city_names::{CityNames, How, place_nodes, split_canton, strip_canton};
 use super::state_conventions::{
     Form, SLOTS, StateConventions, StateKey, classify, names_country, slot, slot_parts,
@@ -249,23 +248,6 @@ impl<'a> AdminUnits<'a> {
     pub(super) fn with_places(mut self, places: Option<StreetTable<'a>>) -> Self {
         self.places = places;
         self
-    }
-
-    /// The `address.context` of a feature at `lat`, `lng`; see
-    /// `conflate::address_context`. The country comes from the country borders
-    /// that the pipeline has built in, so it is known even without a
-    /// table; the city needs [Self::set_city_names].
-    pub(super) fn context(&self, lat: f64, lng: f64) -> Option<AddressContext> {
-        let country = country(lng, lat);
-        let units = match &self.table {
-            Some(table) => table.units_at(lat, lng, &mut AdminLookupStats::default()),
-            None => Vec::new(),
-        };
-        AddressContext::new(
-            country.as_ref().map(|c| c.code()),
-            &units,
-            self.cities.as_ref(),
-        )
     }
 
     /// Looks up the units of `atp`, and counts what was found. Returns

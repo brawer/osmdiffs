@@ -129,7 +129,7 @@ const FULL_TURN: i64 = 3_600_000_000;
 const POLYGON_HEADER_SIZE: usize = 32;
 
 /// Magic bytes identifying an `AdminTable` file.
-const FILE_SIGNATURE: &[u8; 8] = b"admunit4";
+const FILE_SIGNATURE: &[u8; 8] = b"admunit3";
 
 /// Size of the file header, in bytes.
 const HEADER_SIZE: usize = 20 * 8;

@@ -72,9 +72,7 @@ address                                      STRUCT, nullable — null without t
   unparsed    LIST<UINT32>                   non-null — run lengths, empty if all of line was understood
   context     STRUCT                         nullable — looked up at the feature's location, see below
     country   STRUCT                         nullable
-      code    UTF8                           non-null, ISO 3166-1, such as "CH"
-    city      STRUCT                         nullable
-      names   MAP<UTF8, UTF8>                non-null, BCP 47 language tag to name, such as {"de": "Biel", "fr": "Bienne"}
+      code    UTF8                           non-null, ISO 3166-1 alpha-2, such as "CH"
 
 warnings      LIST<STRUCT>                   non-null, mostly empty — what a reviewer should check, see below
   code        UTF8                           non-null, such as "side_nearby"
@@ -580,36 +578,17 @@ is usually that of a nearby building. See
 ### Context
 
 `address.context` is what a formatter needs to write the address
-besides its tags, such as the city where the feature has no
-`addr:city`. It is looked up at the centroid of the OpenStreetMap
-feature, or for rows without one at the AllThePlaces location, which
+besides its tags. It is looked up at the centroid of the OpenStreetMap
+feature, or for rows without one at the centroid of the AllThePlaces
+feature, which
 is usually less accurate. `deletion_candidate` rows, which have no
-AllThePlaces feature, have none yet.
+AllThePlaces feature, have none yet. For now, it has only the
+country, from the country borders that the pipeline has built in;
+more fields will follow.
 
 ```text
-{"country": {"code": "CH"}, "city": {"names": {"de": "Biel", "fr": "Bienne"}}}
+{"country": {"code": "CH"}}
 ```
-
-`country.code` comes from the country borders that the pipeline has
-built in. `city` is the most local administrative unit around the
-location that OpenStreetMap's own features name as their `addr:city`
-at least half of the time: Berlin, not its district Neukölln.
-`city` is null if there is none, as in Great Britain, where
-`addr:city` is a post town. Near a border, a city's polygon is grown
-by up to 200 m, so this may be the city next door.
-
-`city.names` has the city's names in the languages that are official
-there, plus a Latin version for those that have one in
-OpenStreetMap. A language counts as official if the country's `name`
-in OpenStreetMap is, or holds, its name in that language:
-`Schweiz/Suisse/Svizzera/Svizra` gives `de`, `fr`, `it` and `rm`.
-The city has the names in those languages that are, or are part of,
-its own `name`: `Biel/Bienne` gives `de` and `fr`, but `Zürich` only
-`de`, not `fr` for the exonym `Zurich`. In Japan, `千代田区` gives
-`{"ja": "千代田区", "ja-Latn": "Chiyoda-ku"}`, the latter from
-OpenStreetMap's `name:ja_rm`. A city whose `name` is in no official
-language, for lack of names in single languages, gets that language
-if the country has only one, else `und` (undetermined).
 
 ## Warnings
 
