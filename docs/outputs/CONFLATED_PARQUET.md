@@ -73,6 +73,10 @@ address                                      STRUCT, nullable — null without t
   context     STRUCT                         nullable — looked up at the feature's location, see below
     country   STRUCT                         nullable
       code    UTF8                           non-null, ISO 3166-1 alpha-2, such as "CH"
+      wikidata_id UTF8                       nullable, such as "Q39"
+    state     STRUCT                         nullable
+      code    UTF8                           non-null, ISO 3166-2, such as "CH-ZH"
+      wikidata_id UTF8                       nullable, such as "Q11943"
 
 warnings      LIST<STRUCT>                   non-null, mostly empty — what a reviewer should check, see below
   code        UTF8                           non-null, such as "side_nearby"
@@ -580,15 +584,30 @@ is usually that of a nearby building. See
 `address.context` is what a formatter needs to write the address
 besides its tags. It is looked up at the centroid of the OpenStreetMap
 feature, or for rows without one at the centroid of the AllThePlaces
-feature, which
-is usually less accurate. `deletion_candidate` rows, which have no
-AllThePlaces feature, have none yet. For now, it has only the
-country, from the country borders that the pipeline has built in;
-more fields will follow.
+feature, which is usually less accurate. `deletion_candidate` rows,
+which have no AllThePlaces feature, have none yet. For now, it has the
+country and the state; more fields will follow.
 
 ```text
-{"country": {"code": "CH"}}
+{"country": {"code": "CH", "wikidata_id": "Q39"},
+ "state": {"code": "CH-ZH", "wikidata_id": "Q11943"}}
 ```
+
+`country.code` comes from the country borders that the pipeline has
+built in. `country.wikidata_id` is the `wikidata` tag of the country's
+boundary in OpenStreetMap, the `admin_level=2` unit with that
+`ISO3166-1` code. `state` is the boundary around the location with an
+`ISO3166-2` code of that country, at the lowest `admin_level` that has
+one: the canton in Switzerland (`CH-ZH`), the state in the United
+States (`US-CA`), the region in France (`FR-ARA`) rather than the
+département (`FR-01`). It is null where no boundary has such a code.
+
+Boundaries are grown by up to 200 m, so within about 200 m of a border
+two countries or states can both be found. Then the feature's own
+`addr:country`, and `addr:state` or `addr:province`, pick one: the
+OpenStreetMap feature's, or else the AllThePlaces feature's, as a
+code (`ZH`, `CH-ZH`) or a name (`Zürich`). If they don't, `state`, or
+`country.wikidata_id`, is null rather than a guess.
 
 ## Warnings
 

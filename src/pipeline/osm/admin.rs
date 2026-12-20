@@ -370,6 +370,8 @@ pub(super) struct Names {
     keys: Vec<(String, NameKind, String)>,
     /// See [wikidata_id].
     wikidata_id: Option<u64>,
+    /// See [iso3166_1].
+    iso3166_1: Option<String>,
     /// See [iso3166_2].
     iso3166_2: Option<String>,
 }
@@ -397,9 +399,21 @@ impl Names {
                 .collect(),
             keys: match_keys(&names),
             wikidata_id: wikidata_id(tags.clone()),
+            iso3166_1: iso3166_1(tags.clone()).map(String::from),
             iso3166_2: iso3166_2(tags).map(String::from),
         })
     }
+}
+
+/// The unit's ISO 3166-1 alpha-2 code, such as `CH`, from its
+/// `ISO3166-1:alpha2` tag, or else its `ISO3166-1` tag, if that is two
+/// capital letters.
+pub(super) fn iso3166_1<'t>(
+    tags: impl Iterator<Item = (&'t str, &'t str)> + Clone,
+) -> Option<&'t str> {
+    let find = |key: &str| tags.clone().find(|(k, _)| *k == key).map(|(_, v)| v.trim());
+    let value = find("ISO3166-1:alpha2").or_else(|| find("ISO3166-1"))?;
+    (value.len() == 2 && value.bytes().all(|b| b.is_ascii_uppercase())).then_some(value)
 }
 
 /// The unit's ISO 3166-2 code, such as `CH-ZH`, from its `ISO3166-2`
@@ -1037,6 +1051,7 @@ fn write_unit(writer: &mut AdminTableWriter, counts: &mut Counts, unit: Unit) ->
         localized: &localized,
         keys: &keys,
         wikidata_id: n.wikidata_id,
+        iso3166_1: n.iso3166_1.as_deref(),
         iso3166_2: n.iso3166_2.as_deref(),
         geometry: &unit.geometry,
         covering: &unit.covering,
@@ -1459,6 +1474,10 @@ mod tests {
         assert_eq!(iso("CH"), None);
         assert_eq!(iso("CH-ZHXX"), None);
         assert_eq!(iso3166_2(tags(&biel)), None);
+        assert_eq!(iso3166_1(tags(&[("ISO3166-1:alpha2", "CH")])), Some("CH"));
+        assert_eq!(iso3166_1(tags(&[("ISO3166-1", "PR")])), Some("PR"));
+        assert_eq!(iso3166_1(tags(&[("ISO3166-1", "che")])), None);
+        assert_eq!(iso3166_1(tags(&biel)), None);
     }
 
     #[test]
