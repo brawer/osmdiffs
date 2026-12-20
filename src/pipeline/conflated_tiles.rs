@@ -1000,8 +1000,8 @@ fn extract_conflated_tile_row(batch: &RecordBatch, row: usize) -> Result<TileRow
     }))
 }
 
-/// The `address.tags` of `row`, or `None` if the row has no address,
-/// or the file no `address` column.
+/// The `address.tags` of `row`, or `None` if the row has no address
+/// tags, or the file no `address` column.
 fn address_tags(batch: &RecordBatch, row: usize) -> Result<Option<Vec<(String, String)>>> {
     let Some(address) = batch.column_by_name("address") else {
         return Ok(None);
@@ -1013,7 +1013,9 @@ fn address_tags(batch: &RecordBatch, row: usize) -> Result<Option<Vec<(String, S
     if address.is_null(row) {
         return Ok(None);
     }
-    Ok(Some(get_tags(address, "tags", row)?))
+    // An address with only a `context` has no tags, and counts as none.
+    let tags = get_tags(address, "tags", row)?;
+    Ok((!tags.is_empty()).then_some(tags))
 }
 
 /// Decodes the `osm` side of `row`, which must not be null.
