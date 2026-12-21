@@ -74,9 +74,11 @@ address                                      STRUCT, nullable — null without t
     country   STRUCT                         nullable
       code    UTF8                           non-null, ISO 3166-1 alpha-2, such as "CH"
       wikidata_id UTF8                       nullable, such as "Q39"
+      near_border BOOLEAN                    non-null — within about 200 m of the border, see below
     state     STRUCT                         nullable
       code    UTF8                           non-null, ISO 3166-2, such as "CH-ZH"
       wikidata_id UTF8                       nullable, such as "Q11943"
+      near_border BOOLEAN                    non-null — within about 200 m of the border, see below
 
 warnings      LIST<STRUCT>                   non-null, mostly empty — what a reviewer should check, see below
   code        UTF8                           non-null, such as "side_nearby"
@@ -589,8 +591,8 @@ which have no AllThePlaces feature, have none yet. For now, it has the
 country and the state; more fields will follow.
 
 ```text
-{"country": {"code": "CH", "wikidata_id": "Q39"},
- "state": {"code": "CH-ZH", "wikidata_id": "Q11943"}}
+{"country": {"code": "CH", "wikidata_id": "Q39", "near_border": false},
+ "state": {"code": "CH-ZH", "wikidata_id": "Q11943", "near_border": false}}
 ```
 
 `country.code` comes from the country borders that the pipeline has
@@ -608,6 +610,13 @@ two countries or states can both be found. Then the feature's own
 OpenStreetMap feature's, or else the AllThePlaces feature's, as a
 code (`ZH`, `CH-ZH`) or a name (`Zürich`). If they don't, `state`, or
 `country.wikidata_id`, is null rather than a guess.
+
+`near_border` is true exactly there: where another country, or
+another state with an `ISO3166-2` code at the same `admin_level`, was
+found too. So it means within about 200 m of the border, and false
+further away. A state is also near its border where the country is,
+since a country's border is a state border too. A formatter might
+then prefer the feature's own `addr:*` tags over the context.
 
 ## Warnings
 
