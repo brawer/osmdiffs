@@ -82,6 +82,9 @@ pub(super) struct Region {
     pub(super) code: String,
     /// The number of its Wikidata item, such as 39 for `Q39`.
     pub(super) wikidata_id: Option<u64>,
+    /// Whether the point lies within about 200 m of its border, where
+    /// another country or state was found too; see [near_border].
+    pub(super) near_border: bool,
 }
 
 impl AddressContext {
@@ -109,13 +112,19 @@ impl AddressContext {
                 .any(|u| u.admin_level() == Some(2) && u.iso3166_1() == Some(*hint))
         });
         let code = hinted.or(code)?;
+        let country_near_border = near_border(units, 2);
         let country = Region {
             code: code.to_string(),
             wikidata_id: country_wikidata_id(code, units),
+            near_border: country_near_border,
         };
+        let mut state = state(code, units, hints.state);
+        if let Some(state) = &mut state {
+            state.near_border |= country_near_border;
+        }
         Some(AddressContext {
             country: Some(country),
-            state: state(code, units, hints.state),
+            state,
         })
     }
 }
@@ -165,7 +174,27 @@ fn state(code: &str, units: &[AdminUnit], hint: Option<&str>) -> Option<Region> 
     Some(Region {
         code: iso.to_string(),
         wikidata_id: unique(found.iter().filter_map(|(.., u)| u.wikidata_id())),
+        near_border: near_border(units, level),
     })
+}
+
+/// Whether `units` has several units at `admin_level` that might be the
+/// country (at level 2) or state around the point. A unit's polygon is
+/// grown by up to 200 m, so two of them are found within about 200 m of
+/// their common border, but not further away. A state needs an
+/// ISO 3166-2 code to count, of any country, since the border of a
+/// state with one of another country is a state border too; so is the
+/// country's border, which [AddressContext::new] adds.
+fn near_border(units: &[AdminUnit], admin_level: u8) -> bool {
+    let mut ids = units
+        .iter()
+        .filter(|u| u.admin_level() == Some(admin_level))
+        .filter(|u| admin_level == 2 || u.iso3166_2().is_some())
+        .map(|u| u.feature_id());
+    let Some(first) = ids.next() else {
+        return false;
+    };
+    ids.any(|id| id != first)
 }
 
 /// Whether `hint`, a value of `addr:state` or `addr:province`, names the
@@ -290,6 +319,7 @@ mod tests {
         let ch = Some(Region {
             code: "CH".into(),
             wikidata_id: Some(39),
+            near_border: false,
         });
         // In the city of Zürich: the canton, not the city.
         assert_eq!(
@@ -299,6 +329,7 @@ mod tests {
                 state: Some(Region {
                     code: "CH-ZH".into(),
                     wikidata_id: Some(11943),
+                    near_border: false,
                 }),
             }
         );
@@ -318,18 +349,24 @@ mod tests {
                 state: Some(state),
             };
             let context = AddressContext::new(Some("CH"), &units, hints);
-            context.and_then(|c| c.state).map(|s| s.code)
+            context.and_then(|c| c.state)
         };
-        assert_eq!(hinted("AG").as_deref(), Some("CH-AG"));
-        assert_eq!(hinted("ch-zh").as_deref(), Some("CH-ZH"));
-        assert_eq!(hinted("ZÜRICH").as_deref(), Some("CH-ZH"));
-        assert_eq!(hinted("Bern"), None);
+        let code = |state| hinted(state).map(|s| s.code);
+        assert_eq!(code("AG").as_deref(), Some("CH-AG"));
+        assert_eq!(code("ch-zh").as_deref(), Some("CH-ZH"));
+        assert_eq!(code("ZÜRICH").as_deref(), Some("CH-ZH"));
+        assert_eq!(code("Bern"), None);
+        // That's near the cantons' border, but not the country's.
+        assert!(hinted("AG").expect("state").near_border);
+        let country = context(47.3, 8.305).country.expect("country");
+        assert!(!country.near_border);
         // Where two countries overlap, the hinted one, if it is there.
         let units = table.units_at(47.1, 8.02, &mut AdminLookupStats::default());
         let tags = [("addr:country", "LI")];
         let li = AddressContext::new(Some("CH"), &units, Hints::from_tags(&tags));
         let li = li.and_then(|c| c.country).expect("country");
         assert_eq!((li.code.as_str(), li.wikidata_id), ("LI", Some(347)));
+        assert!(li.near_border);
         let tags = [("addr:country", "AT")];
         let ch = AddressContext::new(Some("CH"), &units, Hints::from_tags(&tags));
         let ch = ch.and_then(|c| c.country).expect("country");
@@ -346,6 +383,7 @@ mod tests {
                 country: Some(Region {
                     code: "CH".into(),
                     wikidata_id: None,
+                    near_border: false,
                 }),
                 state: None,
             })

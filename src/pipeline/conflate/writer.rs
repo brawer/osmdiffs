@@ -2,8 +2,8 @@ use anyhow::{Context, Ok, Result};
 use arrow::array::{
     ArrayRef, RecordBatch, StructArray,
     builder::{
-        BinaryBuilder, Float32Builder, ListBuilder, MapBuilder, MapFieldNames, StringBuilder,
-        StructBuilder, TimestampMillisecondBuilder, UInt32Builder, UInt64Builder,
+        BinaryBuilder, BooleanBuilder, Float32Builder, ListBuilder, MapBuilder, MapFieldNames,
+        StringBuilder, StructBuilder, TimestampMillisecondBuilder, UInt32Builder, UInt64Builder,
     },
 };
 use arrow_buffer::builder::NullBufferBuilder;
@@ -251,6 +251,7 @@ struct RegionBuilder {
     present: NullBufferBuilder,
     codes: StringBuilder,
     wikidata_ids: StringBuilder,
+    near_border: BooleanBuilder,
 }
 
 impl RegionBuilder {
@@ -259,6 +260,7 @@ impl RegionBuilder {
             present: NullBufferBuilder::new(capacity),
             codes: StringBuilder::with_capacity(capacity, 0),
             wikidata_ids: StringBuilder::with_capacity(capacity, 0),
+            near_border: BooleanBuilder::with_capacity(capacity),
         }
     }
 
@@ -271,6 +273,8 @@ impl RegionBuilder {
                 .and_then(|r| r.wikidata_id)
                 .map(|id| format!("Q{id}")),
         );
+        self.near_border
+            .append_value(region.is_some_and(|r| r.near_border));
     }
 
     fn finish(&mut self, fields: arrow_schema::Fields) -> Result<StructArray> {
@@ -279,6 +283,7 @@ impl RegionBuilder {
             vec![
                 Arc::new(self.codes.finish()) as ArrayRef,
                 Arc::new(self.wikidata_ids.finish()) as ArrayRef,
+                Arc::new(self.near_border.finish()) as ArrayRef,
             ],
             self.present.finish(),
         )?)
@@ -1440,6 +1445,7 @@ mod schema {
                 vec![
                     Field::new("code", DataType::Utf8, NOT_NULLABLE),
                     Field::new("wikidata_id", DataType::Utf8, NULLABLE),
+                    Field::new("near_border", DataType::Boolean, NOT_NULLABLE),
                 ],
                 NULLABLE,
             )
@@ -1612,17 +1618,18 @@ mod tests {
         let path = dir.path().join("conflated.parquet");
         let mut writer = ParquetWriter::create(&path, 10, "{}")?;
         let mut ch = conflated_node_687015806(0);
-        let region = |code: &str, wikidata_id| Region {
+        let region = |code: &str, wikidata_id, near_border| Region {
             code: code.to_string(),
             wikidata_id,
+            near_border,
         };
         ch.address_context = Some(AddressContext {
-            country: Some(region("CH", Some(39))),
-            state: Some(region("CH-ZH", Some(11943))),
+            country: Some(region("CH", Some(39), false)),
+            state: Some(region("CH-ZH", Some(11943), true)),
         });
         let mut gb = conflated_node_687015806(0);
         gb.address_context = Some(AddressContext {
-            country: Some(region("GB", None)),
+            country: Some(region("GB", None, false)),
             state: None,
         });
         for mut cf in [ch, gb, conflated_node_687015806(0)] {
@@ -1664,6 +1671,16 @@ mod tests {
             wikidata.expect("wikidata_id").as_string::<i32>().value(0),
             "Q11943"
         );
+        let near_border = |region: &StructArray| {
+            let column = region.column_by_name("near_border");
+            let column = column.expect("near_border").as_boolean().clone();
+            (0..3).map(move |i| column.value(i))
+        };
+        assert_eq!(
+            near_border(country.as_struct()).take(2).collect::<Vec<_>>(),
+            [false, false]
+        );
+        assert!(near_border(state).next().expect("row 0"));
         Ok(())
     }
 
