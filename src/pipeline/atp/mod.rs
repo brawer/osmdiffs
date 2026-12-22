@@ -707,6 +707,8 @@ fn make_place(
     let mut has_kind = false;
     // `@addr:street_address` and `@addr:full`, without their `@`.
     let mut address_lines = Vec::<(String, String)>::new();
+    // Whether ATP filled `addr:street` and friends by libpostal.
+    let mut parsed_by_atp = false;
 
     for (key, val) in properties {
         // All The Places inserts an "nsi_id" for any features
@@ -746,6 +748,10 @@ fn make_place(
             address_lines.push((plain.to_string(), value));
             continue;
         }
+        if key == "@addr:parsed_by" {
+            parsed_by_atp = true;
+            continue;
+        }
         if key.starts_with('@') {
             continue;
         }
@@ -761,6 +767,21 @@ fn make_place(
     for (key, value) in address_lines {
         tags.retain(|(k, _)| *k != key);
         tags.push((key, value));
+    }
+    // Since run `2026-12-19-13-33-01`, ATP fills `addr:street`,
+    // `addr:housenumber` and `addr:unit` from `addr:street_address`
+    // by libpostal, and marks this with `@addr:parsed_by`. libpostal's
+    // split is often wrong, as `Via San Filippo Neri Snc 1` into
+    // `Via San Filippo Neri Snc` and `1`, so we drop its fields and
+    // split the line by our own rules, as before that run
+    // ([brawer/osmdiffs#1290](https://github.com/brawer/osmdiffs/issues/1290)).
+    // Without a line to split, we keep them.
+    if parsed_by_atp
+        && tags
+            .iter()
+            .any(|(k, _)| ADDRESS_LINE_KEYS.contains(&k.as_str()))
+    {
+        tags.retain(|(k, _)| !PARSED_ADDRESS_KEYS.contains(&k.as_str()));
     }
     let spider = spider.unwrap_or_else(|| spider_name.to_string());
     // ATMs we don't match yet, such as lottery booths and cryptocurrency
@@ -798,6 +819,10 @@ fn make_place(
 /// The keys of ATP's unsplit address lines, which ATP is moving to
 /// `@`-prefixed keys: `@addr:street_address` and `@addr:full`.
 const ADDRESS_LINE_KEYS: [&str; 2] = ["addr:street_address", "addr:full"];
+
+/// The keys that ATP fills by libpostal from `addr:street_address`
+/// when it marks a feature with `@addr:parsed_by`.
+const PARSED_ADDRESS_KEYS: [&str; 3] = ["addr:street", "addr:housenumber", "addr:unit"];
 
 /// Parses a GeoJSON Feature's geometry, as given -- `None` if `geojson`
 /// isn't a Feature, has no geometry, or has a geometry type `geo`
@@ -1027,6 +1052,57 @@ mod tests {
         assert_eq!(
             make(r#"{"shop":"bakery","@addr:street":"Müllerstr."}"#),
             t(&[("shop", "bakery")])
+        );
+    }
+
+    /// ATP's libpostal split, marked by `@addr:parsed_by`, is dropped
+    /// so that we split the line ourselves (#1290).
+    #[test]
+    fn test_make_place_drops_parsed_address() {
+        let make = |properties: &str| {
+            let json = format!(
+                r#"{{"type":"Feature","geometry":{{"type":"Point","coordinates":[12.5,41.9]}},"properties":{properties}}}"#
+            );
+            let place = super::make_place(&json, "s", UtcDateTime::now()).expect("place");
+            let mut tags = tags(&place)
+                .into_iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>();
+            tags.sort();
+            tags
+        };
+        assert_eq!(
+            make(
+                r#"{"amenity":"post_box","@addr:street_address":"Via San Filippo Neri Snc 1","addr:street":"Via San Filippo Neri Snc","addr:housenumber":"1","addr:unit":"1","addr:city":"Roma","@addr:parsed_by":"libpostal"}"#
+            ),
+            [
+                "addr:city=Roma",
+                "addr:street_address=Via San Filippo Neri Snc 1",
+                "amenity=post_box",
+            ]
+        );
+        // Without `@addr:parsed_by`, the source gave the fields itself.
+        assert_eq!(
+            make(
+                r#"{"amenity":"post_box","addr:street_address":"Via Roma 1","addr:street":"Via Roma","addr:housenumber":"1"}"#
+            ),
+            [
+                "addr:housenumber=1",
+                "addr:street=Via Roma",
+                "addr:street_address=Via Roma 1",
+                "amenity=post_box",
+            ]
+        );
+        // Without a line to split, libpostal's fields are all we have.
+        assert_eq!(
+            make(
+                r#"{"amenity":"post_box","addr:street":"Via Roma","addr:housenumber":"1","@addr:parsed_by":"libpostal"}"#
+            ),
+            [
+                "addr:housenumber=1",
+                "addr:street=Via Roma",
+                "amenity=post_box"
+            ]
         );
     }
 
