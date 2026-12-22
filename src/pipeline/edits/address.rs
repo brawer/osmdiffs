@@ -25,6 +25,7 @@
 //!   country, for the run log.
 
 use super::{Change, Reason, Source, Tags};
+use crate::pipeline::warning::Warning;
 use crate::utils::countries::Country;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -40,10 +41,9 @@ pub(super) const TOPIC: &str = "address";
 /// ([brawer/osmdiffs#1269](https://github.com/brawer/osmdiffs/issues/1269)).
 const ADDRESS_WARNINGS: [&str; 3] = ["direction_differs", "side_conflict", "side_nearby"];
 
-/// Whether `warning`, as `side_nearby:way/123`, is about the address.
-pub(super) fn is_address_warning(warning: &str) -> bool {
-    let code = warning.split_once(':').map_or(warning, |(code, _)| code);
-    ADDRESS_WARNINGS.contains(&code)
+/// Whether `warning`, such as `side_nearby`, is about the address.
+pub(super) fn is_address_warning(warning: &Warning) -> bool {
+    ADDRESS_WARNINGS.contains(&warning.code.as_str())
 }
 
 /// The country, by ISO 3166-1 alpha-2 code, in which `object:street`

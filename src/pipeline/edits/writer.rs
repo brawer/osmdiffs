@@ -5,6 +5,7 @@
 use super::spill::Spill;
 use super::{Change, Source};
 use crate::geometry::GeometryTally;
+use crate::pipeline::warning::Warning;
 use anyhow::Result;
 use arrow::array::{
     ArrayRef, BinaryBuilder, BooleanArray, Float32Builder, ListArray, MapBuilder, RecordBatch,
@@ -84,7 +85,7 @@ pub(crate) struct Edit {
     pub atp_geometry_wkb: Option<Vec<u8>>,
     /// For a create inside another place, that place.
     pub host: Option<Host>,
-    pub warnings: Vec<String>,
+    pub warnings: Vec<Warning>,
     pub importance: f32,
     /// Sort key only, not written.
     pub s2_cell_id: u64,
@@ -260,7 +261,7 @@ pub(super) fn schema() -> Schema {
         geo_field("geometry", NOT_NULLABLE),
         geo_field("atp_geometry", NULLABLE),
         Field::new_struct("host", host_fields(), NULLABLE),
-        string_list_field("warnings"),
+        crate::pipeline::warning::list_field("warnings"),
         Field::new("importance", DataType::Float32, NOT_NULLABLE),
     ])
 }
@@ -512,7 +513,6 @@ fn batch(schema: &SchemaRef, edits: &[Edit]) -> Result<RecordBatch> {
         .map(|e| e.topics.iter().map(|t| t.to_string()).collect())
         .collect();
     let topic_refs: Vec<&[String]> = topics.iter().map(Vec::as_slice).collect();
-    let warnings: Vec<&[String]> = edits.iter().map(|e| e.warnings.as_slice()).collect();
     let columns: Vec<ArrayRef> = vec![
         strings(edits.iter().map(|e| Some(e.id.as_str()))),
         strings(edits.iter().map(|e| Some(e.action))),
@@ -523,7 +523,7 @@ fn batch(schema: &SchemaRef, edits: &[Edit]) -> Result<RecordBatch> {
         Arc::new(geometry.finish()),
         Arc::new(atp_geometry.finish()),
         host_column(edits),
-        string_list(&field("warnings"), &warnings),
+        crate::pipeline::warning::column(edits.iter().map(|e| e.warnings.as_slice())),
         Arc::new(importance.finish()),
     ];
     Ok(RecordBatch::try_new(schema.clone(), columns)?)
@@ -691,7 +691,7 @@ mod tests {
                 ..OsmSide::default()
             }),
             atp_geometry_wkb: None,
-            warnings: vec!["wikidata_unmatched".into()],
+            warnings: vec![Warning::bare("wikidata_unmatched")],
             ..edit.clone()
         };
         let create = Edit {

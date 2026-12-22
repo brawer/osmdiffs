@@ -104,8 +104,10 @@ shows every edit (no random dot-dropping).
    {"key": "opening_hours", "old": "Mo-Fr 08:00-18:00; Apr-Oct Sa 09:00-12:00", "new": "Mo-Fr 08:00-18:00; Apr-Oct Sa 09:00-12:00",
     "reason": "needs_review", "atp": "Mo-Fr 08:00-18:30", "approved": false}]
   ```
-- `warnings` — the edit's `warnings`, joined with `;`. Only on edits
-  that have any; see [Warnings](EDITS_PARQUET.md#warnings).
+- `warnings` — the edit's `warnings` as a JSON string: an array of
+  objects with `code` and `params`, such as
+  `[{"code": "sources_disagree", "params": ["email"]}]`. Only on edits
+  that have any; see [Warnings](CONFLATED_PARQUET.md#warnings).
 - `sources` — the edit's `sources` as a JSON string: an array of
   objects with `fid`, `spider`, `fetched` (the date, such as
   `2026-11-20`) and `relation`, and `atp_ref`, `source_url`, `rule`,

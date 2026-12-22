@@ -181,7 +181,9 @@ host          STRUCT               nullable, only for creates of a place inside 
   type        UTF8                 non-null: "node" | "way" | "relation"
   id          UINT64               non-null
   name        UTF8                 nullable, the host's name in OSM
-warnings      LIST<UTF8>           non-null, may be empty, see below
+warnings      LIST<STRUCT>         non-null, may be empty, see below
+  code        UTF8                 non-null, such as "sources_disagree"
+  params      LIST<UTF8>           non-null, may be empty, such as "email"
 importance    FLOAT                non-null, 0.0 to 1.0, the highest of the sources
 ```
 
@@ -364,19 +366,13 @@ networks gets `post_office:brand=DHL;DPD`.
 
 ## Warnings
 
-| `warning` | Meaning |
-| --- | --- |
-| `sources_disagree:<family>` | Sources gave different values for `phone`, `fax`, `email`, `website`, `heritage:website`, `opening_hours` or `collection_times`, so that key isn't edited. |
-| `replaces_email` | The edit replaces an email address that isn't generic. Both may be right, such as a hotel's own address and its chain's; look before applying. |
-| `personal_email` | A new email address looks like a person's, such as `first.last@example.com`. The store published it, but look before it goes into OSM. Some store addresses get this warning too. |
-| `wikidata_unmatched` | Lining up the Wikidata IDs would drop one of OSM's IDs, so they aren't edited. |
-| `cash_differs` | The edit changes a bitcoin ATM's `cash_in` or `cash_out`. Most spiders give one value for all ATMs of the brand, such as `cash_out=no`, while a mapper who was there may know that this one pays out cash. |
-| `former_brand` | The edit replaces a brand that AllThePlaces' brand replaced. The place may still carry the old brand's signs for a while. Before applying, check recent street-level imagery, or the place itself, for the brand on the sign; older imagery may predate the rebranding. |
-| `needs_street_level_verification` | The edit adds details that aerial imagery doesn't show and that few mappers have mapped, such as what a fountain's trough is made of. Check them on the ground or on street-level photos, such as Mapillary or Panoramax, before applying. |
-| `side_conflict:<directions>` | The edit's `addr:street` ends in a side of town, such as `Memorial Drive NE`, but the AllThePlaces address names another direction, such as `SE`. The street is probably on the wrong side. See [`conflated.parquet`](CONFLATED_PARQUET.md#warnings). |
-| `direction_differs:<directions>` | The edit's `addr:street` was found by its name alone, and its directions differ from the AllThePlaces address's, as `Troy Road` for `594 N. Troy Road`. It may be another street of that name. See [`conflated.parquet`](CONFLATED_PARQUET.md#warnings). |
-| `side_nearby:<elements>` | The edit's `addr:street` ends in a side of town that the AllThePlaces address doesn't give, and a street of the same name on another side is within about 2 km, such as `way/82546462`; the elements are separated by commas, and missing if OpenStreetMap knows the street only from addresses. Check which street the place is on. See [`conflated.parquet`](CONFLATED_PARQUET.md#warnings). |
-| `hours_outside_host` | A new place inside another is open at times when its host, per OSM's `opening_hours`, is closed. One of them may be wrong. |
+`warnings` says what a reviewer should check before applying the
+edit. Each has a `code` and `params`, plain strings whose meaning
+depends on the code, as in `conflated.parquet`: `sources_disagree`
+with the params `["email"]`, or `side_nearby` with
+`["way/82546462"]`. The codes, their params and examples are listed in
+[`conflated.parquet`'s Warnings](CONFLATED_PARQUET.md#warnings). Tools
+should ignore codes they don't know, since we will add more.
 
 Warnings appear on an edit whose other changes still go out.
 

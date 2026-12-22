@@ -33,6 +33,7 @@ use crate::matchers::MatchMask;
 use crate::matchers::category::{categories, categories_agree, main_category};
 use crate::matchers::contact::Nondescript;
 use crate::pipeline::atp::camera::looks_like_google_camera_coords;
+use crate::pipeline::warning::Warning;
 use crate::utils::countries::{self, Country};
 use crate::utils::opening_hours as oh;
 use crate::utils::parquet::{get_string, get_u64};
@@ -1986,7 +1987,7 @@ fn create(members: &[&Candidate], ctx: &CreateContext) -> std::result::Result<Ed
         && let Some(host_hours) = &host.opening_hours
         && hours_outside_host(hours, host_hours)
     {
-        warnings.push("hours_outside_host".to_string());
+        warnings.push(Warning::bare("hours_outside_host"));
     }
     warnings.sort();
     warnings.dedup();
@@ -2810,7 +2811,7 @@ mod tests {
         };
         let host = edit.host.as_ref().expect("a host");
         assert_eq!((host.osm_type.as_str(), host.osm_id), ("way", 42));
-        assert_eq!(edit.warnings, ["hours_outside_host"]);
+        assert_eq!(edit.warnings, [Warning::bare("hours_outside_host")]);
     }
 
     #[test]

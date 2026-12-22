@@ -27,6 +27,7 @@
 //! make edits; see [Gate].
 
 use super::{Change, Reason, Tags, Verdict};
+use crate::pipeline::warning::Warning;
 use crate::utils::opening_hours::{
     Difference, Exception, Schedule, days_as_written, format_times, format_week, split,
     week_difference,
@@ -306,7 +307,7 @@ pub(super) fn opening_hours_changes(
     osm: &Tags,
     sources: &[(&str, &Tags)],
     gate: &Gate,
-    warnings: &mut Vec<String>,
+    warnings: &mut Vec<Warning>,
 ) -> Vec<Change> {
     let mut atp: Option<(&str, AtpHours)> = None;
     for (spider, tags) in sources {
@@ -325,7 +326,7 @@ pub(super) fn opening_hours_changes(
                 if first.schedule.week == hours.schedule.week
                     && first.public_holidays == hours.public_holidays => {}
             Some(_) => {
-                warnings.push(format!("sources_disagree:{KEY}"));
+                warnings.push(Warning::with_param("sources_disagree", KEY));
                 return Vec::new();
             }
         }
@@ -648,7 +649,10 @@ mod tests {
         assert!(warnings.is_empty());
         let changes = opening_hours_changes(&osm, &[("a", &a), ("c", &c)], &gate, &mut warnings);
         assert!(changes.is_empty());
-        assert_eq!(warnings, ["sources_disagree:opening_hours"]);
+        assert_eq!(
+            warnings,
+            [Warning::with_param("sources_disagree", "opening_hours")]
+        );
     }
 
     #[test]

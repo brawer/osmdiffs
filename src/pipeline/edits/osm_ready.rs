@@ -13,6 +13,7 @@
 
 use super::{Tags, collection_times, contact, opening_hours};
 use crate::matchers::address::{is_understood_unit, osm_unit};
+use crate::pipeline::warning::Warning;
 
 /// The keys of the state-level unit. If the `address` column has
 /// either, it replaces both of ATP's: ATP's `addr:state=東京都` becomes
@@ -85,14 +86,29 @@ pub(crate) fn osm_ready_tags(atp: &Tags, address: Option<&Tags>) -> Tags {
 /// for an editor to look at before taking them: `unparsed_unit` where
 /// ATP's own `addr:unit` is more than unit numbers, such as `Level 2`,
 /// `Westfield` or `Level 2, Shop 5`, and so stays as written
-/// ([brawer/osmdiffs#1207](https://github.com/brawer/osmdiffs/issues/1207)).
-pub(crate) fn osm_ready_warnings(atp: &Tags) -> Vec<&'static str> {
+/// ([brawer/osmdiffs#1207](https://github.com/brawer/osmdiffs/issues/1207)),
+/// and `invalid_phone` or `phone_without_country` for a phone or fax
+/// number that isn't valid and so stays as written
+/// ([brawer/osmdiffs#1177](https://github.com/brawer/osmdiffs/issues/1177)).
+pub(crate) fn osm_ready_warnings(atp: &Tags) -> Vec<Warning> {
     let mut out = Vec::new();
     if atp
         .iter()
         .any(|(k, v)| k == "addr:unit" && !v.trim().is_empty() && !is_understood_unit(v))
     {
-        out.push(UNPARSED_UNIT);
+        out.push(Warning::bare(UNPARSED_UNIT));
+    }
+    let country = atp
+        .iter()
+        .find(|(k, _)| k == "addr:country")
+        .map(|(_, v)| v.as_str());
+    for (k, v) in atp {
+        if matches!(
+            k.as_str(),
+            "phone" | "fax" | "contact:phone" | "contact:fax"
+        ) {
+            out.extend(super::contact::invalid_number_warnings(k, v, country));
+        }
     }
     out
 }
@@ -319,9 +335,19 @@ mod tests {
         assert!(warnings("100").is_empty());
         assert!(warnings("7;8").is_empty());
         assert!(warnings(" ").is_empty());
-        assert_eq!(warnings("Level 2"), [UNPARSED_UNIT]);
-        assert_eq!(warnings("Level 2, Shop 5"), [UNPARSED_UNIT]);
+        assert_eq!(warnings("Level 2"), [Warning::bare(UNPARSED_UNIT)]);
+        assert_eq!(warnings("Level 2, Shop 5"), [Warning::bare(UNPARSED_UNIT)]);
         assert!(osm_ready_warnings(&tags(&[("shop", "bakery")])).is_empty());
+        assert_eq!(
+            osm_ready_warnings(&tags(&[
+                ("shop", "bakery"),
+                ("contact:phone", "0800 FLOWERS")
+            ])),
+            [Warning::new(
+                "invalid_phone",
+                vec!["contact:phone".to_string(), "0800 FLOWERS".to_string()]
+            )]
+        );
     }
 
     #[test]
