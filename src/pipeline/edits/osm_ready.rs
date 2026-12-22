@@ -41,10 +41,15 @@ const REPLACED_ADDRESS_KEYS: [&str; 4] = [
 /// its `addr:unit`, `addr:building`, `addr:floor` and `addr:postcode`, found in that line, are added
 /// unless ATP has its own, and so is `addr:place`, the housing estate
 /// of a Bulgarian block address such as `ж.к. Люлин 6, бл. 612`. ATP's own `addr:unit` loses its unit word
-/// (`Suite 100` gives `100`), as in the `address` column.
+/// (`Suite 100` gives `100`), as in the `address` column, but where ATP's
+/// `addr:country` is the US or Canada, it keeps it in one spelling (`Ste
+/// 100` gives `Suite 100`).
 /// Other address parts, such as `addr:postcode`, stay. Values are trimmed,
 /// and empty ones dropped.
 pub(crate) fn osm_ready_tags(atp: &Tags, address: Option<&Tags>) -> Tags {
+    let us_or_canada = atp.iter().any(|(k, v)| {
+        k == "addr:country" && matches!(v.trim().to_ascii_uppercase().as_str(), "US" | "CA")
+    });
     let mut out: Tags = atp
         .iter()
         .filter(|(k, _)| address.is_none() || !REPLACED_ADDRESS_KEYS.contains(&k.as_str()))
@@ -55,7 +60,7 @@ pub(crate) fn osm_ready_tags(atp: &Tags, address: Option<&Tags>) -> Tags {
             !STATE_KEYS.contains(&k.as_str())
                 || !address.is_some_and(|a| a.iter().any(|(a, _)| STATE_KEYS.contains(&a.as_str())))
         })
-        .filter_map(|(k, v)| Some((k.clone(), osm_ready_value(k, v)?)))
+        .filter_map(|(k, v)| Some((k.clone(), osm_ready_value(k, v, us_or_canada)?)))
         .collect();
     if let Some(address) = address {
         out.extend(
@@ -101,8 +106,8 @@ pub(crate) fn osm_ready_warnings(atp: &Tags) -> Vec<&'static str> {
 pub(crate) const UNPARSED_UNIT: &str = "unparsed_unit";
 
 /// ATP's `value` for `key` as we would write it to OSM, or `None` if
-/// it is empty.
-fn osm_ready_value(key: &str, value: &str) -> Option<String> {
+/// it is empty. `us_or_canada` keeps the word of a unit.
+fn osm_ready_value(key: &str, value: &str, us_or_canada: bool) -> Option<String> {
     let value = value.trim();
     if value.is_empty() {
         return None;
@@ -112,7 +117,7 @@ fn osm_ready_value(key: &str, value: &str) -> Option<String> {
         _ if key == "opening_hours" => opening_hours::osm_ready(value),
         _ if key == "collection_times" => collection_times::osm_ready(value),
         // `Suite 100` as `100`, as the `address` column writes it.
-        _ if key == "addr:unit" => Some(osm_unit(value)),
+        _ if key == "addr:unit" => Some(osm_unit(value, us_or_canada)),
         _ => None,
     };
     Some(cleaned.unwrap_or_else(|| value.to_string()))
@@ -328,6 +333,12 @@ mod tests {
     fn atp_unit_without_unit_word() {
         let atp = tags(&[("addr:unit", " Suite 100 ")]);
         assert_eq!(osm_ready_tags(&atp, None), tags(&[("addr:unit", "100")]));
+        // In the US and Canada, with its word in one spelling (#1294).
+        let atp = tags(&[("addr:country", "US"), ("addr:unit", "Ste 100")]);
+        assert_eq!(
+            osm_ready_tags(&atp, None),
+            tags(&[("addr:country", "US"), ("addr:unit", "Suite 100")])
+        );
         let atp = tags(&[("addr:unit", "Shop No. 7 & 8")]);
         assert_eq!(osm_ready_tags(&atp, None), tags(&[("addr:unit", "7;8")]));
         let atp = tags(&[("addr:unit", "Level 2, Shop 5")]);
