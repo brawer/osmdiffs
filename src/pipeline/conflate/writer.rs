@@ -336,26 +336,6 @@ fn append_similar(builder: &mut ListBuilder<StructBuilder>, similar: &[Similar])
     builder.append(true);
 }
 
-/// Appends `warnings` as one entry of the `warnings` column.
-fn append_warnings(builder: &mut ListBuilder<StructBuilder>, warnings: &[Warning]) {
-    let entries = builder.values();
-    for warning in warnings {
-        entries
-            .field_builder::<StringBuilder>(0)
-            .expect("warnings.code")
-            .append_value(&warning.code);
-        let params = entries
-            .field_builder::<ListBuilder<StringBuilder>>(1)
-            .expect("warnings.params");
-        for param in &warning.params {
-            params.values().append_value(param);
-        }
-        params.append(true);
-        entries.append(true);
-    }
-    builder.append(true);
-}
-
 /// A single row in the conflated parquet file.
 #[derive(Debug, DeepSizeOf, Deserialize, Serialize)]
 pub struct ParquetRow {
@@ -567,18 +547,7 @@ impl ParquetWriter {
             context_present: NullBufferBuilder::new(max_rows_per_group),
             context_country: RegionBuilder::new(max_rows_per_group),
             context_state: RegionBuilder::new(max_rows_per_group),
-            warnings: ListBuilder::new(StructBuilder::new(
-                schema::warning_fields(),
-                vec![
-                    Box::new(StringBuilder::new()), // code
-                    Box::new(list_of_strings()),    // params
-                ],
-            ))
-            .with_field(Field::new(
-                "item",
-                DataType::Struct(schema::warning_fields()),
-                /* nullable */ false,
-            )),
+            warnings: crate::pipeline::warning::list_builder(),
         })
     }
 
@@ -820,7 +789,7 @@ impl ParquetWriter {
         }
         self.append_context(row.address_context.as_ref());
 
-        append_warnings(&mut self.warnings, &row.warnings);
+        crate::pipeline::warning::append(&mut self.warnings, &row.warnings);
 
         self.rows_in_group += 1;
         Ok(())
@@ -1472,11 +1441,7 @@ mod schema {
 
         // What a human reviewer should check before taking the row's
         // data into OSM; mostly empty. See `conflate::warning`.
-        let warnings = Field::new_list(
-            "warnings",
-            Field::new("item", DataType::Struct(warning_fields()), NOT_NULLABLE),
-            NOT_NULLABLE,
-        );
+        let warnings = crate::pipeline::warning::list_field("warnings");
 
         Schema::new(vec![
             atp,
@@ -1487,19 +1452,6 @@ mod schema {
             importance,
             address,
             warnings,
-        ])
-    }
-
-    /// The fields of one `warnings` list entry: its `code`, such as
-    /// `side_nearby`, and its `params`, such as `way/123`.
-    pub fn warning_fields() -> Fields {
-        Fields::from(vec![
-            Field::new("code", DataType::Utf8, NOT_NULLABLE),
-            Field::new_list(
-                "params",
-                Field::new("item", DataType::Utf8, NOT_NULLABLE),
-                NOT_NULLABLE,
-            ),
         ])
     }
 

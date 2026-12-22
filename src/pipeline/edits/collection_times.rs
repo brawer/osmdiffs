@@ -30,6 +30,7 @@
 //! [MIN_AGREEMENT] and [Gate].
 
 use super::{Change, Reason, Tags, Verdict};
+use crate::pipeline::warning::Warning;
 use crate::utils::opening_hours::Difference;
 use std::collections::{BTreeMap, HashSet};
 
@@ -488,7 +489,7 @@ pub(super) fn collection_times_changes(
     osm: &Tags,
     sources: &[(&str, &Tags)],
     gate: &Gate,
-    warnings: &mut Vec<String>,
+    warnings: &mut Vec<Warning>,
 ) -> Vec<Change> {
     let Some(kind) = kind(osm) else {
         return Vec::new();
@@ -508,7 +509,7 @@ pub(super) fn collection_times_changes(
             None => atp = Some((value, times, ph)),
             Some((_, first, first_ph)) if first.week == times.week && *first_ph == ph => {}
             Some(_) => {
-                warnings.push(format!("sources_disagree:{KEY}"));
+                warnings.push(Warning::with_param("sources_disagree", KEY));
                 return Vec::new();
             }
         }
@@ -766,7 +767,10 @@ mod tests {
             collection_times_changes(&osm, &[("a", &a), ("b", &b)], &gate, &mut warnings)
                 .is_empty()
         );
-        assert_eq!(warnings, ["sources_disagree:collection_times"]);
+        assert_eq!(
+            warnings,
+            [Warning::with_param("sources_disagree", "collection_times")]
+        );
     }
 
     #[test]

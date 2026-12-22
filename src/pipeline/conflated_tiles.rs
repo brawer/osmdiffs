@@ -74,9 +74,10 @@
 use super::edits::osm_ready::{osm_ready_tags, osm_ready_warnings};
 use super::tiles::round_importance;
 use crate::matchers::is_kind_key;
+use crate::pipeline::warning::{self, Warning};
 use crate::utils::parquet::{
     get_binary, get_f32, get_f32_if_present, get_optional_f32, get_optional_string, get_string,
-    get_string_if_present, get_struct, get_tags, get_u32, get_u64, get_warnings_if_present,
+    get_string_if_present, get_struct, get_tags, get_u32, get_u64,
 };
 use crate::{TileLayer, make_progress_bar};
 use anyhow::{Context, Result};
@@ -245,9 +246,9 @@ struct ConflatedTileRow {
     /// `addr:housenumber`, or `None` if the row has none or the file
     /// predates the column.
     address: Option<Vec<(String, String)>>,
-    /// The `warnings` column, as `side_nearby:way/123`; empty if there
-    /// are none, or the file predates them.
-    warnings: Vec<String>,
+    /// The `warnings` column, such as `side_nearby` with `way/123`;
+    /// empty if there are none, or the file predates them.
+    warnings: Vec<Warning>,
     atp_geometry_wkb: Vec<u8>,
     osm: Option<OsmSide>,
     /// `match.evidence.position`: how the ATP position was corrected
@@ -468,10 +469,13 @@ impl ConflatedTileRow {
         // What couldn't be cleaned, such as `addr:unit=Level 2` (#1207),
         // and what conflation asks to check, such as the street's side
         // (#1271).
-        let mut warnings: Vec<&str> = osm_ready_warnings(&self.atp_tags);
-        warnings.extend(self.warnings.iter().map(String::as_str));
+        let mut warnings: Vec<Warning> = osm_ready_warnings(&self.atp_tags);
+        warnings.extend(self.warnings.iter().cloned());
         if !warnings.is_empty() {
-            properties.insert("warnings".to_string(), Value::String(warnings.join(";")));
+            properties.insert(
+                "warnings".to_string(),
+                Value::String(warning::to_json(&warnings)),
+            );
         }
         properties
     }
@@ -991,7 +995,7 @@ fn extract_conflated_tile_row(batch: &RecordBatch, row: usize) -> Result<TileRow
         importance: get_f32(batch, "importance", row)?,
         atp_tags: get_tags(atp, "tags", row)?,
         address: address_tags(batch, row)?,
-        warnings: get_warnings_if_present(batch, row)?,
+        warnings: warning::read_if_present(batch, row)?,
         atp_geometry_wkb: get_binary(batch, "atp_geometry", row)?,
         osm,
         // Not in files from before the camera correction.
@@ -1505,7 +1509,10 @@ mod tests {
         let value = parse(&row.to_unmatched_detail_geojson_line(1).expect("line"));
         let props = &value["properties"];
         assert_eq!(props["atp:addr:unit"], "Level 2");
-        assert_eq!(props["warnings"], "unparsed_unit");
+        assert_eq!(
+            props["warnings"],
+            r#"[{"code":"unparsed_unit","params":[]}]"#
+        );
         let mut row = located_in_row();
         row.atp_tags
             .push(("addr:unit".to_string(), "Suite 100".to_string()));
@@ -1524,11 +1531,11 @@ mod tests {
             ("addr:housenumber".to_string(), "2700".to_string()),
             ("addr:street".to_string(), "Main Street S".to_string()),
         ]);
-        row.warnings = vec!["side_nearby:way/123".to_string()];
+        row.warnings = vec![Warning::with_param("side_nearby", "way/123")];
         let value = parse(&row.to_unmatched_detail_geojson_line(1).expect("line"));
         assert_eq!(
             value["properties"]["warnings"],
-            "unparsed_unit;side_nearby:way/123"
+            r#"[{"code":"unparsed_unit","params":[]},{"code":"side_nearby","params":["way/123"]}]"#
         );
     }
 

@@ -224,11 +224,11 @@ with `--no-tile-size-limit`.
   z13–14 `atp` detail features only.
 - `warnings` — what couldn't be made ready for OpenStreetMap in the
   `atp:*` tags (see [below](#atp-tags-ready-for-openstreetmap)),
-  followed by the row's `warnings` in `conflated.parquet` (see
-  [there](CONFLATED_PARQUET.md#warnings)), joined with `;`. A warning
-  with params has them after a colon, separated by commas, as
-  `side_nearby:way/123,way/456`. On z13–14 `part: "atp"` features
-  only, and only where there is any.
+  followed by the row's `warnings` in `conflated.parquet`, as a JSON
+  string: an array of objects with `code` and `params`, such as
+  `[{"code": "side_nearby", "params": ["way/123", "way/456"]}]`. See
+  [Warnings](CONFLATED_PARQUET.md#warnings) for the codes. On z13–14
+  `part: "atp"` features only, and only where there is any.
 - `part` (`"atp"` | `"osm"` | `"link"`) — z13–14 detail features only,
   identifying which of the (up to) three a given feature is.
 
@@ -270,7 +270,8 @@ the tiles change.
 - **Phone and fax numbers** (`phone`, `fax`, `contact:phone`,
   `contact:fax`) in international format, grouped as is usual in the
   country, such as `+49 30 45081234`. A number that doesn't parse
-  stays as it is.
+  stays as it is, and the feature gets the warning `invalid_phone` or
+  `phone_without_country`.
 - **`opening_hours` and `collection_times`** in the notation the edits
   write, such as `Mo-Fr 08:00-18:00` for
   `Mo 08:00-18:00; Tu-Fr 08:00-18:00`. A value that doesn't parse

@@ -77,6 +77,7 @@ pub(crate) use osm::{
 };
 mod tiles;
 mod upload;
+mod warning;
 mod wikidata_ids;
 
 pub fn run_pipeline(http_client: &reqwest::Client, workdir: &Path, raw_run_id: &str) -> Result<()> {

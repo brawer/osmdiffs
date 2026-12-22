@@ -4,7 +4,9 @@
 use super::agreement::values_agree;
 use super::{Change, Reason, Tags};
 use crate::matchers::contact::{Nondescript, normalize_email, normalize_url, registrable_domain};
+use crate::pipeline::warning::Warning;
 use std::collections::{HashMap, HashSet};
+use std::str::FromStr;
 
 /// How many OSM features may carry one value of a family before we
 /// take it for a value that says nothing about one place, such as
@@ -201,7 +203,7 @@ pub(super) fn heritage_changes(
     osm: &Tags,
     values: &[&str],
     shared: &HashSet<String>,
-    warnings: &mut Vec<String>,
+    warnings: &mut Vec<Warning>,
 ) -> Vec<Change> {
     let values: Vec<&str> = values
         .iter()
@@ -215,7 +217,7 @@ pub(super) fn heritage_changes(
         .iter()
         .any(|v| normalize_url(v) != normalize_url(new))
     {
-        warnings.push(format!("sources_disagree:{HERITAGE_WEBSITE}"));
+        warnings.push(Warning::with_param("sources_disagree", HERITAGE_WEBSITE));
         return Vec::new();
     }
     let old = osm
@@ -303,6 +305,53 @@ fn valid_numbers(value: &str) -> Option<Vec<String>> {
         .collect()
 }
 
+/// The warning on a phone or fax number from AllThePlaces that isn't a
+/// valid number, such as `0800 FLOWERS`
+/// ([brawer/osmdiffs#1177](https://github.com/brawer/osmdiffs/issues/1177)).
+/// Its params are the key and the number, such as `phone` and
+/// `0800 FLOWERS`.
+pub(super) const INVALID_PHONE: &str = "invalid_phone";
+
+/// The warning on a phone or fax number from AllThePlaces that lacks
+/// its country code, but is valid in the feature's `addr:country`, such
+/// as `030 4508 1234` in `DE`: most likely a spider to fix. Its params
+/// are the key, the number and the country.
+pub(super) const PHONE_WITHOUT_COUNTRY: &str = "phone_without_country";
+
+/// The warnings about the `;`-separated parts of `value`, AllThePlaces'
+/// `key` such as `phone` or `contact:fax`, that aren't valid numbers;
+/// see [INVALID_PHONE] and [PHONE_WITHOUT_COUNTRY]. `country` is the
+/// feature's `addr:country`, if any.
+pub(super) fn invalid_number_warnings(
+    key: &str,
+    value: &str,
+    country: Option<&str>,
+) -> Vec<Warning> {
+    let region = country.and_then(|c| phonenumber::country::Id::from_str(c.trim()).ok());
+    value
+        .split(';')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .filter(|part| valid_numbers(part).is_none())
+        .map(|part| {
+            let valid_there = region.is_some_and(|r| {
+                phonenumber::parse(Some(r), part).is_ok_and(|n| phonenumber::is_valid(&n))
+            });
+            match (valid_there, country) {
+                (true, Some(country)) => Warning::new(
+                    PHONE_WITHOUT_COUNTRY,
+                    vec![
+                        key.to_string(),
+                        part.to_string(),
+                        country.trim().to_string(),
+                    ],
+                ),
+                _ => Warning::new(INVALID_PHONE, vec![key.to_string(), part.to_string()]),
+            }
+        })
+        .collect()
+}
+
 /// Whether two phone or fax values share a number once parsed, even
 /// with a national trunk prefix after the country code, as OSM's
 /// `+971 02 6120860` for `+971 2 612 0860`.
@@ -366,14 +415,15 @@ pub(super) fn format_phone(value: &str) -> String {
 /// The contact changes for an OSM feature with tags `osm` at
 /// `position`, given what the AllThePlaces `sources` that matched it as
 /// `same` say, in their fixed order. Adds to `warnings` the families
-/// whose sources disagree.
+/// whose sources disagree, and the phone or fax numbers that aren't
+/// valid.
 pub(super) fn contact_changes(
     osm: &Tags,
     sources: &[ContactSource],
     nondescript: &Nondescript,
     shared: &HashSet<String>,
     position: Option<(f64, f64)>,
-    warnings: &mut Vec<String>,
+    warnings: &mut Vec<Warning>,
 ) -> Vec<Change> {
     let mut changes = Vec::new();
     let contact_form = uses_contact_form(osm);
@@ -382,8 +432,19 @@ pub(super) fn contact_changes(
         let values: Vec<(&str, Option<&str>)> = sources
             .iter()
             .filter_map(|s| Some((s.value(family)?, s.country())))
-            .filter(|(v, _)| !nondescript.is_nondescript_value(family, v))
             .filter(|(v, _)| !is_placeholder(family, v))
+            .collect();
+        // A number that doesn't validate gives no change, but a warning
+        // that says why (#1177). Before the nondescript filter, which
+        // drops values without any number it can parse.
+        if family == "phone" || family == "fax" {
+            for (v, country) in &values {
+                warnings.extend(invalid_number_warnings(family, v, *country));
+            }
+        }
+        let values: Vec<(&str, Option<&str>)> = values
+            .into_iter()
+            .filter(|(v, _)| !nondescript.is_nondescript_value(family, v))
             .filter(|(v, _)| (family != "phone" && family != "fax") || valid_numbers(v).is_some())
             .collect();
         let Some(&(atp, country)) = values.first() else {
@@ -393,7 +454,7 @@ pub(super) fn contact_changes(
             .iter()
             .any(|(other, _)| !agrees(family, other, atp, country, position))
         {
-            warnings.push(format!("sources_disagree:{family}"));
+            warnings.push(Warning::with_param("sources_disagree", family));
             continue;
         }
         let new_value = if family == "phone" || family == "fax" {
@@ -454,14 +515,14 @@ pub(super) fn contact_changes(
             continue;
         }
         if change.reason == Reason::Differs {
-            warnings.push("replaces_email".to_string());
+            warnings.push(Warning::bare("replaces_email"));
         }
         if change
             .new
             .as_deref()
             .is_some_and(|v| v.split(';').any(|p| is_personal_email(p, osm, shared)))
         {
-            warnings.push("personal_email".to_string());
+            warnings.push(Warning::bare("personal_email"));
         }
     }
     changes
@@ -767,6 +828,50 @@ mod tests {
     }
 
     #[test]
+    fn warns_about_invalid_numbers() {
+        let w = |key, value, country| invalid_number_warnings(key, value, country);
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        // A valid number.
+        assert!(w("phone", "+49 30 45081234", Some("DE")).is_empty());
+        // Without its country code, but valid in the feature's country.
+        assert_eq!(
+            w("phone", "030 4508 1234", Some("DE")),
+            [Warning::new(
+                PHONE_WITHOUT_COUNTRY,
+                s(&["phone", "030 4508 1234", "DE"])
+            )]
+        );
+        assert_eq!(
+            w("phone", "030 4508 1234", None),
+            [Warning::new(INVALID_PHONE, s(&["phone", "030 4508 1234"]))]
+        );
+        // One bad part of several.
+        assert_eq!(
+            w("contact:fax", "+41 44 123 45 67;1800 PARKING", Some("CH")),
+            [Warning::new(
+                INVALID_PHONE,
+                s(&["contact:fax", "1800 PARKING"])
+            )]
+        );
+        // On the edit, beside the changes that still go out.
+        let mut warnings = Vec::new();
+        let atp = tags(&[("phone", "1800 PARKING"), ("email", "info@example.com")]);
+        let changes = contact_changes(
+            &Tags::new(),
+            &[ContactSource { tags: &atp }],
+            &Nondescript::none(),
+            &HashSet::new(),
+            None,
+            &mut warnings,
+        );
+        assert_eq!(changes.len(), 1);
+        assert_eq!(
+            warnings,
+            [Warning::new(INVALID_PHONE, s(&["phone", "1800 PARKING"]))]
+        );
+    }
+
+    #[test]
     fn keeps_other_page_of_same_site() {
         assert!(
             changes(
@@ -867,11 +972,11 @@ mod tests {
                 &[("email", "rooms@atriahotel.com")],
                 &[("email", "reservationblr@radisson.com")]
             ),
-            (1, vec!["replaces_email".to_string()])
+            (1, vec![Warning::bare("replaces_email")])
         );
         assert_eq!(
             run(&[], &[("email", "Jens.Eichmann@amag.ch")]),
-            (1, vec!["personal_email".to_string()])
+            (1, vec![Warning::bare("personal_email")])
         );
         assert_eq!(
             run(&[], &[("email", "hotel.zurich@example.ch")]),
@@ -921,7 +1026,7 @@ mod tests {
         let page = "https://npgallery.nps.gov/AssetDetail/NRIS/76000236";
         let index = "https://www.nps.gov/subjects/nationalregister/index.htm";
         let mut warnings = Vec::new();
-        let run = |osm: &[(&str, &str)], shared: &HashSet<String>, w: &mut Vec<String>| {
+        let run = |osm: &[(&str, &str)], shared: &HashSet<String>, w: &mut Vec<Warning>| {
             heritage_changes(&tags(osm), &[page], shared, w)
                 .into_iter()
                 .map(|c| (c.key, c.old, c.new, c.reason.as_str()))
