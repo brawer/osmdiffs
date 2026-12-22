@@ -218,7 +218,7 @@ pub(crate) fn split_street_address(line: &str) -> SplitAddress<'_> {
     if no_number && let Some(parts) = super::nonumber::split_no_number(line) {
         return SplitAddress::NoNumber(parts);
     }
-    match split_segments(line) {
+    match split_segments(line).or_else(|| split_glued(line)) {
         Some((street, housenumber)) => SplitAddress::Street {
             street,
             housenumber,
@@ -698,6 +698,66 @@ fn split_segments(line: &str) -> Option<(&str, &str)> {
         }
     }
     None
+}
+
+/// German street types that a house number may follow without a space,
+/// as in `Kirchstr.4` or `KÖNIGSTRASSE46`. Lowercase.
+const GLUED_STREET_TYPES: &[&str] = &[
+    "str.", "str", "straße", "strasse", "gasse", "weg", "platz", "allee", "ring", "damm", "ufer",
+    "chaussee",
+];
+
+/// A German street and its house number without a space between them,
+/// in the first part of `line`: `Kirchstr.` and `4` for `Kirchstr.4`,
+/// `Pragerstr.` and `145` for `Pragerstr.145, Wien, 1210`,
+/// `KÖNIGSTRASSE` and `46` for `KÖNIGSTRASSE46`, `Schanzenstr.` and
+/// `6-20` for `Schanzenstr.6-20`. Only after a street type of
+/// [GLUED_STREET_TYPES], so that road numbers such as `A6` and parcels
+/// such as `C89` stay whole.
+fn split_glued(line: &str) -> Option<(&str, &str)> {
+    let seg = line.split(',').next()?.trim();
+    let mut prev = None;
+    let mut at = None;
+    for (i, c) in seg.char_indices() {
+        if c.is_ascii_digit()
+            && prev.is_some_and(|p: char| p.is_alphabetic() || p == '.' || p == '-')
+            && is_glued_number(&seg[i..])
+        {
+            at = Some(i);
+            break;
+        }
+        prev = Some(c);
+    }
+    let at = at?;
+    let street = seg[..at].trim_end_matches('-');
+    let lower = street.to_lowercase();
+    if !GLUED_STREET_TYPES.iter().any(|t| lower.ends_with(t)) {
+        return None;
+    }
+    Some((street, &seg[at..]))
+}
+
+/// Whether `s` is a house number that may be glued to its street: digits,
+/// then maybe one letter (`94b`, `94 b`) or a range (`6-20`, `50-52`).
+fn is_glued_number(s: &str) -> bool {
+    let s = s.trim();
+    let digits = s.bytes().take_while(u8::is_ascii_digit).count();
+    if digits == 0 || digits > 4 {
+        return false;
+    }
+    let rest = s[digits..].trim_start();
+    if rest.is_empty() {
+        return true;
+    }
+    if let Some(range) = rest.strip_prefix('-') {
+        let range = range.trim_start();
+        let n = range.bytes().take_while(u8::is_ascii_digit).count();
+        return n > 0
+            && n <= 4
+            && range[n..].chars().all(|c| c.is_ascii_alphabetic())
+            && range[n..].len() <= 1;
+    }
+    rest.chars().count() == 1 && rest.chars().all(|c| c.is_alphabetic())
 }
 
 /// `seg` up to a dash between spaces that isn't part of a house number
@@ -1508,5 +1568,39 @@ mod tests {
         assert_eq!(len("12ab"), 0);
         assert_eq!(len("5 S/N"), 1);
         assert_eq!(len("a1"), 0);
+    }
+}
+
+#[cfg(test)]
+mod glued_tests {
+    use super::{SplitAddress, split_street_address};
+
+    // The test addresses below are from AllThePlaces, run 2026-12-19.
+    #[test]
+    fn test_glued_house_numbers() {
+        let split = |line| match split_street_address(line) {
+            SplitAddress::Street {
+                street,
+                housenumber,
+            } => Some((street, housenumber)),
+            _ => None,
+        };
+        assert_eq!(split("Kirchstr.4"), Some(("Kirchstr.", "4")));
+        assert_eq!(split("KÖNIGSTRASSE46"), Some(("KÖNIGSTRASSE", "46")));
+        assert_eq!(split("Schäferweg73"), Some(("Schäferweg", "73")));
+        assert_eq!(
+            split("Pragerstr.145, Wien, 1210"),
+            Some(("Pragerstr.", "145"))
+        );
+        assert_eq!(split("Schanzenstr.6-20"), Some(("Schanzenstr.", "6-20")));
+        assert_eq!(split("CENTROALLEE56-57"), Some(("CENTROALLEE", "56-57")));
+        assert_eq!(
+            split("Asterlagerstr.94 b"),
+            Some(("Asterlagerstr.", "94 b"))
+        );
+        assert_eq!(split("Seetalstr-50"), Some(("Seetalstr", "50")));
+        assert_eq!(split("Plaz142"), None);
+        assert_eq!(split("Raststätte West a6"), None);
+        assert_eq!(split("ZONE INDUSTRIELLE C89"), None);
     }
 }
