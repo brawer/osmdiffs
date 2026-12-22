@@ -20,6 +20,7 @@ mod postcode;
 mod quebec;
 mod side;
 mod split;
+mod tail;
 mod turkish;
 mod unit;
 mod unparsed;
@@ -36,6 +37,7 @@ pub(crate) use postcode::{osm_postcode, postcodes};
 pub(crate) use quebec::same_french_street;
 pub(crate) use side::{base as street_base, directions, only_directions, side as street_side};
 pub(crate) use split::{SplitAddress, split_street_address};
+pub(crate) use tail::{TailKind, tail_units, unit_tail};
 pub(crate) use turkish::{
     mend_turkish_street, neighbourhood_base, neighbourhood_key, turkish_neighbourhood,
     turkish_title_case,

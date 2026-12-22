@@ -57,13 +57,13 @@
 use super::evidence::house_number;
 use super::warning::{Warning, osm_element};
 use crate::matchers::address::{
-    Crossing, NoNumber, Parcel, SplitAddress, bare_units, block_number, buildings,
+    Crossing, NoNumber, Parcel, SplitAddress, TailKind, bare_units, block_number, buildings,
     canadian_unit_civic, directions, estate_key, floors, hash_units, highway, loose_key,
     mend_turkish_street, microdistrict_key, named_floors, neighbourhood_base, neighbourhood_key,
     only_directions, osm_house_number, osm_postcode, osm_unit, postcodes, ref_key, ref_keys,
     road_names, same_french_street, same_microdistrict, split_street_address, street_base,
-    street_side, tidy_milestone, turkish_neighbourhood, turkish_title_case, units, unparsed,
-    village_key,
+    street_side, tail_units, tidy_milestone, turkish_neighbourhood, turkish_title_case, unit_tail,
+    units, unparsed, village_key,
 };
 use crate::matchers::street::{
     StreetWords, match_key, same_but_trailing_direction, same_words, street_key,
@@ -243,6 +243,9 @@ pub(super) struct Counts {
     /// Street lookups that found a street with another type or
     /// direction, or without one; see [Streets::find_loose].
     loose: AtomicU64,
+    /// Street lookups that found a street once a unit or floor after it
+    /// was taken off, as in `401 Main St 200`; see [unit_tail].
+    unit_tail: AtomicU64,
     /// Found addresses with the warning [DIRECTION_DIFFERS].
     direction_differs: AtomicU64,
     /// Found addresses with the warning [SIDE_CONFLICT].
@@ -511,6 +514,13 @@ impl<'a> Streets<'a> {
                 let mut taken = used.clone();
                 taken.extend(found.iter().map(|u| u.text));
                 found.extend(hash_units(line, &taken));
+                // `B` in `2424 Main St.STE B`, and `200` in `401 Main St
+                // 200`, which only might be a unit.
+                taken.extend(found.iter().map(|u| u.text));
+                let (bare, worded): (Vec<_>, Vec<_>) = tail_units(line, &taken)
+                    .into_iter()
+                    .partition(|(_, bare)| *bare);
+                found.extend(worded.into_iter().map(|(u, _)| u));
                 if found.is_empty() {
                     // Not `3167` in `3165 Broadway, 3167`, which is
                     // more likely the end of a range of house numbers.
@@ -519,6 +529,7 @@ impl<'a> Streets<'a> {
                         .find(|(k, _)| k == "addr:housenumber")
                         .and_then(|(_, v)| v.parse::<u32>().ok().map(|n| (n, v.len())));
                     guessed = bare_units(line, &taken);
+                    guessed.extend(bare.into_iter().map(|(u, _)| u));
                     guessed.retain(|u| {
                         let text = u.text;
                         !number.is_some_and(|(n, len)| {
@@ -1104,17 +1115,31 @@ impl<'a> Streets<'a> {
                 return lookup;
             }
         };
-        used.extend([street, housenumber]);
         // Only for a plain street and house number: at a corner, the
         // other street may be on another side of the same name.
-        let mut loose = false;
-        let found = match self.find_street(atp, street) {
-            Err(Lookup::NoStreet) => {
-                loose = true;
-                self.find_loose(atp, street)
-            }
-            found => found,
+        let find = |street: &str| match self.find_street(atp, street) {
+            Err(Lookup::NoStreet) => (self.find_loose(atp, street), true),
+            found => (found, false),
         };
+        let (mut found, mut loose) = find(street);
+        let mut street = street;
+        // `401 Main St 200`, `2424 Main St SUITE`: a unit or floor
+        // after the street, in the US and Canada; see [unit_tail].
+        if matches!(found, Err(Lookup::NoStreet))
+            && in_us_or_canada(atp)
+            && let Some(tail) = unit_tail(street)
+        {
+            let (tail_found, tail_loose) = find(tail.street);
+            if tail_found.is_ok() {
+                self.counts.unit_tail.fetch_add(1, Ordering::Relaxed);
+                (found, loose, street) = (tail_found, tail_loose, tail.street);
+                // A unit word without a number says nothing.
+                if tail.kind == TailKind::Word {
+                    used.push(tail.text);
+                }
+            }
+        }
+        used.extend([street, housenumber]);
         match found {
             Ok(name) => {
                 let mut tags = vec![
@@ -1928,6 +1953,7 @@ impl<'a> Streets<'a> {
             without_side = get(&c.without_side),
             french_order = get(&c.french_order),
             loose = get(&c.loose),
+            unit_tail = get(&c.unit_tail),
             direction_differs = get(&c.direction_differs),
             side_conflict = get(&c.side_conflict),
             side_nearby = get(&c.side_nearby),
@@ -2084,6 +2110,12 @@ fn is_hungary(atp: &Place) -> bool {
             country(ll.lng.deg(), ll.lat.deg()).is_some_and(|c| c.code() == "HU")
         }
     }
+}
+
+/// Whether `atp` lies in the US or Canada.
+fn in_us_or_canada(atp: &Place) -> bool {
+    let ll = s2::latlng::LatLng::from(CellID(atp.s2_cell_id));
+    country(ll.lng.deg(), ll.lat.deg()).is_some_and(|c| matches!(c.code(), "US" | "CA"))
 }
 
 /// Whether `atp` is a post box (`amenity=post_box`).
@@ -3962,6 +3994,127 @@ mod tests {
             address(za, &line("1501 Main St, 105")),
             (s("1501"), s(""), vec![s("105")])
         );
+    }
+
+    #[test]
+    fn test_us_unit_tail() {
+        // https://github.com/brawer/osmdiffs/issues/1294
+        let dir = tempfile::tempdir().unwrap();
+        // New York, Ottawa and Johannesburg.
+        let (us, ca, za) = ((40.71, -74.0), (45.42, -75.69), (-26.2, 28.04));
+        let mut rows = Vec::new();
+        for (lat, lng) in [us, ca, za] {
+            rows.push((lat, lng, "Main Street", "Main Street"));
+            rows.push((lat, lng, "Polaris Parkway", "Polaris Parkway"));
+            rows.push((lat, lng, "Highway 198", "Highway 198"));
+        }
+        let streets = Streets::new(Some(table(dir.path(), &rows)), None);
+        let address = |at: (f64, f64), line: &str| {
+            let a = streets
+                .address(
+                    &place(at.0, at.1, &[("addr:street_address", line)]),
+                    None::<std::iter::Empty<_>>,
+                )
+                .expect("found");
+            let tag = |key: &str| {
+                a.tags
+                    .iter()
+                    .find(|(k, _)| k == key)
+                    .map(|(_, v)| v.clone())
+                    .unwrap_or_default()
+            };
+            let unparsed: Vec<String> = a.unparsed.iter().map(|u| u.text.clone()).collect();
+            let warnings: Vec<String> = a.warnings.iter().map(|w| w.code.clone()).collect();
+            (
+                format!(
+                    "{} {} unit={} floor={}",
+                    tag("addr:housenumber"),
+                    tag("addr:street"),
+                    tag("addr:unit"),
+                    tag("addr:floor")
+                ),
+                unparsed,
+                warnings,
+            )
+        };
+        let s = |v: &str| v.to_string();
+        let found = |v: &str| (s(v), Vec::<String>::new(), Vec::<String>::new());
+        let guessed = |v: &str| (s(v), Vec::<String>::new(), vec![s(UNIT_GUESSED)]);
+        // A bare number or letter only might be a unit.
+        assert_eq!(
+            address(us, "401 Main St 200"),
+            guessed("401 Main Street unit=200 floor=")
+        );
+        assert_eq!(
+            address(ca, "401 Main St 200"),
+            guessed("401 Main Street unit=200 floor=")
+        );
+        assert_eq!(
+            address(us, "1500 Polaris Pkwy. 2260"),
+            guessed("1500 Polaris Parkway unit=2260 floor=")
+        );
+        assert_eq!(
+            address(us, "145 Main St A"),
+            guessed("145 Main Street unit=A floor=")
+        );
+        // A unit word says it is one.
+        assert_eq!(
+            address(us, "1982 Main St Ste104"),
+            found("1982 Main Street unit=104 floor=")
+        );
+        assert_eq!(
+            address(us, "209 Main St Unit6"),
+            found("209 Main Street unit=6 floor=")
+        );
+        assert_eq!(
+            address(us, "2424 Main St.STE B"),
+            found("2424 Main Street unit=B floor=")
+        );
+        assert_eq!(
+            address(us, "1404 Main St Ste EF"),
+            found("1404 Main Street unit=EF floor=")
+        );
+        // Without a number, the word is dropped.
+        assert_eq!(
+            address(us, "2424 Main St SUITE"),
+            found("2424 Main Street unit= floor=")
+        );
+        assert_eq!(
+            address(us, "301 Main St Space"),
+            found("301 Main Street unit= floor=")
+        );
+        assert_eq!(
+            address(us, "3663 Main St 2nd Floor"),
+            found("3663 Main Street unit= floor=2")
+        );
+        // As before.
+        assert_eq!(
+            address(us, "1982 Main St Ste 104"),
+            found("1982 Main Street unit=104 floor=")
+        );
+        assert_eq!(
+            address(us, "16 Main St #101"),
+            found("16 Main Street unit=101 floor=")
+        );
+        // Not outside the US and Canada.
+        assert_eq!(
+            streets.lookup(&place(
+                za.0,
+                za.1,
+                &[("addr:street_address", "401 Main St 200")]
+            )),
+            Lookup::NoStreet
+        );
+        // Not after a numbered road.
+        assert_eq!(
+            streets.lookup(&place(
+                us.0,
+                us.1,
+                &[("addr:street_address", "818 Highway 198 198")]
+            )),
+            Lookup::NoStreet
+        );
+        assert_eq!(streets.counts.unit_tail.load(Ordering::Relaxed), 11);
     }
 
     #[test]
