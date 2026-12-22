@@ -265,6 +265,7 @@ fn split_house_number(street: &str) -> Option<(&str, &str)> {
         | SplitAddress::Microdistrict { .. }
         | SplitAddress::Place { .. }
         | SplitAddress::NoNumber(_)
+        | SplitAddress::Parcel(_)
         | SplitAddress::StreetOnly { .. }
         | SplitAddress::Crossing(_)
         | SplitAddress::Corner

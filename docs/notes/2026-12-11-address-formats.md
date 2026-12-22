@@ -2646,7 +2646,8 @@ common forms:
   after its Roman numeral: `02 Fő utca 49.`, `XV, 15 Késmárk utca
   10.`
 - A cadastral parcel number (*helyrajzi szám*, `hrsz.`) instead of a
-  house number: `Rákóczi út hrsz 483.`, `5734/4 hrsz.`
+  house number: `Rákóczi út hrsz 483.`, `5734/4 hrsz.`; see "Parcel
+  numbers" below.
 - Streets named after a date, which end in an ordinal too: `Március
   15.`, `Május 1. utca`.
 
@@ -2666,7 +2667,7 @@ In `split.rs`:
   also `Hauptstr.5` elsewhere) or after a Hungarian street type
   (`út30`).
 - `hrsz` and `helyrajzi` make the number next to them no house
-  number.
+  number, but a parcel number (see "Parcel numbers" below).
 - With a dot, a Hungarian month before the number makes it a date
   (`Március 15.`), not a house number.
 
@@ -2700,12 +2701,40 @@ dot (`08 Rozgonyi utca 2/B`), which still gives the district as the
 house number, and the rest are lines that libpostal parsed wrongly
 (`Kossuth u.12-16.` as `16`) or roads with a kilometre.
 
+### Parcel numbers
+
+OSM Hungary tags a cadastral parcel number (*helyrajzi szám*,
+`hrsz.`) given instead of a house number as
+[`addr:conscriptionnumber`](https://wiki.openstreetmap.org/wiki/Hungary/Jel%C3%B6l%C3%A9si_p%C3%A9ld%C3%A1k),
+with the leading zero kept, since `051/2` (outskirts) and `51/2` (in
+town) are different parcels. If the place has a house number too,
+the parcel number is left out. A parcel number is unique within its
+town, so an address may have it without a street. `addr:parcel` (6
+uses on taginfo, 2026-12-22) and `addr:hrsz` (none) aren't used.
+
+`parcel.rs` finds the word `hrsz` (also `HRSZ.`, `hrsz:`, `hrsz-ú`,
+joined as in `Hrsz034/22` or `3437/87hrsz.`) or `helyrajzi`, and the
+parcel number beside it, after (`Rákóczi út hrsz 483.`) or before
+(`Dózsa György út 3010/9 hrsz.`). The street is the part of the line
+before both, without a Budapest district; `Külterület` and
+`Belterület` (outskirts, inner area) are no street. A house number at
+the end of that part wins: `Promontor utca 95. 222633 hrsz.` gives
+`95`. In `conflate`, only where the feature is in Hungary (by
+`addr:country`, or else by its location), the address gets
+`addr:conscriptionnumber` and, if the line names one that OSM has
+nearby, `addr:street`. Elsewhere, as in Czechia and Slovakia,
+`addr:conscriptionnumber` means something else.
+
+Of the 193 lines that mention `hrsz` among the 12,874 above, 185 now
+give a parcel number, 149 of them with a street and 36 without. Six
+give a house number instead. Two stay unsplit, with a range or a
+building in the parcel number (`1225/7-16`, `15785/5/A/4`).
+
 ### Not yet handled
 
 - Roads and kilometres (`11-es út 17. km`, `M1 autópálya 93. kmsz`,
   `M7 autópálya I. 83 km`) and numbered main roads (`4.sz. fkl. út`,
   `26. sz. főút`), which have no house number.
-- Parcel numbers, which have no OSM key in addresses.
 - A letter after a dot (`SOPRONI UT 66.H`, `BALFI UT 160.B`, 12
   lines).
 - A Budapest district before a house number without a dot.

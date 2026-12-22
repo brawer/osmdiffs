@@ -257,12 +257,13 @@ fn same_value(key: &str, old: &str, new: &str) -> bool {
 }
 
 /// Whether two `address` columns give the same street and house
-/// number. The street is OSM's spelling in both, so it compares as is;
+/// number, or parcel number. The street is OSM's spelling in both, so it compares as is;
 /// the house numbers compare without case.
 fn same_address(a: &Tags, b: &Tags) -> bool {
     get(a, "addr:street") == get(b, "addr:street")
         && get(a, "addr:housenumber").map(str::to_lowercase)
             == get(b, "addr:housenumber").map(str::to_lowercase)
+        && get(a, "addr:conscriptionnumber") == get(b, "addr:conscriptionnumber")
 }
 
 #[cfg(test)]
