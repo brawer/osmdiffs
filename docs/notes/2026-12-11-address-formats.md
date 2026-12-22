@@ -1460,8 +1460,24 @@ OSM has no key for it. On the
 `ref` is the number on the box's plate, and `post_box:apertures`
 counts its slots (3,483 uses on taginfo, 2026-12-21). taginfo counts
 1 use of `post_box:count` and none of `post_box:number`, and none of
-the spider's refs in OSM. So the number goes into no tag. It counts
-as understood, and no longer shows up in `address.unparsed`.
+the spider's refs in OSM.
+
+Rather than drop the number, a feature tagged `amenity=post_box`
+gets it in `post_box:ref`, a key of our own: `post_box:ref=1` for
+`Via Roma Snc 1`. Other post box properties live under `post_box:`
+(`post_box:type`, `post_box:apertures`), and taginfo counts 2 uses
+of `post_box:ref`. We avoided these keys:
+
+- `ref`, which the spider fills with the box's own identifier.
+- `ref:post_box`, since `ref:*` names the body that issued an
+  identifier (`ref:IFOPT`), and on a post box it would read as
+  another `ref`.
+- `addr:post_box` (2 uses) and `addr:postbox` (932), which hold the
+  post office box of an address (`BP 80836`, `CP 4304`, `PO Box
+  524`), not a number on a post box.
+
+The number counts as understood, for post boxes and other features
+alike, and no longer shows up in `address.unparsed`.
 
 ### More after `S/N`, and places before it (#1201)
 

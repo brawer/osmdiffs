@@ -1078,14 +1078,22 @@ impl<'a> Streets<'a> {
             }
             // `Calle Mayor S/N`
             Parts::NoNumber(parts) => {
-                // `Via Roma Snc 1`: the post box number goes into no tag.
+                // `Via Roma Snc 1`, as Poste Italiane writes its post boxes.
                 used.extend(parts.post_box);
                 let lookup = self.lookup_no_number(atp, parts.street, used);
                 // `Estrada Nacional 204, Lagoa, s/n`, if `Lagoa` is no street.
-                return match (lookup, parts.before) {
+                let mut lookup = match (lookup, parts.before) {
                     (Lookup::NoStreet, Some(before)) => self.lookup_no_number(atp, before, used),
                     (lookup, _) => lookup,
                 };
+                // OSM has no key for the number, so we made one up; see
+                // "Post box numbers" in `docs/notes/2026-12-11-address-formats.md`.
+                if let (Lookup::Found(tags), Some(number)) = (&mut lookup, parts.post_box)
+                    && is_post_box(atp)
+                {
+                    tags.push(("post_box:ref".to_string(), number.to_string()));
+                }
+                return lookup;
             }
         };
         used.extend([street, housenumber]);
@@ -2009,6 +2017,13 @@ fn split(atp: &Place) -> Result<(Parts<'_>, Option<&str>), Lookup> {
         SplitAddress::Unsplit => return Err(Lookup::Unsplit),
     };
     Ok((parts, Some(line)))
+}
+
+/// Whether `atp` is a post box (`amenity=post_box`).
+fn is_post_box(atp: &Place) -> bool {
+    atp.tags
+        .iter()
+        .any(|(k, v)| k == "amenity" && v == "post_box")
 }
 
 /// The units that ATP's `addr:unit` names, in lowercase: `22` for
@@ -3362,6 +3377,23 @@ mod tests {
         assert_eq!(lookup("CALLE MAYOR, SN, 28013 Madrid"), no_number);
         assert_eq!(lookup("Calle Desconocida S/N"), Lookup::NoStreet);
         assert_eq!(lookup("Calle Mayor S/N Sector III"), no_number);
+        assert_eq!(lookup("Calle Mayor Snc 1"), no_number);
+        let post_box = place(
+            lat,
+            lng,
+            &[
+                ("addr:street_address", "Calle Mayor Snc 1"),
+                ("amenity", "post_box"),
+            ],
+        );
+        assert_eq!(
+            streets.lookup(&post_box),
+            tags(&[
+                ("addr:street", "Calle Mayor"),
+                ("nohousenumber", "yes"),
+                ("post_box:ref", "1"),
+            ])
+        );
         // `Lagoa` is a village, not a street.
         assert_eq!(lookup("Calle Mayor, Lagoa, s/n"), no_number);
         assert_eq!(

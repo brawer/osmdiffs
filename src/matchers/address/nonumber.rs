@@ -80,8 +80,8 @@ pub(crate) struct NoNumber<'a> {
     /// where `Lagoa` is a village. Looked up if `street` isn't found.
     pub(crate) before: Option<&'a str>,
     /// The number of a post box after `Snc`: `1` for `Via Roma Snc 1`,
-    /// as Poste Italiane writes it. OSM has no key for it, so it goes
-    /// into no tag.
+    /// as Poste Italiane writes it. OSM has no key for it, so a post
+    /// box gets it in `post_box:ref`, a key of our own.
     pub(crate) post_box: Option<&'a str>,
 }
 
