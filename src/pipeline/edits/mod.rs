@@ -63,6 +63,7 @@ pub(crate) use writer::DISCLAIMER;
 use crate::make_progress_bar;
 use crate::matchers::brand_names::NsiNames;
 use crate::matchers::contact::Nondescript;
+use crate::pipeline::warning::Warning;
 use anyhow::{Context, Result};
 use indicatif::MultiProgress;
 use rayon::prelude::*;
@@ -207,9 +208,9 @@ pub(crate) struct Source {
     /// street spelled as in OSM; see [address].
     pub address: Option<Tags>,
     /// The `warnings` column of `conflated.parquet`, what a reviewer
-    /// should check, as `side_nearby:way/123`.
+    /// should check, such as `side_nearby` with `way/123`.
     #[serde(default)]
-    pub warnings: Vec<String>,
+    pub warnings: Vec<Warning>,
 }
 
 impl Source {
@@ -254,7 +255,7 @@ pub(crate) struct Decision {
     pub changes: Vec<Change>,
     #[serde(deserialize_with = "spill::static_strs")]
     pub topics: Vec<&'static str>,
-    pub warnings: Vec<String>,
+    pub warnings: Vec<Warning>,
 }
 
 /// What the rules need besides the feature itself.
@@ -408,7 +409,7 @@ pub(crate) fn decide(element: &mut Element, ctx: &RuleContext) -> Option<Decisio
             decision.topics.retain(|t| *t != "wikidata");
         }
         decision.topics.push(rebrand::TOPIC);
-        decision.warnings.push(rebrand::WARNING.to_string());
+        decision.warnings.push(Warning::bare(rebrand::WARNING));
         decision.changes.extend(changes);
     }
     // No hours for an ATM or money transfer agent: ATP often gives the
@@ -446,7 +447,7 @@ pub(crate) fn decide(element: &mut Element, ctx: &RuleContext) -> Option<Decisio
         decision.topics.push(fountain::TOPIC);
         decision
             .warnings
-            .push(NEEDS_STREET_LEVEL_VERIFICATION.to_string());
+            .push(Warning::bare(NEEDS_STREET_LEVEL_VERIFICATION));
         decision.changes.extend(changes);
     }
     // A post box or parcel locker matched as `same`: when post is
@@ -524,7 +525,7 @@ pub(crate) fn decide(element: &mut Element, ctx: &RuleContext) -> Option<Decisio
         if host_service::changes_cash(&tags, osm) {
             decision
                 .warnings
-                .push(host_service::CASH_DIFFERS.to_string());
+                .push(Warning::bare(host_service::CASH_DIFFERS));
         }
         match &mut partner {
             None => partner = Some(tags),
@@ -998,12 +999,15 @@ mod tests {
         assert!(decision.warnings.is_empty());
         // The address's warnings go with its changes.
         migros.warnings = vec![
-            "side_nearby:way/123".to_string(),
-            "something_else".to_string(),
+            Warning::with_param("side_nearby", "way/123"),
+            Warning::bare("something_else"),
         ];
         element.sources = vec![migros.clone()];
         let decision = ctx_decide(&mut element).expect("decision");
-        assert_eq!(decision.warnings, ["side_nearby:way/123"]);
+        assert_eq!(
+            decision.warnings,
+            [Warning::with_param("side_nearby", "way/123")]
+        );
         migros.atp_point = Some((13.4, 52.5)); // Berlin, Germany
         element.sources = vec![migros];
         assert_eq!(ctx_decide(&mut element), None);
@@ -1195,7 +1199,7 @@ mod tests {
                 Reason::Differs
             )]
         );
-        assert_eq!(decision.warnings, ["cash_differs"]);
+        assert_eq!(decision.warnings, [Warning::bare("cash_differs")]);
     }
 
     #[test]
@@ -1266,7 +1270,7 @@ mod tests {
         assert_eq!(decision.topics, ["contact", "brand"]);
         let keys: Vec<&str> = decision.changes.iter().map(|c| c.key.as_str()).collect();
         assert_eq!(keys, ["brand", "brand:wikidata", "name", "phone"]);
-        assert_eq!(decision.warnings, ["former_brand"]);
+        assert_eq!(decision.warnings, [Warning::bare("former_brand")]);
     }
 
     #[test]

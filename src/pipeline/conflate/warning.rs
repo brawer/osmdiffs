@@ -2,31 +2,11 @@
 //! should check before taking a row's data into OSM, such as an address
 //! whose street may be on another side of town
 //! ([brawer/osmdiffs#1271](https://github.com/brawer/osmdiffs/issues/1271)).
-//! Each warning has a code, which says what to check, and parameters,
-//! plain strings whose meaning depends on the code, such as the OSM
-//! elements (`way/123`) of the other streets. Most rows have none.
+//! Most rows have none. See [crate::pipeline::warning] for the shape,
+//! which `edits.parquet` shares.
 
 use crate::pipeline::osm::{decode_feature_id, osm_type_str};
-use deepsize::DeepSizeOf;
-use serde::{Deserialize, Serialize};
-
-/// A warning about a row of `conflated.parquet`; see the module docs.
-#[derive(Clone, Debug, DeepSizeOf, Deserialize, Eq, PartialEq, Serialize)]
-pub(super) struct Warning {
-    /// What to check, such as `side_nearby`.
-    pub(super) code: String,
-    /// The details, such as `way/123`; their meaning depends on `code`.
-    pub(super) params: Vec<String>,
-}
-
-impl Warning {
-    pub(super) fn new(code: &str, params: Vec<String>) -> Warning {
-        Warning {
-            code: code.to_string(),
-            params,
-        }
-    }
-}
+pub(super) use crate::pipeline::warning::Warning;
 
 /// An OSM element by its feature ID (`encode_feature_id`) as people
 /// write it, such as `way/123` or `relation/456`; `None` for 0, which

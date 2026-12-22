@@ -8,6 +8,7 @@
 use super::{Change, Reason, Tags};
 use crate::matchers::brand_names::{NsiNames, name_key};
 use crate::matchers::parse_wikidata_id;
+use crate::pipeline::warning::Warning;
 use std::collections::HashMap;
 
 /// The keys whose Wikidata IDs we add or line up.
@@ -69,7 +70,7 @@ pub(super) fn wikidata_changes(
     sources: &[&Tags],
     nsi: &NsiNames,
     position: Option<(f64, f64)>,
-    warnings: &mut Vec<String>,
+    warnings: &mut Vec<Warning>,
 ) -> Vec<Change> {
     let mut changes = Vec::new();
     for key in KEYS {
@@ -108,7 +109,7 @@ pub(super) fn wikidata_changes(
             .iter()
             .any(|id| id.is_none_or(|id| !new_ids.contains(&id)))
         {
-            warnings.push("wikidata_unmatched".to_string());
+            warnings.push(Warning::bare("wikidata_unmatched"));
             continue;
         }
         let new = new_ids
@@ -138,7 +139,7 @@ mod tests {
             .collect()
     }
 
-    fn run(osm: &[(&str, &str)], atp: &[&[(&str, &str)]]) -> (Vec<Triple>, Vec<String>) {
+    fn run(osm: &[(&str, &str)], atp: &[&[(&str, &str)]]) -> (Vec<Triple>, Vec<Warning>) {
         let atp: Vec<Vec<(String, String)>> = atp.iter().map(|t| tags(t)).collect();
         let refs: Vec<&Tags> = atp.iter().collect();
         let mut warnings = Vec::new();
@@ -199,7 +200,7 @@ mod tests {
             &[&[("brand", "Coop"), ("brand:wikidata", "Q1")]],
         );
         assert!(changes.is_empty());
-        assert_eq!(warnings, ["wikidata_unmatched"]);
+        assert_eq!(warnings, [Warning::bare("wikidata_unmatched")]);
     }
 
     #[test]

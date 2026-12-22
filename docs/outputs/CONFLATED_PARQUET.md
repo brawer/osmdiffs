@@ -624,21 +624,54 @@ then prefer the feature's own `addr:*` tags over the context.
 row's data into OpenStreetMap. Most rows have none. Each warning has a
 `code`, which says what to check, and `params`, plain strings whose
 meaning depends on the code. A tool that shows rows to reviewers can
-show the warnings beside them and link the OpenStreetMap elements in
-the params. Tools should ignore codes they don't know, since we will
-add more.
+word each code in the reader's language, put the params into the
+sentence, and link the OpenStreetMap elements among them. Tools should
+ignore codes they don't know, since we will add more.
 
-| `code` | Meaning | `params` |
-| --- | --- | --- |
-| `side_conflict` | The street in `address` ends in a side of town, such as `Memorial Drive NE`, that the AllThePlaces address doesn't give, and the address names another direction that went into no tag, as `2836 Memorial Drive, SE`. The street is probably on the wrong side. | The directions that the address names, such as `SE`. |
-| `unit_guessed` | `addr:unit` in `address` was a comma part of nothing but a number or letter, as `105` in `1501 50 Ave, 105`. That is most likely a unit, but nothing in the address says so; it might also be a store number. | The part as written, such as `105`. |
-| `direction_differs` | The street in `address` was found by its name alone, since no street nearby has the name as the address writes it, and its directions differ from the address's: `Troy Road` for `594 N. Troy Road`, or `North Franklin Street` for `600 Franklin St.`. The place may be on another street of that name that OpenStreetMap doesn't have, or that is farther away. | The directions that the address gives, such as `N`; none if it gives none. |
-| `side_nearby` | The street in `address` ends in a side of town that the AllThePlaces address doesn't give, and a street of the same name with another side, or with none, is within about 2 km, as `Main Street SE` near the `Main Street S` that we found for `2700 Main Street`. Check which one the place is on. | The OpenStreetMap elements of those other streets, one for each name, nearest first, such as `way/82546462` or `relation/456`; none if OpenStreetMap knows a street only from the `addr:street` of its addresses. |
+The same warnings, with the same codes and params, are in the
+`warnings` of [`edits.parquet`](EDITS_PARQUET.md#warnings) and of the
+tiles ([`edits.pmtiles`](EDITS_TILES.md),
+[`conflated.pmtiles`](CONFLATED_TILES.md)), which add some of their
+own. This section lists them all.
+
+### In `conflated.parquet`
+
+These come with the row's `address`. An edit of `edits.parquet` that
+changes `addr:street` or `addr:housenumber` carries those of
+`direction_differs`, `side_conflict` and `side_nearby`.
+
+| `code` | Meaning | `params` | Example `params` |
+| --- | --- | --- | --- |
+| `side_conflict` | The street in `address` ends in a side of town, such as `Memorial Drive NE`, that the AllThePlaces address doesn't give, and the address names another direction that went into no tag, as `2836 Memorial Drive, SE`. The street is probably on the wrong side. | The directions that the address names. | `["SE"]` |
+| `unit_guessed` | `addr:unit` in `address` was a comma part of nothing but a number or letter, as `105` in `1501 50 Ave, 105`. That is most likely a unit, but nothing in the address says so; it might also be a store number. | The part as written. | `["105"]` |
+| `direction_differs` | The street in `address` was found by its name alone, since no street nearby has the name as the address writes it, and its directions differ from the address's: `Troy Road` for `594 N. Troy Road`, or `North Franklin Street` for `600 Franklin St.`. The place may be on another street of that name that OpenStreetMap doesn't have, or that is farther away. | The directions that the address gives; none if it gives none. | `["N"]`, `[]` |
+| `side_nearby` | The street in `address` ends in a side of town that the AllThePlaces address doesn't give, and a street of the same name with another side, or with none, is within about 2 km, as `Main Street SE` near the `Main Street S` that we found for `2700 Main Street`. Check which one the place is on. | The OpenStreetMap elements of those other streets, one for each name, nearest first; none if OpenStreetMap knows a street only from the `addr:street` of its addresses. | `["way/82546462", "relation/456"]`, `[]` |
 
 All of these are only checked in the United States and Canada, where streets
 of the same name on several sides of town are common, as in Tulsa,
 Calgary and Edmonton
 ([#1271](https://github.com/brawer/osmdiffs/issues/1271)).
+
+### In the edits and tiles
+
+These come from the edits step, on an edit whose other changes still
+go out. `unparsed_unit`, `invalid_phone` and `phone_without_country`
+are also on the AllThePlaces features of `conflated.pmtiles`, about
+their `atp:*` tags.
+
+| `code` | Meaning | `params` | Example `params` |
+| --- | --- | --- | --- |
+| `sources_disagree` | Sources gave different values for a key, so that key isn't edited. | The key: `phone`, `fax`, `email`, `website`, `heritage:website`, `opening_hours` or `collection_times`. | `["email"]` |
+| `replaces_email` | The edit replaces an email address that isn't generic. Both may be right, such as a hotel's own address and its chain's; look before applying. | None. | `[]` |
+| `personal_email` | A new email address looks like a person's, such as `first.last@example.com`. The store published it, but look before it goes into OSM. Some store addresses get this warning too. | None. | `[]` |
+| `invalid_phone` | A phone or fax number from AllThePlaces isn't a valid number, such as `0800 FLOWERS`, so it isn't edited ([#1177](https://github.com/brawer/osmdiffs/issues/1177)). | The key, and the number as AllThePlaces gives it; for a value of several numbers, one warning for each bad one. | `["phone", "0800 FLOWERS"]` |
+| `phone_without_country` | Like `invalid_phone`, but the number would be valid in the feature's `addr:country`: it lacks its country code, which most likely needs a fix in the spider. | The key, the number, and the country. | `["phone", "030 4508 1234", "DE"]` |
+| `wikidata_unmatched` | Lining up the Wikidata IDs would drop one of OSM's IDs, so they aren't edited. | None. | `[]` |
+| `cash_differs` | The edit changes a bitcoin ATM's `cash_in` or `cash_out`. Most spiders give one value for all ATMs of the brand, such as `cash_out=no`, while a mapper who was there may know that this one pays out cash. | None. | `[]` |
+| `former_brand` | The edit replaces a brand that AllThePlaces' brand replaced. The place may still carry the old brand's signs for a while. Before applying, check recent street-level imagery, or the place itself, for the brand on the sign; older imagery may predate the rebranding. | None. | `[]` |
+| `needs_street_level_verification` | The edit adds details that aerial imagery doesn't show and that few mappers have mapped, such as what a fountain's trough is made of. Check them on the ground or on street-level photos, such as Mapillary or Panoramax, before applying. | None. | `[]` |
+| `hours_outside_host` | A new place inside another is open at times when its host, per OSM's `opening_hours`, is closed. One of them may be wrong. | None. | `[]` |
+| `unparsed_unit` | AllThePlaces' own `addr:unit` is more than unit numbers, such as `Level 2` or `Westfield`, so it stays as written ([#1207](https://github.com/brawer/osmdiffs/issues/1207)). Only in `conflated.pmtiles`. | None. | `[]` |
 
 ## Geometry
 

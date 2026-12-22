@@ -35,6 +35,7 @@ use super::conflated_tiles::{
 };
 use super::id_presets::{Geometry, Presets};
 use super::tiles::round_importance;
+use crate::pipeline::warning::{self, Warning};
 use crate::utils::parquet::get_tags;
 use crate::{TileLayer, make_progress_bar};
 use anyhow::{Context, Result};
@@ -206,7 +207,7 @@ pub(super) struct EditTileRow {
     osm: Option<(String, u64, u32)>,
     changes: Vec<Value>,
     pub(super) sources: Vec<Value>,
-    warnings: Vec<String>,
+    warnings: Vec<Warning>,
     /// `host.type`, `host.id` and `host.name`, for a create inside
     /// another place.
     host: Option<(String, u64, Option<String>)>,
@@ -270,7 +271,7 @@ impl EditTileRow {
         if !self.warnings.is_empty() {
             properties.insert(
                 "warnings".to_string(),
-                Value::String(self.warnings.join(";")),
+                Value::String(warning::to_json(&self.warnings)),
             );
         }
         properties.insert(
@@ -487,7 +488,12 @@ pub(super) fn read_edit(batch: &RecordBatch, row: usize, presets: &Presets) -> R
         osm,
         changes,
         sources: read_sources(column::<ListArray>(batch, "sources")?, row)?,
-        warnings: string_list(column::<ListArray>(batch, "warnings")?, row)?,
+        warnings: warning::read(
+            batch
+                .column_by_name("warnings")
+                .context("missing column 'warnings'")?,
+            row,
+        )?,
         host,
         wikidata,
         point: round_point(point),
@@ -720,7 +726,7 @@ mod tests {
             sources: vec![serde_json::json!({
                 "spider": "denner_ch", "fetched": "2026-11-20", "relation": "same"
             })],
-            warnings: vec!["replaces_email".to_string()],
+            warnings: vec![Warning::bare("replaces_email")],
             host: None,
             wikidata: Vec::new(),
             point: geo::point!(x: 8.5, y: 47.4),
@@ -757,7 +763,10 @@ mod tests {
         assert_eq!(props["osm:type"], "way");
         assert_eq!(props["osm:id"], 42);
         assert_eq!(props["osm:version"], 7);
-        assert_eq!(props["warnings"], "replaces_email");
+        assert_eq!(
+            props["warnings"],
+            r#"[{"code":"replaces_email","params":[]}]"#
+        );
         assert!(props.get("part").is_none(), "{props}");
         assert!(props.get("host:id").is_none(), "{props}");
         let changes: Value = serde_json::from_str(props["changes"].as_str().expect("string"))?;
