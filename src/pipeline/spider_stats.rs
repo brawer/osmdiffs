@@ -4,10 +4,10 @@
 //! badly and why; see brawer/osmdiffs#924 and
 //! [docs/outputs/SPIDER_STATS.md](../../docs/outputs/SPIDER_STATS.md).
 //!
-//! One row per spider, sorted by spider, in small row groups, so that a
-//! web page can fetch one spider's row with HTTP range requests. All
-//! numbers are counts, so that a reader can add them up across spiders,
-//! countries or brands before dividing.
+//! One row per spider, sorted by spider, in a single row group, so that
+//! a web page can fetch a few columns with few HTTP range requests and a
+//! small footer. All numbers are counts, so that a reader can add them
+//! up across spiders, countries or brands before dividing.
 //!
 //! Reads `conflated.parquet` once, and the side files that earlier
 //! steps wrote: `alltheplaces.spider-counts.tsv` and
@@ -131,10 +131,6 @@ fn warn_repeated_refs(scanned: &Scanned) {
         );
     }
 }
-
-/// Spiders per row group: few, so that a web page fetching one spider
-/// with HTTP range requests reads little more than that spider.
-const ROWS_PER_GROUP: usize = 64;
 
 /// The ATP tag keys whose values [Spider] checks, for the `values` of
 /// `spider-stats.parquet`: the keys of [compared_tags], and dates.
@@ -1393,6 +1389,9 @@ pub(in crate::pipeline) fn read_previous(path: &Path) -> Result<Option<String>> 
         .and_then(|e| e.value.clone()))
 }
 
+/// Writes all rows as one row group. The footer describes every column
+/// of every row group, so with this many columns, small row groups would
+/// make it larger than the columns that a web page reads.
 fn write(rows: &[Row], lookups: &Lookups, previous: Option<&str>, out: &Path) -> Result<()> {
     let schema = Arc::new(schema());
     let bins = DISTANCE_BINS_M
@@ -1409,16 +1408,13 @@ fn write(rows: &[Row], lookups: &Lookups, previous: Option<&str>, out: &Path) ->
     }
     let properties = WriterProperties::builder()
         .set_compression(Compression::ZSTD(ZstdLevel::try_new(9)?))
-        .set_max_row_group_row_count(Some(ROWS_PER_GROUP))
+        .set_max_row_group_row_count(None)
         .set_key_value_metadata(Some(metadata))
         .build();
     let mut tmp = out.to_path_buf();
     tmp.add_extension("tmp");
     let mut writer = ArrowWriter::try_new(File::create(&tmp)?, schema.clone(), Some(properties))?;
-    for chunk in rows.chunks(ROWS_PER_GROUP) {
-        writer.write(&batch(chunk, lookups, &schema)?)?;
-        writer.flush()?;
-    }
+    writer.write(&batch(rows, lookups, &schema)?)?;
     writer.close()?;
     std::fs::rename(&tmp, out)?;
     Ok(())
@@ -2659,6 +2655,35 @@ mod tests {
             read_display_names(&out)?,
             HashMap::from([("denner".to_string(), "Denner".to_string())])
         );
+        Ok(())
+    }
+
+    #[test]
+    fn test_write_one_row_group() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let out = dir.path().join("spider-stats.parquet");
+        let stats = Spider::default();
+        let rows: Vec<Row> = (0..1000)
+            .map(|_| Row {
+                spider: "unknown",
+                counts: None,
+                run_stats: None,
+                fallback: None,
+                atp_run: None,
+                diagnostics: None,
+                stats: &stats,
+            })
+            .collect();
+        let lookups = Lookups {
+            osm_brands: &HashMap::new(),
+            names: &HashMap::new(),
+            deletions: &HashMap::new(),
+            name_deletions: &NameDeletions::new(),
+        };
+        write(&rows, &lookups, None, &out)?;
+        let builder = ParquetRecordBatchReaderBuilder::try_new(File::open(&out)?)?;
+        assert_eq!(builder.metadata().num_row_groups(), 1);
+        assert_eq!(builder.metadata().file_metadata().num_rows(), 1000);
         Ok(())
     }
 
