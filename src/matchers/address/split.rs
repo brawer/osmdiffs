@@ -1057,13 +1057,37 @@ fn number_last(seg: &str) -> Option<(&str, &str)> {
     let list = matches!(last_word.as_str(), "y" | "e" | "et" | "and" | "und" | "&");
     // `Március 15.`: a Hungarian street named after a date.
     let date = dotted.is_some() && HUNGARIAN_MONTHS.contains(&last_word.as_str());
+    // `Place du 19 Mars 1962`, `Rue du 8 Mai 1945`: a street named
+    // after a date, with its year, not a house number.
+    let year = MONTHS.contains(&last_word.as_str()) && is_year_after_day(street, &seg[at..]);
     let ok = has_word(street)
         && !list
         && !date
+        && !year
         && !street.ends_with(|c: char| c.is_ascii_digit() || c == '#')
         && !NOT_HOUSE_NUMBER_WORDS.contains(&last_word.as_str())
         && !UNIT_WORDS.contains(&last_word.as_str());
     ok.then_some((street, &seg[at..]))
+}
+
+/// Whether `number` is a year, from 1700 to 2099, and `street`, which
+/// ends in a month, has a day before it: `19` in `Place du 19 Mars`,
+/// `1er` in `Rue du 1er Mai`.
+fn is_year_after_day(street: &str, number: &str) -> bool {
+    let year = number.len() == 4
+        && number
+            .parse::<u16>()
+            .is_ok_and(|y| (1700..2100).contains(&y));
+    let day = street
+        .split_whitespace()
+        .rev()
+        .nth(1)
+        .map(|w| w.to_lowercase())
+        .is_some_and(|w| {
+            let w = w.strip_suffix("er").unwrap_or(&w);
+            (1..=2).contains(&w.len()) && w.parse::<u8>().is_ok_and(|d| (1..=31).contains(&d))
+        });
+    year && day
 }
 
 /// `seg` up to the dot after its house number, if the house number is
@@ -1332,6 +1356,14 @@ mod tests {
         assert_eq!(split("3 Maja 25 Zabrze"), None);
         assert_eq!(split("3 Maja 25"), Some(("3 Maja", "25")));
         assert_eq!(split("Corso 22 Marzo 5"), Some(("Corso 22 Marzo", "5")));
+        // A year after the date is part of the name.
+        assert_eq!(split("PLACE DU 19 MARS 1962"), None);
+        assert_eq!(split("Rue du 1er Mai 1945"), None);
+        assert_eq!(
+            split("12 Rue du 8 Mai 1945"),
+            Some(("Rue du 8 Mai 1945", "12"))
+        );
+        assert_eq!(split("Rue de Mars 1962"), Some(("Rue de Mars", "1962")));
     }
 
     #[test]

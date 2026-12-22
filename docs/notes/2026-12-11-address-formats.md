@@ -3166,3 +3166,204 @@ change. Over all features of the two runs, not just the samples:
   OSM's Czech addresses) is rare in ATP and not handled.
 - Shops, malls and hosts in brackets (`(Kaufland)`, `OC Futurum`)
   stay unparsed, as elsewhere.
+
+## France
+
+### How well the rules did
+
+In the published `conflated.parquet` of 2026-12-09, we took the
+723,566 ATP features in metropolitan France (by location, and with
+`addr:country=FR` or none). 461,718 have a one-line address, and 59.4%
+of these were found. Of the found ones, 3.3% have a part left unparsed,
+and these parts are not the problem: they are mostly shopping centres
+and the zones that French addresses name after the street
+(`Centre Commercial Carrefour`, `C. Cial Leclerc`, `ZAC Bonne Source`,
+`ZI Sud`), notes (`Dans la station Total`), post boxes (`BP 13`, `CS
+41037`) and the shop names that `amazon_locker_fr` puts first
+(`Intermarché Bidart, 143 Avenue de Bayonne`, 2,762 lines). The lines
+that aren't found are. 60% of them have no digit at all, mostly La
+Poste's post boxes (`PLACE DE L EGLISE`), schools, libraries and
+defibrillators (`Le Bourg`), and Renault's dealers, whose
+`addr:street_address` lacks the street type (`de la resistance`).
+There is nothing to suggest for them.
+
+We then ran `conflate`, built from `main` (commit `7ce2b0c`), on
+three regions, with the ATP run `2026-12-19-13-33-01` and the
+openstreetmap.fr extracts of 22 December 2026: Île-de-France, dense
+and urban, Brittany, with many lieux-dits, and Provence-Alpes-Côte
+d'Azur. Only the features inside each region count.
+
+| region | addresses | found | unsplit | no street | ambiguous |
+|---|---:|---:|---:|---:|---:|
+| Île-de-France | 45,230 | 73.3% | 13.9% | 12.6% | 0.2% |
+| Brittany | 17,659 | 57.3% | 27.8% | 14.8% | 0.1% |
+| Provence-Alpes-Côte d'Azur | 24,483 | 54.8% | 27.1% | 18.0% | 0.1% |
+
+Nearly all unsplit lines have no house number. Of the lines whose
+street wasn't found, we compared the street, folded, with the
+`addr:street` of OSM's addresses within about 500 m. In Île-de-France,
+of 5,695:
+
+- **Articles and prepositions** (667): `Boulevard Magenta` for
+  `Boulevard de Magenta`, `rue Miromesnil` for `Rue de Miromesnil`,
+  `AVENUE GENERAL LECLERC` for `Avenue du Général Leclerc`, and the
+  other way round, `RUE DE LA BOETIE` for `Rue La Boétie`.
+- **What follows the street without a comma** (361): the postcode and
+  town after a dash (`1 Rue Jean Mermoz - 92500 Rueil-Malmaison
+  (Hauts-de-Seine)`, as `audika_fr` and `burger_king_fr` write them), or
+  without one (`5 boulevard Beaumarchais Paris 75004`, `Rue Vivienne
+  75002 Paris`), a zone (`rue du Perray - ZAC de Coquerive`), a post
+  box (`RUE DES BALLETIERES BP 8229`).
+- **`bis` and `ter` as a letter before the street** (131): banks and
+  La Poste write `52 B AVENUE DU MARECHAL FOCH` and `22 T RUE LEGENDRE`,
+  where OSM has `52 bis` and `22 ter`. Other spiders write a letter
+  there (`2 A Rue du Méjou`, OSM `2 A`).
+- **Abbreviations libpostal lacks** (29): `PDT` (`président`), `Cr`
+  (`cours`), `Chem.` (`chemin`), `Chau.` (`chaussée`), `FBG`
+  (`faubourg`), and `1er` for OSM's `Ier` (`rue François 1er`).
+- **Text before the house number** without a comma, which the
+  general rules don't split: `McDonald's 116 Boulevard Victor Bordier`,
+  `C Cial My Place Auchan 200 avenue de la Division Leclerc`,
+  `Galeries Lafayette Haussmann 40, boulevard Haussmann`.
+- **Lieux-dits**, in Brittany mostly: `3 LE HAUT BOIS`, `50 Lieu-dit
+  Trélidan`, `6 LIEU DIT LES HAUTES BERGERIES`, which OSM's addresses
+  give as `addr:place`. Fewer than we expected: 161 of Brittany's 2,610
+  lines without a street.
+- **A year after a date** taken for the house number: `PLACE DU 19
+  MARS 1962` gave the street `PLACE DU 19 MARS` and the number `1962`.
+
+The rest is mostly a street that isn't within the lookup radius, or a
+street OSM doesn't have.
+
+### The rules
+
+In `french.rs` and `conflate`, only where the feature is in France
+(by `addr:country`, or else by its location), and each only if the
+street isn't found as written:
+
+- **Tails.** The street is tried again up to a dash between spaces, a
+  five-digit postcode, `BP`, `CS` or `Cedex`, a building or floor
+  (`Bât B`, `RDC`, `1er étage`), and without the town of `addr:city`
+  at its end (`Rue de Sevres Boulogne-Billancourt`). What was cut off
+  stays unparsed, unless it is the postcode or a place around the
+  feature.
+- **Letters.** A single letter before a street type (`rue`, `avenue`,
+  `bd`, ...) goes to the house number: `B` as `bis`, `T` as `ter`, any
+  other as written after a space (`2 A`).
+- **Articles and prepositions.** `de`, `du`, `des`, `la`, `le`, `les`,
+  and `d'` and `l'` (also without their apostrophe, as in `RUE D
+  ISLY`), are left out of both names before they are compared
+  (`find_without_particles`). Only if just one street nearby fits:
+  `Rue de Lyon` and `Rue Lyon` side by side stay ambiguous.
+- **Text before the number.** If a line gives no address otherwise, it
+  is searched for a house number of up to four digits, maybe with `bis`
+  or `ter`, followed by a street type (`number_and_street`). Not after
+  a road's name (`RN 10 Route de Chartres`), a post box or building
+  (`Boîte 1055`), or another number (`19 et 21 rue`, `22 24 AVENUE`,
+  `6.8, rue`): of several numbers, the rules can't tell which OSM has.
+- **Lieux-dits.** France joins the countries of the village rule of
+  [Germany, Austria and Switzerland](#germany-austria-and-switzerland),
+  with the number before the name (`3 LE HAUT BOIS`), if it has fewer
+  than five digits, and without `Lieu-dit`, `Lieu dit` or `LD` before
+  it. Only OSM's addresses nearby count, not place nodes or admin
+  units: these are mostly villages and towns with streets, and `15
+  PLOUGUERNEAU` is no address.
+
+Everywhere: the abbreviations above are added to
+`street_abbreviations_extra.txt`; a year after a day and month (`Place
+du 19 Mars 1962`, `Rue du 1er Mai 1945`) is part of the street; and
+`Francia` counts as a country name.
+
+### Results
+
+The same three regions:
+
+| region | found before | found after | articles | tails | letters | text before | lieux-dits |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Île-de-France | 73.3% | 77.4% | 915 | 552 | 177 | 170 | 20 |
+| Brittany | 57.3% | 62.3% | 529 | 212 | 80 | 50 | 30 |
+| Provence-Alpes-Côte d'Azur | 54.8% | 59.9% | 685 | 375 | 86 | 99 | 5 |
+
+(The counts are of all features in the box around each region, the
+shares of those inside it.) Where the matched OSM feature has
+`addr:street` and `addr:housenumber`, the newly found addresses in
+Île-de-France agree with it on 220 of 284; 25 name another street,
+mostly OSM disagreeing with itself (the road `Avenue du Maréchal
+Foch`, the building `Avenue Maréchal Foch`, or `Boulevard de
+Sébastopol` and `Boulevard Sébastopol`), and 39 another house number
+(`104 bis` where the building is `104`, `43/45` for `47`).
+
+The share of found lines with an unparsed part rises from 4.3% to
+5.3% in Île-de-France, from 4.3% to 5.5% in Brittany and from 5.9% to
+7.9% in Provence-Alpes-Côte d'Azur, since the newly found lines carry
+the shop, zone or brand that kept them from being found
+(`McDonald's`, `ZAC de Coquerive`).
+
+### Compared with libpostal
+
+As for Czechia and Slovakia, we took from each region a sample of
+3,000 ATP features with a one-line address (no spider more than 300),
+each paired with the nearest OSM address within 60 m whose
+`addr:housenumber`'s digits appear in the line. That OSM address is
+the reference. OSM France puts many addresses into `associatedStreet`
+relations, without `addr:street` (in Île-de-France, 735,939 houses of
+52,972 relations, against 524,758 addresses with `addr:street`); their
+street is the relation's `name`. The same lines go through libpostal
+1.1 (`parse_address`, with the country `fr`, and with ATP's postcode and
+city appended to an `addr:street_address`). libpostal's street counts as
+right if it equals the reference after folding case and accents, as a
+lookup in OSM would make it; ours must be the reference's spelling.
+
+- *right*: street as the reference's, and the house number as its
+  `addr:housenumber`, without spaces and case.
+- *other street*: a street that isn't the reference's, after folding.
+- *no address*: neither street nor house number.
+
+| | IDF main | IDF change | IDF libpostal | BZH main | BZH change | BZH libpostal | PACA main | PACA change | PACA libpostal |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| street right | 79.8% | 84.7% | 76.3% | 73.2% | 78.9% | 71.8% | 70.2% | 76.2% | 65.3% |
+| number as OSM | 77.8% | 82.4% | 87.6% | 77.7% | 83.8% | 92.7% | 75.9% | 82.8% | 92.7% |
+| right | 71.5% | 75.7% | 68.0% | 68.6% | 73.5% | 66.8% | 66.6% | 71.9% | 61.5% |
+| other street | 6.2% | 6.6% | 23.3% | 7.9% | 9.2% | 27.7% | 8.2% | 9.8% | 34.5% |
+| no address | 13.2% | 7.7% | 0.2% | 17.0% | 10.0% | 0.1% | 19.8% | 11.9% | 0.0% |
+
+None of the 9,000 features was right on `main` and isn't with the
+change. libpostal finds a number more often, since it always returns
+something, but its street is wrong three to four times as often: it
+keeps shop and centre names in `road` (`centre commercial marques
+avenue a6`), cuts names at `Saint` or `des` (`boulevard saint` for
+`Boulevard Saint-Michel`, `place des etats` for `Place des
+États-Unis`), and takes the postcode for the house number when the
+line has no comma (`16 RUE BARATTE CHOLET 94100 SAINT MAUR DES
+FOSSEES`). Where only libpostal is right now, it is mostly OSM's
+addresses spelling the street otherwise than its road (`Avenue
+Maréchal Foch` and `Avenue du Maréchal Foch`, `Rue Saint-Ferreol` and
+`Rue Saint-Ferréol`), which counts against us only because our
+spelling is the road's; or a floor after the number (`17 rue Rastègue
+2 étage`).
+
+Scripts: `address-france/` in the project files.
+
+### Not yet handled
+
+- **`associatedStreet` relations.** `import_osm` reads `addr:street`
+  only, so OSM's addresses in relations count neither for the
+  address-street index nor for the spelling of OSM's addresses nearby
+  ([Germany, Austria and
+  Switzerland](#germany-austria-and-switzerland)). In France that is
+  more than half of them.
+- **Lines without a house number**, most of what is unsplit: La
+  Poste's post boxes, schools, libraries and defibrillators (`Le
+  Bourg`, `PLACE DE LA MAIRIE`), and Renault's street names without a
+  type (`de la resistance`, `jean moulin`), which could be found with
+  the type left out, but give no house number either.
+- **Several house numbers**: `19 et 21 rue du Mont Valérien`, `20 22
+  avenue Roger Salengro`, `7 à 9 Rue Amélie Evrard`. OSM has either
+  number, a range, or one address each.
+- **Initials**: `Avenue P.V. Couturier`, `R P VAILLANT COUTURIER` and
+  `Rue J.Macé` for `Paul Vaillant-Couturier` and `Jean Macé`, as in
+  Slovakia.
+- **A dot after the number**: `632. AVENUE DE PROVENCE`.
+- **`B` is not always `bis`**: in `14 B Rue de Macéria`, OSM has `14
+  ter`, in `3 A RUE DES MARRONNIERS` `3 B`. The spiders that mean `bis`
+  (banks, La Poste) could be told apart from those that mean a letter.

@@ -16,3 +16,11 @@ word	uk	узвіз
 word	uk	мікрорайон|мкрн|мкр
 word	uk	алея|ал
 word	bg	квартал|кв
+# French ones that AllThePlaces uses, see "France" in
+# docs/notes/2026-12-11-address-formats.md.
+word	fr	président|pdt|pres
+word	fr	cours|cr
+word	fr	chemin|chem
+word	fr	chaussée|chaussee|chau
+word	fr	faubourg|fbg
+word	fr	1er|ier|premier
