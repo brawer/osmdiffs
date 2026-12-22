@@ -43,7 +43,8 @@ pub(crate) use turkish::{
     turkish_title_case,
 };
 pub(crate) use unit::{
-    bare_units, buildings, canadian_unit_civic, hash_units, is_understood_unit, osm_unit, units,
+    bare_units, buildings, canadian_unit_civic, hash_units, is_understood_unit, osm_unit,
+    unit_labels, units,
 };
 pub(crate) use unparsed::unparsed;
 
