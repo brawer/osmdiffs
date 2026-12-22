@@ -98,6 +98,22 @@ Countries where addresses are mostly free text, such as India,
 Turkey, Russia, China and Korea, would each need their own work, and
 are left out for now.
 
+Since run `2026-12-19-13-33-01`, ATP itself fills `addr:street`,
+`addr:housenumber` and sometimes `addr:unit` from `addr:street_address`
+by libpostal, and marks such places with `@addr:parsed_by`. We drop
+these three tags on import and split the line by our own rules, as
+before
+([brawer/osmdiffs#1290](https://github.com/brawer/osmdiffs/issues/1290)).
+In that run, 2,594,354 places had the marker. Where libpostal gave
+both street and number, our rules gave the same street and number for
+2,154,297 of them (95%); 33,501 differed (street 17,553, number 7,616,
+both 8,332), and for 67,865 our rules gave something else, mostly
+`Unsplit` (59,225, half of them Japanese, Hungarian `41.` and
+Korean lines). Where they differ, our rules are right more often for
+Turkish `No:`, Polish `lok.`, French `bis`, ranges such as `17 - 19`
+and letters such as `42 A`; libpostal is right more often for an
+American suite number after the street, as `3411 Trinity Mills Rd 310`.
+
 Some places in countries with a non-Latin script have their address
 written in Latin letters. See [Other scripts](#other-scripts) for
 how often, and what we plan for those countries.
