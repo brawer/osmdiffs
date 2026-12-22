@@ -391,11 +391,12 @@ const COARSE_KEYS: [&str; 12] = [
 
 /// Keys of `address` tags that locate a building on its street, place
 /// or estate; see [AddressState].
-const FINE_KEYS: [&str; 4] = [
+const FINE_KEYS: [&str; 5] = [
     "addr:housenumber",
     "nohousenumber",
     "addr:milestone",
     "addr:street:corner",
+    "addr:conscriptionnumber",
 ];
 
 /// Keys of ATP tags that give a fine address, whether or not we can

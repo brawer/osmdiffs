@@ -15,10 +15,12 @@ mod loose;
 mod microdistrict;
 mod milestone;
 mod nonumber;
+mod parcel;
 mod postcode;
 mod quebec;
 mod side;
 mod split;
+mod tail;
 mod turkish;
 mod unit;
 mod unparsed;
@@ -30,16 +32,19 @@ pub(crate) use loose::loose_key;
 pub(crate) use microdistrict::{microdistrict_key, same_microdistrict};
 pub(crate) use milestone::{ref_key, ref_keys, road_names, tidy_milestone};
 pub(crate) use nonumber::NoNumber;
+pub(crate) use parcel::Parcel;
 pub(crate) use postcode::{osm_postcode, postcodes};
 pub(crate) use quebec::same_french_street;
 pub(crate) use side::{base as street_base, directions, only_directions, side as street_side};
 pub(crate) use split::{SplitAddress, split_street_address};
+pub(crate) use tail::{TailKind, tail_units, unit_tail};
 pub(crate) use turkish::{
     mend_turkish_street, neighbourhood_base, neighbourhood_key, turkish_neighbourhood,
     turkish_title_case,
 };
 pub(crate) use unit::{
-    bare_units, buildings, canadian_unit_civic, hash_units, is_understood_unit, osm_unit, units,
+    bare_units, buildings, canadian_unit_civic, hash_units, is_understood_unit, osm_unit,
+    unit_labels, units,
 };
 pub(crate) use unparsed::unparsed;
 

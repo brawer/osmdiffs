@@ -62,6 +62,10 @@ pub(crate) enum SplitAddress<'a> {
     /// `Karlıdere Cd.`, as written. Only Turkish lines give this so
     /// far; see [super::turkish::split_turkish_street].
     StreetOnly { street: &'a str },
+    /// The line gives a Hungarian cadastral parcel number instead of a
+    /// house number, with or without a street: `Rákóczi út hrsz 483.`
+    /// gives `Rákóczi út` and `483`, as written; see [super::parcel].
+    Parcel(super::parcel::Parcel<'a>),
     /// The line names a street corner, but its streets couldn't be
     /// told apart, as in `calle 76 49C esquina`. We suggest nothing for
     /// these; see `docs/notes/2026-12-08-address-splitting.md`.
@@ -140,6 +144,23 @@ pub(crate) fn split_street_address(line: &str) -> SplitAddress<'_> {
             no_number: super::nonumber::says_no_number(line),
             housenumber: super::milestone::milestone_house_number(line, road, km),
         };
+    }
+    // `Rákóczi út hrsz 483.`; see [super::parcel]. A house number
+    // before the parcel number wins, since OSM Hungary leaves the
+    // parcel number out then: `Promontor utca 95. 222633 hrsz.`
+    if let Some(parcel) = super::parcel::split_parcel(line) {
+        // Only a house number at the end, so that neither a district
+        // (`08 Teleki László tér 1429 hrsz.`) nor a postcode counts.
+        if let Some(part) = parcel.street
+            && let Some((street, housenumber)) = split_segments(part)
+            && part.trim_end_matches('.').ends_with(housenumber)
+        {
+            return SplitAddress::Street {
+                street,
+                housenumber,
+            };
+        }
+        return SplitAddress::Parcel(parcel);
     }
     // `Kiremitli Mah. Atatürk Cad. No:12-D`; see [super::turkish].
     if let Some((street, housenumber)) = super::turkish::split_turkish(line) {
@@ -255,7 +276,11 @@ const UNIT_WORDS: &[&str] = &[
 /// without a trailing dot.
 const NOT_HOUSE_NUMBER_WORDS: &[&str] = &[
     "autoroute",
+    // Hungarian, before a cadastral parcel number: `Rákóczi út hrsz
+    // 483.`
+    "helyrajzi",
     "highway",
+    "hrsz",
     "hwy",
     "interstate",
     "km",
@@ -306,6 +331,51 @@ const MONTHS: &[&str] = &[
     "septembre",
     "octobre",
     "décembre",
+];
+
+/// Months in Hungarian, for streets named after a date, such as
+/// `Március 15.` or `Október 23.` A Hungarian ordinal ends in a dot,
+/// as a Hungarian house number does, so `Május 1.` gives no house
+/// number. Lowercase.
+const HUNGARIAN_MONTHS: &[&str] = &[
+    "január",
+    "február",
+    "március",
+    "április",
+    "május",
+    "június",
+    "július",
+    "augusztus",
+    "szeptember",
+    "október",
+    "november",
+    "december",
+];
+
+/// Hungarian words for a building, staircase, floor, door or shop,
+/// which follow a house number: `Andrássy út 18. A épület fszt.`,
+/// `Ferenc krt. 38. fszt. 4.`. Lowercase, without a trailing dot.
+const HUNGARIAN_UNIT_WORDS: &[&str] = &[
+    "ajtó",
+    "em",
+    "emelet",
+    "ép",
+    "épület",
+    "földszint",
+    "fsz",
+    "fszt",
+    "lh",
+    "lph",
+    "lépcsőház",
+    "üzlet",
+    "üzlethelyiség",
+];
+
+/// Hungarian street types that addresses may write with the house
+/// number joined to them: `Határ út30`. Lowercase. A type that ends in
+/// a dot, as `u.82/A`, needs no list; see [number_last].
+const HUNGARIAN_STREET_TYPES: &[&str] = &[
+    "fasor", "krt", "köz", "körút", "sor", "sétány", "tér", "ut", "utca", "út",
 ];
 
 /// Words between a street and its house number: `Via Roma n. 6`,
@@ -452,6 +522,12 @@ fn number_alone(seg: &str) -> Option<&str> {
         && rest.starts_with(|c: char| c.is_ascii_digit())
     {
         s = rest;
+    }
+    // `89.`, as Hungary writes it.
+    if let Some(body) = s.strip_suffix('.')
+        && body.ends_with(|c: char| c.is_ascii_alphanumeric())
+    {
+        s = body;
     }
     (house_number_len(s, true) == s.len() && !s.is_empty()).then_some(s)
 }
@@ -644,8 +720,15 @@ fn split_segment(seg: &str) -> Option<(&str, &str)> {
     if seg.is_empty() {
         return None;
     }
-    if let Some(split) = number_first(seg).or_else(|| number_last(seg)) {
-        return Some(split);
+    // A Hungarian house number, which ends in a dot, comes last, even
+    // after a Budapest district: `02 Fő utca 49.`.
+    let split = if without_number_dot(seg).is_some() {
+        number_last(seg).or_else(|| number_first(seg))
+    } else {
+        number_first(seg).or_else(|| number_last(seg))
+    };
+    if split.is_some() {
+        return split;
     }
     // `Solothurnstrasse 10 - Herzogenbuchsee`, `Lindenhof 7 / Im
     // Lindenhof Center`
@@ -838,6 +921,11 @@ fn number_first(seg: &str) -> Option<(&str, &str)> {
     if matches!(first_word.as_str(), "de" | "del") || MONTHS.contains(&first_word.as_str()) {
         return None;
     }
+    // A Hungarian parcel number, not a house number: `5734/4 hrsz.`,
+    // `257/1 hrsz-ú kivett közterület`.
+    if first_word.starts_with("hrsz") || first_word.starts_with("helyrajzi") {
+        return None;
+    }
     let digits = first_word.bytes().take_while(u8::is_ascii_digit).count();
     let starts_ok = rest.starts_with(char::is_alphabetic)
         // An ordinal, as in `5th Ave`.
@@ -858,32 +946,119 @@ fn number_first(seg: &str) -> Option<(&str, &str)> {
 }
 
 /// `Hauptstr. 5`, `Ruhlebener Str. 1 a`, `ul. Długa 12/3`, `Via Roma
-/// n. 6`, `Via Roma 3 - 5`.
+/// n. 6`, `Via Roma 3 - 5`. Also the forms of Hungary, where a house
+/// number ends in a dot (`Körmendi út 89.`, `Andrássy út 18. A épület
+/// fszt.`) and may be joined to the street type (`Csengery u.82/A`,
+/// `Határ út30`); the house number is given without the dot, as OSM
+/// tags it.
 fn number_last(seg: &str) -> Option<(&str, &str)> {
-    let (at, _) = words_at(seg).skip(1).find(|(at, w)| {
-        w.starts_with(|c: char| c.is_ascii_digit())
-            && house_number_len(&seg[*at..], true) == seg.len() - at
-    })?;
+    let dotted = without_number_dot(seg);
+    let seg = dotted.unwrap_or(seg);
+    let at = words_at(seg)
+        .skip(1)
+        .find(|(at, w)| {
+            w.starts_with(|c: char| c.is_ascii_digit())
+                && house_number_len(&seg[*at..], true) == seg.len() - at
+        })
+        .map(|(at, _)| at)
+        .or_else(|| joined_number_at(seg))?;
     let mut street = seg[..at].trim_end();
     if let Some((before, sign)) = street.rsplit_once(char::is_whitespace)
         && NUMBER_SIGNS.contains(&sign.to_lowercase().as_str())
     {
         street = before.trim_end();
     }
-    let street = street.trim_end_matches(|c: char| c.is_whitespace() || c == ',');
+    let mut street = street.trim_end_matches(|c: char| c.is_whitespace() || c == ',');
+    // `02 Fő utca 49.`: a Budapest district, 01 to 23, before the
+    // street.
+    if dotted.is_some()
+        && let Some((district, rest)) = street.split_once(' ')
+        && district.len() == 2
+        && district.parse::<u8>().is_ok_and(|d| (1..=23).contains(&d))
+        && has_word(rest)
+    {
+        street = rest.trim_start();
+    }
     let last_word = street
         .split_whitespace()
         .last()?
-        .trim_end_matches('.')
+        .trim_end_matches(['.', ':'])
         .to_lowercase();
     // `salidas 6 y 7`: a list, not a street.
     let list = matches!(last_word.as_str(), "y" | "e" | "et" | "and" | "und" | "&");
+    // `Március 15.`: a Hungarian street named after a date.
+    let date = dotted.is_some() && HUNGARIAN_MONTHS.contains(&last_word.as_str());
     let ok = has_word(street)
         && !list
+        && !date
         && !street.ends_with(|c: char| c.is_ascii_digit() || c == '#')
         && !NOT_HOUSE_NUMBER_WORDS.contains(&last_word.as_str())
         && !UNIT_WORDS.contains(&last_word.as_str());
     ok.then_some((street, &seg[at..]))
+}
+
+/// `seg` up to the dot after its house number, if the house number is
+/// written in the Hungarian way, as an ordinal: `Körmendi út 89` for
+/// `Körmendi út 89.`, `Örs vezér tere 25/a` for `Örs vezér tere 25/a.`.
+/// After the dot, a building, floor or door may follow, which is left
+/// out: `Andrássy út 18` for `Andrássy út 18. A épület fszt.`, `Ferenc
+/// krt. 38` for `Ferenc krt. 38. fszt. 4.`. `None` if there is no such
+/// dot.
+fn without_number_dot(seg: &str) -> Option<&str> {
+    // A dot after a house number, then a building, floor or door.
+    let words: Vec<(usize, &str)> = words_at(seg).collect();
+    let tail = words.iter().enumerate().skip(1).find_map(|(i, &(at, w))| {
+        let number = w.strip_suffix('.')?;
+        if !number.starts_with(|c: char| c.is_ascii_digit())
+            || house_number_len(number, false) != number.len()
+        {
+            return None;
+        }
+        let tail = &words[i + 1..];
+        let is_unit_word = |t: &str| {
+            HUNGARIAN_UNIT_WORDS.contains(&t.trim_end_matches('.').to_lowercase().as_str())
+        };
+        let is_label = |t: &str| {
+            let t = t.trim_end_matches('.');
+            t.chars().count() == 1 || (!t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
+        };
+        (tail.iter().any(|(_, t)| is_unit_word(t))
+            && tail.iter().all(|(_, t)| is_unit_word(t) || is_label(t)))
+        .then(|| &seg[..at + number.len()])
+    });
+    if tail.is_some() {
+        return tail;
+    }
+    // A dot at the end, after a word with a digit.
+    if let Some(body) = seg.strip_suffix('.')
+        && body.ends_with(|c: char| c.is_ascii_alphanumeric())
+        && body.split_whitespace().last().is_some_and(has_digit)
+    {
+        return Some(body);
+    }
+    None
+}
+
+/// The byte offset of a house number joined to the last word of `seg`,
+/// after a dot (`Csengery u.82/A`, `HARSALJA U.5`) or a Hungarian
+/// street type (`Határ út30`). Something must come before that word.
+fn joined_number_at(seg: &str) -> Option<usize> {
+    let (at, word) = words_at(seg).skip(1).last()?;
+    let is_number = |s: &str| {
+        s.starts_with(|c: char| c.is_ascii_digit()) && house_number_len(s, true) == s.len()
+    };
+    if let Some(dot) = word.rfind('.')
+        && dot > 0
+        && is_number(&word[dot + 1..])
+    {
+        return Some(at + dot + 1);
+    }
+    let kind = word
+        .find(|c: char| !c.is_alphabetic())
+        .filter(|&end| end > 0)?;
+    (HUNGARIAN_STREET_TYPES.contains(&word[..kind].to_lowercase().as_str())
+        && is_number(&word[kind..]))
+    .then_some(at + kind)
 }
 
 #[cfg(test)]
@@ -1194,6 +1369,73 @@ mod tests {
             Some(("Rue Ste Catherine", "12"))
         );
         assert_eq!(split("4 Box Hill Rd"), Some(("Box Hill Rd", "4")));
+    }
+
+    // The test addresses below are from AllThePlaces, run
+    // 2026-12-19-13-33-01 (#1293).
+
+    #[test]
+    fn hungary() {
+        assert_eq!(split("KÖRMENDI ÚT 89."), Some(("KÖRMENDI ÚT", "89")));
+        assert_eq!(split("SZÉCHENYI U. 49."), Some(("SZÉCHENYI U.", "49")));
+        assert_eq!(split("KÖZDŰLŐ U. 46-50."), Some(("KÖZDŰLŐ U.", "46-50")));
+        assert_eq!(split("RÁCVÁROSI ÚT 10/2."), Some(("RÁCVÁROSI ÚT", "10/2")));
+        assert_eq!(
+            split("TISZAVASVARI UT 35A."),
+            Some(("TISZAVASVARI UT", "35A"))
+        );
+        assert_eq!(
+            split("Örs vezér tere 25/a."),
+            Some(("Örs vezér tere", "25/a"))
+        );
+        assert_eq!(split("Üllői út 303. (XIX.)"), Some(("Üllői út", "303")));
+        assert_eq!(
+            split("Mosonszentjanosi ut 2., INDUSTRIAL AREA"),
+            Some(("Mosonszentjanosi ut", "2"))
+        );
+        assert_eq!(split("Március 15. tér 5."), Some(("Március 15. tér", "5")));
+        // Joined to the street type.
+        assert_eq!(split("Csengery u.82/A"), Some(("Csengery u.", "82/A")));
+        assert_eq!(split("Rokolya u.1."), Some(("Rokolya u.", "1")));
+        assert_eq!(split("HARSALJA U.5"), Some(("HARSALJA U.", "5")));
+        assert_eq!(split("Határ út30"), Some(("Határ út", "30")));
+        // A building, floor or door after the house number.
+        assert_eq!(
+            split("Bethlen u. 6-8. D épület"),
+            Some(("Bethlen u.", "6-8"))
+        );
+        assert_eq!(
+            split("Andrássy út 18. A épület fszt. 1"),
+            Some(("Andrássy út", "18"))
+        );
+        assert_eq!(
+            split("Ferenc krt. 38. fszt. 4."),
+            Some(("Ferenc krt.", "38"))
+        );
+        // A Budapest district before the street.
+        assert_eq!(split("02 Fő utca 49."), Some(("Fő utca", "49")));
+        assert_eq!(
+            split("XV, 15 Késmárk utca 10."),
+            Some(("Késmárk utca", "10"))
+        );
+        // Streets named after a date, without a house number.
+        assert_eq!(split("Március 15."), None);
+        assert_eq!(split("Május 1. utca"), None);
+        // Parcel numbers, and roads with a kilometre.
+        assert_eq!(split("Rákóczi út hrsz 483."), None);
+        assert_eq!(split("Maklári út hrsz.: 012/51"), None);
+        assert_eq!(split("5734/4 hrsz."), None);
+        assert_eq!(split("Külterület 0107/2 helyrajzi szám"), None);
+        assert_eq!(split("11-es út 17. km"), None);
+        assert_eq!(split("M0 körgyűrű 6 km"), None);
+    }
+
+    #[test]
+    fn number_dot_elsewhere() {
+        assert_eq!(split("Berliner Str.5"), Some(("Berliner Str.", "5")));
+        assert_eq!(split("Kieferstraße, 31."), Some(("Kieferstraße", "31")));
+        assert_eq!(split("St.5"), None);
+        assert_eq!(split("Via Roma Nr.5"), Some(("Via Roma", "5")));
     }
 
     #[test]

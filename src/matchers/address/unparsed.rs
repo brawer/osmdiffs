@@ -54,6 +54,7 @@ fn is_syntax_word(word: &str) -> bool {
             super::corner::LEADING_CORNER_WORDS,
             super::corner::JOIN_WORDS,
             super::split::NUMBER_SIGNS,
+            super::parcel::PARCEL_WORDS,
             super::cyrillic::NUMBER_SIGNS,
             super::cyrillic::SETTLEMENT_WORDS,
             super::cyrillic::REGION_WORDS,
