@@ -657,14 +657,7 @@ pub(super) fn split_estate_block(line: &str) -> Option<(&str, &str)> {
     if !is_cyrillic(line) {
         return None;
     }
-    let segs: Vec<&str> = segments(line)
-        .into_iter()
-        .map(|seg| {
-            let seg = seg.find('(').map_or(seg, |open| &seg[..open]);
-            seg.trim_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '„' | '“' | '”'))
-        })
-        .filter(|s| !s.is_empty())
-        .collect();
+    let segs = bare_segments(line);
     for (i, seg) in segs.iter().enumerate() {
         let Some(start) = estate_start(seg) else {
             continue;
@@ -682,6 +675,100 @@ pub(super) fn split_estate_block(line: &str) -> Option<(&str, &str)> {
         return (at == 0 && estate_name_ok(estate)).then_some((estate, block));
     }
     None
+}
+
+/// The [segments] of `line` without notes in brackets and without the
+/// quotes around them, leaving out empty ones.
+fn bare_segments(line: &str) -> Vec<&str> {
+    segments(line)
+        .into_iter()
+        .map(|seg| {
+            let seg = seg.find('(').map_or(seg, |open| &seg[..open]);
+            seg.trim_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '„' | '“' | '”'))
+        })
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+/// Splits a Bulgarian line that names a block on a street, such as
+/// `ул. Петко Каравелов, бл.20` or `бул. Македония бл.51`, into the
+/// street as written (`ул. Петко Каравелов`) and the block as written
+/// (`бл.20`; see [block_number]). OSM Bulgaria tags these with the
+/// street in `addr:street` and the block in `addr:housenumber`, as
+/// `бл. 20`; see "Blocks on a street" in
+/// `docs/notes/2026-12-11-address-formats.md`.
+///
+/// The street starts with one of the [STREET_TYPES], maybe after a
+/// settlement or a housing estate (`ж.к. "Борово", ул. "Ген. Ст.
+/// Тошев", бл.223А`), and the block follows it, in the same part or
+/// the next. Entrances and notes after the block (`вх. В`) are left
+/// out. A street that ends in a number, as in `бул. Тодор Каблешков 18,
+/// бл. 5`, gives `None`: such a line has a house number and a block,
+/// which OSM tags in several ways. So does a line with two streets (`ул.
+/// Бригадирска и ул. Млада гвардия, бл.214`), two blocks (`бл. 46 и
+/// бл.44`) or a note (`до бл. 19`).
+pub(super) fn split_street_block(line: &str) -> Option<(&str, &str)> {
+    if !is_cyrillic(line) {
+        return None;
+    }
+    let segs = bare_segments(line);
+    for (i, seg) in segs.iter().enumerate() {
+        let Some((at, block)) = block_in(seg) else {
+            continue;
+        };
+        let tail = &seg[at + block.len()..];
+        if block_in(tail).is_some() || first_word(tail) == "и" {
+            return None;
+        }
+        let part = match at {
+            0 => segs.get(i.checked_sub(1)?)?,
+            _ => &seg[..at],
+        };
+        // `А1; ул. Млада гвардия`, as `ecopack_bg` writes its zones.
+        let part = part.rsplit(';').next().unwrap_or(part);
+        let street = street_from(part)?.trim_end_matches(|c: char| {
+            c.is_whitespace() || matches!(c, ',' | '"' | '„' | '“' | '”')
+        });
+        return street_name_ok(street).then_some((street, block));
+    }
+    None
+}
+
+/// `part` from the first of its first four words that is one of the
+/// [STREET_TYPES] on: `ул. Ген. Асен Николов` for `ЖК ЛЮЛИН 9 ул. Ген.
+/// Асен Николов`.
+fn street_from(part: &str) -> Option<&str> {
+    words_at(part)
+        .take(4)
+        .find(|&(at, _)| STREET_TYPES.contains(&first_word(&part[at..]).as_str()))
+        .map(|(at, _)| &part[at..])
+}
+
+/// Whether `street`, which starts with one of the [STREET_TYPES],
+/// names a single street with no house number: letters after the
+/// type, no number at the end (`бул. Тодор Каблешков 18`, `ул.
+/// Антим1`), and no number sign, block, note or second street in it.
+/// An `и` may be in the name, as in `ул. Св. Св. Кирил и Методий`.
+fn street_name_ok(street: &str) -> bool {
+    let rest: Vec<&str> = street.split_whitespace().skip(1).collect();
+    let name_letters = street
+        .split_once(|c: char| c.is_whitespace() || c == '.')
+        .map_or(0, |(_, name)| {
+            name.chars().filter(|c| c.is_alphabetic()).count()
+        });
+    name_letters > 2
+        && !street
+            .split_whitespace()
+            .last()
+            .is_some_and(|w| w.chars().any(|c| c.is_ascii_digit()))
+        && !rest.iter().any(|w| {
+            let w = first_word(w);
+            STREET_TYPES.contains(&w.as_str())
+                || NUMBER_SIGNS.contains(&w.as_str())
+                || NOTE_WORDS.contains(&w.as_str())
+                || w.starts_with('№')
+                || matches!(w.as_str(), "между" | "бл" | "блок")
+        })
 }
 
 /// The byte offset in `seg` where an estate starts: at its start, or
@@ -755,14 +842,16 @@ fn block_in(s: &str) -> Option<(usize, &str)> {
         if digits == 0 {
             return None;
         }
-        // `бл.15А`, `бл. 23 А`, `бл.1 В,`
+        // `бл.15А`, `бл. 23 А`, `бл.1 В,`, and `бл. 80Б.` at the end.
         let mut end = digits;
         let rest = &after[digits..];
         let spaced = rest.strip_prefix(' ').unwrap_or(rest);
         let mut chars = spaced.chars();
         if let Some(c) = chars.next()
             && c.is_alphabetic()
-            && !chars.next().is_some_and(|n| n.is_alphabetic() || n == '.')
+            && !chars.next().is_some_and(|n| {
+                n.is_alphabetic() || (n == '.' && !chars.as_str().trim().is_empty())
+            })
         {
             end += rest.len() - spaced.len() + c.len_utf8();
         }
@@ -1614,6 +1703,62 @@ mod tests {
         assert_eq!(block_number("бл. 417"), "417");
         assert_eq!(block_number("блок.64"), "64");
         assert_eq!(block_number("бл. №16"), "16");
+    }
+
+    #[test]
+    fn street_blocks() {
+        let s = split_street_block;
+        assert_eq!(
+            s("ул. Петко Каравелов, бл.20"),
+            Some(("ул. Петко Каравелов", "бл.20"))
+        );
+        assert_eq!(
+            s("бул. П. Ю. Тодоров, бл.1"),
+            Some(("бул. П. Ю. Тодоров", "бл.1"))
+        );
+        assert_eq!(
+            s("\"ул. \"\"Софийско Шосе\"\", бл. 15\""),
+            Some(("ул. \"\"Софийско Шосе", "бл. 15"))
+        );
+        assert_eq!(
+            s("ж.к. \"Борово\", ул. \"Ген. Ст. Тошев\", бл.223А, вх.В"),
+            Some(("ул. \"Ген. Ст. Тошев", "бл.223А"))
+        );
+        assert_eq!(s("бул. Македония бл.51"), Some(("бул. Македония", "бл.51")));
+        assert_eq!(
+            s("А1; ул. Млада гвардия, бл.217"),
+            Some(("ул. Млада гвардия", "бл.217"))
+        );
+        assert_eq!(
+            s("ЖК ЛЮЛИН 9 ул. Ген. Асен Николов бл. 917 А"),
+            Some(("ул. Ген. Асен Николов", "бл. 917 А"))
+        );
+        assert_eq!(
+            s("гр. София, ж.к. Западен парк, ул. Булина ливада, бл.12."),
+            Some(("ул. Булина ливада", "бл.12"))
+        );
+        assert_eq!(
+            s("ул. Хайдушка поляна, бл. 80Б."),
+            Some(("ул. Хайдушка поляна", "бл. 80Б"))
+        );
+        assert_eq!(
+            s("ул. Св. Св. Кирил и Методий, бл. 3"),
+            Some(("ул. Св. Св. Кирил и Методий", "бл. 3"))
+        );
+        assert_eq!(
+            s("ул. Колуша, бл.6, срещу поделението"),
+            Some(("ул. Колуша", "бл.6"))
+        );
+        assert_eq!(s("бул. Тодор Каблешков 18, бл. 5"), None);
+        assert_eq!(s("ул. Антим1 бл.131"), None);
+        assert_eq!(s("ул. Бригадирска и ул. Млада гвардия, бл.214"), None);
+        assert_eq!(s("ул. Бели мел бл. 46 и бл.44"), None);
+        assert_eq!(s("ул. Петрохан до бл.87"), None);
+        assert_eq!(s("ул. Сливница, Срещу бл. №22"), None);
+        assert_eq!(s("ул. Изворите, розовия блок"), None);
+        assert_eq!(s("ж.к. Люлин 4, бл. 417"), None);
+        assert_eq!(s("Бели Дунав, бл.635"), None, "no street type");
+        assert_eq!(s("Hauptstrasse 5"), None);
     }
 
     #[test]

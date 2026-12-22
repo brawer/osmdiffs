@@ -619,6 +619,85 @@ and 33 from `speedy_bg`. One came out wrong: `жк. Орфей, бл.38 и 39`
 gives `addr:housenumber=бл. 38и`, with the `и` (and) read as the
 letter of a block.
 
+### Blocks on a street (#1224)
+
+Many Bulgarian lines name a block on a street rather than in an
+estate, without a house number: `ул. Петко Каравелов, бл.20`,
+`бул. Македония бл.51`, `ж.к. "Борово", ул. "Ген. Ст. Тошев",
+бл.223А, вх.В`. Most come from `ecopack_bg`, which also puts a zone
+before some of them: `А1; ул. Млада гвардия, бл.217`.
+
+#### How OSM tags them
+
+We asked Overpass (2026-12-22) for every object in Bulgaria with a
+block in `addr:housenumber` or `addr:housename`, or with
+`addr:block`. Of the 11,582 objects, 8,372 have the block in
+`addr:housenumber` with `addr:place` and no street; these are the
+estates above. With a street:
+
+| tagging | objects |
+|---|---:|
+| `addr:street`, `addr:housenumber=бл. 20` | 578 |
+| `addr:street`, `addr:housenumber=76 бл.41` | 157 |
+| `addr:street`, `addr:housenumber=26`, `addr:housename=бл. 2` | 747 |
+| `addr:street`, `addr:housename=бл. 2`, no house number | 33 |
+| `addr:block` or `addr:block_number` | 29 |
+
+So where there is no house number, mappers put the block in
+`addr:housenumber`, 578 times against 33. Where there is one, most
+keep the number there and put the block in `addr:housename`, but not
+all, so we leave those lines alone for now. 36 objects have both
+`addr:street` and `addr:place` with a block; we don't suggest
+`addr:place` for these lines.
+
+#### The rule
+
+- `split_street_block` in `cyrillic.rs` returns
+  `SplitAddress::StreetBlock { street, block }`. The block is found as
+  for estates (`бл.`, `блок`, maybe with `№`), and the street is the
+  part before it, or the part before that if the block starts its
+  part. The street must start with a street type (`ул.`, `бул.`,
+  `пл.`), maybe after a settlement, an estate or a zone ending in
+  `;`. Entrances and notes after the block are left out.
+- Lines are not split if the street ends in a number (`бул. Тодор
+  Каблешков 18, бл. 5`, `ул. Антим1 бл.131`), if a second street or
+  block follows (`ул. Бригадирска и ул. Млада гвардия, бл.214`, `бл. 46
+  и бл.44`), or if a note says the place is only near the block
+  (`ул. Петрохан до бл.87`, `срещу бл. №22`).
+- `conflate` looks the street up as for any other address, and writes
+  `addr:street` as OSM spells it and `addr:housenumber=бл. 20`. Two
+  new counters, `street_block` and `street_block_no_street`, are
+  logged with the street lookups.
+- A block letter at the very end of a line is now kept: `бл. 80Б.`
+  gives `бл. 80Б`, not `бл. 80`. This applies to estates as well.
+
+#### Streets without `ул.`
+
+Looking at these lines showed that hardly any Bulgarian `ул.` street
+could be found until now: OSM Bulgaria names streets without the word, as
+`Петко Каравелов`, but keeps it for boulevards, as `бул. Никола
+Мушанов`. Of the 94,349 named highways in Bulgaria, 274 start with
+`ул.` and 8,809 with `бул.`. And `street_key` keeps the type, so `ул.
+Петко Каравелов` and `Петко Каравелов` are not the same street to
+it. Leaving `ул.` out of the key for every Cyrillic line would break
+Russia, where `ул. Коммунистическая` must find `Коммунистическая
+улица`. So, only in Bulgaria (by `addr:country`, or else by where the
+feature lies), if a street with `ул.` or `улица` isn't found, `conflate`
+tries again without the word. The counter `bulgarian_untyped` counts
+these.
+
+#### Measured
+
+Of the 12,278 Bulgarian lines that didn't split in release 2026-12-09,
+309 now split as a block on a street: 251 from `ecopack_bg`, 12 from
+`bulgarian_posts_bg`, and a few from banks and shops. Of these, 268
+name a `ул.` street, which only the new fallback can find. With the
+rules of today, another 4,560 of those 12,278 lines split into a `ул.`
+street and a house number. These, and the Bulgarian `ул.` lines that
+already split in that release, now have a chance to find their
+street. How many do shows only in a run, in `street_block`,
+`street_block_no_street` and `bulgarian_untyped`.
+
 ### Villages without streets (#1221)
 
 In Russia, many villages have no streets, and their houses are
@@ -725,10 +804,14 @@ the `вл`.
 
 ### Not yet handled
 
-- Blocks on a street rather than in an estate, as in `бул. Тодор
-  Каблешков, бл.259, вх.А` (several hundred Bulgarian lines). OSM has
-  `addr:street` with `addr:housenumber=бл. 331А` for some of these,
-  but we haven't checked how common that is.
+- Bulgarian lines with a house number and a block, as in `бул. Тодор
+  Каблешков 18, бл. 5`. OSM puts the block in `addr:housename` (747
+  objects) or with the number in `addr:housenumber` (157); see
+  "Blocks on a street (#1224)".
+- Bulgarian lines where `split_cyrillic` takes a note for the street,
+  as in `ул. Петрохан до бл.87`, which gives the street `ул. Петрохан
+  до бл.` and the house number `87`. Such a street is rarely found,
+  but the split is wrong.
 - Bulgarian lines where the estate and the street run together
   without a type, as in `кв. Илиянци Илиянско шосе № 8`, since it's
   unclear where the estate ends.

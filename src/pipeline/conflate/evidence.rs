@@ -262,6 +262,7 @@ fn split_house_number(street: &str) -> Option<(&str, &str)> {
         } => Some((street, housenumber)),
         SplitAddress::Milestone { .. }
         | SplitAddress::Block { .. }
+        | SplitAddress::StreetBlock { .. }
         | SplitAddress::Microdistrict { .. }
         | SplitAddress::Place { .. }
         | SplitAddress::NoNumber(_)
