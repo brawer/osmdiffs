@@ -103,10 +103,22 @@ fn median(values: &mut [f64]) -> Option<f64> {
 /// one), and at least a tenth of the features that are in OSM either
 /// way. See the notes for which spiders this flags.
 pub(in crate::pipeline) fn is_google_camera_coords(c: &SpiderCounts) -> bool {
-    let hits = c.google_camera_coords_hits;
-    hits >= 8
-        && hits >= 4 * (c.google_camera_coords_control + 1)
-        && hits * 10 >= hits + c.exact_coords_hits
+    looks_like_google_camera_coords(
+        c.exact_coords_hits,
+        c.google_camera_coords_hits,
+        c.google_camera_coords_control,
+    )
+}
+
+/// The rule of [is_google_camera_coords], for the counts as
+/// `spider-stats.parquet` has them: `exact_coords_hits`,
+/// `google_camera_coords_hits` and `google_camera_coords_control`.
+pub(in crate::pipeline) fn looks_like_google_camera_coords(
+    exact: u64,
+    hits: u64,
+    control: u64,
+) -> bool {
+    hits >= 8 && hits >= 4 * (control + 1) && hits * 10 >= hits + exact
 }
 
 /// Probes `place` against `osm`; see the module documentation. A
