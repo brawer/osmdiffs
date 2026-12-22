@@ -377,7 +377,7 @@ fn is_understood(part: &str, known: &[&str], is_place: &mut dyn FnMut(&str) -> b
         for j in (i + 1..=words.len().min(i + MAX_PLACE_WORDS)).rev() {
             let span = words[i..j].join(" ");
             if is_place(&span) {
-                i = j;
+                i = after_place(&words, j);
                 continue 'words;
             }
             if let Some((_, full)) = PLACE_PREFIXES
@@ -411,6 +411,29 @@ fn is_understood(part: &str, known: &[&str], is_place: &mut dyn FnMut(&str) -> b
         return false;
     }
     true
+}
+
+/// Where the words of a part go on after a place that ends at `j`,
+/// skipping what only qualifies the place: the number of a district
+/// or post office, as in `Praha 12` or `Brno 2`, and a Czech or Slovak
+/// post office's `u` (*near*) and the town it is near, at the end of
+/// the part, as in `Hrádek u Rokycan` or `Ovčáry u Kostelce nad
+/// Labem`, whose genitive names no place index has.
+fn after_place(words: &[&str], j: usize) -> usize {
+    let Some(next) = words.get(j) else {
+        return j;
+    };
+    if next.len() <= 2 && next.bytes().all(|b| b.is_ascii_digit()) {
+        return j + 1;
+    }
+    let rest = &words[j + 1..];
+    if *next == "u"
+        && (1..=4).contains(&rest.len())
+        && rest[0].chars().next().is_some_and(char::is_uppercase)
+    {
+        return words.len();
+    }
+    j
 }
 
 /// Masks the bytes of each occurrence of `value` in the line of
@@ -529,6 +552,8 @@ mod tests {
                 "SP",
                 "Makati",
                 "Jardim Atlântico",
+                "Praha",
+                "Hrádek",
             ]
             .iter()
             .any(|p| p.to_lowercase() == name.to_lowercase())
@@ -545,6 +570,22 @@ mod tests {
             unparsed(line, &used, &[], &mut places),
             Vec::<Unparsed>::new()
         );
+        // A district or post office number, and a Czech post office's
+        // `u` and the town it is near.
+        for line in [
+            "Praha 12, Komořanská 2391/45",
+            "Hrádek u Rokycan, 1. máje 203",
+        ] {
+            let used = [&line[line.find(',').unwrap() + 2..]];
+            assert_eq!(
+                unparsed(line, &used, &[], &mut places),
+                Vec::<Unparsed>::new(),
+                "{line}"
+            );
+        }
+        let line = "Hlavní 5, Praha 123";
+        let used = [&line[..line.find(',').unwrap()]];
+        assert_eq!(unparsed(line, &used, &[], &mut places).len(), 1);
         // Only whole words: `Evaton Mall` is no place.
         let line = "Golden Hwy 1, Evaton Mall";
         let used = [&line[0..10], &line[11..12]];

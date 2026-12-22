@@ -227,22 +227,30 @@ pub(super) fn address_changes(
 /// lacks is unapproved if `unapproved` is; a tag whose OSM value
 /// differs always is.
 fn changes(osm: &Tags, address: &Tags, prefix: &str, unapproved: bool) -> Vec<Change> {
-    ["housenumber", "street"]
-        .into_iter()
-        .filter_map(|key| {
-            let value = get(address, &format!("addr:{key}"))?;
-            let key = format!("{prefix}{key}");
-            let old = get(osm, &key);
-            let (reason, unapproved) = match old {
-                None => (Reason::MissingInOsm, unapproved),
-                Some(old) if same_value(&key, old, value) => return None,
-                Some(_) => (Reason::Differs, true),
-            };
-            let mut change = Change::new(&key, old, Some(value.to_string()), reason);
-            change.unapproved = unapproved;
-            Some(change)
-        })
-        .collect()
+    // `place`, `conscriptionnumber` and `streetnumber` for addresses in
+    // Czechia and Slovakia, and parcel numbers in Hungary.
+    [
+        "conscriptionnumber",
+        "housenumber",
+        "place",
+        "street",
+        "streetnumber",
+    ]
+    .into_iter()
+    .filter_map(|key| {
+        let value = get(address, &format!("addr:{key}"))?;
+        let key = format!("{prefix}{key}");
+        let old = get(osm, &key);
+        let (reason, unapproved) = match old {
+            None => (Reason::MissingInOsm, unapproved),
+            Some(old) if same_value(&key, old, value) => return None,
+            Some(_) => (Reason::Differs, true),
+        };
+        let mut change = Change::new(&key, old, Some(value.to_string()), reason);
+        change.unapproved = unapproved;
+        Some(change)
+    })
+    .collect()
 }
 
 /// Whether OSM's value `old` of `key` already says `new`. A house
@@ -256,11 +264,13 @@ fn same_value(key: &str, old: &str, new: &str) -> bool {
     }
 }
 
-/// Whether two `address` columns give the same street and house
-/// number, or parcel number. The street is OSM's spelling in both, so it compares as is;
-/// the house numbers compare without case.
+/// Whether two `address` columns give the same street or place and
+/// house number, or parcel number. The street is OSM's spelling in
+/// both, so it compares as is; the house numbers compare without case.
 fn same_address(a: &Tags, b: &Tags) -> bool {
     get(a, "addr:street") == get(b, "addr:street")
+        && get(a, "addr:place") == get(b, "addr:place")
+        && get(a, "addr:streetnumber") == get(b, "addr:streetnumber")
         && get(a, "addr:housenumber").map(str::to_lowercase)
             == get(b, "addr:housenumber").map(str::to_lowercase)
         && get(a, "addr:conscriptionnumber") == get(b, "addr:conscriptionnumber")
@@ -398,6 +408,27 @@ mod tests {
         // A source without an address doesn't count.
         let none = source(&shop, None);
         assert_eq!(changes(&shop, &[none, migros.clone()], &gate).len(), 2);
+        // A Czech village address, with its place and conscription
+        // number; see `czech.rs`.
+        let gate = Gate::trusting(&["CZ"]);
+        let mut coop = source(&shop, None);
+        coop.address = Some(tags(&[
+            ("addr:conscriptionnumber", "133"),
+            ("addr:housenumber", "133"),
+            ("addr:place", "Stankovany"),
+        ]));
+        let c: Vec<(String, String)> = changes_in(b"CZ", &shop, &[coop], &gate)
+            .into_iter()
+            .map(|c| (c.key, c.new.unwrap()))
+            .collect();
+        assert_eq!(
+            c,
+            vec![
+                ("addr:conscriptionnumber".to_string(), "133".to_string()),
+                ("addr:housenumber".to_string(), "133".to_string()),
+                ("addr:place".to_string(), "Stankovany".to_string()),
+            ]
+        );
     }
 
     #[test]

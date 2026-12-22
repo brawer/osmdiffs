@@ -77,6 +77,9 @@ use crate::matchers::address::{
     street_side, tail_units, tidy_milestone, turkish_neighbourhood, turkish_title_case,
     unit_labels, unit_tail, units, unparsed, village_key,
 };
+use crate::matchers::address::{
+    czech_numbers, number_then_village, same_czech_street, strip_conscription_marker,
+};
 use crate::matchers::street::{
     StreetWords, match_key, same_but_trailing_direction, same_words, street_key,
 };
@@ -301,6 +304,20 @@ pub(super) struct Counts {
     /// `addr:place`, as a street that OSM doesn't know, but a village
     /// of its name: `Rametzhofen 6`; see [numbers_houses_by_place].
     village: AtomicU64,
+    /// Found in Czechia or Slovakia with `addr:place`, for a line that
+    /// names no street that OSM has nearby, but a village whose name
+    /// OSM's addresses nearby give as `addr:place`; see
+    /// [Streets::find_addr_place].
+    czech_place: AtomicU64,
+    /// Found in Czechia or Slovakia with `addr:conscriptionnumber` and
+    /// `addr:streetnumber`, from a house number such as `1503/9`.
+    czech_numbers: AtomicU64,
+    /// Found in Czechia or Slovakia with or without `ul.` or a title,
+    /// or with initials; see [Streets::find_czech_street].
+    czech_street: AtomicU64,
+    /// Found in Czechia or Slovakia once the first parts of the line,
+    /// such as `Praha 10, Záběhlice`, were left out.
+    czech_tail: AtomicU64,
     /// Found with `addr:place`, and the matched OSM feature has the
     /// same `addr:place`.
     osm_same_place: AtomicU64,
@@ -1025,6 +1042,32 @@ impl<'a> Streets<'a> {
             Err(lookup) => return (lookup, None, Vec::new()),
         };
         let mut lookup = self.lookup_parts(atp, parts, used);
+        // `Praha 10, Záběhlice, Jesenická 3328/46`, as Packeta writes
+        // its addresses in Czechia and Slovakia: the town and its
+        // district before the street, where `Praha 10` would pass for
+        // a street and a house number. Then the line without its first
+        // parts, one by one.
+        if let (Lookup::NoStreet | Lookup::Unsplit, Some(line)) = (&lookup, line)
+            && in_czechia_or_slovakia(atp)
+        {
+            let mut rest = line;
+            for _ in 0..2 {
+                let Some((_, tail)) = rest.split_once(',') else {
+                    break;
+                };
+                rest = tail.trim_start();
+                used.clear();
+                let Ok(parts) = split_line(rest) else {
+                    continue;
+                };
+                let found = self.lookup_parts(atp, parts, used);
+                if matches!(found, Lookup::Found(_)) {
+                    self.counts.czech_tail.fetch_add(1, Ordering::Relaxed);
+                    lookup = found;
+                    break;
+                }
+            }
+        }
         if !matches!(lookup, Lookup::Found(_)) {
             used.clear();
         }
@@ -1121,6 +1164,21 @@ impl<'a> Streets<'a> {
                     }
                 };
             }
+            // `85, 04417 Slanská Huta`
+            Parts::NumberThenVillage(village, number) => {
+                let Some(name) = self.find_addr_place(atp, village) else {
+                    return Lookup::NoStreet;
+                };
+                self.counts.czech_place.fetch_add(1, Ordering::Relaxed);
+                used.extend([village, number]);
+                return Lookup::Found(self.czech_tags(
+                    atp,
+                    ("addr:place", name),
+                    number,
+                    true,
+                    false,
+                ));
+            }
             // `Cumhuriyet Mh. Karlıdere Cd.`
             Parts::StreetOnly(street) => {
                 used.push(street);
@@ -1157,7 +1215,19 @@ impl<'a> Streets<'a> {
             Err(Lookup::NoStreet) => (self.find_loose(atp, street), true),
             found => (found, false),
         };
+        // `Nová Ves č.p. 213`, `Veleslavínova č. p. 293`: the number is
+        // a *číslo popisné*. The marker counts as understood.
+        let czech = in_czechia_or_slovakia(atp);
+        let written = street;
+        let (street, conscription) = if czech {
+            strip_conscription_marker(street)
+        } else {
+            (street, false)
+        };
         let (mut found, mut loose) = find(street);
+        if czech && matches!(found, Err(Lookup::NoStreet)) {
+            found = self.find_czech_street(atp, street);
+        }
         let mut street = street;
         // `401 Main St 200`, `2424 Main St SUITE`: a unit or floor
         // after the street, in the US and Canada; see [unit_tail].
@@ -1193,8 +1263,33 @@ impl<'a> Streets<'a> {
                 ("addr:place".to_string(), name),
             ]);
         }
-        used.extend([street, housenumber]);
+        // `Stankovany 133`: a village without streets, which OSM's
+        // addresses there name as `addr:place`. The number comes after
+        // the village, or it is a postcode, as in `25301 Hostivice`.
+        if czech
+            && matches!(found, Err(Lookup::NoStreet))
+            && housenumber.as_ptr() > street.as_ptr()
+            && let Some(name) = self.find_addr_place(atp, street)
+        {
+            self.counts.czech_place.fetch_add(1, Ordering::Relaxed);
+            used.extend([written, housenumber]);
+            return Lookup::Found(self.czech_tags(
+                atp,
+                ("addr:place", name),
+                housenumber,
+                true,
+                conscription,
+            ));
+        }
+        used.extend([if czech { written } else { street }, housenumber]);
         match found {
+            Ok(name) if czech => Lookup::Found(self.czech_tags(
+                atp,
+                ("addr:street", name.to_string()),
+                housenumber,
+                false,
+                conscription,
+            )),
             Ok(name) => {
                 let mut tags = vec![
                     (
@@ -1291,6 +1386,58 @@ impl<'a> Streets<'a> {
             },
             Err(lookup) => lookup,
         }
+    }
+
+    /// The tags of an address in Czechia or Slovakia: `name`, as
+    /// `addr:street` or `addr:place`, and the house number as
+    /// [czech_numbers] splits it, sorted by key as other found
+    /// addresses are.
+    fn czech_tags(
+        &self,
+        atp: &Place,
+        name: (&str, String),
+        housenumber: &str,
+        village: bool,
+        conscription: bool,
+    ) -> Vec<(String, String)> {
+        let numbers = czech_numbers(&osm_housenumber(atp, housenumber), village, conscription);
+        if numbers.iter().any(|(k, _)| *k == "addr:streetnumber") {
+            self.counts.czech_numbers.fetch_add(1, Ordering::Relaxed);
+        }
+        let mut tags: Vec<(String, String)> = numbers
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .chain(std::iter::once((name.0.to_string(), name.1)))
+            .collect();
+        tags.sort();
+        tags
+    }
+
+    /// The `addr:place` that OSM's addresses near `atp` give to the
+    /// village `village`, as written in a Czech or Slovak address
+    /// without a street (`Stankovany 133`), if just one spelling
+    /// nearby fits: from the neighbourhood-name index, which has the
+    /// `addr:place` of OSM's addresses. Only these, not the admin
+    /// units or place nodes, since a village with streets has its
+    /// addresses on the streets in OSM, and `Holice 457` there is no
+    /// address that OSM would write.
+    fn find_addr_place(&self, atp: &Place, village: &str) -> Option<String> {
+        let table = self.neighbourhoods.as_ref()?;
+        let key = match_key(village);
+        if key.is_empty() {
+            return None;
+        }
+        let mut found: Option<&str> = None;
+        for candidate in table.near_cell(CellID(atp.s2_cell_id)) {
+            if match_key(candidate.match_name) != key || found == Some(candidate.name) {
+                continue;
+            }
+            if found.is_some() {
+                return None;
+            }
+            found = Some(candidate.name);
+        }
+        found.map(str::to_string)
     }
 
     /// The OSM name of the housing estate `estate`, as written in a
@@ -1634,6 +1781,30 @@ impl<'a> Streets<'a> {
             match Self::find_in(table, cell, same, None) {
                 Ok(name) => {
                     self.counts.french_order.fetch_add(1, Ordering::Relaxed);
+                    return Ok(name);
+                }
+                Err(Lookup::Ambiguous) => result = Err(Lookup::Ambiguous),
+                Err(_) => {}
+            }
+        }
+        result
+    }
+
+    /// The OSM name of the one street near `atp` in Czechia or Slovakia
+    /// that `street` names with or without `ul.`, `ulica` or a title,
+    /// or with initials for first names; see [same_czech_street]. First
+    /// among the roads, then among OSM's addresses.
+    fn find_czech_street(&self, atp: &Place, street: &str) -> Result<&'a str, Lookup> {
+        let cell = CellID(atp.s2_cell_id);
+        let same = |name: &str| same_czech_street(street, name);
+        let mut result = Err(Lookup::NoStreet);
+        for table in [self.table.as_ref(), self.addr_streets.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            match Self::find_in(table, cell, same, None) {
+                Ok(name) => {
+                    self.counts.czech_street.fetch_add(1, Ordering::Relaxed);
                     return Ok(name);
                 }
                 Err(Lookup::Ambiguous) => result = Err(Lookup::Ambiguous),
@@ -2131,6 +2302,10 @@ impl<'a> Streets<'a> {
             place_as_street = get(&c.place_as_street),
             place_unknown = get(&c.place_unknown),
             village = get(&c.village),
+            czech_place = get(&c.czech_place),
+            czech_numbers = get(&c.czech_numbers),
+            czech_street = get(&c.czech_street),
+            czech_tail = get(&c.czech_tail),
             osm_same_place = get(&c.osm_same_place),
             osm_other_place = get(&c.osm_other_place),
             milestone = get(&c.milestone),
@@ -2204,6 +2379,9 @@ enum Parts<'a> {
     Microdistrict(&'a str, &'a str),
     /// A village and a house number, without a street.
     Place(&'a str, &'a str),
+    /// A house number before a postcode and a village, as in
+    /// Slovakia's `85, 04417 Slanská Huta`: the village and the number.
+    NumberThenVillage(&'a str, &'a str),
     /// A Hungarian parcel number, with or without a street.
     Parcel(Parcel<'a>),
 }
@@ -2238,7 +2416,20 @@ fn split(atp: &Place) -> Result<(Parts<'_>, Option<&str>), Lookup> {
         .or_else(|| tag("addr:street_address"))
         .or_else(|| tag("addr:full"))
         .ok_or(Lookup::NoAddress)?;
-    let parts = match split_street_address(line) {
+    // `85, 04417 Slanská Huta`, which would otherwise split as the
+    // postcode and the village.
+    if in_czechia_or_slovakia(atp)
+        && let Some((village, number)) = number_then_village(line)
+    {
+        return Ok((Parts::NumberThenVillage(village, number), Some(line)));
+    }
+    Ok((split_line(line)?, Some(line)))
+}
+
+/// The parts of the one-line address `line`, as [split_street_address]
+/// splits it, or [Lookup::Corner] or [Lookup::Unsplit] if it doesn't.
+fn split_line(line: &str) -> Result<Parts<'_>, Lookup> {
+    Ok(match split_street_address(line) {
         SplitAddress::Street {
             street,
             housenumber,
@@ -2262,8 +2453,7 @@ fn split(atp: &Place) -> Result<(Parts<'_>, Option<&str>), Lookup> {
         SplitAddress::Parcel(parcel) => Parts::Parcel(parcel),
         SplitAddress::Corner => return Err(Lookup::Corner),
         SplitAddress::Unsplit => return Err(Lookup::Unsplit),
-    };
-    Ok((parts, Some(line)))
+    })
 }
 
 /// `street` without `ул.` or `улица` at its start, and without the
@@ -2313,6 +2503,24 @@ fn in_country(atp: &Place, code: &str) -> bool {
         None => {
             let ll = s2::latlng::LatLng::from(CellID(atp.s2_cell_id));
             country(ll.lng.deg(), ll.lat.deg()).is_some_and(|c| c.code() == code)
+        }
+    }
+}
+
+/// Whether `atp` is in Czechia or Slovakia: by its `addr:country`, or
+/// else by where it lies.
+fn in_czechia_or_slovakia(atp: &Place) -> bool {
+    match atp
+        .tags
+        .iter()
+        .find(|(k, _)| k == "addr:country")
+        .map(|(_, v)| v.trim())
+        .filter(|v| !v.is_empty())
+    {
+        Some(code) => code.eq_ignore_ascii_case("CZ") || code.eq_ignore_ascii_case("SK"),
+        None => {
+            let ll = s2::latlng::LatLng::from(CellID(atp.s2_cell_id));
+            country(ll.lng.deg(), ll.lat.deg()).is_some_and(|c| matches!(c.code(), "CZ" | "SK"))
         }
     }
 }
@@ -3719,6 +3927,134 @@ mod tests {
     }
 
     #[test]
+    fn test_czech() {
+        let dir = tempfile::tempdir().unwrap();
+        // Plzeň, with Nepomucká street; Stankovany in Slovakia, whose
+        // houses OSM numbers by `addr:place`; and Holice, whose name
+        // only a street has.
+        let (lat, lng) = (49.72, 13.38);
+        let (slat, slng) = (49.13, 19.17);
+        let streets = Streets::new(
+            Some(table(
+                dir.path(),
+                &[
+                    (lat, lng, "Nepomucká", "Nepomucká"),
+                    (lat, lng, "Veleslavínova", "Veleslavínova"),
+                    (lat, lng, "Antona Bernoláka", "Antona Bernoláka"),
+                ],
+            )),
+            Some(table_at(
+                dir.path(),
+                "neighbourhoods.table",
+                &[(slat, slng, "Stankovany", "stankovany")],
+            )),
+        );
+        let lookup = |lat, lng, country: &str, line: &str| {
+            streets.lookup(&place(
+                lat,
+                lng,
+                &[("addr:country", country), ("addr:street_address", line)],
+            ))
+        };
+        assert_eq!(
+            lookup(lat, lng, "CZ", "Nepomucká 122/10"),
+            tags(&[
+                ("addr:conscriptionnumber", "122"),
+                ("addr:housenumber", "122/10"),
+                ("addr:street", "Nepomucká"),
+                ("addr:streetnumber", "10"),
+            ])
+        );
+        assert_eq!(
+            lookup(lat, lng, "CZ", "Nepomucká 12"),
+            tags(&[("addr:housenumber", "12"), ("addr:street", "Nepomucká")])
+        );
+        assert_eq!(
+            lookup(lat, lng, "CZ", "Veleslavínova č.p. 293"),
+            tags(&[
+                ("addr:conscriptionnumber", "293"),
+                ("addr:housenumber", "293"),
+                ("addr:street", "Veleslavínova"),
+            ])
+        );
+        assert_eq!(
+            lookup(slat, slng, "SK", "Stankovany 133"),
+            tags(&[
+                ("addr:conscriptionnumber", "133"),
+                ("addr:housenumber", "133"),
+                ("addr:place", "Stankovany"),
+            ])
+        );
+        assert_eq!(
+            lookup(slat, slng, "SK", "Stankovany, Stankovany 133"),
+            tags(&[
+                ("addr:conscriptionnumber", "133"),
+                ("addr:housenumber", "133"),
+                ("addr:place", "Stankovany"),
+            ])
+        );
+        assert_eq!(
+            lookup(slat, slng, "SK", "133, 03492 Stankovany"),
+            tags(&[
+                ("addr:conscriptionnumber", "133"),
+                ("addr:housenumber", "133"),
+                ("addr:place", "Stankovany"),
+            ])
+        );
+        assert_eq!(
+            lookup(lat, lng, "CZ", "A. Bernoláka 55"),
+            tags(&[
+                ("addr:housenumber", "55"),
+                ("addr:street", "Antona Bernoláka")
+            ])
+        );
+        assert_eq!(
+            lookup(lat, lng, "CZ", "Nepomucká ul. 5"),
+            tags(&[("addr:housenumber", "5"), ("addr:street", "Nepomucká")])
+        );
+        assert_eq!(
+            lookup(lat, lng, "CZ", "Praha 10, Záběhlice, Nepomucká 3328/46"),
+            tags(&[
+                ("addr:conscriptionnumber", "3328"),
+                ("addr:housenumber", "3328/46"),
+                ("addr:street", "Nepomucká"),
+                ("addr:streetnumber", "46"),
+            ])
+        );
+        // A postcode before the town is no house number.
+        assert_eq!(
+            lookup(slat, slng, "SK", "03492 Stankovany, Nepomucká 5"),
+            Lookup::NoStreet
+        );
+        // Not where OSM's addresses don't use the village's name.
+        assert_eq!(lookup(lat, lng, "CZ", "Holice 457"), Lookup::NoStreet);
+        // Not outside Czechia and Slovakia.
+        assert_eq!(lookup(slat, slng, "PL", "Stankovany 133"), Lookup::NoStreet);
+        assert_eq!(
+            lookup(lat, lng, "PL", "Nepomucká 122/10"),
+            tags(&[("addr:housenumber", "122/10"), ("addr:street", "Nepomucká")])
+        );
+        let p = place(
+            slat,
+            slng,
+            &[
+                ("addr:country", "SK"),
+                ("addr:street_address", "Stankovany č. p. 133"),
+            ],
+        );
+        let address = streets.address(&p, None::<std::iter::Empty<(&str, &str)>>);
+        assert_eq!(
+            address.map(|a| (a.tags.len(), a.unparsed)),
+            Some((3, Vec::new())),
+            "č. p. counts as understood"
+        );
+        let c = &streets.counts;
+        assert_eq!(c.czech_place.load(Ordering::Relaxed), 4);
+        assert_eq!(c.czech_numbers.load(Ordering::Relaxed), 2);
+        assert_eq!(c.czech_tail.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
     fn test_parcel() {
         let dir = tempfile::tempdir().unwrap();
         let (lat, lng) = (47.4979, 19.0402);
@@ -4905,11 +5241,18 @@ mod tests {
             lookup(lat, lng, &[("addr:full", "9500 Poigen")]),
             Lookup::NoStreet
         );
+        // In Czechia, the Czech rule applies instead, with the number
+        // as `addr:conscriptionnumber`; see [test_czech].
         assert_eq!(
             lookup(clat, clng, &[("addr:street_address", "Rametzhofen 6")]),
-            Lookup::NoStreet
+            tags(&[
+                ("addr:conscriptionnumber", "6"),
+                ("addr:housenumber", "6"),
+                ("addr:place", "Rametzhofen"),
+            ])
         );
         assert_eq!(streets.counts.village.load(Ordering::Relaxed), 3);
+        assert_eq!(streets.counts.czech_place.load(Ordering::Relaxed), 1);
         Ok(())
     }
 
