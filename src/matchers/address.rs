@@ -12,6 +12,7 @@ mod cyrillic;
 mod czech;
 mod floor;
 mod french;
+mod greek;
 mod highway;
 mod loose;
 mod microdistrict;
@@ -36,6 +37,7 @@ pub(crate) use french::{
     letter_before_street, number_and_street, street_before_tail, with_letter, without_city,
     without_lieu_dit, without_particles,
 };
+pub(crate) use greek::{greek_key, greek_street_within, same_greek_street};
 pub(crate) use highway::highway;
 pub(crate) use loose::loose_key;
 pub(crate) use microdistrict::{microdistrict_key, same_microdistrict};
@@ -76,7 +78,11 @@ pub(crate) fn fold_tokens(s: &str) -> Vec<String> {
         .filter(|c| !is_combining_mark(*c))
         .flat_map(char::to_lowercase)
     {
-        let c = if c == 'ß' { 's' } else { c };
+        let c = match c {
+            'ß' => 's',
+            'ς' => 'σ',
+            c => c,
+        };
         if !c.is_alphanumeric() {
             if !cur.is_empty() {
                 tokens.push(std::mem::take(&mut cur));

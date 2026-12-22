@@ -204,6 +204,14 @@ pub(crate) fn split_street_address(line: &str) -> SplitAddress<'_> {
     if let Some((place, housenumber)) = super::cyrillic::split_village_number(line) {
         return SplitAddress::Place { place, housenumber };
     }
+    // `96. LAVRIOU Ave.`, `107-109. MAIANDROU STR.`, as BP writes its
+    // Greek stations.
+    if let Some((street, housenumber)) = split_dotted_number_first(line) {
+        return SplitAddress::Street {
+            street,
+            housenumber,
+        };
+    }
     let no_number = super::nonumber::says_no_number(line);
     if is_corner(line) {
         return match super::corner::split_corner(line) {
@@ -232,6 +240,24 @@ pub(crate) fn split_street_address(line: &str) -> SplitAddress<'_> {
             None => SplitAddress::Unsplit,
         },
     }
+}
+
+/// A house number with a dot, then a street with an English street type
+/// and no digits: `96. LAVRIOU Ave.` gives `LAVRIOU Ave.` and `96`. The
+/// type must be there, so that `1. Mai Str.` is the only kind of
+/// date that could pass, and it has no house number anyway.
+fn split_dotted_number_first(line: &str) -> Option<(&str, &str)> {
+    let n = house_number_len(line, false);
+    if n == 0 || line.as_bytes().get(n) != Some(&b'.') {
+        return None;
+    }
+    let street = line[n + 1..].trim();
+    let last = street.split_whitespace().last()?.trim_end_matches('.');
+    let typed = ["ave", "avenue", "rd", "road", "st", "str", "street"]
+        .iter()
+        .any(|t| last.eq_ignore_ascii_case(t));
+    (typed && street.split_whitespace().count() >= 2 && !has_digit(street))
+        .then_some((street, &line[..n]))
 }
 
 /// Words that start a unit, floor, lot or block, before its number:
@@ -450,9 +476,21 @@ fn ends_word(s: &str, pos: usize) -> bool {
     s[pos..].chars().next().is_none_or(|c| !c.is_alphanumeric())
 }
 
+/// The length in bytes of the letter at `at` in `s`, a Latin one or,
+/// as Greek house numbers have them (`76Α`, `31β`), a Greek one. Not
+/// `ο` or `η`, which make a Greek ordinal: `10ο χλμ.` (10th km),
+/// `25η Μαρτίου`.
+fn letter_len(s: &str, at: usize) -> Option<usize> {
+    let c = s.get(at..)?.chars().next()?;
+    let greek = c.is_alphabetic()
+        && ('\u{0370}'..='\u{03ff}').contains(&c)
+        && !matches!(c, 'ο' | 'Ο' | 'ό' | 'η' | 'ή');
+    (c.is_ascii_alphabetic() || greek).then(|| c.len_utf8())
+}
+
 /// The length in bytes of the house number at the start of `s`, or 0
 /// if there is none. A house number is digits, then optionally a
-/// letter (`12a`) or `bis`, `ter` or `quater` (`12 bis`, `12bis`),
+/// letter (`12a`, or Greek `12α`) or `bis`, `ter` or `quater` (`12 bis`, `12bis`),
 /// then optionally `-`, `/` or `–` and digits with an optional letter,
 /// or a single letter (`3-5`, `12/3`, `349-B`, `6/A`). If
 /// `spaced_letter`, the letter may also stand apart, as the last word
@@ -461,8 +499,8 @@ fn ends_word(s: &str, pos: usize) -> bool {
 fn house_number_len(s: &str, spaced_letter: bool) -> usize {
     let b = s.as_bytes();
     let digits = |from: usize| b[from..].iter().take_while(|c| c.is_ascii_digit()).count();
-    let single_letter =
-        |at: usize| b.get(at).is_some_and(u8::is_ascii_alphabetic) && ends_word(s, at + 1);
+    // The length of a single letter at `at`, if it ends a word.
+    let single_letter = |at: usize| letter_len(s, at).filter(|n| ends_word(s, at + n));
     let mut pos = digits(0);
     if pos == 0 {
         return 0;
@@ -480,14 +518,14 @@ fn house_number_len(s: &str, spaced_letter: bool) -> usize {
             .flatten()
     }) {
         pos = end;
-    } else if single_letter(pos) {
-        pos += 1;
+    } else if let Some(n) = single_letter(pos) {
+        pos += n;
     } else if spaced_letter
         && b.get(pos) == Some(&b' ')
-        && b.get(pos + 1).is_some_and(u8::is_ascii_alphabetic)
-        && (pos + 2 == b.len() || matches!(b[pos + 2], b' ' | b'-'))
+        && let Some(n) = letter_len(s, pos + 1)
+        && (pos + 1 + n == b.len() || matches!(b[pos + 1 + n], b' ' | b'-'))
     {
-        pos += 2;
+        pos += 1 + n;
     }
     // A range or second part: `3-5`, `3 - 5`, `12/3`, `349-B`, `3–5`,
     // `5+7`.
@@ -501,16 +539,16 @@ fn house_number_len(s: &str, spaced_letter: bool) -> usize {
         let n = digits(i);
         if n > 0 {
             let mut end = i + n;
-            if single_letter(end) {
-                end += 1;
+            if let Some(l) = single_letter(end) {
+                end += l;
             }
             if ends_word(s, end) {
                 pos = end;
             }
         } else if let Some(end) = suffix(i) {
             pos = end;
-        } else if single_letter(i) {
-            pos = i + 1;
+        } else if let Some(l) = single_letter(i) {
+            pos = i + l;
         }
     }
     if ends_word(s, pos) { pos } else { 0 }
@@ -1600,6 +1638,10 @@ mod tests {
         assert_eq!(len("12ab"), 0);
         assert_eq!(len("5 S/N"), 1);
         assert_eq!(len("a1"), 0);
+        assert_eq!(len("76Α"), "76Α".len());
+        assert_eq!(len("31β"), "31β".len());
+        assert_eq!(len("12αβ"), 0);
+        assert_eq!(len("10ο"), 0);
     }
 }
 
@@ -1618,6 +1660,13 @@ mod glued_tests {
             _ => None,
         };
         assert_eq!(split("Kirchstr.4"), Some(("Kirchstr.", "4")));
+        assert_eq!(split("96. LAVRIOU Ave."), Some(("LAVRIOU Ave.", "96")));
+        assert_eq!(
+            split("107-109. MAIANDROU STR."),
+            Some(("MAIANDROU STR.", "107-109"))
+        );
+        assert_eq!(split("38A. PATRON Str."), Some(("PATRON Str.", "38A")));
+        assert_eq!(split("Πειραιώς 76Α"), Some(("Πειραιώς", "76Α")));
         assert_eq!(split("KÖNIGSTRASSE46"), Some(("KÖNIGSTRASSE", "46")));
         assert_eq!(split("Schäferweg73"), Some(("Schäferweg", "73")));
         assert_eq!(
