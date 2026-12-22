@@ -271,8 +271,21 @@ What a viewer needs to show a clicked point:
 - `position`, `position_shift_deg` — for a matched point whose
   AllThePlaces position was corrected before matching, as for a source
   of an edit: `"google_camera_coords"`, and how many degrees of
-  longitude the position was moved east, rounded to seven decimals. A deletion
-  candidate has only `rule`, the rule that flagged it: `wikidata`,
+  longitude the position was moved east, rounded to seven decimals.
+- `likely_shift_deg` — for an unmatched point that OpenStreetMap lacks
+  (`relation: "missing_in_osm"`), if its spider's positions look like
+  Google Maps camera centers (by the rule in
+  [`spider-stats.parquet`](SPIDER_STATS.md#google-maps-camera-centers))
+  and the spider has a `google_camera_coords_offset_deg`: how many
+  degrees of longitude to **add** to the point's longitude to get
+  where the place likely is, rounded to seven decimals, about `0.0022`.
+  It is the negative of the spider's offset, which is AllThePlaces
+  minus OpenStreetMap. Unlike `position_shift_deg`, the point was not
+  moved: it stays where AllThePlaces put it, and the shift is only a
+  guess, so that a viewer can warn that the place is likely 120–300 m
+  east. In the 2026-12-09 release, 68 spiders met the rule, with
+  13,047 places missing from OpenStreetMap.
+- A deletion candidate has only `rule`, the rule that flagged it: `wikidata`,
   `name`, `swiss_transit_id` or `swiss_transit_stop`. For `wikidata`
   and `name`, `local_share` (rounded to two decimals) is the share of
   the brand's OpenStreetMap features nearby that AllThePlaces matched,

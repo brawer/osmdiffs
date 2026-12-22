@@ -33,13 +33,19 @@
 //! AllThePlaces position was corrected before matching carries
 //! `position` and `position_shift_deg`, as the `part: "atp"` features
 //! of `conflated.pmtiles` do, so that a viewer can draw where
-//! AllThePlaces put the place.
+//! AllThePlaces put the place. An unmatched point that OpenStreetMap
+//! lacks (`missing_in_osm`) stays where AllThePlaces put it, but if its
+//! spider gives Google Maps camera centers, it carries
+//! `likely_shift_deg`, the spider's offset turned around, so that a
+//! viewer can warn that the place is likely east of the point
+//! ([#1296](https://github.com/brawer/osmdiffs/issues/1296)).
 //!
 //! There are about twice as many of these points as edits, so they
 //! start at [`CONTEXT_MIN_ZOOM`], in passes of their own: sharing the
 //! edits' tiles, they would make tippecanoe drop edits at coarse zooms
 //! to keep tiles small.
 
+use super::atp::camera::looks_like_google_camera_coords;
 use super::conflate::deletion::{PlaceKind, atp_names, candidate_names, has_swiss_ifopt};
 use super::conflated_tiles::{MIN_CONNECTOR_LENGTH_METERS, geometry_to_geojson_line};
 use super::edits::create::{self, CreateOutcomes, Outcome};
@@ -54,7 +60,10 @@ use crate::utils::parquet::{
 };
 use crate::{TileLayer, make_progress_bar};
 use anyhow::{Context, Result};
-use arrow::array::{Array, RecordBatch, StructArray, TimestampMillisecondArray};
+use arrow::array::{
+    Array, Float32Array, RecordBatch, StringArray, StructArray, TimestampMillisecondArray,
+    UInt64Array,
+};
 use geo::{Centroid, Distance, Haversine, InteriorPoint};
 use geo_traits::to_geo::ToGeoGeometry;
 use indicatif::MultiProgress;
@@ -171,6 +180,10 @@ struct AtpSide {
     /// `match.evidence.position_shift_deg`: degrees of longitude the
     /// AllThePlaces position was moved east by [`Self::position`].
     position_shift_deg: Option<f32>,
+    /// For a feature that OpenStreetMap lacks, degrees of longitude to
+    /// add to its position to get where the place likely is, if its
+    /// spider gives Google Maps camera centers; see [`LikelyShifts`].
+    likely_shift_deg: Option<f32>,
     /// The centroid of `atp_geometry`, rounded to 1e-7 degrees: where
     /// a matched point's link starts.
     point: Option<geo::Point<f64>>,
@@ -280,6 +293,12 @@ impl ContextPoint {
                     Value::from(round_shift(shift)),
                 );
             }
+            if let Some(shift) = atp.likely_shift_deg {
+                p.insert(
+                    "likely_shift_deg".to_string(),
+                    Value::from(round_shift(shift)),
+                );
+            }
         }
         if let Some(share) = self.local_share {
             p.insert(
@@ -338,6 +357,70 @@ struct RowContext<'a> {
     outcomes: &'a CreateOutcomes,
     unhealthy: &'a BTreeSet<String>,
     presets: &'a Presets,
+    likely_shifts: &'a LikelyShifts,
+}
+
+/// By spider, for the spiders whose positions look like Google Maps
+/// camera centers (`atp::camera::looks_like_google_camera_coords`), how
+/// many degrees of longitude to add to a position to get where the
+/// place likely is: the negative of `google_camera_coords_offset_deg`
+/// in `spider-stats.parquet`, which is AllThePlaces minus
+/// OpenStreetMap. `conflate` corrects a feature of such a spider only
+/// if it matches at the corrected position; one that matches nowhere
+/// stays where AllThePlaces put it, likely 120–300 m west of the place.
+#[derive(Debug, Default)]
+struct LikelyShifts(HashMap<String, f32>);
+
+impl LikelyShifts {
+    fn read(spider_stats: &Path) -> Result<LikelyShifts> {
+        let file =
+            File::open(spider_stats).with_context(|| format!("could not open {spider_stats:?}"))?;
+        let mut shifts = HashMap::new();
+        for batch in ParquetRecordBatchReaderBuilder::try_new(file)?.build()? {
+            let batch = batch?;
+            let column = |name: &str| {
+                batch
+                    .column_by_name(name)
+                    .with_context(|| format!("no column {name} in {spider_stats:?}"))
+            };
+            let spiders = column("spider")?
+                .as_any()
+                .downcast_ref::<StringArray>()
+                .context("spider is not a string")?;
+            let u64s = |name: &str| -> Result<&UInt64Array> {
+                column(name)?
+                    .as_any()
+                    .downcast_ref::<UInt64Array>()
+                    .with_context(|| format!("{name} is not UInt64"))
+            };
+            let exact = u64s("exact_coords_hits")?;
+            let hits = u64s("google_camera_coords_hits")?;
+            let control = u64s("google_camera_coords_control")?;
+            let offset = column("google_camera_coords_offset_deg")?
+                .as_any()
+                .downcast_ref::<Float32Array>()
+                .context("google_camera_coords_offset_deg is not Float32")?;
+            for row in 0..batch.num_rows() {
+                let value = |a: &UInt64Array| if a.is_valid(row) { a.value(row) } else { 0 };
+                if offset.is_valid(row)
+                    && looks_like_google_camera_coords(value(exact), value(hits), value(control))
+                {
+                    shifts.insert(spiders.value(row).to_string(), -offset.value(row));
+                }
+            }
+        }
+        Ok(LikelyShifts(shifts))
+    }
+
+    /// The likely shift of a feature of `spider` in a row of
+    /// `relation`: only one that OpenStreetMap lacks has one. A
+    /// `located_in` tenant is where its host matched.
+    fn get(&self, spider: &str, relation: &str) -> Option<f32> {
+        if relation != "missing_in_osm" {
+            return None;
+        }
+        self.0.get(spider).copied()
+    }
 }
 
 /// The OpenStreetMap side of `row`, or `None` if it has none.
@@ -670,6 +753,7 @@ fn context_point(
         .filter(|c| c.is_valid(row))
         .and_then(|c| time::UtcDateTime::from_unix_timestamp(c.value(row).div_euclid(1000)).ok())
         .map(|t| t.date().to_string());
+    let likely_shift_deg = ctx.likely_shifts.get(&spider, &relation);
     Ok(Some(RowPoint::Atp(ContextPoint {
         fid,
         kind: if matched {
@@ -691,6 +775,7 @@ fn context_point(
             // Not in files from before the camera correction.
             position: get_string_if_present(evidence, "position", row)?,
             position_shift_deg: get_f32_if_present(evidence, "position_shift_deg", row)?,
+            likely_shift_deg,
             point: atp_point.map(round_point),
             tags: atp_tags,
         }),
@@ -756,11 +841,13 @@ pub fn extract_context_layers(
     let presets = Presets::open(presets)?;
     let outcomes = CreateOutcomes::read(&outcomes_path)?;
     let modified = modified_features(edits)?;
+    let likely_shifts = LikelyShifts::read(spider_stats)?;
     let ctx = RowContext {
         modified: &modified,
         outcomes: &outcomes,
         unhealthy,
         presets: &presets,
+        likely_shifts: &likely_shifts,
     };
 
     let file = File::open(conflated).with_context(|| format!("could not open {conflated:?}"))?;
@@ -982,6 +1069,7 @@ mod tests {
                 distance_m: Some(12.0),
                 position: None,
                 position_shift_deg: None,
+                likely_shift_deg: None,
                 point: atp_point,
                 tags: Vec::new(),
             }),
@@ -1053,6 +1141,103 @@ mod tests {
         // Never in the overview.
         let overview = parse(&point.to_overview_geojson_line()?);
         assert!(overview["properties"].get("position").is_none());
+        Ok(())
+    }
+
+    /// Writes a `spider-stats.parquet` with only the columns that
+    /// [`LikelyShifts::read`] needs: per spider, `exact_coords_hits`,
+    /// `google_camera_coords_hits`, `google_camera_coords_control` and
+    /// `google_camera_coords_offset_deg`.
+    #[allow(clippy::type_complexity)]
+    fn write_spider_stats(
+        path: &Path,
+        rows: &[(&str, Option<(u64, u64, u64)>, Option<f32>)],
+    ) -> Result<()> {
+        use arrow::datatypes::{DataType, Field, Schema};
+        use parquet::arrow::ArrowWriter;
+        use std::sync::Arc;
+        let counts = |i: usize| -> UInt64Array {
+            rows.iter()
+                .map(|(_, c, _)| c.map(|c| [c.0, c.1, c.2][i]))
+                .collect()
+        };
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("spider", DataType::Utf8, false),
+            Field::new("exact_coords_hits", DataType::UInt64, true),
+            Field::new("google_camera_coords_hits", DataType::UInt64, true),
+            Field::new("google_camera_coords_control", DataType::UInt64, true),
+            Field::new("google_camera_coords_offset_deg", DataType::Float32, true),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema.clone(),
+            vec![
+                Arc::new(rows.iter().map(|r| Some(r.0)).collect::<StringArray>()),
+                Arc::new(counts(0)),
+                Arc::new(counts(1)),
+                Arc::new(counts(2)),
+                Arc::new(rows.iter().map(|r| r.2).collect::<Float32Array>()),
+            ],
+        )?;
+        let mut writer = ArrowWriter::try_new(File::create(path)?, schema, None)?;
+        writer.write(&batch)?;
+        writer.close()?;
+        Ok(())
+    }
+
+    #[test]
+    fn likely_shifts() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("spider-stats.parquet");
+        write_spider_stats(
+            &path,
+            &[
+                // Counts from the production run of 2026-11-15, as in
+                // `atp::camera`.
+                ("aspen_dental_us", Some((379, 85, 0)), Some(-0.0022)),
+                ("pepco", Some((1089, 81, 11)), Some(-0.0021)),
+                // Flagged, but without an offset.
+                ("no_offset", Some((0, 16, 3)), None),
+                // Not in `spider-counts.tsv`.
+                ("no_counts", None, None),
+            ],
+        )?;
+        let shifts = LikelyShifts::read(&path)?;
+        assert_eq!(shifts.0.len(), 1);
+        assert_eq!(
+            shifts.get("aspen_dental_us", "missing_in_osm"),
+            Some(0.0022)
+        );
+        assert_eq!(shifts.get("aspen_dental_us", "located_in"), None);
+        assert_eq!(shifts.get("aspen_dental_us", "same"), None);
+        assert_eq!(shifts.get("pepco", "missing_in_osm"), None);
+        assert_eq!(shifts.get("no_offset", "missing_in_osm"), None);
+        assert_eq!(shifts.get("no_counts", "missing_in_osm"), None);
+        Ok(())
+    }
+
+    #[test]
+    fn likely_shift_on_unmatched_point() -> Result<()> {
+        let mut point = ContextPoint {
+            kind: Kind::Unmatched,
+            ..matched(None)
+        };
+        let atp = point.atp.as_mut().expect("atp side");
+        atp.relation = "missing_in_osm".to_string();
+        atp.spider = "aspen_dental_us".to_string();
+        let props = &parse(&point.to_detail_geojson_lines()?[0])["properties"];
+        assert!(props.get("likely_shift_deg").is_none(), "{props}");
+
+        let atp = point.atp.as_mut().expect("atp side");
+        atp.likely_shift_deg = Some(0.002_211_64);
+        let lines = point.to_detail_geojson_lines()?;
+        assert_eq!(lines.len(), 1);
+        let props = &parse(&lines[0])["properties"];
+        assert_eq!(props["likely_shift_deg"], Value::from(0.0022116));
+        // Unlike a corrected position, the point wasn't moved.
+        assert!(props.get("position").is_none(), "{props}");
+        assert!(props.get("position_shift_deg").is_none(), "{props}");
+        let overview = parse(&point.to_overview_geojson_line()?);
+        assert!(overview["properties"].get("likely_shift_deg").is_none());
         Ok(())
     }
 }
