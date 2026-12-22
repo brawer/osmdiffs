@@ -183,7 +183,9 @@ fn tens_and_ones(tens: &[u32], ones: &[u32]) -> Vec<u32> {
     out
 }
 
-/// `s` lowercased, without accents, and with `ß` as `ss`.
+/// `s` lowercased, without accents, with `ß` as `ss`, and with the
+/// Greek final sigma `ς` as `σ`: lowercasing letter by letter makes
+/// `ΚΗΦΙΣΙΑΣ` into `κηφισιασ`, but OSM writes `Κηφισίας`.
 fn fold(s: &str) -> String {
     use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
     let mut out = String::with_capacity(s.len());
@@ -194,6 +196,7 @@ fn fold(s: &str) -> String {
     {
         match c {
             'ß' => out.push_str("ss"),
+            'ς' => out.push('σ'),
             c => out.push(c),
         }
     }
@@ -231,7 +234,7 @@ fn street_fold(s: &str) -> String {
 /// The version of [match_key]. Bump it whenever [match_key] or
 /// [street_fold] changes, so that the tables that store keys made by
 /// it, such as the admin-unit table, get rebuilt.
-pub(crate) const MATCH_KEY_VERSION: u64 = 1;
+pub(crate) const MATCH_KEY_VERSION: u64 = 2;
 
 /// `s` as a key for matching names regardless of case, accents,
 /// Latin-ASCII spelling and punctuation: its [street_fold]ed words,
@@ -606,11 +609,13 @@ mod tests {
             ("São Paulo", "sao paulo"),
             ("東京都", "東京都"),
             ("  --  ", ""),
+            ("ΚΗΦΙΣΙΑΣ", "κηφισιασ"),
+            ("Λεωφόρος Κηφισίας", "λεωφοροσ κηφισιασ"),
         ];
         for (name, key) in cases {
             assert_eq!(match_key(name), key, "{name}");
         }
-        assert_eq!(MATCH_KEY_VERSION, 1);
+        assert_eq!(MATCH_KEY_VERSION, 2);
     }
 
     #[test]

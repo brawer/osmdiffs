@@ -3367,3 +3367,182 @@ Scripts: `address-france/` in the project files.
 - **`B` is not always `bis`**: in `14 B Rue de Macéria`, OSM has `14
   ter`, in `3 A RUE DES MARRONNIERS` `3 B`. The spiders that mean `bis`
   (banks, La Poste) could be told apart from those that mean a letter.
+## Greece
+
+### The format
+
+A Greek address names the street, mostly in the genitive, then the
+house number: `Ερμού 28`, `Σταδίου 38`, `Ηρώων Πολυτεχνείου 113–115`.
+OSM Greece tags streets with their full `name`, which for avenues
+often starts with `Λεωφόρος` (avenue), while many of its addresses
+leave the type out (`Λεωφόρος Κηφισίας` on the road, `Κηφισίας` on
+the buildings). In the published `conflated.parquet` of 2026-12-09,
+only 2,918 of the one-line addresses of AllThePlaces features in
+Greece had their street found. AllThePlaces writes them in a few ways:
+
+- **In capitals**: `ΛΕΩΦ. ΚΗΦΙΣΙΑΣ 142`, `ΠΥΛΗΣ 4`. Lowercased letter
+  by letter, `Σ` gives `σ`, but Greek writes `ς` at the end of a
+  word, so no street ending in `ς` matched: 4% of the lines in
+  capitals with a final `Σ` were found, against 50% of the others.
+- **With or without `Λεωφόρος`**, often abbreviated as `Λεωφ.` or
+  `Λ.`, on either side: `Λεωφ. Λαυρίου 67` where OSM's road is
+  `Λαυρίου`, and `ΚΗΦΙΣΙΑΣ 205` where it is `Λεωφόρος Κηφισίας`. Also
+  `Οδός` (street): `Εγνατία Οδός 152`.
+- **In another case**: `Εγνατίας 156` for `Εγνατία`, `Ακτής Μιαούλη`
+  for `Ακτή Μιαούλη`, `Αγνώστου Στρατιώτη` for `Αγνώστου Στρατιώτου`,
+  `ΛΑΡΙΣΑΣ` for `Λαρίσης`.
+- **With a first name as an initial, or without it**: `Μ. Καραολή`
+  and `Καραολή` for `Μιχαήλ Καραολή`, `Ελ. Βενιζέλου`, `Βασ. Όλγας`,
+  and in another order: `Ιακώβου Ράλλη` for `Ράλλη Ιάκωβου`. Long
+  words are cut with a slash: `Κων/λεως` for `Κωνσταντινουπόλεως`,
+  `Θεσ/νίκης`.
+- **In Latin letters**, in many spellings: `OMIROU 69`,
+  `Panepistimiou 9`, `ELEFTHERIOU VENIZELOY 85`, `Dhmokratias 11`,
+  `Kifisias Ave`; BP writes the number first: `96. LAVRIOU Ave.`.
+  Some Greek words have Latin letters that look Greek: `Mαντείων`,
+  `ΛEΩΦΟPOΣ EIPHNHΣ`.
+- **A Greek letter after the house number**: `Πειραιώς 76Α`, `Σώρου
+  31β`. OSM keeps it Greek (3,053 of the 3,956 house numbers with a
+  letter in the extract below).
+- **At a corner**, with `&` or `και` (*and*), and a number on one
+  street or both: `Ηρώων Πολυτεχνείου 59 & Γλάδστωνος 2`, `Σοφοκλέους
+  & Βικέλα 1`, `Αιόλου 93 & Σοφοκλέους`. Some streets have `&` in
+  their name: `Καραολή & Δημητρίου`.
+- **A kilometre on a road**: `5ο χλμ ΕΟ Καρδίτσας - Αθηνών` (5th
+  km of the national road), `2ο ΧΛΜ ΓΙΑΝΝΙΤΣΩΝ-ΘΕΣΣΑΛΟΝΙΚΗ`; see "Not
+  yet handled".
+
+### The rules
+
+- **Final sigma.** `ς` folds to `σ` (`fold` in
+  `src/matchers/street.rs`, and `fold_tokens`), everywhere. This
+  changes `match_key`, so `MATCH_KEY_VERSION` is 2 and the admin-unit
+  table gets rebuilt.
+- **Greek letters in house numbers.** `house_number_len` in
+  `split.rs` takes a Greek letter after the digits as it takes a
+  Latin one, but not `ο` or `η`, which make an ordinal (`10ο χλμ.`,
+  `25η Μαρτίου`).
+- **A number first, with a dot**, before a street with an English
+  type: `96. LAVRIOU Ave.` gives `LAVRIOU Ave.` and `96`
+  (`split_dotted_number_first`). The type must be there, so that
+  dates (`1. Mai`) don't pass.
+- **Greek names.** Only in Greece (by `addr:country`, or else by
+  location), if no street of the name is found otherwise,
+  `find_greek` in `src/pipeline/conflate/address.rs` compares names
+  word by word (`src/matchers/address/greek.rs`): each word in Latin
+  letters, in one spelling for the many (`ου`, `ou` and `u` as `u`;
+  `η`, `ι`, `υ`, `ει`, `οι` and `y` as `i`; `μπ` and `b` as `v`; `ντ`
+  and `nt` as `d`; `χ`, `ch` and `h` as `h`; double letters once);
+  without a final `s`, and with a final `i` for `u` or `a`
+  (`Στρατιώτη`, `Στρατιώτου`; `Λαρίσης`, `Λαρίσας`), but not `a` for
+  `u` (`Ελευθερίας` is not `Ελευθερίου`); without `Λεωφόρος`, `Λεωφ.`,
+  `Λ.`, `Οδός`, `Ave`, `Str.` and the like; and with an abbreviation
+  (a word with a dot, or of one or two letters) standing for any word
+  it starts, or with a slash for any word it starts and ends. At least
+  one word of four letters or more must be written out on both sides.
+  First, names with as many words are tried (`Ακτής Μιαούλη` is
+  `Ακτή Μιαούλη`, not `Μιαούλη`); then names with more words in OSM
+  (`Τσιμισκή` for `Ιωάννη Τσιμισκή`), but not a number or `Πάροδος`
+  (side street) or `Παράδρομος` (service road) that the line doesn't
+  have, or with more words in the line, if these are abbreviations
+  (`Πλ. Κοραή` for `Κοραή`). Each time first among the roads, then
+  among OSM's addresses. Since this is loose, just one street nearby
+  may fit, or several that fit each other with as many words, such as
+  `Λεωφόρος Κηφισίας` and `Κηφισίας`; of these, the spelling of OSM's
+  addresses nearby wins, as in "Germany, Austria and Switzerland".
+  Counted as `greek` in `conflate.address: street lookups`.
+- **Corners.** Only in Greece, if the street isn't found as a whole,
+  `lookup_greek_corner` splits it at `&` or `και`. With a number on
+  both streets, the address is on the first; with one number, on the
+  street it follows: `Ηρώων Πολυτεχνείου 59 & Γλάδστωνος 2` gives
+  `Ηρώων Πολυτεχνείου` and `59`, `Σοφοκλέους & Βικέλα 1` gives
+  `Βικέλα` and `1`, in both cases with the other street as
+  `addr:street:corner` if OSM has it nearby. Of the 263 such corners
+  in the sample below, the nearest OSM address is on our
+  `addr:street` for 177 and on our `addr:street:corner` for 41.
+  Counted as `greek_corner`.
+
+### How we measured
+
+Pipeline runs of `main` (7ce2b0c) and of the change, on the Greece
+extract of geo2day.com with data up to 2026-12-21 and the AllThePlaces
+run `2026-11-28-13-32-35` (the one of the published
+`conflated.parquet`), in a box around Greece. Of the 11,001 one-line
+addresses of features with `addr:country=GR` (8,157 with a digit), a
+sample of 2,611, no spider more than 300, each paired with the
+nearest OSM address within 60 m whose house number's digits appear
+in the line. That OSM address is the reference. The same lines went
+through libpostal (its latest commit, with the country `gr`, and
+with ATP's postcode and city appended to an `addr:street_address`).
+libpostal's street counts as right if it equals the reference after
+folding case, accents and the final sigma, or if libpostal's own
+expansions of the two meet, as a lookup in OSM with libpostal would
+make it (`λεωφ. κηφισιασ` for `Λεωφόρος Κηφισίας`, `omirou` for
+`Ομήρου`). Scripts: `address-greece/` in the project files.
+
+### Results
+
+| | `main` | change | libpostal |
+|---|---:|---:|---:|
+| right (street and house number as the reference) | 31.5% | 66.9% | 41.7% |
+| right, with `Λεωφόρος` and `Οδός` left out on both sides | 32.1% | 67.9% | 48.0% |
+| street as the reference | 33.7% | 71.7% | 45.3% |
+| house number as the reference | 38.0% | 81.4% | 83.1% |
+| another street | 7.1% | 16.6% | 51.4% |
+| no address | 59.1% | 11.7% | 2.8% |
+
+Over all 11,001 lines, the address was found for 2,699 on `main` and
+5,659 with the change; `greek` found 2,794 streets and
+`greek_corner` 301 corners in the whole run. None of the sampled lines
+that `main` got right is wrong with the change, and of the 2,401
+addresses that `main` found, one is lost (`ΣΕΒΑΣΤΕΙΑΣ 9`, where OSM
+spells the street both `Σεβαστείας` and, with a wrong `σ`,
+`Σεβαστειασ`, which now fold the same and are in as many cells).
+
+Of the 433 sampled addresses whose street isn't the reference's, 188
+are names of which one contains the other (`Λεωφόρος Ανδρέα Συγγρού`
+on the road, `Ανδρέα Συγγρού` on the building; `Τσιμισκή` and
+`Ιωάννη Τσιμισκή` both in OSM), 44 have the reference's street as
+`addr:street:corner`, 25 differ only by `Λεωφόρος`, and 17 have a
+reference spelled in Latin letters (`Aspasias`, `Dedalou`). Most of
+the remaining 159 have their own street right, as the line says,
+and the nearest OSM address with that number is on another street;
+a few are wrong, mostly lines with a town or a mall before the
+street. Where the matched OSM feature has `addr:street`, ours is the
+same for 85.0% (565 of 665) on `main` and 81.8% (1,306 of 1,596) with
+the change.
+
+### Compared with libpostal
+
+libpostal finds a house number in more lines, as it always returns
+something, but its street is another than the reference's for half
+of them: it keeps `Λεωφ.`, towns and malls in the street, lowercases
+`ΚΗΦΙΣΙΑΣ` to `κηφισιασ` with the same wrong sigma, and can't know
+that OSM calls `Κων/λεως` `Κωνσταντινουπόλεως` or `Τσιμισκή` `Ιωάννη
+Τσιμισκή`. Of the sampled lines, 730 are right only with our rules,
+73 only with libpostal's, and 1,017 with both. Where only libpostal is
+right, the line mostly has a town after the house number without a
+comma (`ΛΕΡΟΥ 9 ΠΕΡΙΣΤΕΡΙ`, `ΠΑΥΛΟΥ ΧΑΡΙΣΗ 13 ΚΟΖΑΝΗ`), a mall before
+the street (`City Link Panepistimiou 9`), or OSM spells the street
+two ways in as many cells, which leaves our lookup ambiguous.
+
+### Not yet handled
+
+- **Kilometres on roads**: `5ο χλμ ΕΟ Καρδίτσας - Αθηνών`, `2ο ΧΛΜ
+  ΓΙΑΝΝΙΤΣΩΝ-ΘΕΣΣΑΛΟΝΙΚΗ`, `17o χλμ. Λεωφόρος Λαυρίου`, about 1,200
+  of the lines not found, mostly fuel stations and car dealers. The
+  kilometre comes before the road, as an ordinal, and `Ε.Ο.` (national
+  road), `Π.Ε.Ο.` (old national road) and town pairs need matching
+  with OSM's road names; how OSM Greece tags these addresses
+  (`addr:milestone`, or the kilometre in `addr:housenumber`, as some
+  do) needs checking first.
+- **A town after the house number** without a comma: `ΛΕΡΟΥ 9
+  ΠΕΡΙΣΤΕΡΙ`, about 125 lines, mostly `masoutis_gr`.
+- **A town before the street** with a dash: `ΛΑΜΙΑ - ΛΕΩΝΙΔΟΥ 9`.
+- **Notes in brackets**: `28ης Οκτωβρίου (Πατησίων) 107`, `Λ ΑΘΗΝΩΝ
+  (ΚΑΒΑΛΑΣ) 292`, the street's other name, and `Ο.Τ. 51`, a city
+  block number.
+- **Cyprus** writes its addresses the same way, but wasn't measured;
+  the rules apply only in Greece for now.
+- Lines without a digit (2,717 of those not found), such as village
+  names or `ΛΙΜΕΝΑΣ ΧΕΡΣΟΝΗΣΟΥ`, have nothing to suggest.

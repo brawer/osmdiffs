@@ -81,13 +81,14 @@ use super::evidence::house_number;
 use super::warning::{Warning, osm_element};
 use crate::matchers::address::{
     Crossing, NoNumber, Parcel, SplitAddress, TailKind, bare_units, block_number, buildings,
-    canadian_unit_civic, directions, estate_key, floors, hash_units, highway, letter_before_street,
-    loose_key, mend_turkish_street, microdistrict_key, named_floors, neighbourhood_base,
-    neighbourhood_key, number_and_street, only_directions, osm_house_number, osm_postcode,
-    osm_unit, postcodes, ref_key, ref_keys, road_names, same_french_street, same_microdistrict,
-    split_street_address, street_base, street_before_tail, street_side, tail_units, tidy_milestone,
-    turkish_neighbourhood, turkish_title_case, unit_labels, unit_tail, units, unparsed,
-    village_key, with_letter, without_city, without_lieu_dit, without_particles,
+    canadian_unit_civic, directions, estate_key, floors, greek_key, greek_street_within,
+    hash_units, highway, letter_before_street, loose_key, mend_turkish_street, microdistrict_key,
+    named_floors, neighbourhood_base, neighbourhood_key, number_and_street, only_directions,
+    osm_house_number, osm_postcode, osm_unit, postcodes, ref_key, ref_keys, road_names,
+    same_french_street, same_greek_street, same_microdistrict, split_street_address, street_base,
+    street_before_tail, street_side, tail_units, tidy_milestone, turkish_neighbourhood,
+    turkish_title_case, unit_labels, unit_tail, units, unparsed, village_key, with_letter,
+    without_city, without_lieu_dit, without_particles,
 };
 use crate::matchers::address::{
     czech_numbers, number_then_village, same_czech_street, strip_conscription_marker,
@@ -284,6 +285,12 @@ pub(super) struct Counts {
     /// (`McDonald's 116 Boulevard Victor Bordier`); see
     /// [number_and_street].
     french_inside: AtomicU64,
+    /// Street lookups in Greece that found a street with or without
+    /// its type, in another case, with an initial for a first name, or
+    /// in Latin letters; see [Streets::find_greek].
+    greek: AtomicU64,
+    /// Greek corner addresses found; see [Streets::lookup_greek_corner].
+    greek_corner: AtomicU64,
     /// Street lookups that found a street with another type or
     /// direction, or without one; see [Streets::find_loose].
     loose: AtomicU64,
@@ -1291,6 +1298,13 @@ impl<'a> Streets<'a> {
             found = self.find_czech_street(atp, street);
         }
         let mut street = street;
+        // `Ηρώων Πολυτεχνείου 59 & Γλάδστωνος 2`, `Σοφοκλέους & Βικέλα 1`.
+        if matches!(found, Err(Lookup::NoStreet))
+            && let Some(lookup) = self.lookup_greek_corner(atp, street, housenumber)
+        {
+            used.extend([street, housenumber]);
+            return lookup;
+        }
         // `401 Main St 200`, `2424 Main St SUITE`: a unit or floor
         // after the street, in the US and Canada; see [unit_tail].
         if matches!(found, Err(Lookup::NoStreet))
@@ -1413,6 +1427,48 @@ impl<'a> Streets<'a> {
             }
             Err(lookup) => lookup,
         }
+    }
+
+    /// The address of a Greek line that names two streets at a corner,
+    /// joined by `&` or `και` (*and*), split into `street` and
+    /// `housenumber` as `Ηρώων Πολυτεχνείου 59 & Γλάδστωνος` and `2`,
+    /// or `Σοφοκλέους & Βικέλα` and `1`. With a number on both
+    /// streets, the address is on the first; with one number, on the
+    /// street that it follows, as OSM's addresses mostly have it. The
+    /// other street is `addr:street:corner` if OSM has it nearby. None
+    /// if the line isn't in Greece or has no such join, or if OSM has
+    /// no such street nearby. Tried only once the whole name isn't a
+    /// street, since some are, such as `Καραολή και Δημητρίου`.
+    fn lookup_greek_corner(&self, atp: &Place, street: &str, housenumber: &str) -> Option<Lookup> {
+        if !in_country(atp, "GR") {
+            return None;
+        }
+        let (left, right) = [
+            " & ", "&", " και ", " ΚΑΙ ", " Και ", " kai ", " KAI ", " and ",
+        ]
+        .iter()
+        .find_map(|j| street.split_once(j))
+        .map(|(l, r)| (l.trim(), r.trim()))
+        .filter(|(l, r)| !l.is_empty() && !r.is_empty())?;
+        let (main, number, cross) = match split_street_address(left) {
+            SplitAddress::Street {
+                street: s,
+                housenumber: h,
+            } if left.ends_with(h) => (s, h, right),
+            _ => (right, housenumber, left),
+        };
+        let name = self.find_street(atp, main).ok()?;
+        self.counts.greek_corner.fetch_add(1, Ordering::Relaxed);
+        let mut tags = vec![
+            ("addr:housenumber".to_string(), osm_housenumber(atp, number)),
+            ("addr:street".to_string(), name.to_string()),
+        ];
+        if let Ok(cross) = self.find_street(atp, cross)
+            && cross != name
+        {
+            tags.push(("addr:street:corner".to_string(), cross.to_string()));
+        }
+        Some(Lookup::Found(tags))
     }
 
     /// The address of a Hungarian line with a parcel number instead of
@@ -1807,6 +1863,10 @@ impl<'a> Streets<'a> {
             Err(Lookup::NoStreet) => {}
             found => return found,
         }
+        match self.find_greek(atp, street) {
+            Err(Lookup::NoStreet) => {}
+            found => return found,
+        }
         // `Петко Каравелов` for `ул. Петко Каравелов`: OSM Bulgaria
         // names streets without `ул.`, but keeps `бул.` and the like.
         if let Some(name) = without_bulgarian_street_type(street)
@@ -1968,6 +2028,58 @@ impl<'a> Streets<'a> {
         result
     }
 
+    /// The OSM name of the one street near `atp` in Greece that
+    /// `street` names in another way, as AllThePlaces writes Greek
+    /// addresses: with or without `Λεωφόρος` (`Λεωφ. Κηφισίας` for
+    /// `Κηφισίας`), in another case (`Εγνατίας` for `Εγνατία`), with
+    /// a first name as an initial or left out (`Μ. Καραολή` for
+    /// `Μιχαήλ Καραολή`), or in Latin letters (`OMIROU` for `Ομήρου`);
+    /// see [same_greek_street]. The names that fit must all be one
+    /// street, as `Λεωφόρος Κηφισίας` and `Κηφισίας` are; then the
+    /// spelling of OSM's addresses nearby wins, as in [Self::find_in].
+    /// First among the roads, then among OSM's addresses. See "Greece"
+    /// in `docs/notes/2026-12-11-address-formats.md`.
+    fn find_greek(&self, atp: &Place, street: &str) -> Result<&'a str, Lookup> {
+        if !in_country(atp, "GR") {
+            return Err(Lookup::NoStreet);
+        }
+        let Some(wanted) = greek_key(street) else {
+            return Err(Lookup::NoStreet);
+        };
+        let cell = CellID(atp.s2_cell_id);
+        let alike = |a: &str, b: &str| match (greek_key(a), greek_key(b)) {
+            (Some(a), Some(b)) => same_greek_street(&a, &b),
+            _ => false,
+        };
+        // First the names with as many words, so that `Ακτής Μιαούλη`
+        // is `Ακτή Μιαούλη` and not `Μιαούλη`; then those with words
+        // left out on one side.
+        let strict = |name: &str| greek_key(name).is_some_and(|k| same_greek_street(&wanted, &k));
+        let within = |name: &str| greek_key(name).is_some_and(|k| greek_street_within(&wanted, &k));
+        let tiers: [&dyn Fn(&str) -> bool; 2] = [&strict, &within];
+        for same in tiers {
+            let mut result = Err(Lookup::NoStreet);
+            for (table, addresses) in [
+                (self.table.as_ref(), self.addr_streets.as_ref()),
+                (self.addr_streets.as_ref(), None),
+            ] {
+                let Some(table) = table else { continue };
+                match Self::find_in_by(table, cell, same, alike, addresses) {
+                    Ok(name) => {
+                        self.counts.greek.fetch_add(1, Ordering::Relaxed);
+                        return Ok(name);
+                    }
+                    Err(Lookup::Ambiguous) => result = Err(Lookup::Ambiguous),
+                    Err(_) => {}
+                }
+            }
+            if result.is_err() && !matches!(result, Err(Lookup::NoStreet)) {
+                return result;
+            }
+        }
+        Err(Lookup::NoStreet)
+    }
+
     /// The OSM name of the one street near `atp` in the US or Canada
     /// that `wanted` names but for a direction after the street type,
     /// which one of them leaves out: Tulsa writes the side of town
@@ -2056,6 +2168,19 @@ impl<'a> Streets<'a> {
         same: impl Fn(&str) -> bool,
         addresses: Option<&StreetTable<'a>>,
     ) -> Result<&'a str, Lookup> {
+        let alike = |a: &str, b: &str| same_words(&Self::key(a), &Self::key(b));
+        Self::find_in_by(table, cell, same, alike, addresses)
+    }
+
+    /// Like [Self::find_in], but with `alike` telling whether two
+    /// `match_name`s that fit are one street.
+    fn find_in_by(
+        table: &StreetTable<'a>,
+        cell: CellID,
+        same: impl Fn(&str) -> bool,
+        alike: impl Fn(&str, &str) -> bool,
+        addresses: Option<&StreetTable<'a>>,
+    ) -> Result<&'a str, Lookup> {
         // Each name that fits, its `match_name`, and in how many cells.
         let mut found: Vec<(&'a str, &'a str, usize)> = Vec::new();
         for candidate in table.near_cell(cell) {
@@ -2072,11 +2197,7 @@ impl<'a> Streets<'a> {
             [] => Err(Lookup::NoStreet),
             [(name, _, _)] => Ok(name),
             [(_, first, _), rest @ ..] => {
-                let first = Self::key(first);
-                if !rest
-                    .iter()
-                    .all(|(_, m, _)| same_words(&first, &Self::key(m)))
-                {
+                if !rest.iter().all(|(_, m, _)| alike(first, m)) {
                     return Err(Lookup::Ambiguous);
                 }
                 if let Some(addresses) = addresses {
@@ -2440,6 +2561,8 @@ impl<'a> Streets<'a> {
             french_tail = get(&c.french_tail),
             french_letter = get(&c.french_letter),
             french_inside = get(&c.french_inside),
+            greek = get(&c.greek),
+            greek_corner = get(&c.greek_corner),
             loose = get(&c.loose),
             unit_tail = get(&c.unit_tail),
             direction_differs = get(&c.direction_differs),
@@ -3841,6 +3964,83 @@ mod tests {
         // Two streets fit.
         assert_eq!(lookup("1 Laurier"), Lookup::Ambiguous);
         assert_eq!(streets.counts.french_order.load(Ordering::Relaxed), 4);
+    }
+
+    #[test]
+    fn test_lookup_greek() {
+        let dir = tempfile::tempdir().unwrap();
+        let (lat, lng) = (37.98, 23.73); // Athens
+        let streets = Streets::new(
+            Some(table(
+                dir.path(),
+                &[
+                    (lat, lng, "Λεωφόρος Κηφισίας", "Λεωφόρος Κηφισίας"),
+                    (lat, lng, "Εγνατία", "Εγνατία"),
+                    (lat, lng, "Μιχαήλ Καραολή", "Μιχαήλ Καραολή"),
+                    (lat, lng, "Ομήρου", "Ομήρου"),
+                    (lat, lng, "Ακτή Μιαούλη", "Ακτή Μιαούλη"),
+                    (lat, lng, "Μιαούλη", "Μιαούλη"),
+                    (lat, lng, "Ηρώων Πολυτεχνείου", "Ηρώων Πολυτεχνείου"),
+                    (lat, lng, "Γλάδστωνος", "Γλάδστωνος"),
+                    (lat, lng, "Σοφοκλέους", "Σοφοκλέους"),
+                    (lat, lng, "Βικέλα", "Βικέλα"),
+                    (lat, lng, "Πάροδος Ούλαφ Πάλμε", "Πάροδος Ούλαφ Πάλμε"),
+                ],
+            )),
+            None,
+        )
+        .with_addr_streets(Some(table_at(
+            dir.path(),
+            "addr-streets.table",
+            // OSM's addresses on the avenue leave out `Λεωφόρος`.
+            &[(lat, lng, "Κηφισίας", "Κηφισίας")],
+        )));
+        let lookup = |line: &str| {
+            streets.lookup(&place(
+                lat,
+                lng,
+                &[("addr:street", line), ("addr:country", "GR")],
+            ))
+        };
+        let found =
+            |hn: &str, street: &str| tags(&[("addr:housenumber", hn), ("addr:street", street)]);
+        // `ΚΗΦΙΣΙΑΣ` lowercases to `κηφισιασ`, with a final `σ`.
+        assert_eq!(
+            lookup("ΛΕΩΦ. ΚΗΦΙΣΙΑΣ 142"),
+            found("142", "Λεωφόρος Κηφισίας")
+        );
+        assert_eq!(lookup("Εγνατίας 156"), found("156", "Εγνατία"));
+        assert_eq!(lookup("Μ. Καραολή 48"), found("48", "Μιχαήλ Καραολή"));
+        assert_eq!(lookup("Καραολή 48"), found("48", "Μιχαήλ Καραολή"));
+        assert_eq!(lookup("OMIROU 69"), found("69", "Ομήρου"));
+        assert_eq!(lookup("Πειραιώς 76Α"), Lookup::NoStreet);
+        assert_eq!(lookup("Ομήρου 76Α"), found("76Α", "Ομήρου"));
+        assert_eq!(lookup("Ακτής Μιαούλη 65"), found("65", "Ακτή Μιαούλη"));
+        assert_eq!(lookup("ΟΥΛΑΦ ΠΑΛΜΕ 49"), Lookup::NoStreet);
+        assert_eq!(
+            lookup("Ηρώων Πολυτεχνείου 59 & Γλάδστωνος 2"),
+            tags(&[
+                ("addr:housenumber", "59"),
+                ("addr:street", "Ηρώων Πολυτεχνείου"),
+                ("addr:street:corner", "Γλάδστωνος"),
+            ])
+        );
+        assert_eq!(
+            lookup("ΣΟΦΟΚΛΕΟΥΣ & ΒΙΚΕΛΑ 1"),
+            tags(&[
+                ("addr:housenumber", "1"),
+                ("addr:street", "Βικέλα"),
+                ("addr:street:corner", "Σοφοκλέους"),
+            ])
+        );
+        assert_eq!(streets.counts.greek_corner.load(Ordering::Relaxed), 2);
+        // Not outside Greece.
+        let elsewhere = streets.lookup(&place(
+            lat,
+            lng,
+            &[("addr:street", "Εγνατίας 156"), ("addr:country", "CY")],
+        ));
+        assert_eq!(elsewhere, Lookup::NoStreet);
     }
 
     #[test]
