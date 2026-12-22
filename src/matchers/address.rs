@@ -9,6 +9,7 @@ use super::street;
 // [brawer/osmdiffs#1158](https://github.com/brawer/osmdiffs/issues/1158).
 mod corner;
 mod cyrillic;
+mod czech;
 mod floor;
 mod highway;
 mod loose;
@@ -26,6 +27,9 @@ mod unit;
 mod unparsed;
 pub(crate) use corner::Crossing;
 pub(crate) use cyrillic::{block_number, estate_key, osm_house_number, village_key};
+pub(crate) use czech::{
+    czech_numbers, number_then_village, same_czech_street, strip_conscription_marker,
+};
 pub(crate) use floor::{floors, named_floors};
 pub(crate) use highway::highway;
 pub(crate) use loose::loose_key;

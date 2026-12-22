@@ -422,6 +422,21 @@ OpenStreetMap spells it there, with `Mahallesi` written out:
 {"tags": {"addr:housenumber": "12", "addr:neighbourhood": "Kiremitli Mahallesi", "addr:street": "Atatürk Caddesi"}}
 ```
 
+In Czechia and Slovakia, a house number such as `122/10` names the
+building's *číslo popisné* and its *číslo orientační*, and `address`
+has them as `addr:conscriptionnumber` and `addr:streetnumber` too, as
+OpenStreetMap tags them there. A village without streets numbers its
+houses by the first alone: if no street nearby has the name of
+`Stankovany 133`, but OpenStreetMap's addresses nearby give it as
+`addr:place`, `address` has `addr:place`, and the number as
+`addr:conscriptionnumber` and `addr:housenumber`. See "Czechia and
+Slovakia" in [the note on address formats](../notes/2026-12-11-address-formats.md).
+
+```text
+{"tags": {"addr:conscriptionnumber": "122", "addr:housenumber": "122/10", "addr:street": "Nepomucká", "addr:streetnumber": "10"}}
+{"tags": {"addr:conscriptionnumber": "133", "addr:housenumber": "133", "addr:place": "Stankovany"}}
+```
+
 For an address on a road at a kilometre, such as `SS 16 KM 309+314
 SNC` or `N-630, Km 177`, `address` has `addr:street` and `addr:milestone`
 instead of a house number. The road may be named by its number, as

@@ -2996,3 +2996,173 @@ not do better here either.
 - **Germany as a whole** wasn't run; North Rhine-Westphalia has few
   villages without streets, so Bavaria, where they are common, would
   be the next region to measure.
+
+## Czechia and Slovakia
+
+### The format
+
+A building in Czechia or Slovakia has a *číslo popisné* (Slovak
+*súpisné číslo*), unique within a part of a town, and on a street
+often also a *číslo orientační* (*orientačné číslo*), counted along
+the street. Addresses write them together, in that order:
+`Nepomucká 122/10`. OSM tags the first as `addr:conscriptionnumber`,
+the second as `addr:streetnumber`, and both as
+`addr:housenumber=122/10`
+([Cs:Adresy](https://wiki.openstreetmap.org/wiki/Cs:Adresy),
+[Sk:Adresy](https://wiki.openstreetmap.org/wiki/Sk:Adresy)). A
+village without streets numbers its houses by the *číslo popisné*
+alone, and OSM tags them with `addr:place`, the village or part of a
+town: `Stankovany 133` is `addr:place=Stankovany`,
+`addr:conscriptionnumber=133`, `addr:housenumber=133`. In the
+openstreetmap.fr extracts of 22 December 2026, 53% of OSM's Slovak
+addresses and 37% of its Czech ones are of this kind; most Czech
+street addresses also carry `addr:place`, from the RÚIAN import.
+
+AllThePlaces writes them in a few ways:
+
+- `Nepomucká 122/10`, or with a single number, which may be either
+  of the two (`Hlavná 695`, `Pltníky 2`).
+- `Stankovany 133`, and Packeta's `Dolní Rožínka, Dolní Rožínka 58`.
+- Slovenská pošta's post boxes: `85, 04417 Slanská Huta`.
+- With a marker: `Nová Ves č.p. 213`, `Veleslavínova č. p. 293`,
+  `NOVA HOSPODA CP. 17`.
+- Packeta puts the town and its district first: `Praha 10, Záběhlice,
+  Jesenická 3328/46`, `Brno, Řečkovice, Renčova 2106/17b`.
+- Slovak lines often say `ulica` or `ul.`, which OSM leaves out
+  (`Kostolná ulica 2/1` for `Kostolná`), and give first names as
+  initials (`A. Bernoláka 55` for `Antona Bernoláka`, `Námestie
+  M.R.Štefánika` for `Námestie gen. M. R. Štefánika`).
+
+### The rule
+
+In `czech.rs` and `conflate`, only where the feature is in Czechia or
+Slovakia (by `addr:country`, or else by its location):
+
+- `122/10` gives `addr:conscriptionnumber=122` and
+  `addr:streetnumber=10` besides `addr:housenumber`. The second
+  number may have a letter (`3209/5f`); a first number with a letter,
+  a leading zero or a third part (`2056/48/A`) gives
+  `addr:housenumber` alone.
+- A single number on a street gives `addr:housenumber` alone, since
+  it may be either number. After `č.p.`, `čp.`, `CP.` or `s. č.`, it
+  is the *číslo popisné*, and gives `addr:conscriptionnumber` too;
+  the marker counts as understood.
+- If no street of the line's name is nearby, but OSM's addresses
+  nearby give that name as `addr:place` (from the
+  neighbourhood-name index), the address is `addr:place`, as OSM
+  spells it there, with the number as `addr:conscriptionnumber` and
+  `addr:housenumber`. Not from admin units or place nodes: a town
+  with streets has its addresses on the streets in OSM. Not if the
+  number comes first, as in `25301 Hostivice`, a postcode.
+- `85, 04417 Slanská Huta` (a number, maybe a postcode, and a name)
+  is a village address in the same way.
+- If no street is found, the line is tried again without its first
+  part, then without its first two (`Záběhlice, Jesenická 3328/46`,
+  `Jesenická 3328/46`), so that `Praha 10` doesn't pass for a street.
+- If the usual matching finds no street, `ul.`, `ulica`, `ulice` and
+  `trieda` at the start or end, and titles (`gen.`, `Dr.`, `Ing.`,
+  `prof.`, ...) may be missing on either side, and an initial
+  matches a word it starts (`A.` for `Antona`). At least one word that
+  isn't an initial must be the same, and just one street nearby may
+  fit.
+
+In `unparsed.rs`, everywhere: a number of one or two digits after a
+place (`Praha 12`, `Brno 2`, `Vyškov 1`, district and post office
+numbers) and a Czech post office's `u` (*near*) with up to four
+words after it (`Hrádek u Rokycan`, `Ovčáry u Kostelce nad Labem`) at
+the end of a part count as understood.
+
+### How we measured
+
+Pipeline runs of `main` (674ee35) and of the change, on the
+openstreetmap.fr extracts of Czechia and Slovakia of 22 December 2026
+and the AllThePlaces features of run 2026-12-19-13-33-01 in a box
+around both countries. For each country, a sample of 3,000
+AllThePlaces features with a one-line address (no spider more than
+300), each paired with the nearest OSM address within 60 m whose
+`addr:housenumber`, `addr:conscriptionnumber` or `addr:streetnumber`
+appears in the line, and which has `addr:street` or `addr:place`.
+That OSM address is the reference. The same features go through
+libpostal 1.1 (`parse_address`, with the country, and with ATP's
+postcode and city appended to an `addr:street_address`). libpostal
+gets the benefit of the doubt for its street: it counts as right if
+it equals the reference after folding case and accents, as a lookup
+in OSM would make it. Scripts: `address-czsk/` in the project files.
+
+- *name right*: `addr:street` (or, for a reference without a street,
+  `addr:place`) is the reference's. For libpostal, `road`, or for a
+  reference without a street, no `road` and a `city`, `suburb` or
+  `house` that is the reference's place.
+- *number found*: `addr:housenumber` is one of the reference's
+  numbers.
+- *number as OSM*: `addr:housenumber` is the reference's.
+- *right*: name right and number as OSM.
+- *other name*: a street or place that isn't the reference's.
+
+### Results
+
+| | CZ main | CZ change | CZ libpostal | SK main | SK change | SK libpostal |
+|---|---:|---:|---:|---:|---:|---:|
+| references with a street | 2,621 | | | 2,397 | | |
+| references with only a place | 379 | | | 603 | | |
+| name right | 73.6% | 87.0% | 75.3% | 65.4% | 81.4% | 66.4% |
+| number found | 73.8% | 87.7% | 90.7% | 68.1% | 84.9% | 91.7% |
+| number as OSM | 63.7% | 77.1% | 79.6% | 27.4% | 41.8% | 44.5% |
+| right | 60.6% | 73.1% | 60.4% | 22.4% | 36.5% | 26.1% |
+| right, street references | 69.4% | 72.3% | 69.1% | 28.0% | 29.2% | 25.7% |
+| right, place references | 0% | 78.1% | 0.3% | 0% | 65.5% | 28.0% |
+| other name | 5.3% | 6.4% | 23.8% | 7.6% | 8.7% | 33.1% |
+| no address | 21.1% | 6.5% | 0.6% | 27.0% | 9.9% | 0.4% |
+| conscription and street numbers as OSM | 0% | 34.5% | – | 0% | 33.2% | – |
+
+None of the 6,000 features was right on `main` and isn't with the
+change. Over all features of the two runs, not just the samples:
+
+| | CZ main | CZ change | SK main | SK change |
+|---|---:|---:|---:|---:|
+| one-line addresses | 21,964 | 21,964 | 13,167 | 13,167 |
+| with an address and house number | 15,426 | 19,157 | 8,619 | 11,873 |
+| ... with `addr:place` | 0 | 2,569 | 0 | 2,930 |
+| ... with `addr:streetnumber` | 0 | 5,452 | 0 | 3,296 |
+
+- **libpostal is no better.** It finds a number more often, since it
+  always returns something, but its street is wrong four to five
+  times as often (24% and 33% *other name*, against 6% and 9%), and it
+  puts a village into `road` (`Stankovany 133`) or `city`, so it
+  can't tell a village address from a street. Slovakia's 28% right
+  place references are mostly lines with a postcode
+  (`85, 04417 Slanská Huta`), where it gives the village as `city`.
+- **Village addresses are most of the gain.** Of the 744 `addr:place`
+  addresses in the two samples, 691 have the reference's place and
+  number. 42 more have a reference with a street, in villages where
+  OSM's addresses have both; 36 of them have the right
+  `addr:conscriptionnumber`. 11 have another place than the
+  reference.
+- **Slovakia stays low because of single numbers.** Of the 2,046
+  Slovak addresses whose street is right, 49% give one number that
+  is OSM's `addr:streetnumber` (`Kláštorná ulica 5` for `18/5`), and
+  10% OSM's `addr:conscriptionnumber`. No parser can add the other
+  number; only OSM can (see below). In Czechia, these are 8% and 5%
+  of 2,311.
+
+### Not yet handled
+
+- **Single numbers.** `Hlavná 8` where OSM has `2/8`. The building
+  around the matched feature, or OSM's addresses on that street, would
+  say which number it is and give the other; that needs an index of
+  OSM's house numbers, which `import_osm` doesn't build. Until then,
+  such an address shouldn't be suggested where the building already
+  has one.
+- **`Praha 12` as a place.** In these runs `Praha` was not a place
+  around many features in Prague, so `Praha 12` stays unparsed in
+  615 Packeta lines. Other towns (`Brno 2`) work. I haven't found out
+  why.
+- **Swapped numbers.** `Krnovská 218/669` and `Branišovská 43/233`
+  where OSM has `669/218` and `233/43`, a handful of lines. They now
+  give swapped `addr:conscriptionnumber` and `addr:streetnumber`.
+- **Abbreviations in OSM.** `Osvoboz. pol. vězňů`, `Vít. Nezvala`
+  and `Čsl. armády` are OSM's names; ATP writes them out.
+- **Evidence numbers.** `č. ev.` (`addr:provisionalnumber`, 10% of
+  OSM's Czech addresses) is rare in ATP and not handled.
+- Shops, malls and hosts in brackets (`(Kaufland)`, `OC Futurum`)
+  stay unparsed, as elsewhere.
