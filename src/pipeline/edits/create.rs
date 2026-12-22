@@ -32,6 +32,7 @@ use super::{Change, Reason, Source, Tags, contact, fuel, opening_hours};
 use crate::matchers::MatchMask;
 use crate::matchers::category::{categories, categories_agree, main_category};
 use crate::matchers::contact::Nondescript;
+use crate::pipeline::atp::camera::looks_like_google_camera_coords;
 use crate::utils::countries::{self, Country};
 use crate::utils::opening_hours as oh;
 use crate::utils::parquet::{get_string, get_u64};
@@ -690,9 +691,8 @@ impl SpiderGate {
                 .context("tags is not a list")?;
             for row in 0..batch.num_rows() {
                 let value = |a: &UInt64Array| if a.is_valid(row) { a.value(row) } else { 0 };
-                // The same test as `atp::camera::is_google_camera_coords`.
-                let h = value(hits);
-                let camera = h >= 8 && h >= 4 * (value(control) + 1) && h * 10 >= h + value(exact);
+                let camera =
+                    looks_like_google_camera_coords(value(exact), value(hits), value(control));
                 let row_bins = bins.value(row);
                 let row_bins = row_bins
                     .as_any()
