@@ -1353,9 +1353,8 @@ Via Roma Snc 1
 
 `S/N` and `SN` stand for *sin número* (Spanish) or *sem número*
 (Portuguese), and `SNC` for *senza numero civico* (Italian). Poste
-Italiane writes a number after `Snc` for its post boxes, which counts
-the boxes at that address: `Via Roma Snc 1`, `Via Del Corallo Snc
-27`.
+Italiane writes a number after `Snc` for its post boxes: `Via Roma
+Snc 1`, `Via Del Corallo Snc 27`.
 
 OSM tags such a place
 [`nohousenumber=yes`](https://wiki.openstreetmap.org/wiki/Key:nohousenumber),
@@ -1369,12 +1368,21 @@ place". On 2026-12-11, taginfo counted 133,183 uses of
 before the general rules, for lines that say they have no house
 number. The street is the text before `S/N` in its part of the line,
 or the part before it if nothing precedes `S/N` there (`RUA X, SN`).
-Only a Poste Italiane box number, or another `SN`, may follow in
-the same part. Otherwise, as in `Plaza Juan Carlos I s/n Sector
-III`, the line is left to the general rules.
+Whatever follows in the same part is left out of the street: `Plaza
+Juan Carlos I` for `Plaza Juan Carlos I s/n Sector III` (#1201).
+The line is left to the general rules if `S/N` is followed by a
+join word or preceded by one (`Ruta 127 S/N y Coronel Antelo`,
+`Blvd. Luis Encinas y Calzada García López S/N Col. La Quintas`),
+which the corner rules handle, or if an `SN` or `S.N.` that starts
+its part looks like initials or a survey number, as in India (`SN
+Chetty Street`, `S.N. Banerjee Rd`, `SN 199 to 202`). A number sign
+before `S/N` is dropped (`AV. CHANCAY NRO. S/N`).
 
 In `conflate`, the street is looked up as any other, and the address
-gets `addr:street` and `nohousenumber=yes`. If OSM has no such
+gets `addr:street` and `nohousenumber=yes`. If the street is a part of
+its own and isn't found, the part before it is looked up instead, for
+a village or district between the street and `S/N` (`Estrada
+Nacional 204, Lagoa, s/n`). If OSM has no such
 street, but it ends in a number that the general rules take for a
 house number (`Carretera de Ojén 180, s/n`), the address gets that
 number instead. Corner addresses that say `S/N` (`IRIGOYEN S/N ESQ.
@@ -1436,13 +1444,57 @@ It gives the same street as ours for 58%, and keeps `S/N` and what
 follows in the road for 28% (`av. lacerda agostinho sn area de
 virgem santa botafogo`).
 
-### Not yet handled
+### Post box numbers (#1201)
 
-- A village or district after `S/N` taken for the street
-  (`Estrada Nacional 204, Lagoa, s/n` gives `Lagoa`), which finds no
-  street nearby unless one has that name.
-- Lines with more after `S/N` in the same part (`Plaza Juan Carlos I
-  s/n Sector III`), which go to the general rules.
+`poste_italiane_postboxes_it` gives 1,879 of its 25,465 post boxes
+(run `2026-12-19-13-33-01`) with `Snc` and a number: `1` for 1,254
+of them, `2` for 200, up to `58`, and `0` for 7. The number isn't
+the box's own identifier, which the spider puts in `ref` (`G7560001`),
+nor does it count the boxes at a place: two boxes in Roma at the
+same point are both `Viale degli Eroi di Cefalonia Snc 1`, while two
+in Poggio Bustone are `Via Francescana Snc 1` and `Snc 2`. Poste
+Italiane's map API gives nothing else about it.
+
+OSM has no key for it. On the
+[wiki](https://wiki.openstreetmap.org/wiki/Tag:amenity%3Dpost_box),
+`ref` is the number on the box's plate, and `post_box:apertures`
+counts its slots (3,483 uses on taginfo, 2026-12-21). taginfo counts
+1 use of `post_box:count` and none of `post_box:number`, and none of
+the spider's refs in OSM.
+
+Rather than drop the number, a feature tagged `amenity=post_box`
+gets it in `post_box:ref`, a key of our own: `post_box:ref=1` for
+`Via Roma Snc 1`. Other post box properties live under `post_box:`
+(`post_box:type`, `post_box:apertures`), and taginfo counts 2 uses
+of `post_box:ref`. We avoided these keys:
+
+- `ref`, which the spider fills with the box's own identifier.
+- `ref:post_box`, since `ref:*` names the body that issued an
+  identifier (`ref:IFOPT`), and on a post box it would read as
+  another `ref`.
+- `addr:post_box` (2 uses) and `addr:postbox` (932), which hold the
+  post office box of an address (`BP 80836`, `CP 4304`, `PO Box
+  524`), not a number on a post box.
+
+The number counts as understood, for post boxes and other features
+alike, and no longer shows up in `address.unparsed`.
+
+### More after `S/N`, and places before it (#1201)
+
+On the planet lines of release 2026-12-09, 1,603 lines that split
+into nothing before now give a street without a house number: 845 in
+Spain, 251 in Brazil, 198 in Italy and 197 in Mexico. Most have a
+place, a unit or a building after `S/N`: `AVDA. LA PROVINCIA, S/N
+ALICANTE`, `Av. Patria S/N Loc. 2 Zona E Col. Country Club`, `C/
+Arenal S/N CC Carrefour, Local 19`. 43 lines that gave a corner
+before now give the street before `S/N`, nearly all of them between
+two streets (`Av. Ocampo s/n entre Mariscal y Abel Ramirez`), which
+the corner rule took for a corner of `Av. Ocampo s/n entre Mariscal`.
+14 lines lose a number sign from the street (`Aquiles Serdan Num.
+SN`). The street of the other 18,791 lines stays the same. 352 lines
+have a part before the street to look up if the street isn't found.
+In what isn't used, words such as `S/N` before the rest are now left
+out: `Sector III` rather than `S/N Sector III`.
 
 ## What we didn't parse
 
@@ -1529,7 +1581,8 @@ What is left, from the most common:
 - **Notes.** `[CLOSED, ATM available]` in the Philippines, `ENI
   Station pv.55051` and `Stazione ESSO` in Italy.
 - **Poste Italiane box numbers**, which the `S/N` rule drops:
-  `Snc 1` in `Via Gela Snc 1` (378 in south Italy).
+  `Snc 1` in `Via Gela Snc 1` (378 in south Italy). These now count
+  as understood (#1201).
 - **A cross street's type that OSM doesn't have.** `Cnr Voortrekker
   St & Merriman St` leaves `St` if OSM calls the cross street
   `Merriman Avenue`, which the lookup found as `Merriman` with

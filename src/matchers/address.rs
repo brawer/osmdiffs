@@ -29,6 +29,7 @@ pub(crate) use highway::highway;
 pub(crate) use loose::loose_key;
 pub(crate) use microdistrict::{microdistrict_key, same_microdistrict};
 pub(crate) use milestone::{ref_key, ref_keys, road_names, tidy_milestone};
+pub(crate) use nonumber::NoNumber;
 pub(crate) use postcode::{osm_postcode, postcodes};
 pub(crate) use quebec::same_french_street;
 pub(crate) use side::{base as street_base, directions, only_directions, side as street_side};
