@@ -617,6 +617,12 @@ mod tests {
     fn test_same_street() {
         for (a, b) in [
             ("Darmstädter Str.", "Darmstädter Straße"),
+            ("SZÉCHENYI U.", "Széchenyi utca"),
+            ("KÖRMENDI ÚT", "Körmendi út"),
+            ("TISZAVASVARI UT", "Tiszavasvári út"),
+            ("Ferenc krt.", "Ferenc körút"),
+            ("Gyöngyösi stny.", "Gyöngyösi sétány"),
+            ("Andrássy sgt.", "Andrássy sugárút"),
             ("Hauptstr.", "Hauptstrasse"),
             ("Nussdorferplatz", "Nußdorfer Platz"),
             ("Raabserstr.", "Raabser Straße"),

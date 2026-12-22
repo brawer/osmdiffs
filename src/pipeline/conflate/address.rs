@@ -57,12 +57,13 @@
 use super::evidence::house_number;
 use super::warning::{Warning, osm_element};
 use crate::matchers::address::{
-    Crossing, NoNumber, SplitAddress, bare_units, block_number, buildings, canadian_unit_civic,
-    directions, estate_key, floors, hash_units, highway, loose_key, mend_turkish_street,
-    microdistrict_key, named_floors, neighbourhood_base, neighbourhood_key, only_directions,
-    osm_house_number, osm_postcode, osm_unit, postcodes, ref_key, ref_keys, road_names,
-    same_french_street, same_microdistrict, split_street_address, street_base, street_side,
-    tidy_milestone, turkish_neighbourhood, turkish_title_case, units, unparsed, village_key,
+    Crossing, NoNumber, Parcel, SplitAddress, bare_units, block_number, buildings,
+    canadian_unit_civic, directions, estate_key, floors, hash_units, highway, loose_key,
+    mend_turkish_street, microdistrict_key, named_floors, neighbourhood_base, neighbourhood_key,
+    only_directions, osm_house_number, osm_postcode, osm_unit, postcodes, ref_key, ref_keys,
+    road_names, same_french_street, same_microdistrict, split_street_address, street_base,
+    street_side, tidy_milestone, turkish_neighbourhood, turkish_title_case, units, unparsed,
+    village_key,
 };
 use crate::matchers::street::{
     StreetWords, match_key, same_but_trailing_direction, same_words, street_key,
@@ -288,6 +289,11 @@ pub(super) struct Counts {
     milestone_osm_other_street: AtomicU64,
     /// Found with `nohousenumber=yes`, as for `Calle Mayor S/N`.
     no_number: AtomicU64,
+    /// Found with `addr:conscriptionnumber`, a Hungarian parcel number,
+    /// as for `Rákóczi út hrsz 483.`
+    parcel: AtomicU64,
+    /// ... without a street, as for `0116/12 hrsz.`
+    parcel_no_street: AtomicU64,
     /// ... on a street, not a road and kilometre or a corner, and the
     /// matched OSM feature has the same `addr:street`.
     no_number_osm_same_street: AtomicU64,
@@ -1076,6 +1082,8 @@ impl<'a> Streets<'a> {
                     Err(lookup) => lookup,
                 };
             }
+            // `Rákóczi út hrsz 483.`, `0116/12 hrsz.`
+            Parts::Parcel(parcel) => return self.lookup_parcel(atp, parcel, used),
             // `Calle Mayor S/N`
             Parts::NoNumber(parts) => {
                 // `Via Roma Snc 1`, as Poste Italiane writes its post boxes.
@@ -1124,6 +1132,42 @@ impl<'a> Streets<'a> {
                     tags.push((WARNING_TAG.to_string(), DIRECTION_DIFFERS.to_string()));
                 }
                 Lookup::Found(tags)
+            }
+            Err(lookup) => lookup,
+        }
+    }
+
+    /// The address of a Hungarian line with a parcel number instead of
+    /// a house number, as OSM Hungary tags it: `addr:conscriptionnumber`
+    /// as written, with any leading zero, and `addr:street` if the line
+    /// names a street. Without a street, the parcel number alone, which
+    /// is unique within the town. Only in Hungary: elsewhere, as in
+    /// Czechia and Slovakia, `addr:conscriptionnumber` is something
+    /// else. See "Hungary" in `docs/notes/2026-12-11-address-formats.md`.
+    fn lookup_parcel<'p>(
+        &self,
+        atp: &Place,
+        parcel: Parcel<'p>,
+        used: &mut Vec<&'p str>,
+    ) -> Lookup {
+        if !is_hungary(atp) {
+            return Lookup::Unsplit;
+        }
+        let number = (
+            "addr:conscriptionnumber".to_string(),
+            parcel.parcel.to_string(),
+        );
+        let Some(street) = parcel.street else {
+            self.counts.parcel.fetch_add(1, Ordering::Relaxed);
+            self.counts.parcel_no_street.fetch_add(1, Ordering::Relaxed);
+            used.push(parcel.parcel);
+            return Lookup::Found(vec![number]);
+        };
+        match self.find_street(atp, street) {
+            Ok(name) => {
+                self.counts.parcel.fetch_add(1, Ordering::Relaxed);
+                used.extend([street, parcel.parcel]);
+                Lookup::Found(vec![number, ("addr:street".to_string(), name.to_string())])
             }
             Err(lookup) => lookup,
         }
@@ -1904,6 +1948,8 @@ impl<'a> Streets<'a> {
             milestone_osm_same_street = get(&c.milestone_osm_same_street),
             milestone_osm_other_street = get(&c.milestone_osm_other_street),
             no_number = get(&c.no_number),
+            parcel = get(&c.parcel),
+            parcel_no_street = get(&c.parcel_no_street),
             no_number_osm_same_street = get(&c.no_number_osm_same_street),
             no_number_osm_other_street = get(&c.no_number_osm_other_street),
             cross_street = get(&c.cross_street),
@@ -1961,6 +2007,8 @@ enum Parts<'a> {
     Microdistrict(&'a str, &'a str),
     /// A village and a house number, without a street.
     Place(&'a str, &'a str),
+    /// A Hungarian parcel number, with or without a street.
+    Parcel(Parcel<'a>),
 }
 
 /// The street and house number of `atp`: from `addr:street` and
@@ -2013,10 +2061,29 @@ fn split(atp: &Place) -> Result<(Parts<'_>, Option<&str>), Lookup> {
             housenumber,
         } => Parts::Microdistrict(microdistrict, housenumber),
         SplitAddress::Place { place, housenumber } => Parts::Place(place, housenumber),
+        SplitAddress::Parcel(parcel) => Parts::Parcel(parcel),
         SplitAddress::Corner => return Err(Lookup::Corner),
         SplitAddress::Unsplit => return Err(Lookup::Unsplit),
     };
     Ok((parts, Some(line)))
+}
+
+/// Whether `atp` is in Hungary: by its `addr:country`, or else by
+/// where it lies.
+fn is_hungary(atp: &Place) -> bool {
+    match atp
+        .tags
+        .iter()
+        .find(|(k, _)| k == "addr:country")
+        .map(|(_, v)| v.trim())
+        .filter(|v| !v.is_empty())
+    {
+        Some(code) => code.eq_ignore_ascii_case("HU"),
+        None => {
+            let ll = s2::latlng::LatLng::from(CellID(atp.s2_cell_id));
+            country(ll.lng.deg(), ll.lat.deg()).is_some_and(|c| c.code() == "HU")
+        }
+    }
 }
 
 /// Whether `atp` is a post box (`amenity=post_box`).
@@ -3353,6 +3420,64 @@ mod tests {
         let c = &streets.counts;
         assert_eq!(c.neighbourhood_from_admin.load(Ordering::Relaxed), 2);
         Ok(())
+    }
+
+    #[test]
+    fn test_parcel() {
+        let dir = tempfile::tempdir().unwrap();
+        let (lat, lng) = (47.4979, 19.0402);
+        let streets = Streets::new(
+            Some(table(dir.path(), &[(lat, lng, "Rákóczi út", "Rákóczi út")])),
+            None,
+        );
+        let lookup = |line: &str, country: &str| {
+            streets.lookup(&place(
+                lat,
+                lng,
+                &[("addr:country", country), ("addr:street_address", line)],
+            ))
+        };
+        assert_eq!(
+            lookup("Rákóczi út hrsz 483.", "HU"),
+            tags(&[
+                ("addr:conscriptionnumber", "483"),
+                ("addr:street", "Rákóczi út"),
+            ])
+        );
+        assert_eq!(
+            lookup("RÁKÓCZI ÚT 3010/9 hrsz.", "HU"),
+            tags(&[
+                ("addr:conscriptionnumber", "3010/9"),
+                ("addr:street", "Rákóczi út"),
+            ])
+        );
+        // The leading zero tells an outskirts parcel from one in town.
+        assert_eq!(
+            lookup("0116/12 hrsz.", "HU"),
+            tags(&[("addr:conscriptionnumber", "0116/12")])
+        );
+        assert_eq!(
+            lookup("Külterület 0107/2 helyrajzi szám", "HU"),
+            tags(&[("addr:conscriptionnumber", "0107/2")])
+        );
+        assert_eq!(lookup("Ismeretlen utca hrsz 12", "HU"), Lookup::NoStreet);
+        // A house number wins over the parcel number.
+        assert_eq!(
+            lookup("Rákóczi út 95. 222633 hrsz.", "HU"),
+            tags(&[("addr:housenumber", "95"), ("addr:street", "Rákóczi út")])
+        );
+        // Not outside Hungary, where `addr:conscriptionnumber` means
+        // something else.
+        assert_eq!(lookup("Rákóczi út hrsz 483.", "SK"), Lookup::Unsplit);
+        let p = place(lat, lng, &[("addr:street_address", "0116/12 hrsz.")]);
+        let address = streets.address(&p, None::<std::iter::Empty<(&str, &str)>>);
+        assert_eq!(
+            address.map(|a| a.unparsed),
+            Some(Vec::new()),
+            "hrsz counts as understood"
+        );
+        let c = &streets.counts;
+        assert_eq!(c.parcel_no_street.load(Ordering::Relaxed), 3);
     }
 
     #[test]
