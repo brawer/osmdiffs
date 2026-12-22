@@ -11,6 +11,7 @@ mod corner;
 mod cyrillic;
 mod czech;
 mod floor;
+mod french;
 mod highway;
 mod loose;
 mod microdistrict;
@@ -31,6 +32,10 @@ pub(crate) use czech::{
     czech_numbers, number_then_village, same_czech_street, strip_conscription_marker,
 };
 pub(crate) use floor::{floors, named_floors};
+pub(crate) use french::{
+    letter_before_street, number_and_street, street_before_tail, with_letter, without_city,
+    without_lieu_dit, without_particles,
+};
 pub(crate) use highway::highway;
 pub(crate) use loose::loose_key;
 pub(crate) use microdistrict::{microdistrict_key, same_microdistrict};

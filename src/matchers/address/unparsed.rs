@@ -112,6 +112,7 @@ const COUNTRY_NAMES: &[&str] = &[
     "estonia",
     "finland",
     "france",
+    "francia",
     "gb",
     "germany",
     "ghana",

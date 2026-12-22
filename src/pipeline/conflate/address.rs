@@ -40,7 +40,18 @@
 //! without streets, as in `Rametzhofen 6`. If no street of that name is
 //! nearby, but OSM's addresses nearby have it as `addr:place`, or a
 //! place node or area has that name, the column holds `addr:place`, as
-//! OSM spells it; see [Streets::find_numbered_village].
+//! OSM spells it; see [Streets::find_numbered_village]. So may a
+//! lieu-dit in France, as in `50 Lieu-dit Trélidan`, where only OSM's
+//! addresses nearby count.
+//!
+//! In France, a street that isn't found as written is tried again
+//! without what follows it without a comma (`1 Rue Jean Mermoz - 92500
+//! Rueil-Malmaison`), with a letter before it given to the house number
+//! (`52 B AVENUE DU MARECHAL FOCH` for `52 bis`), and without articles
+//! and prepositions on both sides (`Boulevard Magenta` for `Boulevard
+//! de Magenta`); a line that gives nothing is searched for a house
+//! number and street after other text (`McDonald's 116 Boulevard Victor
+//! Bordier`). See "France" in `docs/notes/2026-12-11-address-formats.md`.
 //!
 //! Units in a one-line address, such as `Shop 22` or `Ste 100`, go to
 //! `addr:unit` ([units]), unless ATP gives `addr:unit` itself; then
@@ -70,12 +81,13 @@ use super::evidence::house_number;
 use super::warning::{Warning, osm_element};
 use crate::matchers::address::{
     Crossing, NoNumber, Parcel, SplitAddress, TailKind, bare_units, block_number, buildings,
-    canadian_unit_civic, directions, estate_key, floors, hash_units, highway, loose_key,
-    mend_turkish_street, microdistrict_key, named_floors, neighbourhood_base, neighbourhood_key,
-    only_directions, osm_house_number, osm_postcode, osm_unit, postcodes, ref_key, ref_keys,
-    road_names, same_french_street, same_microdistrict, split_street_address, street_base,
-    street_side, tail_units, tidy_milestone, turkish_neighbourhood, turkish_title_case,
-    unit_labels, unit_tail, units, unparsed, village_key,
+    canadian_unit_civic, directions, estate_key, floors, hash_units, highway, letter_before_street,
+    loose_key, mend_turkish_street, microdistrict_key, named_floors, neighbourhood_base,
+    neighbourhood_key, number_and_street, only_directions, osm_house_number, osm_postcode,
+    osm_unit, postcodes, ref_key, ref_keys, road_names, same_french_street, same_microdistrict,
+    split_street_address, street_base, street_before_tail, street_side, tail_units, tidy_milestone,
+    turkish_neighbourhood, turkish_title_case, unit_labels, unit_tail, units, unparsed,
+    village_key, with_letter, without_city, without_lieu_dit, without_particles,
 };
 use crate::matchers::address::{
     czech_numbers, number_then_village, same_czech_street, strip_conscription_marker,
@@ -255,6 +267,23 @@ pub(super) struct Counts {
     /// Street lookups that found a street in the other word order, as
     /// in Québec; see [Streets::find_french_order].
     french_order: AtomicU64,
+    /// Street lookups in France that found a street once the articles
+    /// and prepositions were left out on both sides (`Boulevard
+    /// Magenta` for `Boulevard de Magenta`); see
+    /// [Streets::find_without_particles].
+    french_particles: AtomicU64,
+    /// Found in France once what follows the street without a comma was
+    /// cut off (`Rue Jean Mermoz - 92500 Rueil-Malmaison`); see
+    /// [street_before_tail].
+    french_tail: AtomicU64,
+    /// Found in France with a letter before the street that belongs to
+    /// the house number (`52 B AVENUE DU MARECHAL FOCH`); see
+    /// [letter_before_street].
+    french_letter: AtomicU64,
+    /// Found in France from a house number and street after other text
+    /// (`McDonald's 116 Boulevard Victor Bordier`); see
+    /// [number_and_street].
+    french_inside: AtomicU64,
     /// Street lookups that found a street with another type or
     /// direction, or without one; see [Streets::find_loose].
     loose: AtomicU64,
@@ -300,8 +329,8 @@ pub(super) struct Counts {
     /// A village and house number whose village wasn't found, nor a
     /// street of its name.
     place_unknown: AtomicU64,
-    /// Found in Germany, Austria, Switzerland or Liechtenstein with
-    /// `addr:place`, as a street that OSM doesn't know, but a village
+    /// Found in Germany, Austria, Switzerland, Liechtenstein or France
+    /// with `addr:place`, as a street that OSM doesn't know, but a village
     /// of its name: `Rametzhofen 6`; see [numbers_houses_by_place].
     village: AtomicU64,
     /// Found in Czechia or Slovakia with `addr:place`, for a line that
@@ -1039,7 +1068,13 @@ impl<'a> Streets<'a> {
     ) -> (Lookup, Option<&'p str>, Vec<&'static str>) {
         let (parts, line) = match split(atp) {
             Ok(split) => split,
-            Err(lookup) => return (lookup, None, Vec::new()),
+            Err(lookup) => {
+                // `McDonald's 116 Boulevard Victor Bordier`
+                if let Some(found) = self.lookup_french_inside(atp, one_line(atp), used) {
+                    return (found, one_line(atp), Vec::new());
+                }
+                return (lookup, None, Vec::new());
+            }
         };
         let mut lookup = self.lookup_parts(atp, parts, used);
         // `Praha 10, Záběhlice, Jesenická 3328/46`, as Packeta writes
@@ -1070,9 +1105,36 @@ impl<'a> Streets<'a> {
         }
         if !matches!(lookup, Lookup::Found(_)) {
             used.clear();
+            if let Some(found) = self.lookup_french_inside(atp, line, used) {
+                lookup = found;
+            }
         }
         let codes = Self::take_warnings(&mut lookup);
         (lookup, line, codes)
+    }
+
+    /// The address of `atp` in France from a house number and street
+    /// after other text in `line`, as [number_and_street] finds them
+    /// (`McDonald's 116 Boulevard Victor Bordier`), if the street is
+    /// found; `None` otherwise, with `used` left empty.
+    fn lookup_french_inside<'p>(
+        &self,
+        atp: &Place,
+        line: Option<&'p str>,
+        used: &mut Vec<&'p str>,
+    ) -> Option<Lookup> {
+        let (street, housenumber) = number_and_street(line?)?;
+        if !is_france(atp) {
+            return None;
+        }
+        let lookup = self.lookup_parts(atp, Parts::Street(street, housenumber), used);
+        if matches!(lookup, Lookup::Found(_)) {
+            self.counts.french_inside.fetch_add(1, Ordering::Relaxed);
+            Some(lookup)
+        } else {
+            used.clear();
+            None
+        }
     }
 
     fn lookup_parts<'p>(&self, atp: &Place, parts: Parts<'p>, used: &mut Vec<&'p str>) -> Lookup {
@@ -1245,8 +1307,50 @@ impl<'a> Streets<'a> {
                 }
             }
         }
+        // The house number as OSM would write it, if not as written.
+        let mut osm_number = None;
+        if matches!(found, Err(Lookup::NoStreet)) && is_france(atp) {
+            // `1 Rue Jean Mermoz - 92500 Rueil-Malmaison`, `14 Rue de
+            // Sevres Boulogne-Billancourt`
+            let city = atp
+                .tags
+                .iter()
+                .find(|(k, _)| k == "addr:city")
+                .map(|(_, v)| v.as_str());
+            let head = street_before_tail(street);
+            let heads = [
+                head,
+                city.and_then(|city| without_city(head.unwrap_or(street), city)),
+            ];
+            for head in heads.into_iter().flatten() {
+                let (tail_found, tail_loose) = find(head);
+                if tail_found.is_ok() {
+                    self.counts.french_tail.fetch_add(1, Ordering::Relaxed);
+                    (found, loose, street) = (tail_found, tail_loose, head);
+                    break;
+                }
+            }
+            // `52 B AVENUE DU MARECHAL FOCH`
+            if matches!(found, Err(Lookup::NoStreet))
+                && housenumber.bytes().all(|b| b.is_ascii_digit())
+                && let Some((letter, rest)) = letter_before_street(street)
+            {
+                let rest = street_before_tail(rest).unwrap_or(rest);
+                let (letter_found, letter_loose) = find(rest);
+                if letter_found.is_ok() {
+                    self.counts.french_letter.fetch_add(1, Ordering::Relaxed);
+                    // The letter is a slice of the line, between the
+                    // number and `rest`.
+                    used.push(&street[..letter.len_utf8()]);
+                    osm_number = Some(with_letter(housenumber, letter));
+                    (found, loose, street) = (letter_found, letter_loose, rest);
+                }
+            }
+        }
         // `Rametzhofen 6`: a village that numbers its houses without
-        // streets, as many do in Austria, Germany and Switzerland.
+        // streets, as many do in Austria, Germany and Switzerland, and
+        // a lieu-dit in France (`3 LE HAUT BOIS`, `50 Lieu-dit
+        // Trélidan`).
         if matches!(found, Err(Lookup::NoStreet))
             && numbers_houses_by_place(atp)
             && number_after_name(atp, street, housenumber)
@@ -1294,7 +1398,7 @@ impl<'a> Streets<'a> {
                 let mut tags = vec![
                     (
                         "addr:housenumber".to_string(),
-                        osm_housenumber(atp, housenumber),
+                        osm_number.unwrap_or_else(|| osm_housenumber(atp, housenumber)),
                     ),
                     ("addr:street".to_string(), name.to_string()),
                 ];
@@ -1504,11 +1608,24 @@ impl<'a> Streets<'a> {
     /// communities, such as `Katastralgemeinde Hart` with `short_name`
     /// `Hart`, which OSM's addresses call `Hart bei Gleisdorf` or
     /// `Hart`, but never by the name of the area.
+    ///
+    /// In France, a lieu-dit, maybe after `Lieu-dit` or `LD` (`50
+    /// Lieu-dit Trélidan`), and only as OSM's addresses nearby spell it:
+    /// place nodes and admin units there are mostly villages and towns
+    /// with streets, and `15 PLOUGUERNEAU` names no address.
     fn find_numbered_village(&self, atp: &Place, written: &str) -> Option<String> {
-        let key = match_key(written);
+        let france = is_france(atp);
+        let key = match_key(if france {
+            without_lieu_dit(written)
+        } else {
+            written
+        });
         let none = |_: &str| None;
         if let Some(found) = self.neighbourhood_place(atp, &key, none) {
             return found;
+        }
+        if france {
+            return None;
         }
         if let Some(found) = self.place_node(atp, &key, none) {
             return found;
@@ -1686,6 +1803,10 @@ impl<'a> Streets<'a> {
             Err(Lookup::NoStreet) => {}
             found => return found,
         }
+        match self.find_without_particles(atp, street) {
+            Err(Lookup::NoStreet) => {}
+            found => return found,
+        }
         // `Петко Каравелов` for `ул. Петко Каравелов`: OSM Bulgaria
         // names streets without `ул.`, but keeps `бул.` and the like.
         if let Some(name) = without_bulgarian_street_type(street)
@@ -1805,6 +1926,39 @@ impl<'a> Streets<'a> {
             match Self::find_in(table, cell, same, None) {
                 Ok(name) => {
                     self.counts.czech_street.fetch_add(1, Ordering::Relaxed);
+                    return Ok(name);
+                }
+                Err(Lookup::Ambiguous) => result = Err(Lookup::Ambiguous),
+                Err(_) => {}
+            }
+        }
+        result
+    }
+
+    /// The OSM name of the one street near `atp` in France that
+    /// `street` names once the articles and prepositions after the
+    /// type are left out on both sides, as addresses leave them out or
+    /// add them: `Boulevard de Magenta` for `Boulevard Magenta`, `Rue La
+    /// Boétie` for `RUE DE LA BOETIE`; see [without_particles]. First
+    /// among the roads, then among OSM's addresses.
+    fn find_without_particles(&self, atp: &Place, street: &str) -> Result<&'a str, Lookup> {
+        if !is_france(atp) {
+            return Err(Lookup::NoStreet);
+        }
+        let wanted = street_key(&without_particles(street).unwrap_or_else(|| street.to_string()));
+        let same = |name: &str| {
+            without_particles(name).is_some_and(|n| same_words(&wanted, &street_key(&n)))
+                || same_words(&wanted, &Self::key(name))
+        };
+        let cell = CellID(atp.s2_cell_id);
+        let mut result = Err(Lookup::NoStreet);
+        for table in [self.table.as_ref(), self.addr_streets.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            match Self::find_in(table, cell, same, None) {
+                Ok(name) => {
+                    self.counts.french_particles.fetch_add(1, Ordering::Relaxed);
                     return Ok(name);
                 }
                 Err(Lookup::Ambiguous) => result = Err(Lookup::Ambiguous),
@@ -2282,6 +2436,10 @@ impl<'a> Streets<'a> {
             highway = get(&c.highway),
             without_side = get(&c.without_side),
             french_order = get(&c.french_order),
+            french_particles = get(&c.french_particles),
+            french_tail = get(&c.french_tail),
+            french_letter = get(&c.french_letter),
+            french_inside = get(&c.french_inside),
             loose = get(&c.loose),
             unit_tail = get(&c.unit_tail),
             direction_differs = get(&c.direction_differs),
@@ -2391,6 +2549,25 @@ enum Parts<'a> {
 /// `addr:street`, `addr:street_address` or `addr:full`, the first of
 /// these that it has. Or a road and kilometre, as in `SS 16 KM
 /// 309+314`. `Err` says why there are none.
+/// The one-line address of `atp`, if it has one: its `addr:street`
+/// without `addr:housenumber`, else `addr:street_address`, else
+/// `addr:full`, as [split] reads them.
+fn one_line(atp: &Place) -> Option<&str> {
+    let tag = |key: &str| {
+        atp.tags
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.trim())
+            .filter(|v| !v.is_empty())
+    };
+    if tag("addr:housenumber").is_some() && tag("addr:street").is_some() {
+        return None;
+    }
+    tag("addr:street")
+        .or_else(|| tag("addr:street_address"))
+        .or_else(|| tag("addr:full"))
+}
+
 fn split(atp: &Place) -> Result<(Parts<'_>, Option<&str>), Lookup> {
     let tag = |key: &str| {
         atp.tags
@@ -2541,8 +2718,27 @@ fn names_a_street(name: &str) -> bool {
         "straße", "strasse", "str.", "gasse", "weg", "platz", "allee",
     ];
     const STARTS: &[&str] = &[
-        "rue ", "route ", "rte ", "chemin ", "ch. ", "avenue ", "av. ", "place ", "via ",
-        "strada ", "piazza ", "vicolo ",
+        "rue ",
+        "route ",
+        "rte ",
+        "chemin ",
+        "ch. ",
+        "avenue ",
+        "av. ",
+        "place ",
+        "via ",
+        "strada ",
+        "piazza ",
+        "vicolo ",
+        "allée ",
+        "allee ",
+        "impasse ",
+        "boulevard ",
+        "bd ",
+        "quai ",
+        "square ",
+        "cours ",
+        "passage ",
     ];
     let name = name.trim().to_lowercase();
     ENDS.iter().any(|e| name.ends_with(e)) || STARTS.iter().any(|s| name.starts_with(s))
@@ -2552,7 +2748,8 @@ fn names_a_street(name: &str) -> bool {
 /// apart, in `addr:street` and `addr:housenumber`. In Germany, Austria
 /// and Switzerland, a number before a name is a postcode, as `9500` in
 /// `Kärntner Straße 34 - 9500 Villach`, not the house number of a
-/// village.
+/// village. In France, where the house number comes first, any number
+/// of fewer than five digits.
 fn number_after_name(atp: &Place, street: &str, housenumber: &str) -> bool {
     let tag = |key: &str| {
         atp.tags
@@ -2563,7 +2760,12 @@ fn number_after_name(atp: &Place, street: &str, housenumber: &str) -> bool {
         return true;
     }
     // Both are slices of the same line.
-    housenumber.as_ptr() > street.as_ptr()
+    if housenumber.as_ptr() > street.as_ptr() {
+        return true;
+    }
+    // In France, the number comes first, as in `3 LE HAUT BOIS`; a
+    // postcode has five digits.
+    is_france(atp) && housenumber.bytes().take_while(u8::is_ascii_digit).count() < 5
 }
 
 /// The one name that `names` give, `None` if none, `Some(None)` if
@@ -2582,12 +2784,19 @@ fn unique_name(names: &mut dyn Iterator<Item = &str>) -> Option<Option<String>> 
 /// Whether `atp` lies in a country where villages often number their
 /// houses without streets, and OSM tags these addresses with
 /// `addr:place` instead of `addr:street`: Austria, Germany, Switzerland
-/// and Liechtenstein. See "Germany, Austria and Switzerland" in
+/// and Liechtenstein, and France for its lieux-dits. See "Germany,
+/// Austria and Switzerland" and "France" in
 /// `docs/notes/2026-12-11-address-formats.md`.
 fn numbers_houses_by_place(atp: &Place) -> bool {
     let ll = s2::latlng::LatLng::from(CellID(atp.s2_cell_id));
     country(ll.lng.deg(), ll.lat.deg())
-        .is_some_and(|c| matches!(c.code(), "AT" | "DE" | "CH" | "LI"))
+        .is_some_and(|c| matches!(c.code(), "AT" | "DE" | "CH" | "LI" | "FR"))
+}
+
+/// Whether `atp` is in France: by its `addr:country`, or else by where
+/// it lies.
+fn is_france(atp: &Place) -> bool {
+    in_country(atp, "FR")
 }
 
 /// Whether `atp` is a post box (`amenity=post_box`).
@@ -5254,6 +5463,93 @@ mod tests {
         assert_eq!(streets.counts.village.load(Ordering::Relaxed), 3);
         assert_eq!(streets.counts.czech_place.load(Ordering::Relaxed), 1);
         Ok(())
+    }
+
+    #[test]
+    fn test_french() {
+        let dir = tempfile::tempdir().unwrap();
+        // Paris; and Brussels, where the French rules don't apply.
+        let (lat, lng) = (48.88, 2.35);
+        let (blat, blng) = (50.85, 4.35);
+        let row = |lat, lng, name| (lat, lng, name, name);
+        let streets = Streets::new(
+            Some(table_at(
+                dir.path(),
+                "streets.table",
+                &[
+                    row(lat, lng, "Boulevard de Magenta"),
+                    row(lat, lng, "Rue La Boétie"),
+                    row(lat, lng, "Rue Jean Mermoz"),
+                    row(lat, lng, "Avenue du Maréchal Foch"),
+                    row(lat, lng, "Boulevard Victor Bordier"),
+                    row(lat, lng, "Rue du Faubourg Saint-Denis"),
+                    row(lat, lng, "Rue de Lyon"),
+                    row(lat, lng, "Rue Lyon"),
+                    row(blat, blng, "Boulevard de Magenta"),
+                ],
+            )),
+            Some(table_at(
+                dir.path(),
+                "neighbourhoods.table",
+                &[row(lat, lng, "Trélidan"), row(lat, lng, "Le Haut Bois")],
+            )),
+        );
+        let lookup =
+            |lat, lng, line| streets.lookup(&place(lat, lng, &[("addr:street_address", line)]));
+        let found = |street: &str, number: &str| {
+            tags(&[("addr:housenumber", number), ("addr:street", street)])
+        };
+        let village = |place: &str, number: &str| {
+            tags(&[("addr:housenumber", number), ("addr:place", place)])
+        };
+        assert_eq!(
+            lookup(lat, lng, "12 Boulevard Magenta"),
+            found("Boulevard de Magenta", "12")
+        );
+        assert_eq!(
+            lookup(lat, lng, "124 RUE DE LA BOETIE"),
+            found("Rue La Boétie", "124")
+        );
+        assert_eq!(
+            lookup(
+                lat,
+                lng,
+                "1 Rue Jean Mermoz - 92500 Rueil-Malmaison (Hauts-de-Seine)"
+            ),
+            found("Rue Jean Mermoz", "1")
+        );
+        assert_eq!(
+            lookup(lat, lng, "52 B AVENUE DU MARECHAL FOCH"),
+            found("Avenue du Maréchal Foch", "52 bis")
+        );
+        assert_eq!(
+            lookup(lat, lng, "McDonald's 116 Boulevard Victor Bordier"),
+            found("Boulevard Victor Bordier", "116")
+        );
+        assert_eq!(
+            lookup(lat, lng, "141 RUE DU FBG SAINT DENIS"),
+            found("Rue du Faubourg Saint-Denis", "141")
+        );
+        assert_eq!(
+            lookup(lat, lng, "50 Lieu-dit Trélidan"),
+            village("Trélidan", "50")
+        );
+        assert_eq!(
+            lookup(lat, lng, "3 LE HAUT BOIS"),
+            village("Le Haut Bois", "3")
+        );
+        // Two streets fit.
+        assert_eq!(lookup(lat, lng, "5 Rue de la Lyon"), Lookup::Ambiguous);
+        // A postcode before a lieu-dit.
+        assert_eq!(lookup(lat, lng, "29490 Trélidan"), Lookup::NoStreet);
+        // Not outside France.
+        assert_eq!(lookup(blat, blng, "12 Boulevard Magenta"), Lookup::NoStreet);
+        let c = &streets.counts;
+        assert_eq!(c.french_particles.load(Ordering::Relaxed), 2);
+        assert_eq!(c.french_tail.load(Ordering::Relaxed), 1);
+        assert_eq!(c.french_letter.load(Ordering::Relaxed), 1);
+        assert_eq!(c.french_inside.load(Ordering::Relaxed), 1);
+        assert_eq!(c.village.load(Ordering::Relaxed), 2);
     }
 
     #[test]
