@@ -20,7 +20,9 @@
 //! street. If the feature lies in an estate of that name in the
 //! admin-unit table, or near a place node of that name, the column
 //! holds `addr:place`, as OSM spells the estate, and `addr:housenumber`
-//! as `бл. 612`; see [Streets::find_estate].
+//! as `бл. 612`; see [Streets::find_estate]. A block on a street, as in
+//! `ул. Петко Каравелов, бл.20`, gives `addr:street` and the block in
+//! `addr:housenumber`, as `бл. 20`.
 //!
 //! A microdistrict address, as in `Алматы, Микрорайон Коктем-2 19`,
 //! has no street either. If a street of that name is nearby, the column
@@ -267,6 +269,12 @@ pub(super) struct Counts {
     block: AtomicU64,
     /// A block in a housing estate whose estate wasn't found.
     block_no_estate: AtomicU64,
+    /// Found a block on a street, with `addr:street`.
+    street_block: AtomicU64,
+    /// A block on a street whose street wasn't found.
+    street_block_no_street: AtomicU64,
+    /// Found a Bulgarian street only without `ул.`, as OSM names it.
+    bulgarian_untyped: AtomicU64,
     /// Found in a microdistrict, with `addr:street` for a street of
     /// its name nearby.
     microdistrict_street: AtomicU64,
@@ -1032,11 +1040,26 @@ impl<'a> Streets<'a> {
                 self.counts.block.fetch_add(1, Ordering::Relaxed);
                 used.extend([estate, block]);
                 return Lookup::Found(vec![
-                    (
-                        "addr:housenumber".to_string(),
-                        format!("бл. {}", block_number(block).replace(' ', "")),
-                    ),
+                    ("addr:housenumber".to_string(), osm_block(block)),
                     ("addr:place".to_string(), place),
+                ]);
+            }
+            // `ул. Петко Каравелов, бл.20`
+            Parts::StreetBlock(street, block) => {
+                let name = match self.find_street(atp, street) {
+                    Ok(name) => name,
+                    Err(lookup) => {
+                        self.counts
+                            .street_block_no_street
+                            .fetch_add(1, Ordering::Relaxed);
+                        return lookup;
+                    }
+                };
+                self.counts.street_block.fetch_add(1, Ordering::Relaxed);
+                used.extend([street, block]);
+                return Lookup::Found(vec![
+                    ("addr:housenumber".to_string(), osm_block(block)),
+                    ("addr:street".to_string(), name.to_string()),
                 ]);
             }
             // `Алматы, Микрорайон Коктем-2 19`
@@ -1436,7 +1459,24 @@ impl<'a> Streets<'a> {
             Err(Lookup::NoStreet) => {}
             found => return found,
         }
-        self.find_french_order(atp, street)
+        match self.find_french_order(atp, street) {
+            Err(Lookup::NoStreet) => {}
+            found => return found,
+        }
+        // `Петко Каравелов` for `ул. Петко Каравелов`: OSM Bulgaria
+        // names streets without `ул.`, but keeps `бул.` and the like.
+        if let Some(name) = without_bulgarian_street_type(street)
+            && is_bulgaria(atp)
+        {
+            let found = self.find_street(atp, name);
+            if found.is_ok() {
+                self.counts
+                    .bulgarian_untyped
+                    .fetch_add(1, Ordering::Relaxed);
+            }
+            return found;
+        }
+        Err(Lookup::NoStreet)
     }
 
     /// The OSM name of the one street near `atp` in the US or Canada
@@ -1965,6 +2005,9 @@ impl<'a> Streets<'a> {
             osm_other_housenumber = get(&c.osm_other_housenumber),
             block = get(&c.block),
             block_no_estate = get(&c.block_no_estate),
+            street_block = get(&c.street_block),
+            street_block_no_street = get(&c.street_block_no_street),
+            bulgarian_untyped = get(&c.bulgarian_untyped),
             microdistrict_street = get(&c.microdistrict_street),
             microdistrict_place = get(&c.microdistrict_place),
             microdistrict_not_found = get(&c.microdistrict_not_found),
@@ -2017,6 +2060,12 @@ struct PlacesAround<'u> {
     names: HashSet<Cow<'u, str>>,
 }
 
+/// A block as OSM Bulgaria writes it in `addr:housenumber`: `бл. 417`
+/// for `бл.417`, `блок 417` or `бл. №417`, and `бл. 23А` for `бл. 23 А`.
+fn osm_block(block: &str) -> String {
+    format!("бл. {}", block_number(block).replace(' ', ""))
+}
+
 /// What [split] finds in the address of an ATP feature.
 #[derive(Debug, PartialEq, Eq)]
 enum Parts<'a> {
@@ -2032,6 +2081,8 @@ enum Parts<'a> {
     StreetOnly(&'a str),
     /// A housing estate and a block in it.
     Block(&'a str, &'a str),
+    /// A street and a block on it, without a house number.
+    StreetBlock(&'a str, &'a str),
     /// A microdistrict and a house number in it.
     Microdistrict(&'a str, &'a str),
     /// A village and a house number, without a street.
@@ -2085,6 +2136,7 @@ fn split(atp: &Place) -> Result<(Parts<'_>, Option<&str>), Lookup> {
         SplitAddress::NoNumber(parts) => Parts::NoNumber(parts),
         SplitAddress::StreetOnly { street } => Parts::StreetOnly(street),
         SplitAddress::Block { estate, block } => Parts::Block(estate, block),
+        SplitAddress::StreetBlock { street, block } => Parts::StreetBlock(street, block),
         SplitAddress::Microdistrict {
             microdistrict,
             housenumber,
@@ -2097,9 +2149,42 @@ fn split(atp: &Place) -> Result<(Parts<'_>, Option<&str>), Lookup> {
     Ok((parts, Some(line)))
 }
 
+/// `street` without `ул.` or `улица` at its start, and without the
+/// quotes around the rest: `Петко Каравелов` for `ул. Петко Каравелов`
+/// or `ул. "Витоша`. Bulgarian mappers leave the word out of a street's
+/// `name`: of the 94,349 named highways in Bulgaria (Overpass,
+/// 2026-12-22), 274 start with `ул.` and 8,809 with `бул.`. `None` if
+/// `street` doesn't start with the word.
+fn without_bulgarian_street_type(street: &str) -> Option<&str> {
+    let lower = street.to_lowercase();
+    let word = ["улица", "ул."]
+        .into_iter()
+        .find(|w| lower.starts_with(w))?;
+    let rest = &street[word.len()..];
+    // `ул.Петко`, `ул. Петко`, `улица Петко`, but not `Улицаров`.
+    if word == "улица" && !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let name =
+        rest.trim_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '„' | '“' | '”' | '.'));
+    name.chars().any(char::is_alphabetic).then_some(name)
+}
+
 /// Whether `atp` is in Hungary: by its `addr:country`, or else by
 /// where it lies.
 fn is_hungary(atp: &Place) -> bool {
+    in_country(atp, "HU")
+}
+
+/// Whether `atp` is in Bulgaria: by its `addr:country`, or else by
+/// where it lies.
+fn is_bulgaria(atp: &Place) -> bool {
+    in_country(atp, "BG")
+}
+
+/// Whether `atp` is in the country of the ISO code `code`: by its
+/// `addr:country`, or else by where it lies.
+fn in_country(atp: &Place, code: &str) -> bool {
     match atp
         .tags
         .iter()
@@ -2107,10 +2192,10 @@ fn is_hungary(atp: &Place) -> bool {
         .map(|(_, v)| v.trim())
         .filter(|v| !v.is_empty())
     {
-        Some(code) => code.eq_ignore_ascii_case("HU"),
+        Some(given) => given.eq_ignore_ascii_case(code),
         None => {
             let ll = s2::latlng::LatLng::from(CellID(atp.s2_cell_id));
-            country(ll.lng.deg(), ll.lat.deg()).is_some_and(|c| c.code() == "HU")
+            country(ll.lng.deg(), ll.lat.deg()).is_some_and(|c| c.code() == code)
         }
     }
 }
@@ -4363,6 +4448,76 @@ mod tests {
         let c = &streets.counts;
         assert_eq!(c.milestone.load(Ordering::Relaxed), 1);
         assert_eq!(c.milestone_osm_other_street.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn test_street_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let (lat, lng) = (42.65, 23.35);
+        let streets = Streets::new(
+            Some(table(
+                dir.path(),
+                &[
+                    (lat, lng, "Петко Каравелов", "Петко Каравелов"),
+                    (lat, lng, "бул. Никола Мушанов", "бул. Никола Мушанов"),
+                ],
+            )),
+            None,
+        );
+        let lookup = |line: &str| {
+            streets.lookup(&place(
+                lat,
+                lng,
+                &[("addr:country", "BG"), ("addr:street_address", line)],
+            ))
+        };
+        let found = |street: &str, block: &str| {
+            tags(&[("addr:housenumber", block), ("addr:street", street)])
+        };
+        assert_eq!(
+            lookup("ул. Петко Каравелов, бл.20"),
+            found("Петко Каравелов", "бл. 20")
+        );
+        assert_eq!(
+            lookup("бул. Никола Мушанов бл. 331 А"),
+            found("бул. Никола Мушанов", "бл. 331А")
+        );
+        assert_eq!(lookup("ул. Изворите, бл.5"), Lookup::NoStreet);
+        // A plain street and house number finds the street without `ул.`
+        // too, but only in Bulgaria.
+        assert_eq!(
+            lookup("ул. Петко Каравелов №5"),
+            tags(&[
+                ("addr:housenumber", "5"),
+                ("addr:street", "Петко Каравелов")
+            ])
+        );
+        let russia = streets.lookup(&place(
+            lat,
+            lng,
+            &[
+                ("addr:country", "RU"),
+                ("addr:street_address", "ул. Петко Каравелов, 5"),
+            ],
+        ));
+        assert_eq!(russia, Lookup::NoStreet);
+        let c = &streets.counts;
+        assert_eq!(c.street_block.load(Ordering::Relaxed), 2);
+        assert_eq!(c.street_block_no_street.load(Ordering::Relaxed), 1);
+        assert_eq!(c.bulgarian_untyped.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn test_without_bulgarian_street_type() {
+        let s = without_bulgarian_street_type;
+        assert_eq!(s("ул. Петко Каравелов"), Some("Петко Каравелов"));
+        assert_eq!(s("ул.Петко Каравелов"), Some("Петко Каравелов"));
+        assert_eq!(s("Ул. \"Витоша"), Some("Витоша"));
+        assert_eq!(s("улица Витоша"), Some("Витоша"));
+        assert_eq!(s("ул. \"\"Софийско Шосе"), Some("Софийско Шосе"));
+        assert_eq!(s("бул. Витоша"), None);
+        assert_eq!(s("Улицаров"), None);
+        assert_eq!(s("ул."), None);
     }
 
     #[test]
