@@ -15,11 +15,13 @@ something on top of this project, use
 
 ## Layout
 
-There is one row per spider, sorted by spider name. Row groups hold 64
-spiders each, so that a web page can fetch one spider with HTTP range
-requests, for example with
-[hyparquet](https://github.com/hyparam/hyparquet), without
-downloading the whole file.
+There is one row per spider, sorted by spider name, all in one row
+group. A web page that needs only a few columns, even for one spider,
+can fetch just those with HTTP range requests, for example with
+[hyparquet](https://github.com/hyparam/hyparquet), without downloading
+the whole file. Smaller row groups would not help: Parquet's footer
+describes every column of every row group, and with 64 spiders each it
+would grow from 22 KB to about 945 KB.
 
 All numbers are counts, never shares (with one exception,
 `opening_hours_top_share`). That way, you can add them up across
