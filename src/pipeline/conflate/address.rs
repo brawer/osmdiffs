@@ -36,6 +36,12 @@
 //! OSM spells the village (mostly without `деревня`), and
 //! `addr:housenumber`; see [Streets::find_village].
 //!
+//! A village in Germany, Austria or Switzerland may number its houses
+//! without streets, as in `Rametzhofen 6`. If no street of that name is
+//! nearby, but OSM's addresses nearby have it as `addr:place`, or a
+//! place node or area has that name, the column holds `addr:place`, as
+//! OSM spells it; see [Streets::find_numbered_village].
+//!
 //! Units in a one-line address, such as `Shop 22` or `Ste 100`, go to
 //! `addr:unit` ([units]), unless ATP gives `addr:unit` itself; then
 //! ATP's goes there, without its unit word ([osm_unit]). In the US and
@@ -291,6 +297,10 @@ pub(super) struct Counts {
     /// A village and house number whose village wasn't found, nor a
     /// street of its name.
     place_unknown: AtomicU64,
+    /// Found in Germany, Austria, Switzerland or Liechtenstein with
+    /// `addr:place`, as a street that OSM doesn't know, but a village
+    /// of its name: `Rametzhofen 6`; see [numbers_houses_by_place].
+    village: AtomicU64,
     /// Found with `addr:place`, and the matched OSM feature has the
     /// same `addr:place`.
     osm_same_place: AtomicU64,
@@ -1165,6 +1175,24 @@ impl<'a> Streets<'a> {
                 }
             }
         }
+        // `Rametzhofen 6`: a village that numbers its houses without
+        // streets, as many do in Austria, Germany and Switzerland.
+        if matches!(found, Err(Lookup::NoStreet))
+            && numbers_houses_by_place(atp)
+            && number_after_name(atp, street, housenumber)
+            && !names_a_street(street)
+            && let Some(name) = self.find_numbered_village(atp, street)
+        {
+            self.counts.village.fetch_add(1, Ordering::Relaxed);
+            used.extend([street, housenumber]);
+            return Lookup::Found(vec![
+                (
+                    "addr:housenumber".to_string(),
+                    osm_housenumber(atp, housenumber),
+                ),
+                ("addr:place".to_string(), name),
+            ]);
+        }
         used.extend([street, housenumber]);
         match found {
             Ok(name) => {
@@ -1307,62 +1335,110 @@ impl<'a> Streets<'a> {
     ) -> Option<String> {
         let key = match_key(written);
         let base = strip(&key).unwrap_or(&key).to_string();
-        let cell = CellID(atp.s2_cell_id);
-        if let Some(admin) = &self.admin {
-            let ll = s2::latlng::LatLng::from(cell);
-            let mut stats = AdminLookupStats::default();
-            let found = admin
-                .units_at(ll.lat.deg(), ll.lng.deg(), &mut stats)
-                .into_iter()
-                .find_map(|unit| unit.match_key(&base).or_else(|| unit.match_key(&key)));
-            if let Some((_, name)) = found {
-                return Some(name.to_string());
-            }
+        if let Some(name) = self.admin_place(atp, &key, &base, false) {
+            return Some(name);
         }
+        if let Some(found) = self.neighbourhood_place(atp, &base, strip) {
+            return found;
+        }
+        if place_nodes && let Some(found) = self.place_node(atp, &base, strip) {
+            return found;
+        }
+        None
+    }
+
+    /// The OSM name of the village `written` in Germany, Austria or
+    /// Switzerland, whose houses are numbered without streets
+    /// (`Rametzhofen 6`), as OSM's addresses spell it: first the
+    /// `addr:place` of OSM's addresses nearby (in the
+    /// neighbourhood-name index), then the place nodes nearby, then the
+    /// areas of the admin-unit table that contain `atp`, but only by
+    /// their `name`. In Austria, these areas include cadastral
+    /// communities, such as `Katastralgemeinde Hart` with `short_name`
+    /// `Hart`, which OSM's addresses call `Hart bei Gleisdorf` or
+    /// `Hart`, but never by the name of the area.
+    fn find_numbered_village(&self, atp: &Place, written: &str) -> Option<String> {
+        let key = match_key(written);
+        let none = |_: &str| None;
+        if let Some(found) = self.neighbourhood_place(atp, &key, none) {
+            return found;
+        }
+        if let Some(found) = self.place_node(atp, &key, none) {
+            return found;
+        }
+        self.admin_place(atp, &key, &key, true)
+    }
+
+    /// The name of an area of the admin-unit table that contains
+    /// `atp`, and has a name with the match key `base` or `key`; if
+    /// `by_name`, only its `name`.
+    fn admin_place(&self, atp: &Place, key: &str, base: &str, by_name: bool) -> Option<String> {
+        let admin = self.admin.as_ref()?;
+        let ll = s2::latlng::LatLng::from(CellID(atp.s2_cell_id));
+        let mut stats = AdminLookupStats::default();
+        admin
+            .units_at(ll.lat.deg(), ll.lng.deg(), &mut stats)
+            .into_iter()
+            .find_map(|unit| {
+                if by_name {
+                    let name = unit.name();
+                    return (match_key(name) == key).then_some(name);
+                }
+                unit.match_key(base)
+                    .or_else(|| unit.match_key(key))
+                    .map(|(_, name)| name)
+            })
+            .map(str::to_string)
+    }
+
+    /// The one name of the neighbourhood-name index near `atp` whose
+    /// match key, without the word that `strip` drops, is `base`.
+    /// `None` if no name fits, `Some(None)` if several do.
+    fn neighbourhood_place(
+        &self,
+        atp: &Place,
+        base: &str,
+        strip: fn(&str) -> Option<&str>,
+    ) -> Option<Option<String>> {
+        let table = self.neighbourhoods.as_ref()?;
         let fits = |match_name: &str| {
             let k = match_key(match_name);
             strip(&k).unwrap_or(&k) == base
         };
-        // `Some(None)` if more than one name fits.
-        let unique = |names: &mut dyn Iterator<Item = &'a str>| -> Option<Option<&'a str>> {
-            let mut found: Option<&str> = None;
-            for name in names {
-                if found.is_some_and(|f| f != name) {
-                    return Some(None);
-                }
-                found = Some(name);
-            }
-            found.map(Some)
-        };
-        if let Some(table) = &self.neighbourhoods {
-            let mut names = table
-                .near_cell(cell)
-                .filter(|c| fits(c.match_name))
-                .map(|c| c.name);
-            if let Some(found) = unique(&mut names) {
-                return found.map(str::to_string);
-            }
+        let mut names = table
+            .near_cell(CellID(atp.s2_cell_id))
+            .filter(|c| fits(c.match_name))
+            .map(|c| c.name);
+        unique_name(&mut names)
+    }
+
+    /// The one place node of the place-name index near `atp` whose
+    /// match key, without the word that `strip` drops, is `base`:
+    /// within about 2 km for villages and hamlets, 18 km for towns.
+    /// `None` if no name fits, `Some(None)` if several do.
+    fn place_node(
+        &self,
+        atp: &Place,
+        base: &str,
+        strip: fn(&str) -> Option<&str>,
+    ) -> Option<Option<String>> {
+        let table = self.places.as_ref()?;
+        let cell = CellID(atp.s2_cell_id);
+        let mut cells = Vec::new();
+        for level in [PLACE_COARSE_LEVEL, PLACE_FINE_LEVEL] {
+            let at = cell.parent(level);
+            cells.extend(at.all_neighbors(level));
+            cells.push(at);
         }
-        if place_nodes && let Some(table) = &self.places {
-            let mut cells = Vec::new();
-            for level in [PLACE_COARSE_LEVEL, PLACE_FINE_LEVEL] {
-                let at = cell.parent(level);
-                cells.extend(at.all_neighbors(level));
-                cells.push(at);
-            }
-            cells.sort_unstable_by_key(|c| c.0);
-            cells.dedup();
-            // The index's `match_name` is folded already.
-            let mut names = cells
-                .iter()
-                .flat_map(|c| table.in_cell(c.0))
-                .filter(|c| strip(c.match_name).unwrap_or(c.match_name) == base)
-                .map(|c| c.name);
-            if let Some(found) = unique(&mut names) {
-                return found.map(str::to_string);
-            }
-        }
-        None
+        cells.sort_unstable_by_key(|c| c.0);
+        cells.dedup();
+        // The index's `match_name` is folded already.
+        let mut names = cells
+            .iter()
+            .flat_map(|c| table.in_cell(c.0))
+            .filter(|c| strip(c.match_name).unwrap_or(c.match_name) == base)
+            .map(|c| c.name);
+        unique_name(&mut names)
     }
 
     /// The tag and OSM name of the microdistrict or quarter
@@ -1436,12 +1512,12 @@ impl<'a> Streets<'a> {
         let wanted = street_key(&mend_turkish_street(street));
         let cell = CellID(atp.s2_cell_id);
         let same = |name: &str| same_words(&wanted, &Self::key(name));
-        match Self::find_in(table, cell, same) {
+        match Self::find_in(table, cell, same, self.addr_streets.as_ref()) {
             Err(Lookup::NoStreet) => {}
             found => return found,
         }
         if let Some(addr_streets) = &self.addr_streets {
-            match Self::find_in(addr_streets, cell, same) {
+            match Self::find_in(addr_streets, cell, same, None) {
                 Err(Lookup::NoStreet) => {}
                 found => {
                     if found.is_ok() {
@@ -1512,9 +1588,9 @@ impl<'a> Streets<'a> {
             .into_iter()
             .flatten()
         {
-            let found = match Self::find_in(table, cell, same_directions) {
+            let found = match Self::find_in(table, cell, same_directions, None) {
                 Err(Lookup::NoStreet) => {
-                    Self::find_in(table, cell, any_directions).and_then(|name| {
+                    Self::find_in(table, cell, any_directions, None).and_then(|name| {
                         if loose_key(name).is_some_and(|k| wanted.may_be(&k)) {
                             Ok(name)
                         } else {
@@ -1555,7 +1631,7 @@ impl<'a> Streets<'a> {
             .into_iter()
             .flatten()
         {
-            match Self::find_in(table, cell, same) {
+            match Self::find_in(table, cell, same, None) {
                 Ok(name) => {
                     self.counts.french_order.fetch_add(1, Ordering::Relaxed);
                     return Ok(name);
@@ -1590,7 +1666,7 @@ impl<'a> Streets<'a> {
             .into_iter()
             .flatten()
         {
-            match Self::find_in(table, cell, same) {
+            match Self::find_in(table, cell, same, None) {
                 Ok(name) => {
                     self.counts.without_side.fetch_add(1, Ordering::Relaxed);
                     return Ok(name);
@@ -1623,7 +1699,7 @@ impl<'a> Streets<'a> {
             .into_iter()
             .flatten()
         {
-            match Self::find_in(table, cell, same) {
+            match Self::find_in(table, cell, same, None) {
                 Ok(name) => {
                     self.counts.highway.fetch_add(1, Ordering::Relaxed);
                     return Ok(name);
@@ -1638,25 +1714,65 @@ impl<'a> Streets<'a> {
     /// The name of the one street in `table` near `cell` whose
     /// `match_name` is `same`, or [Lookup::NoStreet] or
     /// [Lookup::Ambiguous].
+    ///
+    /// OSM sometimes spells one street in several ways, segment by
+    /// segment or town by town: `Wiener Straße` and `Wienerstraße`,
+    /// `Sankt Veiter Straße` and `St. Veiter Straße`, `Königstraße` and
+    /// `Königstr`. If all the names that fit are the same words, the
+    /// one in most cells around `cell` wins; if two are in as many
+    /// cells, the street is ambiguous. But if just one of the names is
+    /// also among the `addr:street` of OSM's addresses nearby, in
+    /// `addresses`, that one wins, so that the address is spelled as
+    /// its neighbours are. See "Germany, Austria and Switzerland" in
+    /// `docs/notes/2026-12-11-address-formats.md`.
     fn find_in(
         table: &StreetTable<'a>,
         cell: CellID,
         same: impl Fn(&str) -> bool,
+        addresses: Option<&StreetTable<'a>>,
     ) -> Result<&'a str, Lookup> {
-        let mut found: Option<&str> = None;
+        // Each name that fits, its `match_name`, and in how many cells.
+        let mut found: Vec<(&'a str, &'a str, usize)> = Vec::new();
         for candidate in table.near_cell(cell) {
-            if Some(candidate.name) == found {
+            if let Some(f) = found.iter_mut().find(|f| f.0 == candidate.name) {
+                f.2 += 1;
                 continue;
             }
             if !same(candidate.match_name) {
                 continue;
             }
-            if found.is_some() {
-                return Err(Lookup::Ambiguous);
-            }
-            found = Some(candidate.name);
+            found.push((candidate.name, candidate.match_name, 1));
         }
-        found.ok_or(Lookup::NoStreet)
+        match found.as_slice() {
+            [] => Err(Lookup::NoStreet),
+            [(name, _, _)] => Ok(name),
+            [(_, first, _), rest @ ..] => {
+                let first = Self::key(first);
+                if !rest
+                    .iter()
+                    .all(|(_, m, _)| same_words(&first, &Self::key(m)))
+                {
+                    return Err(Lookup::Ambiguous);
+                }
+                if let Some(addresses) = addresses {
+                    let mut spelled: Vec<&'a str> = addresses
+                        .near_cell(cell)
+                        .filter_map(|a| found.iter().find(|f| f.0 == a.name))
+                        .map(|f| f.0)
+                        .collect();
+                    spelled.sort_unstable();
+                    spelled.dedup();
+                    if let [name] = spelled.as_slice() {
+                        return Ok(name);
+                    }
+                }
+                found.sort_by_key(|f| std::cmp::Reverse(f.2));
+                if found[0].2 == found[1].2 {
+                    return Err(Lookup::Ambiguous);
+                }
+                Ok(found[0].0)
+            }
+        }
     }
 
     /// The street near `atp` that `name` names without its type, as
@@ -2014,6 +2130,7 @@ impl<'a> Streets<'a> {
             place = get(&c.place),
             place_as_street = get(&c.place_as_street),
             place_unknown = get(&c.place_unknown),
+            village = get(&c.village),
             osm_same_place = get(&c.osm_same_place),
             osm_other_place = get(&c.osm_other_place),
             milestone = get(&c.milestone),
@@ -2204,6 +2321,65 @@ fn in_country(atp: &Place, code: &str) -> bool {
 fn in_us_or_canada(atp: &Place) -> bool {
     let ll = s2::latlng::LatLng::from(CellID(atp.s2_cell_id));
     country(ll.lng.deg(), ll.lat.deg()).is_some_and(|c| matches!(c.code(), "US" | "CA"))
+}
+
+/// Whether `name` says that it is a street, by a German street type at
+/// its end (`Fabrikstrasse`, `Am Mühlweg`) or a French or Italian one
+/// at its start (`Rue du Lac`, `Via Cantonale`). Some of OSM's
+/// addresses put such a street into `addr:place`, but a village isn't
+/// called that.
+fn names_a_street(name: &str) -> bool {
+    const ENDS: &[&str] = &[
+        "straße", "strasse", "str.", "gasse", "weg", "platz", "allee",
+    ];
+    const STARTS: &[&str] = &[
+        "rue ", "route ", "rte ", "chemin ", "ch. ", "avenue ", "av. ", "place ", "via ",
+        "strada ", "piazza ", "vicolo ",
+    ];
+    let name = name.trim().to_lowercase();
+    ENDS.iter().any(|e| name.ends_with(e)) || STARTS.iter().any(|s| name.starts_with(s))
+}
+
+/// Whether `housenumber` comes after `street`, unless ATP gave them
+/// apart, in `addr:street` and `addr:housenumber`. In Germany, Austria
+/// and Switzerland, a number before a name is a postcode, as `9500` in
+/// `Kärntner Straße 34 - 9500 Villach`, not the house number of a
+/// village.
+fn number_after_name(atp: &Place, street: &str, housenumber: &str) -> bool {
+    let tag = |key: &str| {
+        atp.tags
+            .iter()
+            .any(|(k, v)| k == key && !v.trim().is_empty())
+    };
+    if tag("addr:street") && tag("addr:housenumber") {
+        return true;
+    }
+    // Both are slices of the same line.
+    housenumber.as_ptr() > street.as_ptr()
+}
+
+/// The one name that `names` give, `None` if none, `Some(None)` if
+/// they give several.
+fn unique_name(names: &mut dyn Iterator<Item = &str>) -> Option<Option<String>> {
+    let mut found: Option<&str> = None;
+    for name in names {
+        if found.is_some_and(|f| f != name) {
+            return Some(None);
+        }
+        found = Some(name);
+    }
+    found.map(|f| Some(f.to_string()))
+}
+
+/// Whether `atp` lies in a country where villages often number their
+/// houses without streets, and OSM tags these addresses with
+/// `addr:place` instead of `addr:street`: Austria, Germany, Switzerland
+/// and Liechtenstein. See "Germany, Austria and Switzerland" in
+/// `docs/notes/2026-12-11-address-formats.md`.
+fn numbers_houses_by_place(atp: &Place) -> bool {
+    let ll = s2::latlng::LatLng::from(CellID(atp.s2_cell_id));
+    country(ll.lng.deg(), ll.lat.deg())
+        .is_some_and(|c| matches!(c.code(), "AT" | "DE" | "CH" | "LI"))
 }
 
 /// Whether `atp` is a post box (`amenity=post_box`).
@@ -4618,5 +4794,167 @@ mod tests {
         let c = &streets.counts;
         assert_eq!(c.milestone.load(Ordering::Relaxed), 1);
         assert_eq!(c.milestone_osm_same_street.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn test_numbered_village() -> anyhow::Result<()> {
+        use crate::tables::{AdminTableWriter, NameKind, NewAdminUnit};
+        let dir = tempfile::tempdir()?;
+        // Near Steyr in Austria: OSM's addresses say `addr:place=Rametzhofen`,
+        // and some say `addr:place=Fabrikstrasse`; Poigen is a place node;
+        // Hart is a cadastral community, `Katastralgemeinde Hart`.
+        let (lat, lng) = (48.05, 14.42);
+        let path = dir.path().join("admin.table");
+        let mut writer = AdminTableWriter::create(&path, MATCH_KEY_VERSION)?;
+        let cell = CellID::from(s2::latlng::LatLng::from_degrees(lat, lng)).parent(10);
+        writer.add(&NewAdminUnit {
+            feature_id: 1,
+            kind: "boundary=cadastral",
+            name: "Katastralgemeinde Hart",
+            reference: None,
+            localized: &[],
+            keys: &[
+                (
+                    "katastralgemeinde hart",
+                    NameKind::Current,
+                    "Katastralgemeinde Hart",
+                ),
+                ("hart", NameKind::Current, "Katastralgemeinde Hart"),
+            ],
+            wikidata_id: None,
+            iso3166_1: None,
+            iso3166_2: None,
+            geometry: &geo::MultiPolygon::new(vec![geo::Polygon::new(
+                geo::LineString::from(vec![
+                    (lng - 0.01, lat - 0.01),
+                    (lng + 0.01, lat - 0.01),
+                    (lng + 0.01, lat + 0.01),
+                    (lng - 0.01, lat + 0.01),
+                    (lng - 0.01, lat - 0.01),
+                ]),
+                vec![],
+            )]),
+            covering: &[(cell, false)],
+        })?;
+        let fine = CellID::from(s2::latlng::LatLng::from_degrees(lat, lng))
+            .parent(PLACE_FINE_LEVEL)
+            .0;
+        let places = vec![(fine, "Poigen".to_string(), "poigen".to_string())];
+        // In Czechia, which numbers its houses otherwise.
+        let (clat, clng) = (49.5, 15.5);
+        let streets = Streets::new(
+            Some(table_at(
+                dir.path(),
+                "streets.table",
+                &[(lat, lng, "Hauptstraße", "Hauptstraße")],
+            )),
+            Some(table_at(
+                dir.path(),
+                "neighbourhoods.table",
+                &[
+                    (lat, lng, "Rametzhofen", "Rametzhofen"),
+                    (lat, lng, "Fabrikstrasse", "Fabrikstrasse"),
+                    (clat, clng, "Rametzhofen", "Rametzhofen"),
+                ],
+            )),
+        )
+        .with_admin(Some(writer.finish()?))
+        .with_places(Some(StreetTable::create(
+            places.into_iter(),
+            dir.path(),
+            &dir.path().join("places"),
+            1 << 20,
+        )?));
+        let lookup = |lat, lng, t: &[(&str, &str)]| streets.lookup(&place(lat, lng, t));
+        let found = |place: &str, number: &str| {
+            tags(&[("addr:housenumber", number), ("addr:place", place)])
+        };
+        assert_eq!(
+            lookup(lat, lng, &[("addr:street_address", "Rametzhofen 6")]),
+            found("Rametzhofen", "6")
+        );
+        assert_eq!(
+            lookup(
+                lat,
+                lng,
+                &[("addr:street", "Rametzhofen"), ("addr:housenumber", "6a")]
+            ),
+            found("Rametzhofen", "6a")
+        );
+        assert_eq!(
+            lookup(lat, lng, &[("addr:street_address", "Poigen 11")]),
+            found("Poigen", "11")
+        );
+        // A street still goes first.
+        assert_eq!(
+            lookup(lat, lng, &[("addr:street_address", "Hauptstraße 5")]),
+            tags(&[("addr:housenumber", "5"), ("addr:street", "Hauptstraße")])
+        );
+        // Not by the name of a cadastral community.
+        assert_eq!(
+            lookup(lat, lng, &[("addr:street_address", "Hart 13")]),
+            Lookup::NoStreet
+        );
+        // Not a street that OSM's addresses put in `addr:place`.
+        assert_eq!(
+            lookup(lat, lng, &[("addr:street_address", "Fabrikstrasse 6")]),
+            Lookup::NoStreet
+        );
+        // Not a postcode before a town.
+        assert_eq!(
+            lookup(lat, lng, &[("addr:full", "9500 Poigen")]),
+            Lookup::NoStreet
+        );
+        assert_eq!(
+            lookup(clat, clng, &[("addr:street_address", "Rametzhofen 6")]),
+            Lookup::NoStreet
+        );
+        assert_eq!(streets.counts.village.load(Ordering::Relaxed), 3);
+        Ok(())
+    }
+
+    #[test]
+    fn test_spelling_variants() {
+        let dir = tempfile::tempdir().unwrap();
+        // Austria: one road, spelled two ways in OSM, more often as
+        // `Wiener Straße`; `Grazer Straße` and `Grazerstraße` as often;
+        // `Linzer Straße` and `Linzerstraße` as often, but OSM's
+        // addresses say `Linzerstraße`.
+        let (lat, lng) = (48.2, 16.0);
+        let near = (lat + 0.012, lng);
+        let far = (lat - 0.012, lng);
+        let row = |at: (f64, f64), name| (at.0, at.1, name, name);
+        let streets = Streets::new(
+            Some(table_at(
+                dir.path(),
+                "streets.table",
+                &[
+                    row((lat, lng), "Wiener Straße"),
+                    row(near, "Wiener Straße"),
+                    row(far, "Wienerstraße"),
+                    row((lat, lng), "Grazer Straße"),
+                    row(far, "Grazerstraße"),
+                    row((lat, lng), "Linzer Straße"),
+                    row(far, "Linzerstraße"),
+                    row((lat, lng), "Europaring"),
+                    row(far, "Europa-Ring Nord"),
+                ],
+            )),
+            None,
+        )
+        .with_addr_streets(Some(table_at(
+            dir.path(),
+            "addr-streets.table",
+            &[row((lat, lng), "Linzerstraße")],
+        )));
+        let lookup = |line| streets.lookup(&place(lat, lng, &[("addr:street_address", line)]));
+        let found = |street: &str, number: &str| {
+            tags(&[("addr:housenumber", number), ("addr:street", street)])
+        };
+        assert_eq!(lookup("Wienerstr. 7"), found("Wiener Straße", "7"));
+        assert_eq!(lookup("Wiener Strasse 7"), found("Wiener Straße", "7"));
+        assert_eq!(lookup("Grazer Straße 7"), Lookup::Ambiguous);
+        assert_eq!(lookup("Linzer Str. 7"), found("Linzerstraße", "7"));
+        assert_eq!(lookup("Europaring 7"), found("Europaring", "7"));
     }
 }

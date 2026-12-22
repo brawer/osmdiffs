@@ -2821,3 +2821,178 @@ building in the parcel number (`1225/7-16`, `15785/5/A/4`).
 - A letter after a dot (`SOPRONI UT 66.H`, `BALFI UT 160.B`, 12
   lines).
 - A Budapest district before a house number without a dot.
+
+## Germany, Austria and Switzerland
+
+### How well the rules did
+
+In the published `conflated.parquet` of 2026-12-09 (ATP run of
+2026-11-28 with the planet of 2026-12-07), we took the 578,030 ATP
+features that lie in Germany, Austria, Switzerland or Liechtenstein,
+by their location. Of their one-line addresses, the share whose
+address was found, and the share of those with a part left unparsed:
+
+| country | lines | found | unparsed parts, of found |
+|---|---:|---:|---:|
+| Germany | 215,503 | 86.4% | 2.0% |
+| Austria | 26,985 | 65.8% | 3.9% |
+| Switzerland | 44,128 | 81.8% | 1.4% |
+
+So the parts left unparsed are not the problem in these countries:
+they are mostly brand or operator names before the street (`Netto`,
+`Gewobag 77506 - …`, `Shell Tankstelle`), notes (`Wir freuen uns
+auf Sie`, `am HOFER Parkplatz`, `Seiteneingang`) and Vienna's
+district ordinals (`10.`, `22.`). The lines that aren't found are.
+
+We then ran `conflate`, built from `main` (commit `674ee35`), on
+three regions with the ATP run `2026-12-19-13-33-01`: Switzerland
+and Austria (OSM data of 2026-12-13 and 2026-12-20, from
+openstreetmap.fr) and North Rhine-Westphalia (2026-12-19), a dense
+German state, counting each feature's lookup outcome. For North
+Rhine-Westphalia only the features inside it count.
+
+| region | addresses | found | no street | unsplit | ambiguous |
+|---|---:|---:|---:|---:|---:|
+| Switzerland | 20,484 | 85.1% | 7.8% | 5.8% | 1.4% |
+| Austria | 40,361 | 79.8% | 15.3% | 2.7% | 2.2% |
+| North Rhine-Westphalia | 55,406 | 94.5% | 2.6% | 2.7% | 0.2% |
+
+What wasn't found, from the most common:
+
+- **Villages without streets.** Many villages in Austria, and some in
+  Germany and Switzerland, number their houses without streets, and
+  OSM tags these addresses with `addr:place`: `Rametzhofen 6`, `Poigen
+  11`, `Egglfing, Obere Inntalstr. 46`. Österreichische Post gives
+  3,388 of the 6,192 lines without a street in Austria, almost all of
+  this kind.
+- **Lines without a house number**, mostly Deutsche Post's post boxes
+  (`Kantstr.`, `Neuengeseker Str. (Bushaltestelle)`), and motorway
+  service areas (`A 7`, `BAB-Raststätte West`). Three quarters of the
+  unsplit lines have no digit at all. There is nothing to suggest for
+  them.
+- **One street spelled several ways in OSM.** Nearly all the
+  ambiguous lookups in Austria are one road whose segments, or whose
+  towns, spell it differently: `Wiener Straße` and `Wienerstraße`,
+  `Sankt Veiter Straße` and `St. Veiter Straße`, `Preßburger
+  Reichsstraße` and `Pressburger Reichsstraße`; in Germany
+  `Königstraße` and `Königstr`, in Switzerland `Zürcher Strasse` and
+  `Zürcherstrasse`.
+- **House numbers glued to the street**: `Kirchstr.4`, `KÖNIGSTRASSE46`,
+  `Pragerstr.145, Wien, 1210` (73 lines in Switzerland, 152 in
+  Austria, 194 in North Rhine-Westphalia).
+- **Text after the house number** without a comma: `Wiener Straße 3
+  Top 16A`, `Wittener Straße 301 Rockers Bikeshop`, `BADENERSTRASSE
+  330 POSTFACH`, `Schadowstrasse 84 40212 Duesseldorf` (about 140
+  lines each in Switzerland and Austria, 290 in North
+  Rhine-Westphalia).
+- **Compound names written apart**, or the other way round:
+  `Kaiserebersdorferstrasse` for `Kaiser-Ebersdorfer Straße`,
+  `Weblingergürtel` for `Weblinger Gürtel`, `Humboldt Ring` for
+  `Humboldtring`.
+- **Two streets in `addr:street`**, with `addr:housenumber` apart, as
+  Deutsche Post gives them: `Thywissenstr./Ridderstr.` and `1`.
+
+### The rules
+
+- **Villages.** In Germany, Austria, Switzerland and Liechtenstein, a
+  street and house number whose street OSM doesn't have nearby is
+  looked up as a village (`find_numbered_village` in
+  `src/pipeline/conflate/address.rs`): first among the `addr:place` of
+  OSM's addresses nearby (the neighbourhood-name index), then among
+  place nodes, then among the areas of the admin-unit table that
+  contain the feature, but only by their `name`. In Austria, these
+  areas include cadastral communities, `Katastralgemeinde Hart` with
+  the `short_name` `Hart`, and the first version of this rule wrote
+  that name into 63 addresses, where OSM's addresses say `Hart`. The
+  address gets `addr:place`, spelled as OSM spells it. Not for a name
+  that says it is a street (`Fabrikstrasse`, `Rue du Lac`), which some
+  of OSM's addresses put into `addr:place`, and not for a number
+  before the name, which is a postcode (`9500 Villach`). These
+  lookups are counted as `village` in `conflate.address: street
+  lookups`.
+- **Spellings.** When several names nearby fit a street, and they are
+  all the same words (`same_words`), they are taken for one street
+  (`find_in`). If just one of them is also among the `addr:street` of
+  OSM's addresses nearby, that one wins, so that the address is spelled
+  as its neighbours; otherwise the one in most of the nine cells around
+  the feature. If two are in as many cells, the lookup stays
+  ambiguous. This applies everywhere, not only in these countries.
+- **Glued numbers.** If a line splits no other way, a house number
+  right after a German street type (`str.`, `straße`, `strasse`,
+  `gasse`, `weg`, `platz`, `allee`, `ring`, `damm`, `ufer`,
+  `chaussee`) is cut off (`split_glued` in
+  `src/matchers/address/split.rs`), so that road numbers (`A6`) and
+  parcels (`C89`) stay whole.
+
+### Results
+
+The same three regions:
+
+| region | found before | found after | of which villages |
+|---|---:|---:|---:|
+| Switzerland | 85.1% | 87.2% | 195 |
+| Austria | 79.8% | 92.2% | 4,140 |
+| North Rhine-Westphalia | 94.5% | 94.9% | 52 |
+
+Villages: where the matched OSM feature has an `addr:place`, the
+address agrees with it on 280 of 283 in Austria and 30 of 31 in
+Switzerland (`Fladnitz` for `Fladnitz/Teichalm`, `Hart` for `Hart bei
+Gleisdorf`, `Kemmeriboden` for `Kemmeribodenbad`). Where it has
+`addr:street` instead (34 in Austria, 12 in Switzerland), that is
+mostly the village's name too (`addr:street=Witzelsdorf`), which some
+mappers use.
+
+Spellings: in Austria, 271 of the newly found addresses are matched
+to an OSM feature with `addr:street`; 209 of them have exactly its
+spelling, 46 differ only in spaces, hyphens or `ß`, and 16 name
+another street. In Switzerland, 60, 6 and 12 of 78. The differences
+are mostly OSM disagreeing with itself: the matched building says
+`St. Veiter Straße`, the road `Sankt Veiter Straße`.
+
+Glued numbers added 17 addresses in Switzerland, 61 in Austria and 100
+in North Rhine-Westphalia, with no new disagreement with OSM.
+
+### Compared with libpostal
+
+As in the sections above, we parsed the same lines with libpostal (its
+latest commit, with the country set), and compared both with the
+address of the matched OSM feature, where it has `addr:street` and
+`addr:housenumber`: right means the same house number, and the same
+street after folding case, accents, `ß`, `Str.` and `Sankt`.
+libpostal's street is as written in the line; ours must also be found
+in OSM.
+
+| region | lines | ours | libpostal | only ours | only libpostal |
+|---|---:|---:|---:|---:|---:|
+| Switzerland | 6,515 | 83.9% | 83.6% | 149 | 128 |
+| Austria | 9,121 | 81.3% | 80.0% | 245 | 122 |
+| North Rhine-Westphalia | 14,653 | 85.9% | 85.0% | 204 | 79 |
+
+Where only libpostal is right, it mostly cut off text after the house
+number (`Route Principale 9 GARAGE&CARROSSERIE`, `Wiener Straße 3 Top
+16A`), which our rules leave unsplit, or the street is written apart
+where OSM writes it together, which our lookup doesn't match
+(`Kaiserebersdorferstrasse`). Where only ours is right, libpostal
+mostly kept a brand or a place in the street, or the street is a
+village (`addr:place`), which libpostal can't know. So libpostal would
+not do better here either.
+
+### Not yet handled
+
+- **Text after the house number** (above, about 0.5% of lines). A rule
+  could take `<street with a German type> <number>` at the start of a
+  part and leave the rest unparsed; Austria's `Top 16A` is a door
+  or unit number, for `addr:door` or `addr:unit`; which one OSM
+  Austria prefers needs checking.
+- **Compound names**: comparing names without spaces and hyphens,
+  after the usual folding, when nothing else fits, would find
+  `Kaiserebersdorferstrasse` and `Humboldt Ring`.
+- **Deutsche Post's two streets in `addr:street`**: split
+  `addr:street` at `/` as a corner when `addr:housenumber` comes
+  apart.
+- **Mojibake from one spider**: `hyundai_at` writes `Hauptstrau00DFe`
+  for `Hauptstraße` (165 features), which is a bug to report to
+  AllThePlaces rather than to work around.
+- **Germany as a whole** wasn't run; North Rhine-Westphalia has few
+  villages without streets, so Bavaria, where they are common, would
+  be the next region to measure.
