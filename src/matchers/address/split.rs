@@ -62,6 +62,10 @@ pub(crate) enum SplitAddress<'a> {
     /// `Karlıdere Cd.`, as written. Only Turkish lines give this so
     /// far; see [super::turkish::split_turkish_street].
     StreetOnly { street: &'a str },
+    /// The line gives a Hungarian cadastral parcel number instead of a
+    /// house number, with or without a street: `Rákóczi út hrsz 483.`
+    /// gives `Rákóczi út` and `483`, as written; see [super::parcel].
+    Parcel(super::parcel::Parcel<'a>),
     /// The line names a street corner, but its streets couldn't be
     /// told apart, as in `calle 76 49C esquina`. We suggest nothing for
     /// these; see `docs/notes/2026-12-08-address-splitting.md`.
@@ -140,6 +144,23 @@ pub(crate) fn split_street_address(line: &str) -> SplitAddress<'_> {
             no_number: super::nonumber::says_no_number(line),
             housenumber: super::milestone::milestone_house_number(line, road, km),
         };
+    }
+    // `Rákóczi út hrsz 483.`; see [super::parcel]. A house number
+    // before the parcel number wins, since OSM Hungary leaves the
+    // parcel number out then: `Promontor utca 95. 222633 hrsz.`
+    if let Some(parcel) = super::parcel::split_parcel(line) {
+        // Only a house number at the end, so that neither a district
+        // (`08 Teleki László tér 1429 hrsz.`) nor a postcode counts.
+        if let Some(part) = parcel.street
+            && let Some((street, housenumber)) = split_segments(part)
+            && part.trim_end_matches('.').ends_with(housenumber)
+        {
+            return SplitAddress::Street {
+                street,
+                housenumber,
+            };
+        }
+        return SplitAddress::Parcel(parcel);
     }
     // `Kiremitli Mah. Atatürk Cad. No:12-D`; see [super::turkish].
     if let Some((street, housenumber)) = super::turkish::split_turkish(line) {
