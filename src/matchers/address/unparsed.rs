@@ -288,8 +288,10 @@ pub(crate) fn unparsed<'a>(
         if is_understood(trimmed, known, is_place) {
             continue;
         }
-        let from = s + (run.len() - rest.len());
-        let to = from + trimmed.len();
+        let to = s + (run.len() - rest.len()) + trimmed.len();
+        // `Sector III` of `S/N Sector III`, once `Calle Mayor` is used.
+        let trimmed = skip_syntax_words(trimmed);
+        let from = to - trimmed.len();
         let start = line[..from].chars().count();
         out.push(Unparsed {
             text: &line[from..to],
@@ -298,6 +300,23 @@ pub(crate) fn unparsed<'a>(
         });
     }
     out
+}
+
+/// `part` without the [is_syntax_word]s at its start, if anything
+/// else follows them: `Sector III` for `S/N Sector III`.
+fn skip_syntax_words(part: &str) -> &str {
+    let mut rest = part;
+    while let Some((word, tail)) = rest.split_once(char::is_whitespace) {
+        if !is_syntax_word(word) {
+            break;
+        }
+        let tail = tail.trim_start();
+        if tail.is_empty() {
+            break;
+        }
+        rest = tail;
+    }
+    rest
 }
 
 /// The most words that [is_understood] tries as one place name:

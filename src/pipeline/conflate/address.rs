@@ -57,12 +57,12 @@
 use super::evidence::house_number;
 use super::warning::{Warning, osm_element};
 use crate::matchers::address::{
-    Crossing, SplitAddress, bare_units, block_number, buildings, canadian_unit_civic, directions,
-    estate_key, floors, hash_units, highway, loose_key, mend_turkish_street, microdistrict_key,
-    named_floors, neighbourhood_base, neighbourhood_key, only_directions, osm_house_number,
-    osm_postcode, osm_unit, postcodes, ref_key, ref_keys, road_names, same_french_street,
-    same_microdistrict, split_street_address, street_base, street_side, tidy_milestone,
-    turkish_neighbourhood, turkish_title_case, units, unparsed, village_key,
+    Crossing, NoNumber, SplitAddress, bare_units, block_number, buildings, canadian_unit_civic,
+    directions, estate_key, floors, hash_units, highway, loose_key, mend_turkish_street,
+    microdistrict_key, named_floors, neighbourhood_base, neighbourhood_key, only_directions,
+    osm_house_number, osm_postcode, osm_unit, postcodes, ref_key, ref_keys, road_names,
+    same_french_street, same_microdistrict, split_street_address, street_base, street_side,
+    tidy_milestone, turkish_neighbourhood, turkish_title_case, units, unparsed, village_key,
 };
 use crate::matchers::street::{
     StreetWords, match_key, same_but_trailing_direction, same_words, street_key,
@@ -1077,31 +1077,14 @@ impl<'a> Streets<'a> {
                 };
             }
             // `Calle Mayor S/N`
-            Parts::NoNumber(street) => {
-                used.push(street);
-                return match self.find_street(atp, street) {
-                    Ok(name) => Lookup::Found(vec![
-                        ("addr:street".to_string(), name.to_string()),
-                        ("nohousenumber".to_string(), "yes".to_string()),
-                    ]),
-                    // `Carretera de Ojén 180, s/n` has a number after all.
-                    Err(Lookup::NoStreet) => match split_street_address(street) {
-                        SplitAddress::Street {
-                            street,
-                            housenumber,
-                        } => match self.find_street(atp, street) {
-                            Ok(name) => Lookup::Found(vec![
-                                (
-                                    "addr:housenumber".to_string(),
-                                    osm_housenumber(atp, housenumber),
-                                ),
-                                ("addr:street".to_string(), name.to_string()),
-                            ]),
-                            Err(lookup) => lookup,
-                        },
-                        _ => Lookup::NoStreet,
-                    },
-                    Err(lookup) => lookup,
+            Parts::NoNumber(parts) => {
+                // `Via Roma Snc 1`: the post box number goes into no tag.
+                used.extend(parts.post_box);
+                let lookup = self.lookup_no_number(atp, parts.street, used);
+                // `Estrada Nacional 204, Lagoa, s/n`, if `Lagoa` is no street.
+                return match (lookup, parts.before) {
+                    (Lookup::NoStreet, Some(before)) => self.lookup_no_number(atp, before, used),
+                    (lookup, _) => lookup,
                 };
             }
         };
@@ -1134,6 +1117,47 @@ impl<'a> Streets<'a> {
                 }
                 Lookup::Found(tags)
             }
+            Err(lookup) => lookup,
+        }
+    }
+
+    /// Looks up `street` of a line that says it has no house number,
+    /// and adds it to `used`. If OSM has no such street, but it ends in
+    /// a house number (`Carretera de Ojén 180, s/n`), the address gets
+    /// that number.
+    fn lookup_no_number<'p>(
+        &self,
+        atp: &Place,
+        street: &'p str,
+        used: &mut Vec<&'p str>,
+    ) -> Lookup {
+        match self.find_street(atp, street) {
+            Ok(name) => {
+                used.push(street);
+                Lookup::Found(vec![
+                    ("addr:street".to_string(), name.to_string()),
+                    ("nohousenumber".to_string(), "yes".to_string()),
+                ])
+            }
+            Err(Lookup::NoStreet) => match split_street_address(street) {
+                SplitAddress::Street {
+                    street,
+                    housenumber,
+                } => match self.find_street(atp, street) {
+                    Ok(name) => {
+                        used.extend([street, housenumber]);
+                        Lookup::Found(vec![
+                            (
+                                "addr:housenumber".to_string(),
+                                osm_housenumber(atp, housenumber),
+                            ),
+                            ("addr:street".to_string(), name.to_string()),
+                        ])
+                    }
+                    Err(lookup) => lookup,
+                },
+                _ => Lookup::NoStreet,
+            },
             Err(lookup) => lookup,
         }
     }
@@ -1920,7 +1944,7 @@ enum Parts<'a> {
     /// A street corner.
     Crossing(Crossing<'a>),
     /// A street, and a line that says it has no house number.
-    NoNumber(&'a str),
+    NoNumber(NoNumber<'a>),
     /// A street, and a line that gives no house number.
     StreetOnly(&'a str),
     /// A housing estate and a block in it.
@@ -1973,7 +1997,7 @@ fn split(atp: &Place) -> Result<(Parts<'_>, Option<&str>), Lookup> {
             housenumber,
         } => Parts::Milestone(road, km, no_number, housenumber),
         SplitAddress::Crossing(crossing) => Parts::Crossing(crossing),
-        SplitAddress::NoNumber { street } => Parts::NoNumber(street),
+        SplitAddress::NoNumber(parts) => Parts::NoNumber(parts),
         SplitAddress::StreetOnly { street } => Parts::StreetOnly(street),
         SplitAddress::Block { estate, block } => Parts::Block(estate, block),
         SplitAddress::Microdistrict {
@@ -3337,6 +3361,9 @@ mod tests {
         assert_eq!(lookup("Calle Mayor S/N"), no_number);
         assert_eq!(lookup("CALLE MAYOR, SN, 28013 Madrid"), no_number);
         assert_eq!(lookup("Calle Desconocida S/N"), Lookup::NoStreet);
+        assert_eq!(lookup("Calle Mayor S/N Sector III"), no_number);
+        // `Lagoa` is a village, not a street.
+        assert_eq!(lookup("Calle Mayor, Lagoa, s/n"), no_number);
         assert_eq!(
             lookup("Calle de Toledo 180, s/n, Local"),
             tags(&[
@@ -3431,6 +3458,13 @@ mod tests {
         assert_eq!(unparsed(&line("Calle Mayor, nº 5")), none);
         assert_eq!(unparsed(&line("Calle Mayor 5, 2º Izda.")), ["2º Izda."]);
         assert_eq!(unparsed(&line("Calle Mayor S/N, Local 3")), none);
+        // Poste Italiane's post box number goes into no tag.
+        assert_eq!(unparsed(&line("Calle Mayor Snc 1")), none);
+        assert_eq!(
+            unparsed(&line("Calle Mayor S/N Sector III")),
+            ["Sector III"]
+        );
+        assert_eq!(unparsed(&line("Calle Mayor, Lagoa, s/n")), ["Lagoa"]);
         assert_eq!(
             unparsed(&line("Calle Mayor 5, Local 3, Galería Real")),
             ["Galería Real"]
@@ -3452,8 +3486,8 @@ mod tests {
         let address = streets.address(&place(lat, lng, &apart), None::<std::iter::Empty<_>>);
         assert_eq!(address.map(|a| (a.line, a.unparsed)), Some((None, vec![])));
         let c = &streets.counts;
-        assert_eq!(c.line_clean.load(Ordering::Relaxed), 5);
-        assert_eq!(c.line_unparsed.load(Ordering::Relaxed), 4);
+        assert_eq!(c.line_clean.load(Ordering::Relaxed), 6);
+        assert_eq!(c.line_unparsed.load(Ordering::Relaxed), 6);
         assert_eq!(c.unit.load(Ordering::Relaxed), 2);
     }
 

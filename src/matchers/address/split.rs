@@ -56,7 +56,7 @@ pub(crate) enum SplitAddress<'a> {
     /// The line names a street and says it has no house number:
     /// `RUA MARECHAL DEODORO DA FONSECA, SN` gives `RUA MARECHAL
     /// DEODORO DA FONSECA`, as written; see [super::nonumber].
-    NoNumber { street: &'a str },
+    NoNumber(super::nonumber::NoNumber<'a>),
     /// The line names a street but no house number, and doesn't say
     /// that it has none: `Cumhuriyet Mh. Karlıdere Cd.` gives
     /// `Karlıdere Cd.`, as written. Only Turkish lines give this so
@@ -185,8 +185,8 @@ pub(crate) fn split_street_address(line: &str) -> SplitAddress<'_> {
         };
     }
     // `RUA MARECHAL DEODORO DA FONSECA, SN`; see [super::nonumber].
-    if no_number && let Some(street) = super::nonumber::split_no_number(line) {
-        return SplitAddress::NoNumber { street };
+    if no_number && let Some(parts) = super::nonumber::split_no_number(line) {
+        return SplitAddress::NoNumber(parts);
     }
     match split_segments(line) {
         Some((street, housenumber)) => SplitAddress::Street {
