@@ -1,5 +1,73 @@
 # Changelog
 
+## [0.10.0](https://github.com/brawer/osmdiffs/compare/v0.9.10...v0.10.0) (2026-12-23)
+
+
+### ⚠ BREAKING CHANGES
+
+* `address.line` and `address.unparsed` of conflated.parquet are now `atp.address_line.text` and `atp.address_line.unparsed`.
+* **edits:** give warnings a code and params in edits.parquet and the tiles ([#1302](https://github.com/brawer/osmdiffs/issues/1302))
+
+### 🆕 Enhancements
+
+* **address:** Czech and Slovak village addresses and house numbers ([#1305](https://github.com/brawer/osmdiffs/issues/1305)) ([1680b2b](https://github.com/brawer/osmdiffs/commit/1680b2bb3e95e84c1daefe43e5fafcb2a724cad7))
+* **address:** find more French addresses ([#1309](https://github.com/brawer/osmdiffs/issues/1309)) ([9f599df](https://github.com/brawer/osmdiffs/commit/9f599dfbf589b1aba5292b7a113da6a157db4ed3))
+* **address:** find streets by the addr:street of OSM's own addresses ([#1275](https://github.com/brawer/osmdiffs/issues/1275)) ([4be7291](https://github.com/brawer/osmdiffs/commit/4be72914c1138b389a48a96af21c0568c6f96ff8))
+* **address:** find village addresses and OSM's spelling variants in DACH ([#1304](https://github.com/brawer/osmdiffs/issues/1304)) ([7ce2b0c](https://github.com/brawer/osmdiffs/commit/7ce2b0c780c47df7c0e9d687182ce183b224d1ab))
+* **address:** handle remaining S/N lines and Poste Italiane box numbers ([#1289](https://github.com/brawer/osmdiffs/issues/1289)) ([096ce99](https://github.com/brawer/osmdiffs/commit/096ce99a5a089d069ab0954cbf0e92b3fa339abd))
+* **address:** match Québec street names in either word order ([#1279](https://github.com/brawer/osmdiffs/issues/1279)) ([630a5e3](https://github.com/brawer/osmdiffs/commit/630a5e377e5c316eec84bd06092249224091fb0d))
+* **address:** match streets with a direction after the type, warn reviewers about the side ([#1277](https://github.com/brawer/osmdiffs/issues/1277)) ([8bb7ac9](https://github.com/brawer/osmdiffs/commit/8bb7ac93f005fa45f47fd87d9c18127e9cbd4ee0))
+* **address:** match US and Canadian highway names written differently ([#1276](https://github.com/brawer/osmdiffs/issues/1276)) ([f3b94de](https://github.com/brawer/osmdiffs/commit/f3b94de8eb6b06dbfc9308f5fd67f2493840fba8))
+* **address:** match US and Canadian streets with a missing type or direction ([#1280](https://github.com/brawer/osmdiffs/issues/1280)) ([c4ac197](https://github.com/brawer/osmdiffs/commit/c4ac197f5505eafb47b9d96b5ca74fe002747201))
+* **address:** parse and find Greek addresses ([#1308](https://github.com/brawer/osmdiffs/issues/1308)) ([abe0d69](https://github.com/brawer/osmdiffs/commit/abe0d69ea48d2012a228d2843fc0d2bd5f04ef44))
+* **address:** split Bulgarian blocks on a street, and find streets without ул. ([#1303](https://github.com/brawer/osmdiffs/issues/1303)) ([aa6d28b](https://github.com/brawer/osmdiffs/commit/aa6d28bd0a984f9e090e7a05d68953760a95df74))
+* **address:** split grid and numbered-street addresses of the US and Canada ([#1267](https://github.com/brawer/osmdiffs/issues/1267)) ([a2cdebb](https://github.com/brawer/osmdiffs/commit/a2cdebb4fdbfad07658c9ea2fe0d3b1706aba9cf))
+* **address:** split Hungarian addresses with a dot after the house number ([#1299](https://github.com/brawer/osmdiffs/issues/1299)) ([cffa87c](https://github.com/brawer/osmdiffs/commit/cffa87cbc4c9901df06f1eebfbe13e9abd069d3a)), refs [#1293](https://github.com/brawer/osmdiffs/issues/1293)
+* **address:** tag Hungarian parcel numbers as addr:conscriptionnumber ([#1300](https://github.com/brawer/osmdiffs/issues/1300)) ([4887320](https://github.com/brawer/osmdiffs/commit/488732064d5e785aca4328c589a5d6c76a1c1320))
+* **address:** units without a unit word, buildings and floor names ([#1278](https://github.com/brawer/osmdiffs/issues/1278)) ([5e0cfbc](https://github.com/brawer/osmdiffs/commit/5e0cfbc06aa36d838b63c745b746482829197646))
+* **address:** write addr:state as OSM does, by a hand-written table ([#1264](https://github.com/brawer/osmdiffs/issues/1264)) ([d504c54](https://github.com/brawer/osmdiffs/commit/d504c5461facfccbd48e6a6761498ac5787d6735))
+* **admin:** keep each unit's ISO 3166-2 code in the admin-unit table ([#1285](https://github.com/brawer/osmdiffs/issues/1285)) ([637e092](https://github.com/brawer/osmdiffs/commit/637e092c01a7b39ed5976de408276d84cbc38b71))
+* **admin:** keep each unit's Wikidata item in the admin-unit table ([#1284](https://github.com/brawer/osmdiffs/issues/1284)) ([afbf4e1](https://github.com/brawer/osmdiffs/commit/afbf4e1a83a7027a456e36265dc542c257b961b8))
+* **conflate:** add address.context.country.code ([#1282](https://github.com/brawer/osmdiffs/issues/1282)) ([5314b3f](https://github.com/brawer/osmdiffs/commit/5314b3fee8871521cda66bd2472010f00ecdad01))
+* **conflate:** add country and state Wikidata ids and state code to address.context ([#1286](https://github.com/brawer/osmdiffs/issues/1286)) ([99d565e](https://github.com/brawer/osmdiffs/commit/99d565ed385f3495657d7ab89ae543ee80b82149))
+* **conflate:** add near_border to address.context.country and state ([#1288](https://github.com/brawer/osmdiffs/issues/1288)) ([04ccf50](https://github.com/brawer/osmdiffs/commit/04ccf504937dde7e39ec299b0cccf318e66287f9))
+* **conflate:** split US units after the street and keep their word ([#1298](https://github.com/brawer/osmdiffs/issues/1298)) ([070a45d](https://github.com/brawer/osmdiffs/commit/070a45d27b817dd2861c5fb4405a08644cfeccc7))
+* **edits:** give warnings a code and params in edits.parquet and the tiles ([df3ca3b](https://github.com/brawer/osmdiffs/commit/df3ca3bdbc7cd46b0ecc1df49511064625b76c97)), refs [#1177](https://github.com/brawer/osmdiffs/issues/1177)
+* **edits:** give warnings a code and params in edits.parquet and the tiles ([#1302](https://github.com/brawer/osmdiffs/issues/1302)) ([df3ca3b](https://github.com/brawer/osmdiffs/commit/df3ca3bdbc7cd46b0ecc1df49511064625b76c97))
+* **edits:** put the likely shift of Google Maps camera centers on unmatched points ([#1297](https://github.com/brawer/osmdiffs/issues/1297)) ([dd47dca](https://github.com/brawer/osmdiffs/commit/dd47dca43cb21c6a9057b08c3e906249a19c7b4c)), refs [#1296](https://github.com/brawer/osmdiffs/issues/1296)
+* **logging:** log CPU time, CPU steal and page faults with each step ([#1263](https://github.com/brawer/osmdiffs/issues/1263)) ([8a59b18](https://github.com/brawer/osmdiffs/commit/8a59b187688dbcca93477b83cf8dc01e995e7581))
+* move the one-line address of conflated.parquet into atp.address_line ([#1327](https://github.com/brawer/osmdiffs/issues/1327)) ([5572b89](https://github.com/brawer/osmdiffs/commit/5572b8991e865cccf0ca165f3f0646fbbd7f7d04)), refs [#1318](https://github.com/brawer/osmdiffs/issues/1318)
+* point map features to their block in details.zip ([#1330](https://github.com/brawer/osmdiffs/issues/1330)) ([5820e09](https://github.com/brawer/osmdiffs/commit/5820e09ac47116e5df37fb07f2e838d81c9cbc01))
+* sort conflated.parquet by the OpenStreetMap position first ([#1326](https://github.com/brawer/osmdiffs/issues/1326)) ([3a10d45](https://github.com/brawer/osmdiffs/commit/3a10d455e412533b070da26d70b56a61351e494c))
+* warn about corrected and converted ATP positions ([#1328](https://github.com/brawer/osmdiffs/issues/1328)) ([c4247e6](https://github.com/brawer/osmdiffs/commit/c4247e61421d9ddaad09609585538a606f19a84e)), refs [#1320](https://github.com/brawer/osmdiffs/issues/1320)
+* write details.zip with everything the map shows after a click ([#1329](https://github.com/brawer/osmdiffs/issues/1329)) ([1a591a9](https://github.com/brawer/osmdiffs/commit/1a591a9e7b712eff6d758b189faff680639cc0e4))
+
+
+### 🐞 Bug Fixes
+
+* **address:** split Canadian unit-civic numbers, read bare # units in the US and Canada ([#1266](https://github.com/brawer/osmdiffs/issues/1266)) ([7c1702f](https://github.com/brawer/osmdiffs/commit/7c1702f195117893a639618d3598c1ccf3ee6b2d))
+* **atp:** ignore address fields that ATP parsed by libpostal ([#1291](https://github.com/brawer/osmdiffs/issues/1291)) ([a827575](https://github.com/brawer/osmdiffs/commit/a827575de121709c254debab7ddc99ae7ee8d560)), refs [#1290](https://github.com/brawer/osmdiffs/issues/1290)
+
+
+### ⚡ Performance
+
+* **spider-stats:** write one row group, so the footer stays small ([#1295](https://github.com/brawer/osmdiffs/issues/1295)) ([674ee35](https://github.com/brawer/osmdiffs/commit/674ee3596a56559e262b0696cbfc9b7d95e3cdcd))
+
+
+### 📚 Documentation
+
+* design note on feature details in one request per click ([#1325](https://github.com/brawer/osmdiffs/issues/1325)) ([80065b7](https://github.com/brawer/osmdiffs/commit/80065b7ea643bfad1308fb1050cd6c1781d0b913))
+* measurements from the v0.9.10 planet run ([#1261](https://github.com/brawer/osmdiffs/issues/1261)) ([e07a97f](https://github.com/brawer/osmdiffs/commit/e07a97f9d9c7abac060f2db07f0d26ec1f29040d))
+
+
+### 🚧 Maintenance
+
+* **ci:** Bump actions/create-github-app-token from 3.4.0 to 3.5.0 ([#1314](https://github.com/brawer/osmdiffs/issues/1314)) ([fceb082](https://github.com/brawer/osmdiffs/commit/fceb082c8202c926de45426a267389a46ffe3ad4))
+* **ci:** Bump awalsh128/cache-apt-pkgs-action from 2.0.4 to 2.1.0 ([#1316](https://github.com/brawer/osmdiffs/issues/1316)) ([4355a50](https://github.com/brawer/osmdiffs/commit/4355a509bb6d54c50881b706a4577bfbf266f2a7))
+* **ci:** Bump googleapis/release-please-action from 5.0.2 to 5.0.4 ([#1315](https://github.com/brawer/osmdiffs/issues/1315)) ([7851362](https://github.com/brawer/osmdiffs/commit/7851362eb20467c96d3fb22c88bfc94241c78226))
+* **ci:** Bump taiki-e/install-action from 2.91.1 to 2.91.5 ([#1313](https://github.com/brawer/osmdiffs/issues/1313)) ([b4c0961](https://github.com/brawer/osmdiffs/commit/b4c09619f5c4146544bcf098f21fdf58f915a6fc))
+* **ci:** Bump the codeql group with 3 updates ([#1312](https://github.com/brawer/osmdiffs/issues/1312)) ([8f5f6a2](https://github.com/brawer/osmdiffs/commit/8f5f6a2c73ff051a781804cf12e8e0ae6b3f6419))
+
 ## [0.9.10](https://github.com/brawer/osmdiffs/compare/v0.9.9...v0.9.10) (2026-12-17)
 
 
