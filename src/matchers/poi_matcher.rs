@@ -729,6 +729,7 @@ mod tests {
         mask: MatchMask::SHOP,
         fetched: test_timestamp(),
         source_uri: None,
+        converted_from: None,
         shape_wkb: test_shape(5159637664633565895),
         tags: tags(&[
             ("addr:city", "Rapperswil"),
@@ -751,6 +752,7 @@ mod tests {
         mask: MatchMask(1),
         fetched: test_timestamp(),
         source_uri: None,
+        converted_from: None,
         shape_wkb: test_shape(5159637664662121729),
         tags: tags(&[
             ("branch", "Rapperswil Sonnenhof"),
@@ -770,6 +772,7 @@ mod tests {
         mask: MatchMask::SHOP,
         fetched: test_timestamp(),
         source_uri: None,
+        converted_from: None,
         shape_wkb: test_shape(5159637400739491865),
         tags: tags(&[
             ("addr:city", "Rapperswil"),
@@ -791,6 +794,7 @@ mod tests {
         mask: MatchMask::SHOP,
         fetched: test_timestamp(),
         source_uri: None,
+        converted_from: None,
         shape_wkb: test_shape(5159637400743919515),
         tags: tags(&[
             ("brand", "k kiosk"),
@@ -1011,6 +1015,7 @@ mod tests {
             mask: MatchMask::SHOP,
             fetched: test_timestamp(),
             source_uri: None,
+            converted_from: None,
             shape_wkb: test_shape(s2_cell_id),
             tags: self::tags(tags),
         };
@@ -1184,6 +1189,7 @@ mod tests {
             mask: MatchMask::SHOP,
             fetched: test_timestamp(),
             source_uri: None,
+            converted_from: None,
             shape_wkb: test_shape(s2_cell_id),
             tags: self::tags(tags),
         };
@@ -1297,6 +1303,7 @@ mod tests {
             mask: MatchMask::FUEL,
             fetched: test_timestamp(),
             source_uri: None,
+            converted_from: None,
             shape_wkb: test_shape(s2_cell_id),
             tags: self::tags(tags),
         };
@@ -1406,6 +1413,7 @@ mod tests {
             mask: MatchMask::FUEL,
             fetched: test_timestamp(),
             source_uri: None,
+            converted_from: None,
             shape_wkb: test_shape(s2_cell_id),
             tags: tags(&[
                 ("amenity", "fuel"),
@@ -1530,6 +1538,7 @@ mod tests {
             mask: MatchMask::FUEL,
             fetched: test_timestamp(),
             source_uri: None,
+            converted_from: None,
             shape_wkb: test_shape(s2_cell_id),
             tags: tags(&[
                 ("amenity", "fuel"),
@@ -1669,6 +1678,7 @@ mod tests {
             mask: MatchMask::FUEL,
             fetched: test_timestamp(),
             source_uri: None,
+            converted_from: None,
             shape_wkb: test_shape(s2_cell_id),
             tags: tags(&[("amenity", "fuel"), ("brand:wikidata", "Q114731101")]),
         };
@@ -1788,6 +1798,7 @@ mod tests {
             mask: MatchMask::SHOP,
             fetched: test_timestamp(),
             source_uri: None,
+            converted_from: None,
             shape_wkb: test_shape(s2_cell_id),
             tags: self::tags(tags),
         };
@@ -1932,6 +1943,7 @@ mod tests {
             mask: MatchMask::SHOP,
             fetched: test_timestamp(),
             source_uri: None,
+            converted_from: None,
             shape_wkb: test_shape(s2_cell_id),
             tags: self::tags(tags),
         };
@@ -2059,6 +2071,7 @@ mod tests {
                 mask,
                 fetched: test_timestamp(),
                 source_uri: None,
+                converted_from: None,
                 shape_wkb: test_shape(CH_CLOTHES_ATP.s2_cell_id),
                 tags: tags(t),
             }

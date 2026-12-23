@@ -170,7 +170,8 @@ fn in_mainland_china(lng: f64, lat: f64) -> bool {
         && country(lng, lat) == Some(Country::CHINA)
 }
 
-/// `place`, given in `datum`, converted to WGS-84.
+/// `place`, given in `datum`, converted to WGS-84. Unless `datum` is
+/// WGS-84 itself, the result remembers it in `converted_from`.
 pub(super) fn convert(place: Place, datum: Datum) -> Place {
     let shape = place.shape().map_coords(|c| {
         let (x, y) = datum.to_wgs84(c.x, c.y);
@@ -179,9 +180,11 @@ pub(super) fn convert(place: Place, datum: Datum) -> Place {
     let (lng, lat) = position(&place);
     let (lng, lat) = datum.to_wgs84(lng, lat);
     let cell = s2::cellid::CellID::from(s2::latlng::LatLng::from_degrees(lat, lng));
+    let converted_from = (datum != Datum::Wgs84).then(|| datum.as_str().to_string());
     Place {
         s2_cell_id: cell.0,
         shape_wkb: crate::geometry::encode_wkb(&shape),
+        converted_from,
         ..place
     }
 }
@@ -265,6 +268,34 @@ mod tests {
         let bd = Datum::Bd09.to_wgs84(wgs.0, wgs.1);
         assert!(meters(wgs, bd) > 500.0);
         assert_eq!(Datum::Wgs84.to_wgs84(wgs.0, wgs.1), wgs);
+    }
+
+    #[test]
+    fn test_convert_remembers_datum() {
+        let point = geo::Coord {
+            x: 121.4737,
+            y: 31.2304,
+        };
+        let mut mask = MatchMask::default();
+        mask.add_tag("shop", "coffee");
+        let place = || {
+            Place::new(
+                &point,
+                "starbucks_cn".into(),
+                mask,
+                Vec::new(),
+                &geo::Geometry::from(geo::Point::from(point)),
+                crate::utils::UtcTimestamp(time::UtcDateTime::from_unix_timestamp(0).unwrap()),
+            )
+            .unwrap()
+        };
+        assert_eq!(place().converted_from, None);
+        let gcj = convert(place(), Datum::Gcj02);
+        assert_eq!(gcj.converted_from.as_deref(), Some("gcj02"));
+        assert!(meters(position(&gcj), (point.x, point.y)) > 300.0);
+        let bd = convert(place(), Datum::Bd09);
+        assert_eq!(bd.converted_from.as_deref(), Some("bd09"));
+        assert_eq!(convert(place(), Datum::Wgs84).converted_from, None);
     }
 
     #[test]

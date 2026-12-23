@@ -272,6 +272,10 @@ corrected position. Then `atp_geometry` is the corrected position, and
 degrees of longitude; subtract it to get the position AllThePlaces
 gave. See
 [`2026-11-16-google-camera-coords.md`](../notes/2026-11-16-google-camera-coords.md).
+Such a row also has the warning `position_corrected` (see
+[Warnings](#warnings)), which carries the same; tools should read that
+instead, since `position` and `position_shift_deg` will go
+([#1323](https://github.com/brawer/osmdiffs/issues/1323)).
 
 `match.evidence.similar_osm` lists, for `missing_in_osm` and
 `located_in` rows, the OpenStreetMap features within 100 m that are
@@ -659,6 +663,16 @@ tiles ([`edits.pmtiles`](EDITS_TILES.md),
 own. This section lists them all.
 
 ### In `conflated.parquet`
+
+These say how we moved the AllThePlaces position, so `atp_geometry` is
+not where the spider put the feature. Every edit of `edits.parquet`
+that comes from such a row carries them, since the edit rests on our
+reading of where the place is.
+
+| `code` | Meaning | `params` | Example `params` |
+| --- | --- | --- | --- |
+| `position_corrected` | We moved the AllThePlaces position before matching, and `atp_geometry` is the moved one. Today only for a spider whose positions are often the camera center of a Google Maps URL, about 0.0022° of longitude west of the place ([`2026-11-16-google-camera-coords.md`](../notes/2026-11-16-google-camera-coords.md)). | The cause, `google_camera`; and how far we moved the position east, in degrees of longitude, rounded to seven decimals (about 1 cm). Subtract it to get the position AllThePlaces gave. | `["google_camera", "0.0022116"]` |
+| `datum_converted` | The spider gave positions in mainland China in a Chinese coordinate system, which is shifted by a few hundred meters, and we converted this one to WGS-84 ([`2026-11-09-china-datum.md`](../notes/2026-11-09-china-datum.md)). We found the system by comparing the spider's features with OpenStreetMap, so check the place is where the map shows it. | The system the spider used: `gcj02` or `bd09`. | `["gcj02"]`, `["bd09"]` |
 
 These come with the row's `address`. An edit of `edits.parquet` that
 changes `addr:street` or `addr:housenumber` carries those of
