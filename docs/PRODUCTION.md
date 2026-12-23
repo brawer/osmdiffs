@@ -657,6 +657,7 @@ The `PUBLIC_S3_*` bucket, mostly under `data/`:
 | `data/conflated-<YYYYMMDD>-<hash8>.pmtiles` | visualization of the above; debugging aid |
 | `data/spider-stats-<YYYYMMDD>-<hash8>.parquet` | per-spider statistics; debugging aid |
 | `data/edits-<YYYYMMDD>-<hash8>.parquet` | suggested edits; experimental format, may change without notice |
+| `data/details-<YYYYMMDD>-<hash8>.zip` | what the map of the edits shows after a click, in blocks; see [`DETAILS.md`](outputs/DETAILS.md) |
 | `data/datapackage.json` | the manifest, overwritten each run, uploaded last |
 | `gc/superseded.json` | the releases the manifest replaced, for [garbage collection](#garbage-collection); overwritten each run |
 

@@ -19,6 +19,10 @@ pipeline’s code, not for people using its output.)
   `edits.parquet`, for reviewing the suggested edits, and
   `edits-by-key.zip`, the same edits by spider and Wikidata ID, with
   each spider's features that led to no edit.
+- [`DETAILS.md`](DETAILS.md) — `details.zip`, what the map of the
+  edits shows after a click on a place, for every row of
+  `conflated.parquet`, in blocks that a browser fetches with one range
+  request.
 - [`SPIDER_STATS.md`](SPIDER_STATS.md) — `spider-stats.parquet`, what
   became of each AllThePlaces spider's features, for a dashboard;
   useful for debugging.
@@ -93,4 +97,5 @@ not a data product; build on `conflated.parquet` or `edits.parquet`
 instead. The same goes for
 [`edits-by-key`](EDITS_TILES.md#edits-by-keyzip), the edits of each
 spider and Wikidata ID as GeoJSON (or, for the largest, PMTiles) in a
-ZIP, for the map.
+ZIP, for the map. And for [`details`](DETAILS.md), what the map shows after a click
+on a place, in blocks of neighbours in a ZIP.

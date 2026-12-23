@@ -430,6 +430,19 @@ const EDITS_BY_KEY: Publish = Publish {
     sha512: false,
 };
 
+const DETAILS: Publish = Publish {
+    name: "details",
+    stem: "details",
+    ext: "zip",
+    title: "details.zip \u{2014} what the map of the proposed edits shows after a click on a place",
+    description: "Visualization aid for the map of the proposed edits. Not a data product; \
+        structure may change, or production may stop, without notice.",
+    format: "zip",
+    mediatype: "application/zip",
+    describes: None,
+    sha512: false,
+};
+
 const SPIDER_STATS: Publish = Publish {
     name: "spider-stats",
     stem: "spider-stats",
@@ -502,6 +515,14 @@ pub fn upload_edits_by_key(
     progress: &MultiProgress,
 ) -> Result<PublishedFile> {
     publish(&EDITS_BY_KEY, archive, date, progress)
+}
+
+pub fn upload_details(
+    archive: &Path,
+    date: &str,
+    progress: &MultiProgress,
+) -> Result<PublishedFile> {
+    publish(&DETAILS, archive, date, progress)
 }
 
 pub fn upload_spider_stats(
