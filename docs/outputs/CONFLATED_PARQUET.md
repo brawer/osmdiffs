@@ -724,9 +724,12 @@ nodes.
 Rows are sorted along a
 [Hilbert curve](https://towardsdatascience.com/spatial-index-space-filling-curves-e67baec2186a/),
 for better compression and faster spatial queries. At the moment, we
-compute this from the S2 cell ID of each geometry’s centroid, but we
-don’t want to commit to that particular way of doing the sort, so the
-sort key itself isn’t exposed as a column.
+compute this from the S2 cell ID of the OpenStreetMap geometry’s
+centroid, or of the AllThePlaces position for rows without an
+OpenStreetMap side, so that all rows about the same OpenStreetMap
+element are next to each other. We don’t want to commit to that
+particular way of doing the sort, so the sort key itself isn’t
+exposed as a column.
 
 ## A quick look
 

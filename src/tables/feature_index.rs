@@ -31,7 +31,7 @@
 //! Feature storage (`out`):
 //!
 //! ```text
-//! byte 0..8:   magic "featstg1"
+//! byte 0..8:   magic "featstg2"
 //! byte 8..16:  entry count, u64 little-endian
 //! byte 16..24: offset of the `id` array, u64 little-endian
 //! byte 24..32: offset of the `starts` array, u64 little-endian
@@ -46,7 +46,9 @@
 //!               (the total size of `blobs`), so every feature's byte
 //!               range is `starts[i]..starts[i+1]` without special-casing
 //!               the final entry
-//! blobs region: concatenated `Feature.encode_to_vec()` bytes
+//! blobs region: concatenated `Feature.encode_to_vec()` bytes, with
+//!               `Feature.centroid_s2_cell_id` set from the
+//!               `FeatureToIndex`
 //! countries:    `entry count` bytes, the country of each feature's
 //!               centroid: 0 for none, else 1 + its position in
 //!               `country_codes`
@@ -108,7 +110,7 @@ use std::{
 /// Size of each file's header, in bytes: see the "File format" section above.
 const HEADER_SIZE: usize = 8 * 8;
 
-const FEATURES_FILE_SIGNATURE: &[u8; 8] = b"featstg1";
+const FEATURES_FILE_SIGNATURE: &[u8; 8] = b"featstg2";
 const INVERTED_INDEX_FILE_SIGNATURE: &[u8; 8] = b"featinv0";
 
 /// An opaque reference to a feature's position in an [OsmFeatureIndex]'s
@@ -319,7 +321,10 @@ impl<'a> OsmFeatureIndex<'a> {
             let item = item?;
             let fti = FeatureToIndex::decode(item.fti_bytes.as_slice())
                 .context("failed to decode a FeatureToIndex spooled during pass 1")?;
-            let feature = fti.feature.expect("feature");
+            let mut feature = fti.feature.expect("feature");
+            // Kept with the feature, so that readers get its position
+            // without decoding the geometry again (#1317).
+            feature.centroid_s2_cell_id = fti.centroid_s2_cell_id;
             let country = centroid_country(fti.centroid_s2_cell_id);
             feature_storage_writer.write(feature.id, country, &feature.encode_to_vec())?;
             for cell_id in &fti.coverage_s2_cell_id {
@@ -1230,7 +1235,7 @@ mod tests {
         )
         .expect("create");
         let mut bytes = std::fs::read(&out).expect("read");
-        bytes[..8].copy_from_slice(b"featstg0");
+        bytes[..8].copy_from_slice(b"featstg1");
         std::fs::write(&out, bytes).expect("write");
         assert!(!OsmFeatureIndex::exists(&out));
     }
