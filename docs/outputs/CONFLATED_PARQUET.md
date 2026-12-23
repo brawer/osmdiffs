@@ -30,6 +30,9 @@ atp                                          STRUCT, nullable
     timestamp TIMESTAMP(ms, UTC)             non-null
     spider    UTF8                           non-null
     source_uri UTF8                          nullable
+  address_line                               STRUCT, nullable — null if AllThePlaces gave no one-line address, see below
+    text      UTF8                           non-null — the one-line address
+    unparsed  LIST<UINT32>                   non-null — run lengths, empty if all of text was understood
 atp_geometry  BINARY (WKB)                   nullable — null exactly when atp is null
 
 osm                                          STRUCT, nullable
@@ -68,8 +71,6 @@ importance    FLOAT                          non-null, 0.0 to 1.0
 
 address                                      STRUCT, nullable — null without tags and context, see below
   tags        MAP<UTF8, UTF8>                non-null map, non-null keys and values; empty unless OSM confirmed the street
-  line        UTF8                           nullable — the one-line address that tags came from
-  unparsed    LIST<UINT32>                   non-null — run lengths, empty if all of line was understood
   context     STRUCT                         nullable — looked up at the feature's location, see below
     country   STRUCT                         nullable
       code    UTF8                           non-null, ISO 3166-1 alpha-2, such as "CH"
@@ -137,10 +138,10 @@ A few things worth calling out that aren’t obvious from the above:
   lines from `addr:street_address` and `addr:full` to
   `@addr:street_address` and `@addr:full`, and gives both forms
   while it does. We read either, and take the `@` form where both are
-  given; `atp.tags` spells them without the `@`. Where the row has an
-  [`address`](#address), its `address.line` carries the line, and
-  `atp.tags` leaves it out. Where there is no `address`, because no
-  street matched, the line stays in `atp.tags`.
+  given. The line goes into [`atp.address_line`](#one-line-address), whether
+  or not a street matched, and never into `atp.tags`. A one-line
+  `addr:street` without `addr:housenumber` is also the line, but stays
+  in `atp.tags` too, since OpenStreetMap has that tag as well.
 - **We deliberately don’t carry OpenStreetMap’s changeset ID.** A
   changeset number resolves, via OSM’s own public API, to the account
   that made the edit — unlike a node/way/relation ID, which only
@@ -555,36 +556,6 @@ it is a unit that OpenStreetMap's addresses use as their city, or
 else a city or town node: `Spitalgasse 2, 8001 Zuerich, Schweiz`
 gives `Zürich`, `Kaiserdamm 1, Charlottenburg` gives `Berlin`.
 
-`line` is the AllThePlaces tag that `tags` were split from:
-`addr:street`, `addr:street_address` or `addr:full`, the first of
-these that the feature has. It is null if AllThePlaces gave
-`addr:street` and `addr:housenumber` apart. `unparsed` holds the
-parts of `line` that went into none of `tags`, split at commas,
-semicolons and brackets. They are given as run lengths in Unicode
-code points of `line`, alternating between understood and unparsed
-text, starting with understood text. The last run is left out:
-`[4, 2, 5]` says that code points 4 to 5 and 11 to the end are
-unparsed, and `[4, 2]` that only 4 to 5 are.
-
-```text
-{"line": "Cnr Easton Rd & Golden Hwy, Shop 22, Evaton Mall",
- "tags": {"addr:street": "Easton Road", "addr:street:corner": "Golden Highway", "addr:unit": "22"},
- "unparsed": [37]}
-```
-
-Here, `Evaton Mall` is unparsed; a web page can cut
-`Array.from(line)` at these lengths to highlight it. `Shop 22` went
-into `addr:unit`. Not counted as
-unparsed are words that only mark the other parts, such as `No.`,
-`S/N`, `Km`, `Cnr`, `&` or `Mah.`; a country name such as `South
-Africa` or `Suisse`; and any value of the feature's `addr:postcode`,
-`addr:city`, `addr:state` and similar tags, in any letter case. So
-`Calle Mayor 5, 28013 Madrid, Spain` with `addr:postcode=28013` and
-`addr:city=Madrid` has an empty `unparsed`, but without those tags,
-`28013 Madrid` is unparsed. A postcode or city in the line is thus
-flagged until we split those too; see "What we didn't parse" in the
-note on address formats.
-
 `address.tags` is empty when there is no address, when no street or
 several different streets nearby match, when the address names a
 street corner whose streets aren't both found nearby, or when no house
@@ -595,6 +566,44 @@ also filled for `missing_in_osm` and `located_in` rows, and for
 street furniture such as post boxes, whose address in AllThePlaces
 is usually that of a nearby building. See
 [the design note](../notes/2026-12-08-address-splitting.md).
+
+### One-line address
+
+`atp.address_line` is what AllThePlaces gave, and `address` what we
+found. `atp.address_line.text` is the AllThePlaces tag that
+`address.tags` are split from: `addr:street`, `addr:street_address`
+or `addr:full`, the first of these that the feature has, trimmed.
+`atp.address_line` is null if AllThePlaces gave `addr:street` and
+`addr:housenumber` apart, or no address at all. Before version 0.10,
+the line was `address.line`, and the runs `address.unparsed`.
+
+`unparsed` holds the parts of `text` that went into none of
+`address.tags`, split at commas, semicolons and brackets. They are
+given as run lengths in Unicode code points of `text`, alternating
+between understood and unparsed text, starting with understood text.
+The last run is left out: `[4, 2, 5]` says that code points 4 to 5
+and 11 to the end are unparsed, and `[4, 2]` that only 4 to 5 are.
+Where no street matched, so that `address.tags` are empty, nothing of
+the line was understood, and `unparsed` is `[0]`: all of it.
+
+```text
+"atp":     {"address_line": {"text": "Cnr Easton Rd & Golden Hwy, Shop 22, Evaton Mall",
+                             "unparsed": [37]}, …}
+"address": {"tags": {"addr:street": "Easton Road", "addr:street:corner": "Golden Highway", "addr:unit": "22"}, …}
+```
+
+Here, `Evaton Mall` is unparsed; a web page can cut
+`Array.from(text)` at these lengths to highlight it. `Shop 22` went
+into `addr:unit`. Not counted as
+unparsed are words that only mark the other parts, such as `No.`,
+`S/N`, `Km`, `Cnr`, `&` or `Mah.`; a country name such as `South
+Africa` or `Suisse`; and any value of the feature's `addr:postcode`,
+`addr:city`, `addr:state` and similar tags, in any letter case. So
+`Calle Mayor 5, 28013 Madrid, Spain` with `addr:postcode=28013` and
+`addr:city=Madrid` has an empty `unparsed`, but without those tags,
+`28013 Madrid` is unparsed. A postcode or city in the line is thus
+flagged until we split those too; see "What we didn't parse" in the
+note on address formats.
 
 ### Context
 

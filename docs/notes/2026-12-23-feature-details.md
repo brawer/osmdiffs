@@ -349,12 +349,12 @@ Each entry has one JSON object per line, one for each row of
 * **`atp.address_line`** is what the store gave: `text`, the one-line
   address in ATP, and `unparsed`, which parts of it we didn't
   understand, as run lengths of code points (see
-  [`CONFLATED_PARQUET.md`](../outputs/CONFLATED_PARQUET.md#address)).
+  [`CONFLATED_PARQUET.md`](../outputs/CONFLATED_PARQUET.md#one-line-address)).
   The app can show the line with those parts marked, so a mapper sees
   what got lost. It is missing where ATP gave the address in separate
-  tags. [#1318](https://github.com/brawer/osmdiffs/issues/1318) makes
-  the same split in `conflated.parquet`, which today has `line` and
-  `unparsed` in its `address`.
+  tags. `conflated.parquet` makes the same split since
+  [#1318](https://github.com/brawer/osmdiffs/issues/1318); before, it
+  had `line` and `unparsed` in its `address`.
 * **`edit`** goes with the row of its first source. `sources` lists the
   `fid`s of all its sources, which are in the same block.
 * **`edit.proposed`** replaces `changes` of `edits.pmtiles`. The app
