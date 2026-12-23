@@ -539,8 +539,7 @@ the stages.
    `topics` and the context points' `reason` from the GeoJSON keys,
    and `topic` from the PMTiles keys, and round `importance` in both.
    Stop publishing `conflated.pmtiles`, and close
-   [#1115](https://github.com/brawer/osmdiffs/issues/1115) and
-   [#1292](https://github.com/brawer/osmdiffs/issues/1292). Measure the
+   [#1115](https://github.com/brawer/osmdiffs/issues/1115). Measure the
    tiles again. From the measurements above, we expect a z14 tile to
    shrink from 6.0 KB to about 3 KB, roughly half.
 9. **App: remove the old code path**
