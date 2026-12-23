@@ -1989,6 +1989,9 @@ fn create(members: &[&Candidate], ctx: &CreateContext) -> std::result::Result<Ed
     {
         warnings.push(Warning::bare("hours_outside_host"));
     }
+    // Such as `datum_converted`: the create's position is the one we
+    // converted.
+    warnings.extend(super::position_warnings(members.iter().map(|c| &c.source)));
     warnings.sort();
     warnings.dedup();
     let changes: Vec<Change> = tags

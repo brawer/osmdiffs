@@ -204,7 +204,10 @@ AllThePlaces position was corrected before matching, as
 [`conflated.parquet`](CONFLATED_PARQUET.md) explains; then
 `atp_geometry` and `distance_m` are of the corrected position, and
 `position_shift_deg` says how many degrees of longitude it was moved
-east. Both are null otherwise, which is nearly always.
+east. Both are null otherwise, which is nearly always. Such an edit
+also has the warning `position_corrected`, which tools should read
+instead, since these two fields will go
+([#1323](https://github.com/brawer/osmdiffs/issues/1323)).
 
 A source's `fid` is the ordinal of its row in
 [`conflated.parquet`](CONFLATED_PARQUET.md), counted from 0. It is
@@ -374,7 +377,11 @@ with the params `["email"]`, or `side_nearby` with
 [`conflated.parquet`'s Warnings](CONFLATED_PARQUET.md#warnings). Tools
 should ignore codes they don't know, since we will add more.
 
-Warnings appear on an edit whose other changes still go out.
+Warnings appear on an edit whose other changes still go out. An edit
+from a source whose position we moved, by `position_corrected` or
+`datum_converted`, carries that warning, whatever it changes; an
+address warning such as `side_nearby` comes only with a change of
+`addr:street` or `addr:housenumber`.
 
 ## New places
 

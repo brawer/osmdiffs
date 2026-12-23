@@ -9,7 +9,6 @@ use arrow::array::{
 use arrow_buffer::builder::NullBufferBuilder;
 use arrow_schema::{DataType, Field, SchemaRef};
 use deepsize::DeepSizeOf;
-use geo::Centroid;
 use parquet::{
     arrow::{ArrowWriter, arrow_writer::ArrowWriterOptions},
     basic::{Compression, ZstdLevel},
@@ -26,7 +25,7 @@ use std::{
 };
 
 use super::ConflatedFeature;
-use super::address::Address;
+use super::address::{Address, address_line};
 use super::address_context::{AddressContext, Region};
 use super::similar::Similar;
 use super::warning::Warning;
@@ -58,6 +57,9 @@ pub struct ParquetWriter {
     atp_fetched_timestamps: TimestampMillisecondBuilder,
     atp_fetched_spiders: StringBuilder,
     atp_fetched_source_uris: StringBuilder,
+    atp_address_line_present: NullBufferBuilder,
+    atp_address_line_texts: StringBuilder,
+    atp_address_line_unparsed: ListBuilder<UInt32Builder>,
     atp_geometries: BinaryBuilder,
     // Per-type counts and largest-geometry tracking for this column,
     // across the whole file -- becomes this column's `geometry_types` in
@@ -93,8 +95,6 @@ pub struct ParquetWriter {
 
     address_present: NullBufferBuilder,
     address_tags: MapBuilder<StringBuilder, StringBuilder>,
-    address_lines: StringBuilder,
-    address_unparsed: ListBuilder<UInt32Builder>,
     context_present: NullBufferBuilder,
     context_country: RegionBuilder,
     context_state: RegionBuilder,
@@ -290,21 +290,23 @@ impl RegionBuilder {
     }
 }
 
-/// Appends `address.unparsed`, an empty list if all of the line was
-/// understood or there is no line; see [Address::unparsed_runs].
-/// Whether ATP's tag `key=value` is an unsplit address line that the
-/// row's `address.line` already carries, so that `atp.tags` leaves it
-/// out. A line that no `address` carries, because no street matched,
-/// stays in `atp.tags`.
+/// Whether ATP's tag `key=value` is the unsplit address line that
+/// `atp.address_line` carries, so that `atp.tags` leaves it out.
+/// `addr:street` is a tag that OSM has too, so it stays, even when it
+/// is the line.
 fn is_carried_address_line(key: &str, value: &str, address_line: Option<&str>) -> bool {
-    matches!(key, "addr:street_address" | "addr:full") && address_line == Some(value)
+    matches!(key, "addr:street_address" | "addr:full") && address_line == Some(value.trim())
 }
 
-fn append_unparsed(builder: &mut ListBuilder<UInt32Builder>, address: Option<&Address>) {
-    for run in address.map(Address::unparsed_runs).unwrap_or_default() {
-        builder.values().append_value(run);
+/// `atp.address_line.unparsed` for `line`, given the row's `address`:
+/// the runs of [Address::unparsed_runs] if the address was split from
+/// the line, or else `[0]`, the whole line as one unparsed run, since
+/// no street matched and nothing of it went into a tag.
+fn unparsed_runs(line: &str, address: Option<&Address>) -> Vec<u32> {
+    match address {
+        Some(address) if address.line.as_deref() == Some(line) => address.unparsed_runs(),
+        _ => vec![0],
     }
-    builder.append(true);
 }
 
 /// Appends `similar` to `builder`, a null if there is none.
@@ -471,6 +473,14 @@ impl ParquetWriter {
                 /* item_capacity */ max_rows_per_group,
                 /* data_capacity */ 64 * 1024,
             ),
+            atp_address_line_present: NullBufferBuilder::new(max_rows_per_group),
+            atp_address_line_texts: StringBuilder::with_capacity(
+                /* item_capacity */ max_rows_per_group,
+                /* data_capacity */ 32 * 1024,
+            ),
+            atp_address_line_unparsed: ListBuilder::new(UInt32Builder::new()).with_field(
+                Field::new("item", DataType::UInt32, /* nullable */ false),
+            ),
 
             // Most ATP geometries are points, which need 21 bytes in WKB encoding.
             atp_geometries: BinaryBuilder::with_capacity(
@@ -538,12 +548,6 @@ impl ParquetWriter {
 
             address_present: NullBufferBuilder::new(max_rows_per_group),
             address_tags: Self::new_key_value_map_builder(max_rows_per_group),
-            address_lines: StringBuilder::with_capacity(max_rows_per_group, 0),
-            address_unparsed: ListBuilder::new(UInt32Builder::new()).with_field(Field::new(
-                "item",
-                DataType::UInt32,
-                /* nullable */ false,
-            )),
             context_present: NullBufferBuilder::new(max_rows_per_group),
             context_country: RegionBuilder::new(max_rows_per_group),
             context_state: RegionBuilder::new(max_rows_per_group),
@@ -554,6 +558,26 @@ impl ParquetWriter {
     fn column_path(name: &str) -> ColumnPath {
         let parts: Vec<String> = name.split('.').map(String::from).collect();
         ColumnPath::from(parts)
+    }
+
+    /// Appends `atp.address_line`: null without a `line`, else its
+    /// text and which parts of it weren't understood, given the row's
+    /// `address`; see [unparsed_runs].
+    fn append_address_line(&mut self, line: Option<&str>, address: Option<&Address>) {
+        match line {
+            Some(line) => {
+                self.atp_address_line_present.append_non_null();
+                self.atp_address_line_texts.append_value(line);
+                let runs = unparsed_runs(line, address);
+                self.atp_address_line_unparsed.values().append_slice(&runs);
+            }
+            None => {
+                self.atp_address_line_present.append_null();
+                // Non-null fields, masked by the null of `address_line`.
+                self.atp_address_line_texts.append_value("");
+            }
+        }
+        self.atp_address_line_unparsed.append(true);
     }
 
     /// Appends `address.context`: null without a context, and in it
@@ -620,7 +644,8 @@ impl ParquetWriter {
 
         if let Some(atp_spider) = row.atp_spider {
             self.atp_present.append_non_null();
-            let address_line = row.address.as_ref().and_then(|a| a.line.as_deref());
+            let address_line = address_line(&row.atp_tags);
+            self.append_address_line(address_line, row.address.as_ref());
             for (key, value) in row.atp_tags.iter() {
                 if is_carried_address_line(key, value, address_line) {
                     continue;
@@ -650,6 +675,7 @@ impl ParquetWriter {
             self.atp_fetched_timestamps.append_value(0);
             self.atp_fetched_spiders.append_value("");
             self.atp_fetched_source_uris.append_null();
+            self.append_address_line(None, None);
             self.atp_geometries.append_null();
         }
 
@@ -761,8 +787,7 @@ impl ParquetWriter {
 
         self.importance.append_value(importance);
 
-        // An address with only a context has no tags, no line, and
-        // nothing unparsed.
+        // An address with only a context has no tags.
         match (row.address, &row.address_context) {
             (Some(address), _) => {
                 self.address_present.append_non_null();
@@ -771,20 +796,14 @@ impl ParquetWriter {
                     self.address_tags.values().append_value(value);
                 }
                 self.address_tags.append(true)?;
-                append_unparsed(&mut self.address_unparsed, Some(&address));
-                self.address_lines.append_option(address.line);
             }
             (None, Some(_)) => {
                 self.address_present.append_non_null();
                 self.address_tags.append(true)?;
-                self.address_lines.append_null();
-                append_unparsed(&mut self.address_unparsed, None);
             }
             (None, None) => {
                 self.address_present.append_null();
                 self.address_tags.append(false)?;
-                self.address_lines.append_null();
-                append_unparsed(&mut self.address_unparsed, None);
             }
         }
         self.append_context(row.address_context.as_ref());
@@ -900,11 +919,30 @@ impl ParquetWriter {
             None, // atp.fetched is never null when atp itself is present
         );
 
+        let address_line_fields = match atp_fields
+            .iter()
+            .find(|f| f.name() == "address_line")
+            .expect("atp.address_line field")
+            .data_type()
+        {
+            DataType::Struct(fields) => fields.clone(),
+            _ => panic!("field \"atp.address_line\" must be DataType::Struct"),
+        };
+        let address_line_struct = StructArray::try_new(
+            address_line_fields,
+            vec![
+                Arc::new(self.atp_address_line_texts.finish()) as ArrayRef,
+                Arc::new(self.atp_address_line_unparsed.finish()) as ArrayRef,
+            ],
+            self.atp_address_line_present.finish(),
+        )?;
+
         let atp_struct = StructArray::try_new(
             atp_fields.clone(),
             vec![
                 Arc::new(self.atp_tags.finish()) as ArrayRef,
                 Arc::new(atp_fetched_struct) as ArrayRef,
+                Arc::new(address_line_struct) as ArrayRef,
             ],
             self.atp_present.finish(),
         )?;
@@ -1025,8 +1063,6 @@ impl ParquetWriter {
             address_fields.clone(),
             vec![
                 Arc::new(self.address_tags.finish()) as ArrayRef,
-                Arc::new(self.address_lines.finish()) as ArrayRef,
-                Arc::new(self.address_unparsed.finish()) as ArrayRef,
                 Arc::new(context_struct) as ArrayRef,
             ],
             self.address_present.finish(),
@@ -1079,6 +1115,12 @@ impl ParquetRow {
         let osm = cf.osm;
         let score = cf.score;
         let matching = cf.matching;
+        let mut warnings: Vec<Warning> = cf
+            .address
+            .as_ref()
+            .map(|a| a.warnings.clone())
+            .unwrap_or_default();
+        warnings.extend(super::warning::position_warnings(atp.as_ref(), &matching));
 
         let mut distance_m = None;
         let mut agreeing = Vec::new();
@@ -1107,25 +1149,22 @@ impl ParquetRow {
             );
         }
 
-        // Internal sort key. Available for free from `atp`. OSM-only
-        // rows (deletion candidates, see `conflate::deletion`) are
-        // rare, so for them it's fine to decode the geometry and
-        // compute a centroid: Feature carries no precomputed position
-        // the way Place does (see
-        // https://github.com/brawer/osmdiffs/issues/662).
-        let s2_cell_id = if let Some(ref atp) = atp {
+        // Internal sort key: the OSM element's centroid, else the ATP
+        // position. Sorting by the OSM position first keeps all rows
+        // of one OSM element next to each other, so that the sources
+        // of an edit get consecutive `fid`s (#1317). Both positions
+        // come for free: `OsmFeatureIndex` stores the centroid it
+        // computed for its own sort with each feature, and a `Place`
+        // carries its cell. A feature with no centroid (0) falls back
+        // to the ATP position.
+        let osm_s2_cell_id = osm.as_ref().map_or(0, |f| f.centroid_s2_cell_id);
+        let s2_cell_id = if osm_s2_cell_id != 0 {
+            osm_s2_cell_id
+        } else if let Some(ref atp) = atp {
             atp.s2_cell_id
         } else if let Some(ref feature) = osm {
-            let candidate = OsmCandidate {
-                feature,
-                strings: osm_strings,
-            };
-            let centroid = candidate.geometry()?.centroid().with_context(|| {
-                let (osm_type, osm_id) = decode_member_id(feature.id);
-                format!("OSM feature {osm_type}/{osm_id} geometry has no centroid")
-            })?;
-            let ll = s2::latlng::LatLng::from_degrees(centroid.y(), centroid.x());
-            s2::cellid::CellID::from(ll).0
+            let (osm_type, osm_id) = decode_member_id(feature.id);
+            anyhow::bail!("OSM feature {osm_type}/{osm_id} geometry has no centroid")
         } else {
             anyhow::bail!("ConflatedRow must not have atp and osm both None")
         };
@@ -1239,11 +1278,7 @@ impl ParquetRow {
             distance_m,
             agreeing,
             disagreeing,
-            warnings: cf
-                .address
-                .as_ref()
-                .map(|a| a.warnings.clone())
-                .unwrap_or_default(),
+            warnings,
             address: cf.address,
             address_context: cf.address_context,
         })
@@ -1308,7 +1343,27 @@ mod schema {
             NOT_NULLABLE,
         );
 
-        let atp = Field::new_struct("atp", vec![new_key_value_field("tags"), fetched], NULLABLE);
+        // The one-line address that AllThePlaces gave, if any, and the
+        // parts of it that went into no tag of `address`, as run
+        // lengths; see `conflate::address`.
+        let address_line = Field::new_struct(
+            "address_line",
+            vec![
+                Field::new("text", DataType::Utf8, NOT_NULLABLE),
+                Field::new_list(
+                    "unparsed",
+                    Field::new("item", DataType::UInt32, NOT_NULLABLE),
+                    NOT_NULLABLE,
+                ),
+            ],
+            NULLABLE,
+        );
+
+        let atp = Field::new_struct(
+            "atp",
+            vec![new_key_value_field("tags"), fetched, address_line],
+            NULLABLE,
+        );
 
         // Top-level, not nested inside `atp`/`osm` -- GeoParquet
         // requires geometry columns to live at the schema root (a
@@ -1400,9 +1455,9 @@ mod schema {
         );
 
         // The street and house number of the ATP feature, as OSM would
-        // tag them; empty unless OSM confirmed the street. `line` is the
-        // one-line address they came from, if any, and `unparsed` the
-        // parts of it that went into no tag. See `conflate::address`.
+        // tag them; empty unless OSM confirmed the street. The one-line
+        // address they came from is in `atp.address_line`. See
+        // `conflate::address`.
         // `context` is what a formatter needs besides, looked up at the
         // feature's location: for now, the country and the state, by
         // ISO 3166 code and Wikidata item. See
@@ -1426,16 +1481,7 @@ mod schema {
         );
         let address = Field::new_struct(
             "address",
-            vec![
-                new_key_value_field("tags"),
-                Field::new("line", DataType::Utf8, NULLABLE),
-                Field::new_list(
-                    "unparsed",
-                    Field::new("item", DataType::UInt32, NOT_NULLABLE),
-                    NOT_NULLABLE,
-                ),
-                context,
-            ],
+            vec![new_key_value_field("tags"), context],
             NULLABLE,
         );
 
@@ -1543,6 +1589,7 @@ mod tests {
             shape_wkb: crate::geometry::encode_wkb(&geo::Geometry::from(geo::Point::new(0.0, 0.0))),
             fetched: UtcTimestamp(time::UtcDateTime::from_unix_timestamp(0).expect("epoch")),
             source_uri: None,
+            converted_from: None,
         };
         let osm = Feature {
             id: 6_870_158_061, // node/687015806, Feature.id-encoded
@@ -1557,6 +1604,40 @@ mod tests {
             address: None,
             address_context: None,
         }
+    }
+
+    /// A row whose ATP position we converted from another datum, and
+    /// matched at the position corrected for a Google Maps camera
+    /// center, carries both warnings.
+    #[test]
+    fn from_conflated_warns_about_moved_positions() {
+        let dir = TempDir::new().expect("tempdir");
+        let pool = new_string_pool(&dir);
+        let mut cf = conflated_node_687015806(0);
+        let row = ParquetRow::from_conflated(cf, &pool).expect("row");
+        assert!(row.warnings.is_empty());
+
+        cf = conflated_node_687015806(0);
+        if let Some(atp) = cf.atp.as_mut() {
+            atp.converted_from = Some("bd09".to_string());
+        }
+        cf.matching = cf.matching.at_camera_corrected(0.000_123_4);
+        let row = ParquetRow::from_conflated(cf, &pool).expect("row");
+        assert_eq!(
+            row.warnings,
+            [
+                Warning::with_param("datum_converted", "bd09"),
+                Warning::new(
+                    "position_corrected",
+                    vec!["google_camera".to_string(), "0.0001234".to_string()]
+                ),
+            ]
+        );
+        // Kept until #1323.
+        assert_eq!(
+            row.matching.position.as_deref(),
+            Some("google_camera_coords")
+        );
     }
 
     /// A row with only an `address.context` gets an `address` with
@@ -1636,8 +1717,106 @@ mod tests {
         Ok(())
     }
 
+    /// `atp.address_line` carries the one-line address, with or
+    /// without an `address`, and `atp.tags` leave it out.
     #[test]
-    fn atp_tags_leave_out_address_line_that_address_carries() {
+    fn writes_atp_address_line() -> Result<()> {
+        use super::super::address::UnparsedPart;
+        use arrow::array::{Array, AsArray};
+        use arrow::datatypes::UInt32Type;
+        use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+        let dir = TempDir::new()?;
+        let pool = new_string_pool(&dir);
+        let path = dir.path().join("conflated.parquet");
+        let mut writer = ParquetWriter::create(&path, 10, "{}")?;
+        let with_tags = |tags: &[(&str, &str)]| {
+            let mut cf = conflated_node_687015806(0);
+            cf.osm = None;
+            cf.atp.as_mut().expect("atp").tags = tags
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            cf
+        };
+        // Split, with `Halle 3` unparsed; ATP's other line stays.
+        let mut split = with_tags(&[
+            ("addr:full", "Müllerstr. 10, 13353 Berlin"),
+            ("addr:street_address", "Müllerstr. 10, Halle 3"),
+        ]);
+        split.address = Some(Address {
+            tags: vec![
+                ("addr:housenumber".to_string(), "10".to_string()),
+                ("addr:street".to_string(), "Müllerstraße".to_string()),
+            ],
+            line: Some("Müllerstr. 10, Halle 3".to_string()),
+            unparsed: vec![UnparsedPart {
+                text: "Halle 3".to_string(),
+                start: 15,
+                end: 22,
+            }],
+            warnings: Vec::new(),
+        });
+        // No street matched: all of the line is unparsed.
+        let unmatched = with_tags(&[("addr:full", " The Mall "), ("shop", "bakery")]);
+        // Street and house number apart: no line.
+        let apart = with_tags(&[("addr:housenumber", "5"), ("addr:street", "Hauptstrasse")]);
+        for cf in [split, unmatched, apart] {
+            writer.write(ParquetRow::from_conflated(cf, &pool)?, 0.5)?;
+        }
+        writer.close()?;
+
+        let file = File::open(&path)?;
+        let batch = ParquetRecordBatchReaderBuilder::try_new(file)?
+            .build()?
+            .next()
+            .expect("a batch")?;
+        let atp = batch.column_by_name("atp").expect("atp").as_struct();
+        let line = atp.column_by_name("address_line").expect("address_line");
+        let line = line.as_struct();
+        assert_eq!(
+            (0..3).map(|i| line.is_valid(i)).collect::<Vec<_>>(),
+            [true, true, false]
+        );
+        let text = line
+            .column_by_name("text")
+            .expect("text")
+            .as_string::<i32>();
+        assert_eq!(
+            (text.value(0), text.value(1)),
+            ("Müllerstr. 10, Halle 3", "The Mall")
+        );
+        let unparsed = line
+            .column_by_name("unparsed")
+            .expect("unparsed")
+            .as_list::<i32>();
+        let runs = |i: usize| -> Vec<u32> {
+            unparsed
+                .value(i)
+                .as_primitive::<UInt32Type>()
+                .values()
+                .to_vec()
+        };
+        assert_eq!((runs(0), runs(1)), (vec![15], vec![0]));
+        let tags = atp.column_by_name("tags").expect("tags").as_map();
+        let keys = |i: usize| -> Vec<String> {
+            let entry = tags.value(i);
+            let keys = entry.column(0).as_string::<i32>();
+            (0..keys.len()).map(|j| keys.value(j).to_string()).collect()
+        };
+        assert_eq!(keys(0), ["addr:full"]);
+        assert_eq!(keys(1), ["shop"]);
+        assert_eq!(keys(2), ["addr:housenumber", "addr:street"]);
+        let address = batch
+            .column_by_name("address")
+            .expect("address")
+            .as_struct();
+        assert!(address.column_by_name("line").is_none());
+        assert!(address.column_by_name("unparsed").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn atp_tags_leave_out_address_line() {
         let line = Some("Müllerstr. 10");
         assert!(is_carried_address_line(
             "addr:street_address",
@@ -1645,6 +1824,11 @@ mod tests {
             line
         ));
         assert!(is_carried_address_line("addr:full", "Müllerstr. 10", line));
+        assert!(is_carried_address_line(
+            "addr:full",
+            " Müllerstr. 10 ",
+            line
+        ));
         // Another line than the one `address` was split from stays.
         assert!(!is_carried_address_line(
             "addr:full",
@@ -1657,7 +1841,7 @@ mod tests {
             "Müllerstr. 10",
             line
         ));
-        // Without an `address`, the line stays in `atp.tags`.
+        // Without a line, nothing is left out.
         assert!(!is_carried_address_line(
             "addr:street_address",
             "Müllerstr. 10",
@@ -1729,5 +1913,37 @@ mod tests {
         let message = format!("{err:#}");
         assert!(message.contains("node/687015806"), "{message}");
         assert!(!message.contains("6870158061"), "{message}");
+    }
+
+    /// The sort key is the OSM element's centroid when it has one, so
+    /// that all rows of one OSM element sort next to each other (#1317),
+    /// and the ATP position otherwise.
+    #[test]
+    fn from_conflated_sorts_by_osm_centroid_first() {
+        let dir = TempDir::new().expect("tempdir");
+        let pool = new_string_pool(&dir);
+
+        let mut cf = conflated_node_687015806(0);
+        cf.osm.as_mut().unwrap().centroid_s2_cell_id = 42;
+        let row = ParquetRow::from_conflated(cf, &pool).expect("row");
+        assert_eq!(row.s2_cell_id.get(), 42);
+
+        // No OSM centroid: fall back to the ATP position.
+        let cf = conflated_node_687015806(0);
+        let row = ParquetRow::from_conflated(cf, &pool).expect("row");
+        assert_eq!(row.s2_cell_id.get(), 1);
+
+        // No OSM match at all: the ATP position.
+        let mut cf = conflated_node_687015806(0);
+        cf.osm = None;
+        let row = ParquetRow::from_conflated(cf, &pool).expect("row");
+        assert_eq!(row.s2_cell_id.get(), 1);
+
+        // OSM only, with no centroid: an error naming the element.
+        let mut cf = conflated_node_687015806(0);
+        cf.atp = None;
+        let err = ParquetRow::from_conflated(cf, &pool).unwrap_err();
+        let message = format!("{err:#}");
+        assert!(message.contains("node/687015806"), "{message}");
     }
 }
