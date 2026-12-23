@@ -2676,9 +2676,18 @@ enum Parts<'a> {
 /// without `addr:housenumber`, else `addr:street_address`, else
 /// `addr:full`, as [split] reads them.
 fn one_line(atp: &Place) -> Option<&str> {
+    address_line(&atp.tags)
+}
+
+/// The one-line address in the ATP `tags`: `addr:street`,
+/// `addr:street_address` or `addr:full`, the first of these that is
+/// given, trimmed; `None` if the tags give `addr:street` and
+/// `addr:housenumber` apart, or none of them. It is the line that an
+/// [Address] is split from, and goes into `atp.address_line` of
+/// `conflated.parquet`.
+pub(super) fn address_line(tags: &[(String, String)]) -> Option<&str> {
     let tag = |key: &str| {
-        atp.tags
-            .iter()
+        tags.iter()
             .find(|(k, _)| k == key)
             .map(|(_, v)| v.trim())
             .filter(|v| !v.is_empty())

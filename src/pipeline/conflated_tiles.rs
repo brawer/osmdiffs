@@ -76,8 +76,9 @@ use super::tiles::round_importance;
 use crate::matchers::is_kind_key;
 use crate::pipeline::warning::{self, Warning};
 use crate::utils::parquet::{
-    get_binary, get_f32, get_f32_if_present, get_optional_f32, get_optional_string, get_string,
-    get_string_if_present, get_struct, get_tags, get_u32, get_u64,
+    get_address_line, get_binary, get_f32, get_f32_if_present, get_optional_f32,
+    get_optional_string, get_string, get_string_if_present, get_struct, get_tags, get_u32, get_u64,
+    with_address_line,
 };
 use crate::{TileLayer, make_progress_bar};
 use anyhow::{Context, Result};
@@ -989,12 +990,19 @@ fn extract_conflated_tile_row(batch: &RecordBatch, row: usize) -> Result<TileRow
         Some(osm_side(batch, osm, row)?)
     };
 
+    // Without `address` tags, the tiles show the one-line address
+    // among AllThePlaces' tags, where it was before #1318.
+    let address = address_tags(batch, row)?;
+    let mut atp_tags = get_tags(atp, "tags", row)?;
+    if address.is_none() {
+        atp_tags = with_address_line(atp_tags, get_address_line(atp, row)?.as_ref());
+    }
     Ok(TileRow::Atp(ConflatedTileRow {
         spider: get_string(fetched, "spider", row)?,
         relation,
         importance: get_f32(batch, "importance", row)?,
-        atp_tags: get_tags(atp, "tags", row)?,
-        address: address_tags(batch, row)?,
+        atp_tags,
+        address,
         warnings: warning::read_if_present(batch, row)?,
         atp_geometry_wkb: get_binary(batch, "atp_geometry", row)?,
         osm,

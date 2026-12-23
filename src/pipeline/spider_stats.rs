@@ -27,7 +27,9 @@ use crate::matchers::contact::{normalize_email, normalize_url, parse_phone_numbe
 use crate::matchers::parse_wikidata_ids;
 use crate::utils::countries::{Country, country};
 use crate::utils::opening_hours;
-use crate::utils::parquet::{get_binary, get_string, get_struct, get_tags, get_u64};
+use crate::utils::parquet::{
+    AddressLine, get_address_line, get_binary, get_string, get_struct, get_tags, get_u64,
+};
 use anyhow::{Context, Result};
 use arrow::array::{
     Array, ArrayBuilder, ArrayRef, Float32Array, Float32Builder, ListArray, ListBuilder,
@@ -341,7 +343,8 @@ enum AddressState {
     /// it, or no street of that name is unique nearby in OSM.
     FineUnparsed,
     /// A fine `address` was found, but some of the one-line address
-    /// went into none of its tags: `address.unparsed` isn't empty.
+    /// went into none of its tags: `atp.address_line.unparsed` isn't
+    /// empty.
     PartlyParsed,
     /// A fine `address` was found, and all of the one-line address was
     /// understood, or ATP gave street and house number apart.
@@ -1012,17 +1015,19 @@ fn row_info(batch: &RecordBatch, row: usize) -> Result<RowInfo> {
         atp_ref: atp_tag_refs()
             .find(|(k, v)| *k == "ref" && !v.trim().is_empty())
             .map(|(_, v)| v.to_string()),
-        address: address_state(batch, row, &atp_tags)?,
+        address: address_state(batch, row, &atp_tags, get_address_line(atp, row)?.as_ref())?,
     })
 }
 
 /// What became of the address of the ATP feature of `row`, whose tags
-/// are `atp_tags`, or `None` if `batch` has no `address` column, as in
-/// files from before brawer/osmdiffs#1158.
+/// are `atp_tags` and whose one-line address is `line`
+/// (`atp.address_line`), or `None` if `batch` has no `address` column,
+/// as in files from before brawer/osmdiffs#1158.
 fn address_state(
     batch: &RecordBatch,
     row: usize,
     atp_tags: &[(String, String)],
+    line: Option<&AddressLine>,
 ) -> Result<Option<AddressState>> {
     let Some(address) = batch.column_by_name("address") else {
         return Ok(None);
@@ -1041,7 +1046,7 @@ fn address_state(
         false => get_tags(address, "tags", row)?,
     };
     if tags.is_empty() {
-        return Ok(Some(if has(atp_tags, &FINE_ATP_KEYS) {
+        return Ok(Some(if line.is_some() || has(atp_tags, &FINE_ATP_KEYS) {
             AddressState::FineUnparsed
         } else if has(atp_tags, &COARSE_KEYS) {
             AddressState::Coarse
@@ -1052,16 +1057,23 @@ fn address_state(
     if !has(&tags, &FINE_KEYS) {
         return Ok(Some(AddressState::Coarse));
     }
-    let unparsed = address
-        .column_by_name("unparsed")
-        .context("address has no unparsed")?
-        .as_any()
-        .downcast_ref::<ListArray>()
-        .context("address.unparsed is not a list")?;
-    Ok(Some(if unparsed.value_length(row) == 0 {
-        AddressState::Parsed
-    } else {
+    // Files from before brawer/osmdiffs#1318 have the unparsed runs
+    // in `address.unparsed`, not in `atp.address_line.unparsed`.
+    let partly = match address.column_by_name("unparsed") {
+        Some(unparsed) => {
+            unparsed
+                .as_any()
+                .downcast_ref::<ListArray>()
+                .context("address.unparsed is not a list")?
+                .value_length(row)
+                > 0
+        }
+        None => line.is_some_and(|l| !l.unparsed.is_empty()),
+    };
+    Ok(Some(if partly {
         AddressState::PartlyParsed
+    } else {
+        AddressState::Parsed
     }))
 }
 
@@ -2063,71 +2075,103 @@ mod tests {
     fn test_address_state() -> Result<()> {
         use arrow::array::{ListBuilder, StructArray, UInt32Builder};
         use arrow::buffer::NullBuffer;
-        // The `address` of each row: found tags and unparsed runs, or
-        // `None` for none.
+        // The found tags of the `address` of each row, or `None` for
+        // none.
         let found = [("addr:housenumber", "5"), ("addr:street", "Hauptstrasse")];
-        type Found<'a> = (&'a [(&'a str, &'a str)], &'a [u32]);
-        let rows: [Option<Found>; 5] = [
-            Some((&found, &[])),
-            Some((&found, &[4])),
+        let rows: [Option<&[(&str, &str)]>; 5] = [
+            Some(&found),
+            Some(&found),
             // Only a street, as from `Cumhuriyet Mh. Karlıdere Cd.`.
-            Some((&[("addr:street", "Karlıdere Caddesi")], &[])),
+            Some(&[("addr:street", "Karlıdere Caddesi")]),
             None,
             None,
         ];
-        let mut tags_builder = MapBuilder::new(None, StringBuilder::new(), StringBuilder::new());
-        let mut unparsed = ListBuilder::new(UInt32Builder::new());
-        for row in &rows {
-            let (tags, runs) = row.unwrap_or((&[], &[]));
-            for (k, v) in tags {
-                tags_builder.keys().append_value(k);
-                tags_builder.values().append_value(v);
+        // `with_unparsed` gives the file `address.unparsed`, as before
+        // brawer/osmdiffs#1318, with `[4]` in row 1.
+        let batch = |with_unparsed: bool| -> Result<RecordBatch> {
+            let mut tags_builder =
+                MapBuilder::new(None, StringBuilder::new(), StringBuilder::new());
+            let mut unparsed = ListBuilder::new(UInt32Builder::new());
+            for (i, row) in rows.iter().enumerate() {
+                for (k, v) in row.unwrap_or(&[]) {
+                    tags_builder.keys().append_value(k);
+                    tags_builder.values().append_value(v);
+                }
+                tags_builder.append(row.is_some())?;
+                if i == 1 {
+                    unparsed.values().append_value(4);
+                }
+                unparsed.append(true);
             }
-            tags_builder.append(row.is_some())?;
-            unparsed.values().append_slice(runs);
-            unparsed.append(true);
-        }
-        let tags_array: ArrayRef = Arc::new(tags_builder.finish());
-        let unparsed: ArrayRef = Arc::new(unparsed.finish());
-        let address = StructArray::try_new(
-            Fields::from(vec![
-                Field::new("tags", tags_array.data_type().clone(), true),
-                Field::new("unparsed", unparsed.data_type().clone(), false),
-            ]),
-            vec![tags_array, unparsed],
-            Some(NullBuffer::from(
-                rows.iter().map(Option::is_some).collect::<Vec<_>>(),
-            )),
-        )?;
-        let batch = RecordBatch::try_from_iter([("address", Arc::new(address) as ArrayRef)])?;
+            let tags_array: ArrayRef = Arc::new(tags_builder.finish());
+            let unparsed: ArrayRef = Arc::new(unparsed.finish());
+            let mut fields = vec![Field::new("tags", tags_array.data_type().clone(), true)];
+            let mut columns = vec![tags_array];
+            if with_unparsed {
+                fields.push(Field::new("unparsed", unparsed.data_type().clone(), false));
+                columns.push(unparsed);
+            }
+            let address = StructArray::try_new(
+                Fields::from(fields),
+                columns,
+                Some(NullBuffer::from(
+                    rows.iter().map(Option::is_some).collect::<Vec<_>>(),
+                )),
+            )?;
+            Ok(RecordBatch::try_from_iter([(
+                "address",
+                Arc::new(address) as ArrayRef,
+            )])?)
+        };
+        let (batch, old_batch) = (batch(false)?, batch(true)?);
         let tags = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
             pairs
                 .iter()
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect()
         };
-        let state = |row: usize, atp: &[(&str, &str)]| address_state(&batch, row, &tags(atp));
-        let line = [("addr:street_address", "Hauptstrasse 5")];
-        assert_eq!(state(0, &line)?, Some(AddressState::Parsed));
-        assert_eq!(state(1, &line)?, Some(AddressState::PartlyParsed));
-        let turkish = [("addr:full", "Cumhuriyet Mh. Karlıdere Cd.")];
-        assert_eq!(state(2, &turkish)?, Some(AddressState::Coarse));
+        let line = |text: &str, unparsed: &[u32]| AddressLine {
+            text: text.to_string(),
+            unparsed: unparsed.to_vec(),
+        };
+        let state = |row: usize, atp: &[(&str, &str)], line: Option<AddressLine>| {
+            address_state(&batch, row, &tags(atp), line.as_ref())
+        };
+        let parsed = Some(line("Hauptstrasse 5", &[]));
+        let partly = Some(line("Hauptstrasse 5, Halle 3", &[16]));
+        assert_eq!(state(0, &[], parsed.clone())?, Some(AddressState::Parsed));
+        assert_eq!(
+            state(0, &[], partly.clone())?,
+            Some(AddressState::PartlyParsed)
+        );
+        // Split from `addr:street` and `addr:housenumber`: no line.
+        assert_eq!(state(0, &found, None)?, Some(AddressState::Parsed));
+        let turkish = Some(line("Cumhuriyet Mh. Karlıdere Cd.", &[]));
+        assert_eq!(state(2, &[], turkish)?, Some(AddressState::Coarse));
         // Rows 3 and 4 have no `address`.
         let none = Some(AddressState::NoAddress);
-        assert_eq!(state(3, &[("name", "Migros")])?, none);
-        assert_eq!(state(3, &[("addr:country", "CH")])?, none);
+        assert_eq!(state(3, &[("name", "Migros")], None)?, none);
+        assert_eq!(state(3, &[("addr:country", "CH")], None)?, none);
         let city = [("addr:city", "Zürich"), ("addr:postcode", "8001")];
-        assert_eq!(state(3, &city)?, Some(AddressState::Coarse));
+        assert_eq!(state(3, &city, None)?, Some(AddressState::Coarse));
         let unparsed = Some(AddressState::FineUnparsed);
-        assert_eq!(state(3, &[("addr:full", "The Mall")])?, unparsed);
-        assert_eq!(state(3, &[("addr:housenumber", "5")])?, unparsed);
-        assert_eq!(state(4, &line)?, unparsed);
+        assert_eq!(state(3, &city, Some(line("The Mall", &[0])))?, unparsed);
+        assert_eq!(state(3, &[("addr:housenumber", "5")], None)?, unparsed);
+        assert_eq!(state(4, &[], parsed.clone())?, unparsed);
+        // Before brawer/osmdiffs#1318: the runs in `address.unparsed`,
+        // and the line in `atp.tags` where no street matched.
+        let old =
+            |row: usize, atp: &[(&str, &str)]| address_state(&old_batch, row, &tags(atp), None);
+        assert_eq!(old(0, &[])?, Some(AddressState::Parsed));
+        assert_eq!(old(1, &[])?, Some(AddressState::PartlyParsed));
+        let line = [("addr:street_address", "Hauptstrasse 5")];
+        assert_eq!(old(4, &line)?, unparsed);
         // A `conflated.parquet` from before its `address` column.
         let old = RecordBatch::try_from_iter([(
             "x",
             Arc::new(StringArray::from(vec!["a"])) as ArrayRef,
         )])?;
-        assert_eq!(address_state(&old, 0, &tags(&line))?, None);
+        assert_eq!(address_state(&old, 0, &tags(&line), None)?, None);
         Ok(())
     }
 

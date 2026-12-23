@@ -383,8 +383,8 @@ of the first four, under the country its AllThePlaces feature lies in:
 Their sum over all countries is `rows`. `partly_parsed` counts some
 of the `fine` rows again: those where parts of the one-line address
 went into none of the tags, and aren't the feature's city or postcode
-either; see `address.unparsed` in
-[`CONFLATED_PARQUET.md`](CONFLATED_PARQUET.md#address).
+either; see `atp.address_line.unparsed` in
+[`CONFLATED_PARQUET.md`](CONFLATED_PARQUET.md#one-line-address).
 
 A spider with many `fine_unparsed` rows in a country where most
 spiders have few likely writes its addresses in an unusual way, or
