@@ -1311,6 +1311,39 @@ fn assert_details(workdir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The records of the block of `details.zip` (`zip`) that a feature
+/// with `properties` points to with `detail_offset` and
+/// `detail_length`, inflated as raw deflate, the way the webapp reads
+/// them after a click (#1322).
+fn detail_block(zip: &[u8], properties: &serde_json::Value) -> Result<Vec<serde_json::Value>> {
+    use std::io::Read;
+    let offset = properties["detail_offset"]
+        .as_u64()
+        .with_context(|| format!("no detail_offset: {properties}"))? as usize;
+    let len = properties["detail_length"]
+        .as_u64()
+        .with_context(|| format!("no detail_length: {properties}"))? as usize;
+    let mut text = String::new();
+    flate2::read::DeflateDecoder::new(&zip[offset..offset + len]).read_to_string(&mut text)?;
+    text.lines()
+        .map(|line| Ok(serde_json::from_str(line)?))
+        .collect()
+}
+
+/// Checks that `properties` (of an edit, with `id`, or of a context
+/// point, with `fid`) point to the block of `details.zip` (`zip`) that
+/// has the edit or the row.
+fn assert_points_to_detail(zip: &[u8], properties: &serde_json::Value) -> Result<()> {
+    let records = detail_block(zip, properties)?;
+    let found = if let Some(id) = properties.get("id") {
+        records.iter().any(|r| r["edit"]["id"] == *id)
+    } else {
+        records.iter().any(|r| r["fid"] == properties["fid"])
+    };
+    assert!(found, "not in the block it points to: {properties}");
+    Ok(())
+}
+
 /// Checks `edits-by-key.zip` the way the webapp reads it: `index.json`
 /// from the local header at the start of the file, and each key's
 /// deflated data at the offset the index gives. A spider's key has its
@@ -1319,6 +1352,7 @@ fn assert_details(workdir: &Path) -> Result<()> {
 fn assert_edits_by_key(workdir: &Path) -> Result<()> {
     use std::io::Read;
     let zip = std::fs::read(workdir.join("edits-by-key.zip"))?;
+    let details = std::fs::read(workdir.join("details.zip"))?;
     let u16_at = |at: usize| usize::from(u16::from_le_bytes([zip[at], zip[at + 1]]));
     let u32_at = |at: usize| u32::from_le_bytes(zip[at..at + 4].try_into().unwrap()) as usize;
     let inflate = |data: &[u8]| -> Result<serde_json::Value> {
@@ -1374,19 +1408,51 @@ fn assert_edits_by_key(workdir: &Path) -> Result<()> {
                     .collect();
                 props.sort();
                 let expected: &[&str] = if is_edit {
-                    &["action", "class", "icon", "id", "importance", "topics"]
+                    &[
+                        "action",
+                        "class",
+                        "detail_length",
+                        "detail_offset",
+                        "icon",
+                        "id",
+                        "importance",
+                        "topics",
+                    ]
                 } else if kind == "wikidata" {
                     // Only deletion candidates, which have no reason.
                     assert_eq!(f["properties"]["kind"], "deletion_candidate", "{f}");
                     wikidata_context.push(key.clone());
-                    &["class", "fid", "importance", "kind"]
+                    &[
+                        "class",
+                        "detail_length",
+                        "detail_offset",
+                        "fid",
+                        "importance",
+                        "kind",
+                    ]
                 } else if f["properties"]["kind"] == "deletion_candidate" {
                     spider_deletions.push(key.clone());
-                    &["class", "fid", "importance", "kind"]
+                    &[
+                        "class",
+                        "detail_length",
+                        "detail_offset",
+                        "fid",
+                        "importance",
+                        "kind",
+                    ]
                 } else {
-                    &["class", "fid", "importance", "kind", "reason"]
+                    &[
+                        "class",
+                        "detail_length",
+                        "detail_offset",
+                        "fid",
+                        "importance",
+                        "kind",
+                        "reason",
+                    ]
                 };
                 assert_eq!(props, expected, "{f}");
+                assert_points_to_detail(&details, &f["properties"])?;
                 let [x, y] = [0, 1].map(|i| f["geometry"]["coordinates"][i].as_f64().unwrap());
                 let bbox = &collection["bbox"];
                 assert!(bbox[0].as_f64().unwrap() <= x && x <= bbox[2].as_f64().unwrap());
@@ -1563,6 +1629,7 @@ fn assert_edits_tile_layers(workdir: &Path) -> Result<()> {
         );
     }
 
+    let details = std::fs::read(workdir.join("details.zip"))?;
     let detail = read_features("edits-detail.jsonl")?;
     let conflated_spiders = conflated_spiders(&workdir.join("conflated.parquet"))?;
     let (points, links): (Vec<_>, Vec<_>) = detail
@@ -1572,11 +1639,14 @@ fn assert_edits_tile_layers(workdir: &Path) -> Result<()> {
     for link in &links {
         assert_eq!(link["properties"]["part"], "link", "{link}");
         assert_eq!(link["geometry"]["type"], "LineString", "{link}");
+        assert!(link["properties"].get("detail_offset").is_none(), "{link}");
     }
     for point in &points {
         let props = &point["properties"];
         assert_eq!(point["geometry"]["type"], "Point", "{point}");
         assert!(props["id"].is_string(), "{props}");
+        // A click fetches the block with the edit in one request.
+        assert_points_to_detail(&details, props)?;
         let changes: serde_json::Value =
             serde_json::from_str(props["changes"].as_str().context("changes")?)?;
         assert!(
@@ -1666,6 +1736,7 @@ fn assert_edits_tile_layers(workdir: &Path) -> Result<()> {
     for feature in &context_detail {
         let props = &feature["properties"];
         assert!(props["fid"].is_u64(), "{props}");
+        assert_points_to_detail(&details, props)?;
         // No position in the fixtures was corrected.
         assert!(props.get("position").is_none(), "{props}");
         assert!(props.get("position_shift_deg").is_none(), "{props}");

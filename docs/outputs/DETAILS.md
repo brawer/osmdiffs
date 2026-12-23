@@ -35,8 +35,11 @@ order.
 * Every entry is dated with the release's timestamp, so that the same
   inputs give the same file.
 
-The map doesn't read the central directory. The points of the tiles
-are to say where their block's data starts and how long it is
+The map doesn't read the central directory. The points of the detail
+zooms of [`edits.pmtiles`](EDITS_TILES.md#details-after-a-click), and
+the features of the GeoJSON keys of `edits-by-key.zip`, say where
+their block's data starts and how long it is, in `detail_offset` and
+`detail_length`
 ([#1322](https://github.com/brawer/osmdiffs/issues/1322)). Without
 them, a reader finds a row in the last entry whose name isn't above the
 row's `fid`.

@@ -48,6 +48,7 @@
 //! behind it.
 
 use super::conflated_tiles::{DETAIL_MIN_ZOOM, geometry_to_geojson_line};
+use super::details::{BlockRef, Details};
 use super::edits::spill::Spill;
 use super::edits_tiles::{
     EDIT_COUNT_CELL_ZOOM_ATTR, EDIT_COUNT_CELLS_LAYER_NAME, EDIT_COUNT_CELLS_MAX_ZOOM,
@@ -156,6 +157,8 @@ struct KeyEdit {
     importance: f64,
     x: f64,
     y: f64,
+    /// Where the block with the edit is in `details.zip`.
+    detail: Option<BlockRef>,
 }
 
 impl KeyEdit {
@@ -169,6 +172,7 @@ impl KeyEdit {
             importance: round_importance(edit.importance),
             x: edit.point.x(),
             y: edit.point.y(),
+            detail: edit.detail,
         }
     }
 }
@@ -184,6 +188,8 @@ struct KeyContext {
     importance: f64,
     x: f64,
     y: f64,
+    /// Where the block with the point's row is in `details.zip`.
+    detail: Option<BlockRef>,
 }
 
 /// A line of the context layer's detail, as `edits_context` writes it;
@@ -224,6 +230,8 @@ struct ContextProperties {
     spider: Option<String>,
     wikidata: Option<String>,
     part: Option<String>,
+    detail_offset: Option<u64>,
+    detail_length: Option<u32>,
 }
 
 impl ContextLine {
@@ -264,6 +272,10 @@ impl ContextLine {
                 importance: p.importance,
                 x,
                 y,
+                detail: p
+                    .detail_offset
+                    .zip(p.detail_length)
+                    .map(|(offset, length)| BlockRef { offset, length }),
             },
         )))
     }
@@ -294,9 +306,10 @@ impl KeyFeature {
     /// `importance` (rounded to two decimals), as in the detail of
     /// `edits.pmtiles`; a context point has `fid`, `kind`, `reason`
     /// (but not a deletion candidate), `class` and `importance`, as in
-    /// the detail of the context layer.
+    /// the detail of the context layer. Both have `detail_offset` and
+    /// `detail_length`, where their block is in `details.zip`.
     fn feature_json(&self) -> String {
-        let properties = match self {
+        let mut properties = match self {
             KeyFeature::Edit(e) => json!({
                 "id": e.id,
                 "action": e.action,
@@ -319,6 +332,13 @@ impl KeyFeature {
                 p
             }
         };
+        let detail = match self {
+            KeyFeature::Edit(e) => e.detail,
+            KeyFeature::Context(c) => c.detail,
+        };
+        if let (Some(detail), Some(p)) = (detail, properties.as_object_mut()) {
+            detail.insert_into(p);
+        }
         let (x, y) = self.xy();
         json!({
             "type": "Feature",
@@ -417,8 +437,10 @@ struct StoredEntry {
 /// from `brand-names.tsv` in `workdir`, names for the spiders from
 /// `spider_stats` (`spider-stats.parquet`), and every entry dated
 /// `modified`, the pipeline's anchor timestamp; see the module docs.
+#[allow(clippy::too_many_arguments)]
 pub fn build_edits_by_key(
     edits: &Path,
+    details: &Details,
     context: &Path,
     presets: &Path,
     spider_stats: &Path,
@@ -430,7 +452,14 @@ pub fn build_edits_by_key(
     let names_path = super::brand_totals::names_path(workdir);
     if super::is_current(
         &[&out],
-        &[edits, context, presets, spider_stats, &names_path],
+        &[
+            edits,
+            &details.path,
+            context,
+            presets,
+            spider_stats,
+            &names_path,
+        ],
     )? {
         return Ok(out);
     }
@@ -461,8 +490,9 @@ pub fn build_edits_by_key(
         let rows: Vec<(Vec<String>, KeyFeature)> = (0..batch.num_rows())
             .into_par_iter()
             .map(|row| {
-                let edit = read_edit(&batch, row, &presets)
+                let mut edit = read_edit(&batch, row, &presets)
                     .with_context(|| format!("could not read edit in row {row} of batch"))?;
+                edit.locate_detail(&details.blocks);
                 Ok((entry_keys(&edit), KeyFeature::Edit(KeyEdit::of(&edit))))
             })
             .collect::<Result<_>>()?;
@@ -1190,6 +1220,7 @@ mod tests {
             importance: 0.5,
             x,
             y,
+            detail: None,
         })
     }
 
@@ -1202,7 +1233,51 @@ mod tests {
             importance: 0.25,
             x,
             y,
+            detail: None,
         })
+    }
+
+    #[test]
+    fn features_point_to_their_block() -> Result<()> {
+        let block = BlockRef {
+            offset: 5_000_000_000,
+            length: 6000,
+        };
+        let KeyFeature::Edit(mut e) = edit("a", 8.5, 47.4) else {
+            unreachable!()
+        };
+        e.detail = Some(block);
+        let feature: Value = serde_json::from_str(&KeyFeature::Edit(e).feature_json())?;
+        assert_eq!(feature["properties"]["detail_offset"], 5_000_000_000_u64);
+        assert_eq!(feature["properties"]["detail_length"], 6000);
+
+        // A context point takes them from the context layer's detail.
+        let line = json!({
+            "type": "Feature",
+            "geometry": {"type": "Point", "coordinates": [8.5, 47.4]},
+            "properties": {
+                "fid": 7, "kind": "matched", "reason": "no_change",
+                "class": "food", "importance": 0.25, "spider": "denner_ch",
+                "detail_offset": 5_000_000_000_u64, "detail_length": 6000,
+            },
+        })
+        .to_string();
+        let (keys, point) = ContextLine::parse(&line)?.expect("a point");
+        assert_eq!(keys, ["spider/denner_ch"]);
+        assert_eq!(point.detail, Some(block));
+        let feature: Value = serde_json::from_str(&KeyFeature::Context(point).feature_json())?;
+        assert_eq!(feature["properties"]["detail_offset"], 5_000_000_000_u64);
+        assert_eq!(feature["properties"]["detail_length"], 6000);
+        // Not in the tiles of a large key, which have no per-feature
+        // values at coarse zooms.
+        let overview: Value = serde_json::from_str(&edit("a", 8.5, 47.4).overview_line()?)?;
+        assert!(overview["properties"].get("detail_offset").is_none());
+
+        // Without a block, as for an edit whose sources have no `fid`,
+        // the properties are left out.
+        let feature: Value = serde_json::from_str(&edit("a", 8.5, 47.4).feature_json())?;
+        assert!(feature["properties"].get("detail_offset").is_none());
+        Ok(())
     }
 
     /// An archive of `entries`, each a key (`kind/key`) with its

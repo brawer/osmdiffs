@@ -20,8 +20,9 @@
 //!
 //! The blocks become the deflated entries of an ordinary ZIP file,
 //! named after the block's first `fid`, written by hand since the step
-//! must know where each entry's data starts: the map's tiles point to
-//! it ([brawer/osmdiffs#1322](https://github.com/brawer/osmdiffs/issues/1322)),
+//! must know where each entry's data starts: the points of the map's
+//! tiles and of `edits-by-key.zip` point to it with `detail_offset` and
+//! `detail_length` ([brawer/osmdiffs#1322](https://github.com/brawer/osmdiffs/issues/1322)),
 //! and a browser inflates it with `DecompressionStream('deflate-raw')`
 //! without reading any ZIP structure. ZIP64, since there are far more
 //! than 65,535 entries, with each entry's sizes in its local header.
@@ -92,11 +93,28 @@ const SPILL_BYTES: usize = super::EXTERNAL_SORT_CHUNK_BYTES / 4;
 
 /// Where a block's deflated data is in `details.zip`: past the entry's
 /// local header, so that a reader can inflate it as raw deflate.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlockRef {
     pub offset: u64,
     pub length: u32,
 }
+
+impl BlockRef {
+    /// Adds `detail_offset` and `detail_length`, the properties of the
+    /// map features that point to their block (#1322).
+    pub fn insert_into(&self, properties: &mut Map<String, Value>) {
+        properties.insert(DETAIL_OFFSET.to_string(), self.offset.into());
+        properties.insert(DETAIL_LENGTH.to_string(), self.length.into());
+    }
+}
+
+/// The property of a map feature with where its block's deflated data
+/// starts in `details.zip`; see `docs/outputs/EDITS_TILES.md`.
+pub const DETAIL_OFFSET: &str = "detail_offset";
+
+/// The property of a map feature with the length of its block's
+/// deflated data in `details.zip`.
+pub const DETAIL_LENGTH: &str = "detail_length";
 
 /// The blocks of `details.zip`, by the first `fid` of each. Since rows
 /// are packed in `fid` order, a row is in the last block whose first
@@ -108,9 +126,6 @@ pub struct DetailBlocks {
     refs: Vec<BlockRef>,
 }
 
-// Read by the tiles once they point to the blocks
-// (brawer/osmdiffs#1322); until then, only by the tests.
-#[cfg_attr(not(test), allow(dead_code))]
 impl DetailBlocks {
     /// The number of blocks.
     pub fn len(&self) -> usize {
@@ -128,6 +143,17 @@ impl DetailBlocks {
     /// the block of the first of them.
     pub fn of_edit(&self, sources: &[u64]) -> Option<BlockRef> {
         self.of_row(*sources.iter().min()?)
+    }
+
+    /// Blocks starting at the given `fid`s, in order; for the tests of
+    /// the layers that point to them.
+    #[cfg(test)]
+    pub(super) fn of(blocks: &[(u64, BlockRef)]) -> Self {
+        let mut result = Self::default();
+        for &(first, block) in blocks {
+            result.push(first, block);
+        }
+        result
     }
 
     fn push(&mut self, first_fid: u64, block: BlockRef) {
@@ -181,9 +207,7 @@ impl DetailBlocks {
 pub struct Details {
     /// `details.zip` in the workdir.
     pub path: PathBuf,
-    /// Where the blocks are. Read by the tiles once they point to them
-    /// ([brawer/osmdiffs#1322](https://github.com/brawer/osmdiffs/issues/1322)).
-    #[allow(dead_code)]
+    /// Where the blocks are, for the tiles and `edits-by-key.zip`.
     pub blocks: DetailBlocks,
 }
 
