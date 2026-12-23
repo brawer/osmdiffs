@@ -82,15 +82,15 @@ const PADDING_EXTRA_ID: u16 = 0x6450;
 /// When an entry was last modified, in the MS-DOS form of ZIP headers:
 /// local time, which we take as UTC, to two seconds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct DosDateTime {
-    time: u16,
-    date: u16,
+pub(super) struct DosDateTime {
+    pub(super) time: u16,
+    pub(super) date: u16,
 }
 
 impl DosDateTime {
     /// The DOS form of `t`, clamped to the years a ZIP can say,
     /// 1980 to 2107.
-    fn of(t: time::UtcDateTime) -> Self {
+    pub(super) fn of(t: time::UtcDateTime) -> Self {
         let year = t.year().clamp(1980, 2107);
         let date =
             ((year - 1980) as u16) << 9 | u16::from(u8::from(t.month())) << 5 | u16::from(t.day());

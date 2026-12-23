@@ -36,6 +36,7 @@ mod conflate;
 mod conflated_tiles;
 mod cpustats;
 mod datapackage;
+mod details;
 mod diskstats;
 mod download;
 mod edits;
@@ -437,6 +438,18 @@ fn run_pipeline_steps(
     })?;
     published.push(run_step("upload_edits", || {
         upload::upload_edits(&edits, &date, progress)
+    })?);
+
+    // `details.zip` has, for every row of `conflated.parquet`, what the
+    // map shows after a click, in blocks of neighbours that the app
+    // fetches with one range request. Before the tiles and
+    // `edits-by-key.zip`, which are to point to the blocks (#1322).
+    // See `details` and docs/notes/2026-12-23-feature-details.md.
+    let details = run_step("write_details", || {
+        details::write_details(&conflated, &edits, anchor, progress, workdir)
+    })?;
+    published.push(run_step("upload_details", || {
+        upload::upload_details(&details.path, &date, progress)
     })?);
 
     // `edits.pmtiles` shows the suggested edits on a map, built like
