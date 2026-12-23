@@ -275,6 +275,7 @@ graph TD
     DETAILS_ZIP --> UPLOAD_DETAILS(upload_details) --> S3A
     EDITS_PARQUET --> EXTRACT_EDITS_LAYERS(extract_edits_layers)
     PRESETS_JSON --> EXTRACT_EDITS_LAYERS
+    WRITE_DETAILS --> EXTRACT_EDITS_LAYERS
     EXTRACT_EDITS_LAYERS --> RENDER_EDITS_OVERVIEW(render_edits_overview)
     EXTRACT_EDITS_LAYERS --> RENDER_EDITS_DETAIL(render_edits_detail)
     RENDER_EDITS_OVERVIEW --> JOIN_EDITS_TILES(join_edits_tiles)
@@ -285,6 +286,8 @@ graph TD
     PRESETS_JSON --> BUILD_EDITS_BY_KEY
     CONFLATED --> EXTRACT_EDITS_CONTEXT(extract_edits_context)
     EDITS_PARQUET --> EXTRACT_EDITS_CONTEXT
+    WRITE_DETAILS --> EXTRACT_EDITS_CONTEXT
+    WRITE_DETAILS --> BUILD_EDITS_BY_KEY
     EXTRACT_EDITS_CONTEXT --> BUILD_EDITS_BY_KEY
     BUILD_EDITS_BY_KEY --> EDITS_BY_KEY[edits-by-key.zip]
     EDITS_BY_KEY --> UPLOAD_EDITS_BY_KEY(upload_edits_by_key) --> S3A
@@ -711,7 +714,10 @@ fetch away.
   plus a line from the AllThePlaces position), each with the icon of
   the best-matching id-tagging-schema preset, which tippecanoe
   renders at z0–12 and z13–14, and `tile-join` merges
-  ([plan](notes/2026-11-28-edits-map.md)). See
+  ([plan](notes/2026-11-28-edits-map.md)). The detail points, and
+  those of the `context` layer, carry `detail_offset` and
+  `detail_length`, the block of `details.zip` that `write_details`
+  reports for them. See
   [`docs/outputs/EDITS_TILES.md`](outputs/EDITS_TILES.md) for the
   layer and its properties.
 - **`build_edits_by_key`**

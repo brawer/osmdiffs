@@ -18,7 +18,10 @@
 //!   element's tags and members, which a viewer fetches from the OSM
 //!   API; plus a line from the AllThePlaces position to the point
 //!   (`part: "link"`) where the two are at least
-//!   `MIN_CONNECTOR_LENGTH_METERS` apart.
+//!   `MIN_CONNECTOR_LENGTH_METERS` apart. The point also has
+//!   `detail_offset` and `detail_length`, where the block with the
+//!   edit is in `details.zip` (see `pipeline::details`), so that a
+//!   click needs one range request.
 //!
 //! - the **edit count cells** (`edit_count_cells`, z0 to `DETAIL_MIN_ZOOM - 1`):
 //!   for each cell of a grid [`EDIT_COUNT_CELL_ZOOM_OFFSET`] zooms finer than
@@ -33,6 +36,7 @@
 use super::conflated_tiles::{
     DETAIL_MIN_ZOOM, MIN_CONNECTOR_LENGTH_METERS, geometry_to_geojson_line, tile_of,
 };
+use super::details::{BlockRef, DetailBlocks, Details};
 use super::id_presets::{Geometry, Presets};
 use super::tiles::round_importance;
 use crate::pipeline::warning::{self, Warning};
@@ -220,9 +224,24 @@ pub(super) struct EditTileRow {
     pub(super) point: geo::Point<f64>,
     /// The centroid of `atp_geometry`, if any.
     atp_point: Option<geo::Point<f64>>,
+    /// Where the block with this edit is in `details.zip`; set by
+    /// [`Self::locate_detail`].
+    pub(super) detail: Option<BlockRef>,
 }
 
 impl EditTileRow {
+    /// Sets [`Self::detail`] to the block of the edit in `blocks`: the
+    /// block of its first source. Left unset for an edit whose sources
+    /// have no `fid`, as in files from before the edits linked them.
+    pub(super) fn locate_detail(&mut self, blocks: &DetailBlocks) {
+        let fids: Vec<u64> = self
+            .sources
+            .iter()
+            .filter_map(|source| source.get("fid").and_then(Value::as_u64))
+            .collect();
+        self.detail = blocks.of_edit(&fids);
+    }
+
     /// The overview feature: the point with only `icon`, `class`, `action`,
     /// `topic` (the first of `topics`) and `importance`, rounded to two
     /// decimals for the importance filter of `tiles::render_tiles`.
@@ -285,6 +304,9 @@ impl EditTileRow {
                 properties.insert("host:name".to_string(), Value::String(name.clone()));
             }
         }
+        if let Some(detail) = &self.detail {
+            detail.insert_into(&mut properties);
+        }
         let mut lines = vec![geometry_to_geojson_line(
             &geo::Geometry::Point(self.point),
             properties,
@@ -309,9 +331,11 @@ impl EditTileRow {
 
 /// Scans `edits.parquet` once and writes the overview and detail
 /// layers of `edits.pmtiles`, with icons from the id-tagging-schema
-/// presets in `presets`; see [`EditsLayers`].
+/// presets in `presets`, and the detail points pointing to their block
+/// in `details.zip`; see [`EditsLayers`].
 pub fn extract_edits_layers(
     edits: &Path,
+    details: &Details,
     presets: &Path,
     progress: &MultiProgress,
     workdir: &Path,
@@ -336,7 +360,7 @@ pub fn extract_edits_layers(
             &layers.detail.path,
             &layers.cells.path,
         ],
-        &[edits, presets],
+        &[edits, &details.path, presets],
     )? {
         return Ok(layers);
     }
@@ -369,8 +393,9 @@ pub fn extract_edits_layers(
         let lines: Vec<Lines> = (0..batch.num_rows())
             .into_par_iter()
             .map(|row| {
-                let edit = read_edit(&batch, row, &presets)
+                let mut edit = read_edit(&batch, row, &presets)
                     .with_context(|| format!("could not read edit in row {row} of batch"))?;
+                edit.locate_detail(&details.blocks);
                 Ok((
                     edit.icon.is_empty(),
                     edit.class,
@@ -498,6 +523,7 @@ pub(super) fn read_edit(batch: &RecordBatch, row: usize, presets: &Presets) -> R
         wikidata,
         point: round_point(point),
         atp_point: atp_point.map(round_point),
+        detail: None,
     })
 }
 
@@ -731,6 +757,7 @@ mod tests {
             wikidata: Vec::new(),
             point: geo::point!(x: 8.5, y: 47.4),
             atp_point: Some(geo::point!(x: 8.5, y: 47.4001)),
+            detail: None,
         }
     }
 
@@ -748,6 +775,57 @@ mod tests {
             })
         );
         assert_eq!(feature["geometry"]["type"], "Point");
+        Ok(())
+    }
+
+    #[test]
+    fn detail_points_to_block_of_first_source() -> Result<()> {
+        let blocks = DetailBlocks::of(&[
+            (
+                0,
+                BlockRef {
+                    offset: 50,
+                    length: 700,
+                },
+            ),
+            (
+                32,
+                BlockRef {
+                    offset: 750,
+                    length: 900,
+                },
+            ),
+            (
+                64,
+                BlockRef {
+                    offset: 1650,
+                    length: 800,
+                },
+            ),
+        ]);
+        let mut edit = sample();
+        edit.sources = vec![
+            serde_json::json!({"fid": 70, "spider": "a", "fetched": "2026-11-20", "relation": "same"}),
+            serde_json::json!({"fid": 40, "spider": "b", "fetched": "2026-11-20", "relation": "same"}),
+        ];
+        edit.locate_detail(&blocks);
+        let lines = edit.to_detail_geojson_lines()?;
+        let point = &parse(&lines[0])["properties"];
+        assert_eq!(point["detail_offset"], 750, "{point}");
+        assert_eq!(point["detail_length"], 900, "{point}");
+        // Only on the point, not on the link.
+        let link = &parse(&lines[1])["properties"];
+        assert!(link.get("detail_offset").is_none(), "{link}");
+        // Not in the overview, which has no per-feature values.
+        let overview = &parse(&edit.to_overview_geojson_line()?)["properties"];
+        assert!(overview.get("detail_offset").is_none(), "{overview}");
+
+        // Sources without `fid`, as in older files: no block.
+        let mut edit = sample();
+        edit.locate_detail(&blocks);
+        let point = &parse(&edit.to_detail_geojson_lines()?[0])["properties"];
+        assert!(point.get("detail_offset").is_none(), "{point}");
+        assert!(point.get("detail_length").is_none(), "{point}");
         Ok(())
     }
 
