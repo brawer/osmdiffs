@@ -1115,6 +1115,12 @@ impl ParquetRow {
         let osm = cf.osm;
         let score = cf.score;
         let matching = cf.matching;
+        let mut warnings: Vec<Warning> = cf
+            .address
+            .as_ref()
+            .map(|a| a.warnings.clone())
+            .unwrap_or_default();
+        warnings.extend(super::warning::position_warnings(atp.as_ref(), &matching));
 
         let mut distance_m = None;
         let mut agreeing = Vec::new();
@@ -1272,11 +1278,7 @@ impl ParquetRow {
             distance_m,
             agreeing,
             disagreeing,
-            warnings: cf
-                .address
-                .as_ref()
-                .map(|a| a.warnings.clone())
-                .unwrap_or_default(),
+            warnings,
             address: cf.address,
             address_context: cf.address_context,
         })
@@ -1587,6 +1589,7 @@ mod tests {
             shape_wkb: crate::geometry::encode_wkb(&geo::Geometry::from(geo::Point::new(0.0, 0.0))),
             fetched: UtcTimestamp(time::UtcDateTime::from_unix_timestamp(0).expect("epoch")),
             source_uri: None,
+            converted_from: None,
         };
         let osm = Feature {
             id: 6_870_158_061, // node/687015806, Feature.id-encoded
@@ -1601,6 +1604,40 @@ mod tests {
             address: None,
             address_context: None,
         }
+    }
+
+    /// A row whose ATP position we converted from another datum, and
+    /// matched at the position corrected for a Google Maps camera
+    /// center, carries both warnings.
+    #[test]
+    fn from_conflated_warns_about_moved_positions() {
+        let dir = TempDir::new().expect("tempdir");
+        let pool = new_string_pool(&dir);
+        let mut cf = conflated_node_687015806(0);
+        let row = ParquetRow::from_conflated(cf, &pool).expect("row");
+        assert!(row.warnings.is_empty());
+
+        cf = conflated_node_687015806(0);
+        if let Some(atp) = cf.atp.as_mut() {
+            atp.converted_from = Some("bd09".to_string());
+        }
+        cf.matching = cf.matching.at_camera_corrected(0.000_123_4);
+        let row = ParquetRow::from_conflated(cf, &pool).expect("row");
+        assert_eq!(
+            row.warnings,
+            [
+                Warning::with_param("datum_converted", "bd09"),
+                Warning::new(
+                    "position_corrected",
+                    vec!["google_camera".to_string(), "0.0001234".to_string()]
+                ),
+            ]
+        );
+        // Kept until #1323.
+        assert_eq!(
+            row.matching.position.as_deref(),
+            Some("google_camera_coords")
+        );
     }
 
     /// A row with only an `address.context` gets an `address` with

@@ -249,6 +249,23 @@ pub(crate) struct Element {
 /// any such details of street furniture.
 pub(crate) const NEEDS_STREET_LEVEL_VERIFICATION: &str = "needs_street_level_verification";
 
+/// The codes of the warnings in `conflated.parquet` that say we moved
+/// the AllThePlaces position before matching, by correcting a Google
+/// Maps camera center or by converting from a Chinese datum. They go
+/// with every edit that comes from such a row.
+const POSITION_WARNINGS: [&str; 2] = ["datum_converted", "position_corrected"];
+
+/// The [POSITION_WARNINGS] of `sources`.
+pub(super) fn position_warnings<'a>(
+    sources: impl IntoIterator<Item = &'a Source>,
+) -> impl Iterator<Item = Warning> {
+    sources
+        .into_iter()
+        .flat_map(|s| &s.warnings)
+        .filter(|w| POSITION_WARNINGS.contains(&w.code.as_str()))
+        .cloned()
+}
+
 /// What the rules decided for one OSM feature.
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Decision {
@@ -554,6 +571,11 @@ pub(crate) fn decide(element: &mut Element, ctx: &RuleContext) -> Option<Decisio
         }
     }
     decision.changes.sort_by(|a, b| a.key.cmp(&b.key));
+    // Such as `position_corrected`: the edit comes from these sources,
+    // whose positions we moved.
+    decision
+        .warnings
+        .extend(position_warnings(element.sources.iter()));
     decision.warnings.sort();
     decision.warnings.dedup();
     Some(decision)
@@ -1070,6 +1092,41 @@ mod tests {
             )]
         );
         assert!(decision.warnings.is_empty());
+    }
+
+    /// The warnings that say we moved the ATP position go with every
+    /// edit of the row; the address warnings only with its address.
+    #[test]
+    fn position_warnings_go_with_the_edit() {
+        let mut post_box = source(
+            "royal_mail_gb",
+            "same",
+            &[
+                ("amenity", "post_box"),
+                ("collection_times", "Mo-Fr 09:00; Sa 07:00"),
+            ],
+        );
+        let corrected = Warning::new(
+            "position_corrected",
+            vec!["google_camera".to_string(), "0.0001234".to_string()],
+        );
+        let converted = Warning::with_param("datum_converted", "gcj02");
+        post_box.warnings = vec![
+            corrected.clone(),
+            Warning::with_param("side_nearby", "way/1"),
+            converted.clone(),
+        ];
+        let mut element = Element {
+            tags: tags(&[
+                ("amenity", "post_box"),
+                ("collection_times", "Mo-Fr 16:45; Sa 09:00"),
+            ]),
+            sources: vec![post_box],
+            ..Element::default()
+        };
+        let decision = ctx_decide(&mut element).expect("an edit");
+        assert_eq!(decision.topics, ["collection_times"]);
+        assert_eq!(decision.warnings, [converted, corrected]);
     }
 
     #[test]

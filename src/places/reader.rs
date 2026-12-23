@@ -77,7 +77,21 @@ fn extract_place(batch: &RecordBatch, row: usize) -> Result<Place> {
         shape_wkb: get_binary(batch, "shape", row)?,
         fetched: get_fetched(batch, row)?,
         source_uri: get_source_uri(batch, row)?,
+        converted_from: get_converted_from(batch, row)?,
     })
+}
+
+/// The `converted_from` column; `None` for files written before it
+/// existed.
+fn get_converted_from(batch: &RecordBatch, row: usize) -> Result<Option<String>> {
+    let Some(column) = batch.column_by_name("converted_from") else {
+        return Ok(None);
+    };
+    let column = column
+        .as_any()
+        .downcast_ref::<StringArray>()
+        .context("column 'converted_from' is not Utf8")?;
+    Ok(column.is_valid(row).then(|| column.value(row).to_string()))
 }
 
 fn get_source_uri(batch: &RecordBatch, row: usize) -> Result<Option<String>> {
@@ -150,5 +164,51 @@ mod tests {
             }
         }
         assert_eq!(count, reader.total_rows());
+    }
+
+    /// `converted_from` survives a round trip through the file; the
+    /// test file above, written before the column existed, reads as
+    /// `None`.
+    #[test]
+    fn converted_from_round_trip() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let path = dir.path().join("alltheplaces.parquet");
+        let point = geo::Coord {
+            x: 121.47,
+            y: 31.23,
+        };
+        let place = |converted_from: Option<&str>| Place {
+            converted_from: converted_from.map(str::to_string),
+            ..Place::new(
+                &point,
+                "starbucks_cn".to_string(),
+                MatchMask(1),
+                Vec::new(),
+                &geo::Geometry::from(geo::Point::from(point)),
+                UtcTimestamp(time::UtcDateTime::from_unix_timestamp(1).unwrap()),
+            )
+            .expect("valid place")
+        };
+        let mut writer = crate::places::ParquetWriter::try_new(10, &path).expect("writer");
+        writer.write(place(Some("gcj02"))).expect("write");
+        writer.write(place(None)).expect("write");
+        writer.close().expect("close");
+        let read: Vec<Option<String>> = PlaceReader::open(&path)
+            .expect("open")
+            .read_all()
+            .expect("read_all")
+            .flat_map(|batch| batch.expect("batch"))
+            .map(|p| p.converted_from)
+            .collect();
+        assert_eq!(read, [Some("gcj02".to_string()), None]);
+
+        for place in PlaceReader::open(&test_file())
+            .expect("open")
+            .read_all()
+            .expect("read_all")
+            .flat_map(|batch| batch.expect("batch"))
+        {
+            assert_eq!(place.converted_from, None);
+        }
     }
 }
