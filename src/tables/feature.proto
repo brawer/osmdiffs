@@ -41,6 +41,13 @@ message Feature {
     // (WKB), little-endian, with (longitude, latitude) coordinate order.
     bytes geometry_wkb = 6;
 
+    // S2 cell ID of the geometry's centroid, or 0 if the geometry has
+    // none. Set by OsmFeatureIndex, from `FeatureToIndex.centroid_s2_cell_id`,
+    // so that a feature read back from the index carries its position
+    // without decoding `geometry_wkb` again; 0 in a feature that didn't
+    // come from the index.
+    fixed64 centroid_s2_cell_id = 7;
+
     // The way's node references, in OSM's declared order, as raw OSM node
     // IDs. Note this is *not* the `id`-encoded form `RelationMember.id`
     // uses below -- these are plain OSM node IDs, unencoded.

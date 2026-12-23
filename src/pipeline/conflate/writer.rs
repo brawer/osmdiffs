@@ -9,7 +9,6 @@ use arrow::array::{
 use arrow_buffer::builder::NullBufferBuilder;
 use arrow_schema::{DataType, Field, SchemaRef};
 use deepsize::DeepSizeOf;
-use geo::Centroid;
 use parquet::{
     arrow::{ArrowWriter, arrow_writer::ArrowWriterOptions},
     basic::{Compression, ZstdLevel},
@@ -1107,25 +1106,22 @@ impl ParquetRow {
             );
         }
 
-        // Internal sort key. Available for free from `atp`. OSM-only
-        // rows (deletion candidates, see `conflate::deletion`) are
-        // rare, so for them it's fine to decode the geometry and
-        // compute a centroid: Feature carries no precomputed position
-        // the way Place does (see
-        // https://github.com/brawer/osmdiffs/issues/662).
-        let s2_cell_id = if let Some(ref atp) = atp {
+        // Internal sort key: the OSM element's centroid, else the ATP
+        // position. Sorting by the OSM position first keeps all rows
+        // of one OSM element next to each other, so that the sources
+        // of an edit get consecutive `fid`s (#1317). Both positions
+        // come for free: `OsmFeatureIndex` stores the centroid it
+        // computed for its own sort with each feature, and a `Place`
+        // carries its cell. A feature with no centroid (0) falls back
+        // to the ATP position.
+        let osm_s2_cell_id = osm.as_ref().map_or(0, |f| f.centroid_s2_cell_id);
+        let s2_cell_id = if osm_s2_cell_id != 0 {
+            osm_s2_cell_id
+        } else if let Some(ref atp) = atp {
             atp.s2_cell_id
         } else if let Some(ref feature) = osm {
-            let candidate = OsmCandidate {
-                feature,
-                strings: osm_strings,
-            };
-            let centroid = candidate.geometry()?.centroid().with_context(|| {
-                let (osm_type, osm_id) = decode_member_id(feature.id);
-                format!("OSM feature {osm_type}/{osm_id} geometry has no centroid")
-            })?;
-            let ll = s2::latlng::LatLng::from_degrees(centroid.y(), centroid.x());
-            s2::cellid::CellID::from(ll).0
+            let (osm_type, osm_id) = decode_member_id(feature.id);
+            anyhow::bail!("OSM feature {osm_type}/{osm_id} geometry has no centroid")
         } else {
             anyhow::bail!("ConflatedRow must not have atp and osm both None")
         };
@@ -1729,5 +1725,37 @@ mod tests {
         let message = format!("{err:#}");
         assert!(message.contains("node/687015806"), "{message}");
         assert!(!message.contains("6870158061"), "{message}");
+    }
+
+    /// The sort key is the OSM element's centroid when it has one, so
+    /// that all rows of one OSM element sort next to each other (#1317),
+    /// and the ATP position otherwise.
+    #[test]
+    fn from_conflated_sorts_by_osm_centroid_first() {
+        let dir = TempDir::new().expect("tempdir");
+        let pool = new_string_pool(&dir);
+
+        let mut cf = conflated_node_687015806(0);
+        cf.osm.as_mut().unwrap().centroid_s2_cell_id = 42;
+        let row = ParquetRow::from_conflated(cf, &pool).expect("row");
+        assert_eq!(row.s2_cell_id.get(), 42);
+
+        // No OSM centroid: fall back to the ATP position.
+        let cf = conflated_node_687015806(0);
+        let row = ParquetRow::from_conflated(cf, &pool).expect("row");
+        assert_eq!(row.s2_cell_id.get(), 1);
+
+        // No OSM match at all: the ATP position.
+        let mut cf = conflated_node_687015806(0);
+        cf.osm = None;
+        let row = ParquetRow::from_conflated(cf, &pool).expect("row");
+        assert_eq!(row.s2_cell_id.get(), 1);
+
+        // OSM only, with no centroid: an error naming the element.
+        let mut cf = conflated_node_687015806(0);
+        cf.atp = None;
+        let err = ParquetRow::from_conflated(cf, &pool).unwrap_err();
+        let message = format!("{err:#}");
+        assert!(message.contains("node/687015806"), "{message}");
     }
 }
