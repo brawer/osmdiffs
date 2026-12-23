@@ -194,6 +194,7 @@ fn test_pipeline() -> Result<()> {
     );
     assert_edits_tile_layers(workdir.path())?;
     assert_edits_by_key(workdir.path())?;
+    assert_details(workdir.path())?;
     assert!(
         workdir.path().join("edits.pmtiles").exists(),
         "edits.pmtiles was not produced"
@@ -236,8 +237,8 @@ fn assert_publish_artifacts(workdir: &Path) -> Result<()> {
 
     let resources = manifest["resources"].as_array().context("no resources")?;
     // conflated + bom + conflated-tiles + spider-stats + edits + edits-tiles
-    // + edits-by-key
-    assert_eq!(resources.len(), 7, "manifest resources: {resources:#?}");
+    // + edits-by-key + details
+    assert_eq!(resources.len(), 8, "manifest resources: {resources:#?}");
     // Resource name -> the workdir file it was uploaded from (the local
     // copies keep their undated names; only the S3 key and the manifest
     // path carry the date+hash).
@@ -249,6 +250,7 @@ fn assert_publish_artifacts(workdir: &Path) -> Result<()> {
         "edits" => "edits.parquet",
         "edits-tiles" => "edits.pmtiles",
         "edits-by-key" => "edits-by-key.zip",
+        "details" => "details.zip",
         "bom" => "", // exists under its manifest path
         other => panic!("unexpected resource {other}"),
     };
@@ -581,6 +583,11 @@ fn test_reproducible_artifacts() -> Result<()> {
             .to_string())
     };
     let (na, nb) = (cdx_name(&a)?, cdx_name(&b)?);
+    assert_eq!(
+        read(a.path(), "details.zip")?,
+        read(b.path(), "details.zip")?,
+        "details.zip is not byte-reproducible across runs"
+    );
     assert_eq!(na, nb, "the .cdx.json sidecar name is not reproducible");
     assert_eq!(
         read(a.path(), &na)?,
@@ -677,6 +684,8 @@ fn test_kept_workdir_rebuilds_after_newer_osm() -> Result<()> {
         "edits.jsonl",
         "edits.pmtiles",
         "edits-by-key.zip",
+        "details.zip",
+        "details.blocks",
     ] {
         assert!(first.contains_key(name), "{name} was not produced");
     }
@@ -1152,6 +1161,156 @@ fn assert_edits_parquet(path: &Path) -> Result<()> {
 /// One overview point per edit in `edits.parquet`, with few
 /// properties, and one detail point per edit with everything a mapper
 /// needs, plus `link` lines.
+/// Checks `details.zip`: that a ZIP reader accepts it and finds every
+/// entry's CRC-32 right, that `unzip -t` does too where it is
+/// installed, and that the blocks the step reports (in
+/// `details.blocks`: per block, its first `fid`, offset and length,
+/// little-endian) inflate as raw deflate to the blocks with every row
+/// of `conflated.parquet` and every edit of `edits.parquet`.
+fn assert_details(workdir: &Path) -> Result<()> {
+    use arrow::array::{Array, ListArray, StringArray, StructArray, UInt64Array};
+    use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+    use std::io::Read;
+
+    let zip = std::fs::read(workdir.join("details.zip"))?;
+    let archive = piz::ZipArchive::new(&zip)?;
+    let mut names = Vec::new();
+    for entry in archive.entries() {
+        let mut text = String::new();
+        archive.read(entry)?.read_to_string(&mut text)?;
+        let name = entry.path.as_str().to_string();
+        let first: u64 = name.strip_suffix(".jsonl").context("name")?.parse()?;
+        assert_eq!(name.len(), "0000000000.jsonl".len(), "{name}");
+        let line = text.lines().next().context("empty entry")?;
+        let record: serde_json::Value = serde_json::from_str(line)?;
+        assert_eq!(record["fid"], first, "{name} starts with another row");
+        names.push(name);
+    }
+    let mut sorted = names.clone();
+    sorted.sort();
+    assert_eq!(names, sorted, "entries not in fid order");
+    if let std::result::Result::Ok(output) = std::process::Command::new("unzip")
+        .arg("-t")
+        .arg(workdir.join("details.zip"))
+        .output()
+    {
+        assert!(
+            output.status.success(),
+            "unzip -t: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+    }
+
+    let blocks: Vec<(u64, usize, usize)> = std::fs::read(workdir.join("details.blocks"))?
+        .as_chunks::<20>()
+        .0
+        .iter()
+        .map(|b| {
+            let u64_at = |at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
+            let len = u32::from_le_bytes(b[16..20].try_into().unwrap());
+            (u64_at(0), u64_at(8) as usize, len as usize)
+        })
+        .collect();
+    assert_eq!(blocks.len(), names.len());
+    let block_of = |fid: u64| -> Result<Vec<serde_json::Value>> {
+        let i = blocks.partition_point(|&(first, _, _)| first <= fid) - 1;
+        let (_, offset, len) = blocks[i];
+        let mut text = String::new();
+        flate2::read::DeflateDecoder::new(&zip[offset..offset + len]).read_to_string(&mut text)?;
+        text.lines()
+            .map(|line| Ok(serde_json::from_str(line)?))
+            .collect()
+    };
+
+    let file = std::fs::File::open(workdir.join("conflated.parquet"))?;
+    let num_rows = ParquetRecordBatchReaderBuilder::try_new(file)?
+        .metadata()
+        .file_metadata()
+        .num_rows() as u64;
+    assert!(num_rows > 0);
+    let (mut with_atp, mut with_osm, mut with_shape) = (0, 0, 0);
+    for fid in 0..num_rows {
+        let records = block_of(fid)?;
+        let record = records
+            .iter()
+            .find(|r| r["fid"] == fid)
+            .with_context(|| format!("row {fid} not in its block"))?;
+        let relation = record["match"]["relation"].as_str().context("relation")?;
+        assert!(
+            ["same", "located_in", "missing_in_osm", "deletion_candidate"].contains(&relation),
+            "{record}"
+        );
+        if let Some(atp) = record.get("atp") {
+            with_atp += 1;
+            assert!(
+                atp["spider"].is_string() && atp["tags"].is_object(),
+                "{record}"
+            );
+            let fetched = atp["fetched"].as_str().context("fetched")?;
+            assert_eq!(fetched.len(), "2026-12-09".len(), "{record}");
+        }
+        if let Some(osm) = record.get("osm") {
+            with_osm += 1;
+            assert!(osm["id"].is_u64() && osm["version"].is_u64(), "{record}");
+            if let Some(shape) = osm.get("shape") {
+                with_shape += 1;
+                assert_ne!(osm["type"], "node", "{record}");
+                assert!(shape.to_string().len() <= 2048, "{record}");
+                assert!(shape["coordinates"].is_array(), "{record}");
+            }
+        }
+    }
+    assert!(with_atp > 0 && with_osm > 0 && with_shape > 0);
+
+    let file = std::fs::File::open(workdir.join("edits.parquet"))?;
+    let mut num_edits = 0;
+    for batch in ParquetRecordBatchReaderBuilder::try_new(file)?.build()? {
+        let batch = batch?;
+        let ids = batch
+            .column_by_name("id")
+            .and_then(|c| c.as_any().downcast_ref::<StringArray>())
+            .context("id")?;
+        let sources = batch
+            .column_by_name("sources")
+            .and_then(|c| c.as_any().downcast_ref::<ListArray>())
+            .context("sources")?;
+        for row in 0..batch.num_rows() {
+            let row_sources = sources.value(row);
+            let fids: Vec<u64> = row_sources
+                .as_any()
+                .downcast_ref::<StructArray>()
+                .and_then(|s| s.column_by_name("fid"))
+                .and_then(|c| c.as_any().downcast_ref::<UInt64Array>())
+                .context("sources.fid")?
+                .values()
+                .to_vec();
+            let first = *fids.iter().min().context("no sources")?;
+            let records = block_of(first)?;
+            let id = ids.value(row);
+            let record = records
+                .iter()
+                .find(|r| r["edit"]["id"] == id)
+                .with_context(|| format!("edit {id} not in the block of row {first}"))?;
+            assert_eq!(record["fid"], first, "{record}");
+            assert_eq!(
+                record["edit"]["sources"],
+                serde_json::json!(fids),
+                "{record}"
+            );
+            assert!(record["edit"]["proposed"].is_array(), "{record}");
+            for fid in &fids {
+                assert!(
+                    records.iter().any(|r| r["fid"] == *fid),
+                    "source {fid} of edit {id} not in its block"
+                );
+            }
+            num_edits += 1;
+        }
+    }
+    assert!(num_edits > 0);
+    Ok(())
+}
+
 /// Checks `edits-by-key.zip` the way the webapp reads it: `index.json`
 /// from the local header at the start of the file, and each key's
 /// deflated data at the offset the index gives. A spider's key has its

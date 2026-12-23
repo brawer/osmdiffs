@@ -269,6 +269,10 @@ graph TD
     SPIDER_STATS_PARQUET --> MAKE_EDITS
     MAKE_EDITS --> EDITS_PARQUET[edits.parquet]
     EDITS_PARQUET --> UPLOAD_EDITS(upload_edits) --> S3A
+    CONFLATED --> WRITE_DETAILS(write_details)
+    EDITS_PARQUET --> WRITE_DETAILS
+    WRITE_DETAILS --> DETAILS_ZIP[details.zip]
+    DETAILS_ZIP --> UPLOAD_DETAILS(upload_details) --> S3A
     EDITS_PARQUET --> EXTRACT_EDITS_LAYERS(extract_edits_layers)
     PRESETS_JSON --> EXTRACT_EDITS_LAYERS
     EXTRACT_EDITS_LAYERS --> RENDER_EDITS_OVERVIEW(render_edits_overview)
@@ -292,10 +296,11 @@ graph TD
     UPLOAD_EDITS --> UPLOAD_DATAPACKAGE
     UPLOAD_EDITS_TILES --> UPLOAD_DATAPACKAGE
     UPLOAD_EDITS_BY_KEY --> UPLOAD_DATAPACKAGE
+    UPLOAD_DETAILS --> UPLOAD_DATAPACKAGE
     UPLOAD_BOM --> UPLOAD_DATAPACKAGE(upload_datapackage<br/>data/datapackage.json) --> S3A
 
     classDef process fill:#fce4ec,stroke:#ad1457,stroke-width:2px,color:#4a0e28,font-weight:bold;
-    class FETCH_INPUTS,IMPORT_ATP,OSMVIEWS_RANKS,COLLECT_WIKI,QRANK_QUANTILES,IMPORT_OSM,CONFLATE,UPLOAD_CONFLATED,EXTRACT_CONFLATED_LAYERS,RENDER_CONFLATED_OVERVIEW,RENDER_CONFLATED_DETAIL,JOIN_CONFLATED_TILES,UPLOAD_CONFLATED_TILES,EXTRACT_EDITS_LAYERS,RENDER_EDITS_OVERVIEW,RENDER_EDITS_DETAIL,JOIN_EDITS_TILES,UPLOAD_EDITS_TILES,BUILD_EDITS_BY_KEY,UPLOAD_EDITS_BY_KEY,SPIDER_STATS,UPLOAD_SPIDER_STATS,UPLOAD_BOM,UPLOAD_DATAPACKAGE process;
+    class FETCH_INPUTS,IMPORT_ATP,OSMVIEWS_RANKS,COLLECT_WIKI,QRANK_QUANTILES,IMPORT_OSM,CONFLATE,UPLOAD_CONFLATED,EXTRACT_CONFLATED_LAYERS,RENDER_CONFLATED_OVERVIEW,RENDER_CONFLATED_DETAIL,JOIN_CONFLATED_TILES,UPLOAD_CONFLATED_TILES,EXTRACT_EDITS_LAYERS,RENDER_EDITS_OVERVIEW,RENDER_EDITS_DETAIL,JOIN_EDITS_TILES,UPLOAD_EDITS_TILES,BUILD_EDITS_BY_KEY,UPLOAD_EDITS_BY_KEY,WRITE_DETAILS,UPLOAD_DETAILS,SPIDER_STATS,UPLOAD_SPIDER_STATS,UPLOAD_BOM,UPLOAD_DATAPACKAGE process;
 ```
 
 (Pink boxes are processing steps; plain rectangles are the files they
@@ -680,6 +685,22 @@ fetch away.
   that get an edit. See
   [`docs/outputs/EDITS_PARQUET.md`](outputs/EDITS_PARQUET.md) for the
   schema.
+- **`write_details`**
+  ([`src/pipeline/details.rs`](../src/pipeline/details.rs)) — writes
+  `details.zip`, for every row of `conflated.parquet` what the map
+  shows after a click on the place, with the edit of `edits.parquet`
+  on the row of its first source. Rows are packed in `fid` order into
+  blocks of up to 32 rows and 64 KB of JSON, never splitting the
+  sources of an edit, and each block becomes a deflated entry of a
+  ZIP64 archive written by hand, so that the step knows where each
+  block's data starts, for the tiles to point to
+  ([#1322](https://github.com/brawer/osmdiffs/issues/1322)). Runs
+  before the tiles and `edits-by-key.zip` for that reason. The edits
+  go through an external sort by their first source; a first scan of
+  `conflated.parquet` serializes only the rows that are copied into
+  the block of an edit whose sources aren't consecutive. See
+  [`docs/outputs/DETAILS.md`](outputs/DETAILS.md) and
+  [the design note](notes/2026-12-23-feature-details.md).
 - **`extract_edits_layers` / `render_edits_overview` /
   `render_edits_detail` / `join_edits_tiles`**
   ([`src/pipeline/edits_tiles.rs`](../src/pipeline/edits_tiles.rs)) —
@@ -712,7 +733,7 @@ fetch away.
   equals an earlier key's shares it. The ZIP is written by hand, since
   the index must know where the other entries' data starts. See
   [`docs/outputs/EDITS_TILES.md`](outputs/EDITS_TILES.md#edits-by-keyzip).
-- **`upload_conflated` / `upload_conflated_tiles` / `upload_spider_stats` / `upload_edits` / `upload_edits_tiles` / `upload_edits_by_key`**
+- **`upload_conflated` / `upload_conflated_tiles` / `upload_spider_stats` / `upload_edits` / `upload_details` / `upload_edits_tiles` / `upload_edits_by_key`**
   ([`src/pipeline/upload.rs`](../src/pipeline/upload.rs)) — push the
   data output, its tiles and the spider statistics to the public (`PUBLIC_S3_*`)
   bucket, each under a dated, content-hashed key
