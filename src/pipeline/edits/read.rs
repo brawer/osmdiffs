@@ -13,8 +13,9 @@ use crate::pipeline::spider_stats::RepeatedRefs;
 use crate::tables::{RecordReader, RecordWriter};
 use crate::utils::countries::Country;
 use crate::utils::parquet::{
-    get_binary, get_f32, get_f32_if_present, get_optional_f32, get_optional_string, get_string,
-    get_string_if_present, get_struct, get_tags, get_u32, get_u64,
+    get_address_line, get_binary, get_f32, get_f32_if_present, get_optional_f32,
+    get_optional_string, get_string, get_string_if_present, get_struct, get_tags, get_u32, get_u64,
+    with_address_line,
 };
 use anyhow::{Context, Result};
 use arrow::array::{
@@ -400,6 +401,15 @@ fn create_row(
     } else {
         None
     };
+    // Without `address` tags, the one-line address goes back among
+    // AllThePlaces' tags, where it was before brawer/osmdiffs#1318, so
+    // that an office with one counts as having an address; see
+    // [super::create::excluded_kind].
+    let address = address_tags(batch, row)?;
+    let atp_tags = match address {
+        Some(_) => atp_tags,
+        None => with_address_line(atp_tags, get_address_line(atp, row)?.as_ref()),
+    };
     let source_url = source_url(&atp_tags);
     let ref_repeats = ref_repeats(&spider, &atp_tags, repeated_refs);
     let source = Source {
@@ -419,7 +429,7 @@ fn create_row(
         atp_point: Some(point),
         tags: atp_tags,
         service_tags: None,
-        address: address_tags(batch, row)?,
+        address,
         warnings: crate::pipeline::warning::read_if_present(batch, row)?,
     };
     let (similar_m, similar_name_m) = similar_m(evidence, row)?;

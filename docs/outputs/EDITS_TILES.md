@@ -128,6 +128,13 @@ shows every edit (no random dot-dropping).
 - `host:type`, `host:id`, `host:name` — for a create inside another
   place, the OpenStreetMap element it goes into, and its name if it
   has one.
+- `detail_offset`, `detail_length` — where the block of
+  [`details.zip`](DETAILS.md) with the edit is: `detail_offset` is
+  where the block's deflated data starts in the file (past the entry's
+  local header), and `detail_length` its length in bytes. The edit is
+  in the block of its first source, the lowest `fid` among its
+  `sources`, on that source's row. See
+  [Details after a click](#details-after-a-click).
 
 Where the AllThePlaces position (the centroid of `atp_geometry`) is 5
 m or more from the edit's point, the detail also has a line from it to
@@ -303,6 +310,9 @@ What a viewer needs to show a clicked point:
   [`edits-by-key.zip`](#edits-by-keyzip).
 - `host:type`, `host:id`, `host:name` — for an unmatched tenant, the
   place it is in.
+- `detail_offset`, `detail_length` — where the block of
+  [`details.zip`](DETAILS.md) with the point's row (by `fid`) is, as
+  for an edit. See [Details after a click](#details-after-a-click).
 - `atp:name`, `atp:brand` — the AllThePlaces tags that label the
   point. For the others, a viewer fetches the z14 tile of
   `conflated.pmtiles` at the point and takes the `part: "atp"` feature
@@ -410,6 +420,33 @@ with id-tagging-schema 7.3.0. Infrastructure is mostly post boxes
 services mostly fuel stations (180,000), post offices and post
 partners (112,000) and banks (106,000). Only 32 edits match no preset.
 
+## Details after a click
+
+The points of the detail zooms, z13 and z14, of both the `edits` and
+the `context` layer, carry `detail_offset` and `detail_length`, and so
+does every feature of the GeoJSON keys of
+[`edits-by-key.zip`](#edits-by-keyzip)
+([#1322](https://github.com/brawer/osmdiffs/issues/1322)). They say
+where the block of [`details.zip`](DETAILS.md) with what a viewer
+shows for a click on the point is: for an edit, the block of its first
+source, which also has the edit's other sources; for a context point,
+the block with its row. A viewer fetches `detail_length` bytes at
+`detail_offset` with one range request, inflates them as raw deflate
+(`DecompressionStream('deflate-raw')` in a browser), and finds the
+line whose `edit.id` is the edit's `id`, or the line with the point's
+`fid`. There is no index to fetch first.
+
+They are two properties rather than one packed number since the points
+of one block share both values, so that a vector tile stores each
+value once per block. Links (`part: "link"`), the overviews, and the
+PMTiles keys of `edits-by-key.zip`, which have no per-feature values at
+coarse zooms, don't have them. An edit whose `sources` have no `fid`,
+as in an `edits.parquet` from before the edits linked their sources,
+has neither.
+
+The other properties of the points stay for now, until the viewers
+read them from `details.zip`.
+
 ## `edits-by-key.zip`
 
 *The resource is called `edits-by-key`.* It goes with the tiles, for a
@@ -480,7 +517,9 @@ files:
   order of the context layer (the deletion candidates last), with
   `fid`, `kind`, `reason` (but not a deletion candidate), `class` and
   `importance`, as in [the context layer's detail](#z1314). An edit
-  has `action`, a context point `kind`.
+  has `action`, a context point `kind`. Both have `detail_offset` and
+  `detail_length`, where their block of `details.zip` is; see
+  [Details after a click](#details-after-a-click).
 - `spider/<spider>.pmtiles` and `wikidata/<Q-ID>.pmtiles`, for a key
   with more than 100,000 features (edits and context points), too many
   for a browser to draw at once: a PMTiles archive from z0 to z12 with
@@ -521,7 +560,9 @@ endian). For a GeoJSON key, fetch `length` bytes at its `offset`, and
 inflate either with `DecompressionStream('deflate-raw')`. For a
 PMTiles key, give the [PMTiles](https://github.com/protomaps/PMTiles)
 library a source whose range requests add `offset`. To show a clicked
-edit, fetch the z14 tile of `edits.pmtiles` at its position and find
+feature of a GeoJSON key, fetch its block of `details.zip` at
+`detail_offset`. For a clicked feature of a PMTiles key, fetch the z14
+tile of `edits.pmtiles` at its position and find
 the feature with its `id` (from a key's tiles, which have no `id`, the
 nearest point); for a context point, find the `context` feature with
 its `fid`.

@@ -14,8 +14,8 @@
 
 use anyhow::{Context, Result};
 use arrow::array::{
-    Array, ArrayRef, BinaryArray, Float32Array, MapArray, RecordBatch, StringArray, StructArray,
-    UInt16Array, UInt32Array, UInt64Array,
+    Array, ArrayRef, BinaryArray, Float32Array, ListArray, MapArray, RecordBatch, StringArray,
+    StructArray, UInt16Array, UInt32Array, UInt64Array,
 };
 
 /// Something a named column can be looked up in -- a [`RecordBatch`]
@@ -190,4 +190,109 @@ pub(crate) fn get_f32_if_present(
         return Ok(None);
     }
     get_optional_f32(src, name, row)
+}
+
+/// The `atp.address_line` of `conflated.parquet`: the one-line address
+/// that AllThePlaces gave, and which parts of it weren't understood.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AddressLine {
+    pub(crate) text: String,
+    /// Run lengths in code points of `text`, alternating between
+    /// understood and unparsed, starting with understood; empty if all
+    /// of `text` was understood. See `docs/outputs/CONFLATED_PARQUET.md`.
+    pub(crate) unparsed: Vec<u32>,
+}
+
+/// The `address_line` of `atp`, the `atp` struct of `conflated.parquet`,
+/// at `row`, or `None` if it is null there, or the file predates it
+/// ([brawer/osmdiffs#1318](https://github.com/brawer/osmdiffs/issues/1318)).
+pub(crate) fn get_address_line(atp: &StructArray, row: usize) -> Result<Option<AddressLine>> {
+    if atp.column_by_name("address_line").is_none() {
+        return Ok(None);
+    }
+    let line = get_struct(atp, "address_line")?;
+    if line.is_null(row) {
+        return Ok(None);
+    }
+    let unparsed = column(line, "unparsed")?
+        .as_any()
+        .downcast_ref::<ListArray>()
+        .context("column 'unparsed' is not a list")?
+        .value(row);
+    let unparsed = unparsed
+        .as_any()
+        .downcast_ref::<UInt32Array>()
+        .context("column 'unparsed' is not a list of UInt32")?;
+    Ok(Some(AddressLine {
+        text: get_string(line, "text", row)?,
+        unparsed: unparsed.values().to_vec(),
+    }))
+}
+
+/// `tags`, the `atp.tags` of a `conflated.parquet` row without
+/// `address` tags, with `line`, its `atp.address_line`, put back among
+/// them, as AllThePlaces gave it before
+/// [brawer/osmdiffs#1318](https://github.com/brawer/osmdiffs/issues/1318)
+/// moved it out: under `addr:full`, or under `addr:street_address` if
+/// `tags` already have an `addr:full`. Nothing changes if the line is
+/// the `addr:street` in `tags`, which stays there.
+pub(crate) fn with_address_line(
+    mut tags: Vec<(String, String)>,
+    line: Option<&AddressLine>,
+) -> Vec<(String, String)> {
+    let Some(line) = line else {
+        return tags;
+    };
+    let has = |key: &str| tags.iter().any(|(k, _)| k == key);
+    if tags
+        .iter()
+        .any(|(k, v)| k == "addr:street" && v.trim() == line.text)
+    {
+        return tags;
+    }
+    let key = match (has("addr:full"), has("addr:street_address")) {
+        (false, _) => "addr:full",
+        (true, false) => "addr:street_address",
+        (true, true) => return tags,
+    };
+    tags.push((key.to_string(), line.text.clone()));
+    tags
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tags(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn test_with_address_line() {
+        let line = AddressLine {
+            text: "Müllerstr. 10".to_string(),
+            unparsed: vec![0],
+        };
+        let shop = tags(&[("shop", "bakery")]);
+        assert_eq!(with_address_line(shop.clone(), None), shop);
+        assert_eq!(
+            with_address_line(shop.clone(), Some(&line)),
+            tags(&[("shop", "bakery"), ("addr:full", "Müllerstr. 10")])
+        );
+        // AllThePlaces gave both: the line is `addr:street_address`.
+        let full = tags(&[("addr:full", "Müllerstr. 10, 13353 Berlin")]);
+        assert_eq!(
+            with_address_line(full.clone(), Some(&line)),
+            tags(&[
+                ("addr:full", "Müllerstr. 10, 13353 Berlin"),
+                ("addr:street_address", "Müllerstr. 10"),
+            ])
+        );
+        // `addr:street` without a house number stays in `atp.tags`.
+        let street = tags(&[("addr:street", "Müllerstr. 10 ")]);
+        assert_eq!(with_address_line(street.clone(), Some(&line)), street);
+    }
 }

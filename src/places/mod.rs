@@ -78,6 +78,12 @@ pub struct Place {
     /// OSM-style tags. Exposed in `conflated.parquet` as
     /// `atp.fetched.source_uri`.
     pub source_uri: Option<String>,
+
+    /// The coordinate system that AllThePlaces gave this feature's
+    /// position in, if `pipeline::atp::datum` converted it to WGS-84:
+    /// `gcj02` or `bd09`. `None` for a position taken as given. Conflate
+    /// turns it into the warning `datum_converted`.
+    pub converted_from: Option<String>,
 }
 
 impl Place {
@@ -103,6 +109,7 @@ impl Place {
             shape_wkb: crate::geometry::encode_wkb(shape),
             fetched,
             source_uri: None,
+            converted_from: None,
         })
     }
 
@@ -115,6 +122,7 @@ impl Place {
             shape_wkb: self.shape_wkb.clone(),
             fetched: self.fetched,
             source_uri: self.source_uri.clone(),
+            converted_from: self.converted_from.clone(),
         }
     }
 

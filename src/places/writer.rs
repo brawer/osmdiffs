@@ -94,6 +94,9 @@ impl ParquetWriter {
             Arc::new(StringArray::from_iter(
                 self.places.iter().map(|p| p.source_uri.as_deref()),
             )),
+            Arc::new(StringArray::from_iter(
+                self.places.iter().map(|p| p.converted_from.as_deref()),
+            )),
             make_tags(&self.places, self.num_tags),
         ];
 
@@ -174,6 +177,9 @@ fn make_schema() -> Schema {
         Field::new("shape", DataType::Binary, /* nullable */ false),
         // AllThePlaces' `@source_uri`, if the feature has one.
         Field::new("source_uri", DataType::Utf8, /* nullable */ true),
+        // The datum that `pipeline::atp::datum` converted the position
+        // from, `gcj02` or `bd09`; null for positions taken as given.
+        Field::new("converted_from", DataType::Utf8, /* nullable */ true),
     ];
     fields.push(Field::new(
         "tags",

@@ -246,8 +246,10 @@ write to OpenStreetMap, as if the spider had given them that way
 can then compare them with OpenStreetMap's tags as plain strings: a
 value that differs only in notation shows as the same.
 [`conflated.parquet`](CONFLATED_PARQUET.md) keeps the raw tags,
-except for a one-line address that its `address.line` carries; only
-the tiles change.
+except for the one-line address, which is in its `atp.address_line`;
+only the tiles change. Where the row has no `address` tags, the line
+is among the `atp:*` tags, as `atp:addr:full` (or as
+`atp:addr:street_address` if AllThePlaces also gave an `addr:full`).
 
 - **Addresses.** Where the row has an
   [`address`](CONFLATED_PARQUET.md#address), its `addr:street` (the

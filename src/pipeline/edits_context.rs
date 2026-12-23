@@ -40,6 +40,10 @@
 //! viewer can warn that the place is likely east of the point
 //! ([#1296](https://github.com/brawer/osmdiffs/issues/1296)).
 //!
+//! Every detail point has `detail_offset` and `detail_length`, where
+//! the block with its row is in `details.zip` (see `pipeline::details`),
+//! so that a click needs one range request.
+//!
 //! There are about twice as many of these points as edits, so they
 //! start at [`CONTEXT_MIN_ZOOM`], in passes of their own: sharing the
 //! edits' tiles, they would make tippecanoe drop edits at coarse zooms
@@ -48,6 +52,7 @@
 use super::atp::camera::looks_like_google_camera_coords;
 use super::conflate::deletion::{PlaceKind, atp_names, candidate_names, has_swiss_ifopt};
 use super::conflated_tiles::{MIN_CONNECTOR_LENGTH_METERS, geometry_to_geojson_line};
+use super::details::{BlockRef, DetailBlocks, Details};
 use super::edits::create::{self, CreateOutcomes, Outcome};
 use super::edits_tiles::{round_shift, wikidata_ids};
 use super::id_presets::{Geometry, Presets};
@@ -210,6 +215,8 @@ struct ContextPoint {
     /// For a deletion candidate, the spiders that it is attributed to;
     /// see [`SpiderIndex`].
     spiders: Vec<String>,
+    /// Where the block with the row is in `details.zip`.
+    detail: Option<BlockRef>,
 }
 
 impl ContextPoint {
@@ -329,6 +336,9 @@ impl ContextPoint {
                 _ => {}
             }
         }
+        if let Some(detail) = &self.detail {
+            detail.insert_into(&mut p);
+        }
         if self.kind == Kind::DeletionCandidate
             && let Some(osm) = &self.osm
         {
@@ -358,6 +368,8 @@ struct RowContext<'a> {
     unhealthy: &'a BTreeSet<String>,
     presets: &'a Presets,
     likely_shifts: &'a LikelyShifts,
+    /// The blocks of `details.zip`.
+    blocks: &'a DetailBlocks,
 }
 
 /// By spider, for the spiders whose positions look like Google Maps
@@ -657,6 +669,7 @@ fn deletion_point(
         osm: Some(osm),
         point: round_point(point),
         spiders: Vec::new(),
+        detail: ctx.blocks.of_row(fid),
     };
     Ok(Some((point, attribution)))
 }
@@ -782,6 +795,7 @@ fn context_point(
         osm,
         point: round_point(point),
         spiders: Vec::new(),
+        detail: ctx.blocks.of_row(fid),
     })))
 }
 
@@ -811,9 +825,12 @@ fn modified_features(edits: &Path) -> Result<HashSet<(String, u64)>> {
 /// `context` layer, leaving out what led to an edit in `edits`. Reads
 /// the create outcomes that `edits::make_edits` wrote, and takes the
 /// spiders it left out as `unhealthy` (which `spider_stats` decides).
+/// The detail points point to their block in `details.zip`.
+#[allow(clippy::too_many_arguments)]
 pub fn extract_context_layers(
     conflated: &Path,
     edits: &Path,
+    details: &Details,
     spider_stats: &Path,
     unhealthy: &BTreeSet<String>,
     presets: &Path,
@@ -833,7 +850,14 @@ pub fn extract_context_layers(
     let outcomes_path = create::outcomes_path(workdir);
     if super::is_current(
         &[&layers.overview.path, &layers.detail.path],
-        &[conflated, edits, spider_stats, &outcomes_path, presets],
+        &[
+            conflated,
+            edits,
+            &details.path,
+            spider_stats,
+            &outcomes_path,
+            presets,
+        ],
     )? {
         return Ok(layers);
     }
@@ -848,6 +872,7 @@ pub fn extract_context_layers(
         unhealthy,
         presets: &presets,
         likely_shifts: &likely_shifts,
+        blocks: &details.blocks,
     };
 
     let file = File::open(conflated).with_context(|| format!("could not open {conflated:?}"))?;
@@ -1076,6 +1101,7 @@ mod tests {
             osm: None,
             point: geo::point!(x: 8.54, y: 47.37),
             spiders: Vec::new(),
+            detail: None,
         }
     }
 
@@ -1100,6 +1126,27 @@ mod tests {
             link["properties"],
             serde_json::json!({"fid": 7, "kind": "matched", "part": "link"})
         );
+        Ok(())
+    }
+
+    #[test]
+    fn detail_point_points_to_block() -> Result<()> {
+        let point = ContextPoint {
+            detail: Some(BlockRef {
+                offset: 123_456_789_012,
+                length: 4321,
+            }),
+            ..matched(Some(geo::point!(x: 8.5401, y: 47.37)))
+        };
+        let lines = point.to_detail_geojson_lines()?;
+        let props = &parse(&lines[0])["properties"];
+        assert_eq!(props["detail_offset"], 123_456_789_012_u64, "{props}");
+        assert_eq!(props["detail_length"], 4321, "{props}");
+        // Not on the link, nor in the overview.
+        let link = &parse(&lines[1])["properties"];
+        assert!(link.get("detail_offset").is_none(), "{link}");
+        let overview = &parse(&point.to_overview_geojson_line()?)["properties"];
+        assert!(overview.get("detail_offset").is_none(), "{overview}");
         Ok(())
     }
 

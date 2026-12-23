@@ -30,6 +30,9 @@ atp                                          STRUCT, nullable
     timestamp TIMESTAMP(ms, UTC)             non-null
     spider    UTF8                           non-null
     source_uri UTF8                          nullable
+  address_line                               STRUCT, nullable — null if AllThePlaces gave no one-line address, see below
+    text      UTF8                           non-null — the one-line address
+    unparsed  LIST<UINT32>                   non-null — run lengths, empty if all of text was understood
 atp_geometry  BINARY (WKB)                   nullable — null exactly when atp is null
 
 osm                                          STRUCT, nullable
@@ -68,8 +71,6 @@ importance    FLOAT                          non-null, 0.0 to 1.0
 
 address                                      STRUCT, nullable — null without tags and context, see below
   tags        MAP<UTF8, UTF8>                non-null map, non-null keys and values; empty unless OSM confirmed the street
-  line        UTF8                           nullable — the one-line address that tags came from
-  unparsed    LIST<UINT32>                   non-null — run lengths, empty if all of line was understood
   context     STRUCT                         nullable — looked up at the feature's location, see below
     country   STRUCT                         nullable
       code    UTF8                           non-null, ISO 3166-1 alpha-2, such as "CH"
@@ -137,10 +138,10 @@ A few things worth calling out that aren’t obvious from the above:
   lines from `addr:street_address` and `addr:full` to
   `@addr:street_address` and `@addr:full`, and gives both forms
   while it does. We read either, and take the `@` form where both are
-  given; `atp.tags` spells them without the `@`. Where the row has an
-  [`address`](#address), its `address.line` carries the line, and
-  `atp.tags` leaves it out. Where there is no `address`, because no
-  street matched, the line stays in `atp.tags`.
+  given. The line goes into [`atp.address_line`](#one-line-address), whether
+  or not a street matched, and never into `atp.tags`. A one-line
+  `addr:street` without `addr:housenumber` is also the line, but stays
+  in `atp.tags` too, since OpenStreetMap has that tag as well.
 - **We deliberately don’t carry OpenStreetMap’s changeset ID.** A
   changeset number resolves, via OSM’s own public API, to the account
   that made the edit — unlike a node/way/relation ID, which only
@@ -271,6 +272,10 @@ corrected position. Then `atp_geometry` is the corrected position, and
 degrees of longitude; subtract it to get the position AllThePlaces
 gave. See
 [`2026-11-16-google-camera-coords.md`](../notes/2026-11-16-google-camera-coords.md).
+Such a row also has the warning `position_corrected` (see
+[Warnings](#warnings)), which carries the same; tools should read that
+instead, since `position` and `position_shift_deg` will go
+([#1323](https://github.com/brawer/osmdiffs/issues/1323)).
 
 `match.evidence.similar_osm` lists, for `missing_in_osm` and
 `located_in` rows, the OpenStreetMap features within 100 m that are
@@ -555,36 +560,6 @@ it is a unit that OpenStreetMap's addresses use as their city, or
 else a city or town node: `Spitalgasse 2, 8001 Zuerich, Schweiz`
 gives `Zürich`, `Kaiserdamm 1, Charlottenburg` gives `Berlin`.
 
-`line` is the AllThePlaces tag that `tags` were split from:
-`addr:street`, `addr:street_address` or `addr:full`, the first of
-these that the feature has. It is null if AllThePlaces gave
-`addr:street` and `addr:housenumber` apart. `unparsed` holds the
-parts of `line` that went into none of `tags`, split at commas,
-semicolons and brackets. They are given as run lengths in Unicode
-code points of `line`, alternating between understood and unparsed
-text, starting with understood text. The last run is left out:
-`[4, 2, 5]` says that code points 4 to 5 and 11 to the end are
-unparsed, and `[4, 2]` that only 4 to 5 are.
-
-```text
-{"line": "Cnr Easton Rd & Golden Hwy, Shop 22, Evaton Mall",
- "tags": {"addr:street": "Easton Road", "addr:street:corner": "Golden Highway", "addr:unit": "22"},
- "unparsed": [37]}
-```
-
-Here, `Evaton Mall` is unparsed; a web page can cut
-`Array.from(line)` at these lengths to highlight it. `Shop 22` went
-into `addr:unit`. Not counted as
-unparsed are words that only mark the other parts, such as `No.`,
-`S/N`, `Km`, `Cnr`, `&` or `Mah.`; a country name such as `South
-Africa` or `Suisse`; and any value of the feature's `addr:postcode`,
-`addr:city`, `addr:state` and similar tags, in any letter case. So
-`Calle Mayor 5, 28013 Madrid, Spain` with `addr:postcode=28013` and
-`addr:city=Madrid` has an empty `unparsed`, but without those tags,
-`28013 Madrid` is unparsed. A postcode or city in the line is thus
-flagged until we split those too; see "What we didn't parse" in the
-note on address formats.
-
 `address.tags` is empty when there is no address, when no street or
 several different streets nearby match, when the address names a
 street corner whose streets aren't both found nearby, or when no house
@@ -595,6 +570,44 @@ also filled for `missing_in_osm` and `located_in` rows, and for
 street furniture such as post boxes, whose address in AllThePlaces
 is usually that of a nearby building. See
 [the design note](../notes/2026-12-08-address-splitting.md).
+
+### One-line address
+
+`atp.address_line` is what AllThePlaces gave, and `address` what we
+found. `atp.address_line.text` is the AllThePlaces tag that
+`address.tags` are split from: `addr:street`, `addr:street_address`
+or `addr:full`, the first of these that the feature has, trimmed.
+`atp.address_line` is null if AllThePlaces gave `addr:street` and
+`addr:housenumber` apart, or no address at all. Before version 0.10,
+the line was `address.line`, and the runs `address.unparsed`.
+
+`unparsed` holds the parts of `text` that went into none of
+`address.tags`, split at commas, semicolons and brackets. They are
+given as run lengths in Unicode code points of `text`, alternating
+between understood and unparsed text, starting with understood text.
+The last run is left out: `[4, 2, 5]` says that code points 4 to 5
+and 11 to the end are unparsed, and `[4, 2]` that only 4 to 5 are.
+Where no street matched, so that `address.tags` are empty, nothing of
+the line was understood, and `unparsed` is `[0]`: all of it.
+
+```text
+"atp":     {"address_line": {"text": "Cnr Easton Rd & Golden Hwy, Shop 22, Evaton Mall",
+                             "unparsed": [37]}, …}
+"address": {"tags": {"addr:street": "Easton Road", "addr:street:corner": "Golden Highway", "addr:unit": "22"}, …}
+```
+
+Here, `Evaton Mall` is unparsed; a web page can cut
+`Array.from(text)` at these lengths to highlight it. `Shop 22` went
+into `addr:unit`. Not counted as
+unparsed are words that only mark the other parts, such as `No.`,
+`S/N`, `Km`, `Cnr`, `&` or `Mah.`; a country name such as `South
+Africa` or `Suisse`; and any value of the feature's `addr:postcode`,
+`addr:city`, `addr:state` and similar tags, in any letter case. So
+`Calle Mayor 5, 28013 Madrid, Spain` with `addr:postcode=28013` and
+`addr:city=Madrid` has an empty `unparsed`, but without those tags,
+`28013 Madrid` is unparsed. A postcode or city in the line is thus
+flagged until we split those too; see "What we didn't parse" in the
+note on address formats.
 
 ### Context
 
@@ -650,6 +663,16 @@ tiles ([`edits.pmtiles`](EDITS_TILES.md),
 own. This section lists them all.
 
 ### In `conflated.parquet`
+
+These say how we moved the AllThePlaces position, so `atp_geometry` is
+not where the spider put the feature. Every edit of `edits.parquet`
+that comes from such a row carries them, since the edit rests on our
+reading of where the place is.
+
+| `code` | Meaning | `params` | Example `params` |
+| --- | --- | --- | --- |
+| `position_corrected` | We moved the AllThePlaces position before matching, and `atp_geometry` is the moved one. Today only for a spider whose positions are often the camera center of a Google Maps URL, about 0.0022° of longitude west of the place ([`2026-11-16-google-camera-coords.md`](../notes/2026-11-16-google-camera-coords.md)). | The cause, `google_camera`; and how far we moved the position east, in degrees of longitude, rounded to seven decimals (about 1 cm). Subtract it to get the position AllThePlaces gave. | `["google_camera", "0.0022116"]` |
+| `datum_converted` | The spider gave positions in mainland China in a Chinese coordinate system, which is shifted by a few hundred meters, and we converted this one to WGS-84 ([`2026-11-09-china-datum.md`](../notes/2026-11-09-china-datum.md)). We found the system by comparing the spider's features with OpenStreetMap, so check the place is where the map shows it. | The system the spider used: `gcj02` or `bd09`. | `["gcj02"]`, `["bd09"]` |
 
 These come with the row's `address`. An edit of `edits.parquet` that
 changes `addr:street` or `addr:housenumber` carries those of
@@ -724,9 +747,12 @@ nodes.
 Rows are sorted along a
 [Hilbert curve](https://towardsdatascience.com/spatial-index-space-filling-curves-e67baec2186a/),
 for better compression and faster spatial queries. At the moment, we
-compute this from the S2 cell ID of each geometry’s centroid, but we
-don’t want to commit to that particular way of doing the sort, so the
-sort key itself isn’t exposed as a column.
+compute this from the S2 cell ID of the OpenStreetMap geometry’s
+centroid, or of the AllThePlaces position for rows without an
+OpenStreetMap side, so that all rows about the same OpenStreetMap
+element are next to each other. We don’t want to commit to that
+particular way of doing the sort, so the sort key itself isn’t
+exposed as a column.
 
 ## A quick look
 
