@@ -15,10 +15,10 @@ The pipeline no longer builds it
 - [`details.zip`](DETAILS.md) has, for every row of `conflated.parquet`,
   the AllThePlaces and OpenStreetMap tags, the match, the address and
   the warnings, in blocks of neighbours that a browser fetches with one
-  range request. The points of [`edits.pmtiles`](EDITS_TILES.md), in
-  both its `edits` and `context` layers, say where their block is.
-- The `context` layer of [`edits.pmtiles`](EDITS_TILES.md#context)
-  shows the rows that led to no edit: matches, AllThePlaces features
+  range request. The points of [`edits.pmtiles`](EDITS_TILES.md) and
+  `edits-by-key.zip` say where their block is.
+- The [context points](EDITS_TILES.md#the-context-points) of
+  `edits-by-key.zip` are the rows that led to no edit: matches, AllThePlaces features
   that OpenStreetMap lacks, and the deletion candidates.
 - For anything else, read [`conflated.parquet`](CONFLATED_PARQUET.md)
   itself.

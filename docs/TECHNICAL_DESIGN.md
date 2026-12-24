@@ -615,17 +615,24 @@ fetch away.
   and everything from z4 on, with no random dot-dropping (`-r 1`) and
   `--drop-densest-as-needed` only as the safety net for oversized
   tiles; the same filter leaves that property out of the tiles. The
-  detail points, and those of the `context` layer, carry
+  detail points carry
   `detail_offset` and `detail_length`, the block of `details.zip` that
   `write_details` reports for them, and little else: a click reads
   the rest from the block
   ([#1323](https://github.com/brawer/osmdiffs/issues/1323)). See
   [`docs/outputs/EDITS_TILES.md`](outputs/EDITS_TILES.md) for the
   layer and its properties.
+- **`extract_edits_context`**
+  ([`src/pipeline/edits_context.rs`](../src/pipeline/edits_context.rs)) —
+  a scan of `conflated.parquet` that writes the context points, one for
+  each AllThePlaces feature that led to no edit and each OpenStreetMap
+  feature that may be gone, with the keys of `edits-by-key.zip` that
+  it is in. The map of all edits leaves them out, since there is
+  nothing to do about them.
 - **`build_edits_by_key`**
   ([`src/pipeline/edits_by_key.rs`](../src/pipeline/edits_by_key.rs)) —
-  a second scan of `edits.parquet`, and a scan of the detail of the
-  `context` layer, that writes `edits-by-key.zip`, one deflated GeoJSON
+  a second scan of `edits.parquet`, and a scan of the context points,
+  that writes `edits-by-key.zip`, one deflated GeoJSON
   FeatureCollection per AllThePlaces spider (its edits, then its
   context points) and per Wikidata ID in
   `brand:`/`operator:`/`network:wikidata`, behind an `index.json` with

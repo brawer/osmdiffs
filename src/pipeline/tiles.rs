@@ -8,8 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// Zoom level at which the detail pass of `edits.pmtiles` takes over
-/// from its coarse overview pass, for the edits (see `edits_tiles`) and
-/// the `context` layer (see `edits_context`) alike. The overview pass
+/// from its coarse overview pass (see `edits_tiles`). The overview pass
 /// is built up to `DETAIL_MIN_ZOOM - 1`; the detail pass starts at
 /// `DETAIL_MIN_ZOOM`. There must be neither a gap nor an overlap
 /// between the two ranges, or `tile-join` either leaves a hole or

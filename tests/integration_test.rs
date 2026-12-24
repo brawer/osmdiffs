@@ -1403,6 +1403,7 @@ fn assert_edits_by_key(workdir: &Path) -> Result<()> {
                         "detail_length",
                         "detail_offset",
                         "fid",
+                        "icon",
                         "importance",
                         "kind",
                     ]
@@ -1413,6 +1414,7 @@ fn assert_edits_by_key(workdir: &Path) -> Result<()> {
                         "detail_length",
                         "detail_offset",
                         "fid",
+                        "icon",
                         "importance",
                         "kind",
                     ]
@@ -1424,6 +1426,7 @@ fn assert_edits_by_key(workdir: &Path) -> Result<()> {
                         "detail_length",
                         "detail_offset",
                         "fid",
+                        "icon",
                         "importance",
                         "kind",
                     ]
@@ -1461,7 +1464,7 @@ fn assert_edits_by_key(workdir: &Path) -> Result<()> {
     };
     assert_eq!(edits_in_spiders.len(), num_edits);
     // Every context point is in the key of each of its spiders.
-    let num_context_points = std::fs::read_to_string(workdir.join("edits-context-keys.jsonl"))?
+    let num_context_points = std::fs::read_to_string(workdir.join("edits-context.jsonl"))?
         .lines()
         .map(|line| -> Result<u64> {
             let feature: serde_json::Value = serde_json::from_str(line)?;
@@ -1507,6 +1510,26 @@ fn assert_edits_by_key(workdir: &Path) -> Result<()> {
     let dos_date = u16_at(12);
     assert!(dos_date >> 9 > 0, "DOS date {dos_date:#x}");
     Ok(())
+}
+
+/// The names of the layers of the PMTiles archive at `path`, sorted.
+fn pmtiles_layers(path: &Path) -> Result<Vec<String>> {
+    use std::io::Read;
+    let data = std::fs::read(path)?;
+    let u64_at = |at: usize| u64::from_le_bytes(data[at..at + 8].try_into().unwrap()) as usize;
+    let (offset, len) = (u64_at(24), u64_at(32));
+    assert_eq!(data[97], 2, "gzip-compressed metadata");
+    let mut metadata = String::new();
+    flate2::read::GzDecoder::new(&data[offset..offset + len]).read_to_string(&mut metadata)?;
+    let metadata: serde_json::Value = serde_json::from_str(&metadata)?;
+    let mut layers: Vec<String> = metadata["vector_layers"]
+        .as_array()
+        .context("vector_layers")?
+        .iter()
+        .filter_map(|layer| layer["id"].as_str().map(str::to_string))
+        .collect();
+    layers.sort();
+    Ok(layers)
 }
 
 fn assert_edits_tile_layers(workdir: &Path) -> Result<()> {
@@ -1656,73 +1679,28 @@ fn assert_edits_tile_layers(workdir: &Path) -> Result<()> {
         );
     }
 
-    // The `context` layer: what led to no edit. In the fixtures, the
+    // The map of all edits has no other layers: what led to no edit is
+    // only on the maps of one spider or Wikidata ID.
+    assert_eq!(
+        pmtiles_layers(&workdir.join("edits.pmtiles"))?,
+        ["edit_count_cells", "edits"]
+    );
+
+    // The context points: what led to no edit. In the fixtures, the
     // Misenso and Winterthur spiders lost features since the previous
     // week, so the edits step leaves them out; the other matches each
     // got a modify, so they aren't here. The second Denner, which the
     // Denner spider doesn't list, is a deletion candidate.
     let context = read_features("edits-context.jsonl")?;
-    let (context_detail, context_links): (Vec<_>, Vec<_>) =
-        read_features("edits-context-detail.jsonl")?
-            .into_iter()
-            .partition(|f| f["properties"].get("part").is_none());
-    assert_eq!(context.len(), context_detail.len());
-    assert_eq!(context.len(), 6, "{context_detail:#?}");
-    // By `fid`, the points as `edits-by-key.zip` reads them: one for
-    // each point of the detail.
-    let context_keys: BTreeMap<u64, serde_json::Value> = read_features("edits-context-keys.jsonl")?
-        .into_iter()
-        .map(|f| {
-            Ok((
-                f["properties"]["fid"].as_u64().context("fid")?,
-                f["properties"].clone(),
-            ))
-        })
-        .collect::<Result<_>>()?;
-    assert_eq!(context_keys.len(), context_detail.len());
+    assert_eq!(context.len(), 6, "{context:#?}");
+    let mut kinds = BTreeMap::new();
     for feature in &context {
         assert_eq!(feature["geometry"]["type"], "Point", "{feature}");
-        let mut keys: Vec<&str> = feature["properties"]
-            .as_object()
-            .context("properties")?
-            .keys()
-            .map(String::as_str)
-            .collect();
-        keys.sort();
-        assert_eq!(keys, ["class", "importance", "kind"], "{feature}");
-    }
-    // The matched Misenso shop is drawn at its host, so a line leads
-    // there from where AllThePlaces put it, as for an edit.
-    assert_eq!(context_links.len(), 1, "{context_links:#?}");
-    for link in &context_links {
-        assert_eq!(link["geometry"]["type"], "LineString", "{link}");
-        let props = &link["properties"];
-        let mut keys: Vec<&str> = props
-            .as_object()
-            .context("properties")?
-            .keys()
-            .map(String::as_str)
-            .collect();
-        keys.sort();
-        assert_eq!(keys, ["fid", "kind", "part"], "{link}");
-        assert_eq!(props["kind"], "matched", "{link}");
-        assert_eq!(props["part"], "link", "{link}");
-        let point = context_detail
-            .iter()
-            .find(|f| f["properties"]["fid"] == props["fid"])
-            .context("a point for the link")?;
-        // The line ends at the point.
-        assert_eq!(
-            link["geometry"]["coordinates"][1], point["geometry"]["coordinates"],
-            "{link}"
-        );
-    }
-    let mut kinds = BTreeMap::new();
-    for feature in &context_detail {
         let props = &feature["properties"];
         assert!(props["fid"].is_u64(), "{props}");
         assert_points_to_detail(&details, props)?;
-        // Only what the map draws; the rest is in the block.
+        // Only what the map draws, and its keys in `edits-by-key.zip`;
+        // the rest is in the block.
         for key in props.as_object().context("properties")?.keys() {
             assert!(
                 [
@@ -1731,10 +1709,10 @@ fn assert_edits_tile_layers(workdir: &Path) -> Result<()> {
                     "class",
                     "icon",
                     "importance",
-                    "likely_shift_deg",
-                    "local_share",
                     "detail_offset",
                     "detail_length",
+                    "spider",
+                    "wikidata",
                 ]
                 .contains(&key.as_str()),
                 "{key}: {props}"
@@ -1746,10 +1724,6 @@ fn assert_edits_tile_layers(workdir: &Path) -> Result<()> {
             .into_iter()
             .find(|r| r["fid"] == props["fid"])
             .context("the row in its block")?;
-        // What `edits-by-key.zip` reads to put the point into its keys.
-        let keys = context_keys
-            .get(&props["fid"].as_u64().context("fid")?)
-            .context("the point's keys")?;
         let kind = props["kind"].as_str().context("kind")?;
         *kinds.entry(kind.to_string()).or_insert(0) += 1;
         if kind == "deletion_candidate" {
@@ -1759,12 +1733,11 @@ fn assert_edits_tile_layers(workdir: &Path) -> Result<()> {
             assert_eq!(record["osm"]["id"], 13426824598_u64, "{record}");
             assert_eq!(record["match"]["rule"], "wikidata", "{record}");
             assert!(record.get("atp").is_none(), "{record}");
-            assert_eq!(props["local_share"], 0.5, "{props}");
             // Its brand's Wikidata ID, and the spider that lists the
             // brand's other shops but not this one: its keys in
             // `edits-by-key.zip`.
-            assert!(keys["wikidata"].is_string(), "{keys}");
-            assert_eq!(keys["spider"], "denner_ch", "{keys}");
+            assert!(props["wikidata"].is_string(), "{props}");
+            assert_eq!(props["spider"], "denner_ch", "{props}");
             assert_eq!(props["class"], "shopping", "{props}");
             // No reason yet (#1335).
             assert!(record.get("no_edit").is_none(), "{record}");
@@ -1778,7 +1751,7 @@ fn assert_edits_tile_layers(workdir: &Path) -> Result<()> {
             serde_json::json!([]),
             "{record}"
         );
-        assert_eq!(keys["spider"], record["atp"]["spider"], "{keys}");
+        assert_eq!(props["spider"], record["atp"]["spider"], "{props}");
         match kind {
             // The Misenso shop inside its host: drawn at the host, a
             // modify that the edits step left out.
@@ -1786,10 +1759,20 @@ fn assert_edits_tile_layers(workdir: &Path) -> Result<()> {
                 assert_eq!(record["match"]["relation"], "located_in", "{record}");
                 assert_eq!(record["osm"]["type"], "way", "{record}");
                 assert_eq!(record["osm"]["id"], 25432556, "{record}");
+                // Where AllThePlaces put it, so that a viewer can draw
+                // a line from there.
+                let position = record["atp"]["position"].as_array().context("position")?;
+                assert_eq!(position.len(), 2, "{record}");
+                assert_ne!(
+                    record["atp"]["position"], feature["geometry"]["coordinates"],
+                    "{record}"
+                );
             }
             "unmatched" => {
                 assert_eq!(record["match"]["relation"], "missing_in_osm", "{record}");
                 assert!(record.get("osm").is_none(), "{record}");
+                // The point is there already.
+                assert!(record["atp"].get("position").is_none(), "{record}");
             }
             other => panic!("unexpected kind {other}"),
         }
@@ -1834,11 +1817,11 @@ fn test_help_flag() {
         .stdout(predicates::str::contains("--version"));
 }
 
-/// The Wikidata IDs of the deletion candidates of the `context` layer,
+/// The Wikidata IDs of the deletion candidates among the context points,
 /// in order, from what `edits-by-key.zip` reads.
 fn context_wikidata(workdir: &Path) -> Result<Vec<String>> {
     let mut ids = Vec::new();
-    for line in std::fs::read_to_string(workdir.join("edits-context-keys.jsonl"))?.lines() {
+    for line in std::fs::read_to_string(workdir.join("edits-context.jsonl"))?.lines() {
         let feature: serde_json::Value = serde_json::from_str(line)?;
         let props = &feature["properties"];
         if props["kind"] == "deletion_candidate"

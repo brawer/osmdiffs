@@ -1,9 +1,9 @@
 //! Turns `edits.parquet` into `edits-by-key.zip`, every edit of one
 //! AllThePlaces spider or one Wikidata ID as a file of its own, for the
 //! filtered mode of the webapp's map. A spider's file also has the
-//! spider's features that led to no edit, the `context` layer of
-//! `edits.pmtiles` (see `pipeline::edits_context`), so that a spider
-//! page shows all of the spider's features at every zoom, and the
+//! spider's features that led to no edit, the context points of
+//! `pipeline::edits_context`, which `edits.pmtiles` leaves out, so that a
+//! spider page shows all of the spider's features at every zoom, and the
 //! deletion candidates that the spider's omissions make; a Wikidata
 //! ID's file has the deletion candidates that refer to it. See
 //! `docs/outputs/EDITS_TILES.md` and the plan in
@@ -100,6 +100,11 @@ impl DosDateTime {
     }
 }
 
+/// The last zoom of a key's tiles, that of the overview of
+/// `edits.pmtiles`. Its context points have all their properties, since
+/// no other tiles have them; see [`TileInput::render`].
+const KEY_TILES_MAX_ZOOM: u8 = DETAIL_MIN_ZOOM - 1;
+
 /// Length of a local file header without its name and extra field.
 const LOCAL_HEADER_LEN: usize = 30;
 
@@ -174,12 +179,12 @@ impl KeyEdit {
     }
 }
 
-/// What the external sort holds for a point of the `context` layer in
-/// its spider's key.
+/// What the external sort holds for a context point in one key.
 #[derive(Debug, Serialize, Deserialize)]
 struct KeyContext {
     fid: u64,
     kind: String,
+    icon: String,
     class: String,
     importance: f64,
     x: f64,
@@ -188,42 +193,31 @@ struct KeyContext {
     detail: Option<BlockRef>,
 }
 
-/// A line of `edits_context::ContextLayers::keys`;
-/// only the properties that go into a key.
+/// A line of the file of `edits_context::extract_context_points`.
 #[derive(Deserialize)]
 struct ContextLine {
     geometry: ContextGeometry,
     properties: ContextProperties,
 }
 
-/// A point, or the line of a `part: "link"`, which goes into no key.
 #[derive(Deserialize)]
-#[serde(tag = "type")]
-enum ContextGeometry {
-    Point {
-        coordinates: (f64, f64),
-    },
-    LineString {
-        #[allow(dead_code)]
-        coordinates: serde::de::IgnoredAny,
-    },
+struct ContextGeometry {
+    coordinates: (f64, f64),
 }
 
 /// `spider` is `None` for a deletion candidate if no spider is
 /// responsible for it; a deletion candidate's `spider` may list
 /// several, separated by `;`. `wikidata` is set only for a deletion
-/// candidate. A link has only `fid`, `kind` and `part`.
+/// candidate.
 #[derive(Deserialize)]
 struct ContextProperties {
     fid: u64,
     kind: String,
-    #[serde(default)]
+    icon: String,
     class: String,
-    #[serde(default)]
     importance: f64,
     spider: Option<String>,
     wikidata: Option<String>,
-    part: Option<String>,
     detail_offset: Option<u64>,
     detail_length: Option<u32>,
 }
@@ -231,19 +225,11 @@ struct ContextProperties {
 impl ContextLine {
     /// The keys and the point of `line`: a point is in the keys of its
     /// spiders, and a deletion candidate also in the keys of its
-    /// Wikidata IDs. `None` for a link, which goes into no key.
-    fn parse(line: &str) -> Result<Option<(Vec<String>, KeyContext)>> {
+    /// Wikidata IDs.
+    fn parse(line: &str) -> Result<(Vec<String>, KeyContext)> {
         let parsed: ContextLine = serde_json::from_str(line)?;
         let p = parsed.properties;
-        let ContextGeometry::Point {
-            coordinates: (x, y),
-        } = parsed.geometry
-        else {
-            return Ok(None);
-        };
-        if p.part.is_some() {
-            return Ok(None);
-        }
+        let (x, y) = parsed.geometry.coordinates;
         let spiders = p
             .spider
             .iter()
@@ -256,11 +242,12 @@ impl ContextLine {
             .flat_map(|ids| ids.split(';'))
             .filter(|id| !id.is_empty() && is_spider_name(id))
             .map(|id| format!("{}/{id}", KINDS[1]));
-        Ok(Some((
+        Ok((
             spiders.chain(wikidata).collect(),
             KeyContext {
                 fid: p.fid,
                 kind: p.kind,
+                icon: p.icon,
                 class: p.class,
                 importance: p.importance,
                 x,
@@ -270,11 +257,11 @@ impl ContextLine {
                     .zip(p.detail_length)
                     .map(|(offset, length)| BlockRef { offset, length }),
             },
-        )))
+        ))
     }
 }
 
-/// A feature of a key: an edit, or a point of the context layer.
+/// A feature of a key: an edit, or a context point.
 #[derive(Debug, Serialize, Deserialize)]
 enum KeyFeature {
     Edit(KeyEdit),
@@ -297,10 +284,10 @@ impl KeyFeature {
     /// The feature in its key's FeatureCollection. An edit has `id`,
     /// `action`, `icon`, `class` and `importance` (rounded to one
     /// decimal), as in the detail of `edits.pmtiles`; a context point
-    /// has `fid`, `kind`, `class` and `importance`, as in the detail of
-    /// the context layer. Both have `detail_offset` and `detail_length`,
-    /// where their block is in `details.zip`, which has everything else
-    /// that the map shows after a click.
+    /// has `fid`, `kind`, `icon`, `class` and `importance`. Both have
+    /// `detail_offset` and `detail_length`, where their block is in
+    /// `details.zip`, which has everything else that the map shows after
+    /// a click.
     fn feature_json(&self) -> String {
         let mut properties = match self {
             KeyFeature::Edit(e) => json!({
@@ -313,6 +300,7 @@ impl KeyFeature {
             KeyFeature::Context(c) => json!({
                 "fid": c.fid,
                 "kind": c.kind,
+                "icon": c.icon,
                 "class": c.class,
                 "importance": c.importance,
             }),
@@ -334,7 +322,7 @@ impl KeyFeature {
     }
 
     /// The feature for a key's tiles, with only the properties of the
-    /// overviews of `edits.pmtiles`: `icon`, `class`, `action` and
+    /// overview of `edits.pmtiles`: `icon`, `class`, `action` and
     /// `importance` for an edit, `kind`, `class` and `importance` for a
     /// context point.
     fn overview_line(&self) -> Result<String> {
@@ -414,8 +402,8 @@ struct StoredEntry {
     inflated_len: usize,
 }
 
-/// Scans `edits.parquet` and the points of the context layer
-/// (`edits_context::ContextLayers::keys`) once each, and writes
+/// Scans `edits.parquet` and the context points (`context`, from
+/// `edits_context::extract_context_points`) once each, and writes
 /// `edits-by-key.zip` into `workdir`, with icons from the
 /// id-tagging-schema presets in `presets`, names for the Wikidata IDs
 /// from `brand-names.tsv` in `workdir`, names for the spiders from
@@ -501,15 +489,15 @@ pub fn build_edits_by_key(
         if chunk.is_empty() {
             break;
         }
-        let points: Vec<Option<(Vec<String>, KeyFeature)>> = chunk
+        let points: Vec<(Vec<String>, KeyFeature)> = chunk
             .par_iter()
             .map(|line| {
-                let parsed = ContextLine::parse(line)
+                let (keys, point) = ContextLine::parse(line)
                     .with_context(|| format!("could not parse {context:?}: {line}"))?;
-                Ok(parsed.map(|(keys, point)| (keys, KeyFeature::Context(point))))
+                Ok((keys, KeyFeature::Context(point)))
             })
             .collect::<Result<_>>()?;
-        for (keys, feature) in points.into_iter().flatten() {
+        for (keys, feature) in points {
             if !keys.is_empty() {
                 num_context += 1;
             }
@@ -769,15 +757,16 @@ impl Collection {
     }
 }
 
-/// The two GeoJSON Lines layers of a key's tiles, `edits` and
-/// `context`, in a temporary directory, with a digest of both so that a
-/// key whose tiles would come out the same isn't rendered again, and
+/// The GeoJSON Lines layers of a key's tiles in a temporary directory:
+/// `edits`, and `context` for the last zoom and for those before it.
+/// With a digest of all, so that a key whose tiles would come out the same isn't rendered again, and
 /// the counts of the key's edits per grid cell, for its
 /// `edit_count_cells` layer.
 struct TileInput {
     dir: tempfile::TempDir,
     edits: BufWriter<File>,
     context: BufWriter<File>,
+    context_detail: BufWriter<File>,
     cells: EditCountCells,
     digest: aws_lc_rs::digest::Context,
 }
@@ -785,6 +774,7 @@ struct TileInput {
 impl TileInput {
     const EDITS: &str = "edits";
     const CONTEXT: &str = "context";
+    const CONTEXT_DETAIL: &str = "context-detail";
 
     fn new(workdir: &Path) -> Result<Self> {
         let dir = tempfile::Builder::new()
@@ -797,6 +787,7 @@ impl TileInput {
         Ok(Self {
             edits: layer(Self::EDITS)?,
             context: layer(Self::CONTEXT)?,
+            context_detail: layer(Self::CONTEXT_DETAIL)?,
             cells: EditCountCells::default(),
             dir,
             digest: aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA256),
@@ -805,16 +796,22 @@ impl TileInput {
 
     fn add(&mut self, feature: &KeyFeature) -> Result<()> {
         let line = feature.overview_line()?;
-        if let KeyFeature::Edit(e) = feature {
-            self.cells.add(&e.class, geo::point!(x: e.x, y: e.y));
+        match feature {
+            KeyFeature::Edit(e) => {
+                self.cells.add(&e.class, geo::point!(x: e.x, y: e.y));
+                self.digest.update(b"e");
+                self.edits.write_all(line.as_bytes())?;
+            }
+            KeyFeature::Context(_) => {
+                let detail = feature.feature_json() + "\n";
+                self.digest.update(b"c");
+                self.digest.update(detail.as_bytes());
+                self.context.write_all(line.as_bytes())?;
+                self.context_detail.write_all(detail.as_bytes())?;
+            }
         }
-        let (tag, w) = match feature {
-            KeyFeature::Edit(_) => (b"e", &mut self.edits),
-            KeyFeature::Context(_) => (b"c", &mut self.context),
-        };
-        self.digest.update(tag);
         self.digest.update(line.as_bytes());
-        Ok(w.write_all(line.as_bytes())?)
+        Ok(())
     }
 
     fn digest(&self) -> String {
@@ -825,38 +822,60 @@ impl TileInput {
     /// last zoom of the overviews of `edits.pmtiles`, and appends it to
     /// `data`. Returns its CRC-32 and length.
     ///
-    /// Both layers share one pass, with `--drop-densest-as-needed` and
-    /// no importance filter: for a single key, every zoom is meant to
-    /// show where its features are. Past the last zoom, a map
-    /// overzooms the z12 tiles, which keep every feature. Since that
-    /// pass leaves out edits, the key's `edit_count_cells` get a pass
-    /// of their own that drops nothing, joined in with `tile-join`, so
-    /// that a map can count the key's edits in view.
+    /// Up to the zoom before the last, both layers share a pass with
+    /// `--drop-densest-as-needed` and no importance filter: for a single
+    /// key, every zoom is meant to show where its features are. The last
+    /// zoom, which a map overzooms, gets a pass of its own that never
+    /// drops anything. There, the context points also have `fid`, `icon`,
+    /// `detail_offset` and `detail_length`, so that a viewer finds a point
+    /// and its block in `details.zip`; at coarser zooms, such values would
+    /// thin out the tiles. The edits don't need them, since the detail of
+    /// `edits.pmtiles` has them. Since the first pass may leave out edits,
+    /// the key's `edit_count_cells` get a pass of their own that drops
+    /// nothing, so that a map can count the key's edits in view.
+    /// `tile-join` joins them all.
     fn render(mut self, progress: &MultiProgress, data: &mut impl Write) -> Result<(u32, usize)> {
         self.edits.flush()?;
         self.context.flush()?;
-        let layers = [Self::EDITS, Self::CONTEXT].map(|name| TileLayer {
-            name: name.to_string(),
-            path: self.dir.path().join(format!("{name}.jsonl")),
-        });
-        let path = tiles::render_tiles(
-            &layers,
-            progress,
-            self.dir.path(),
-            "key.pmtiles",
-            tiles::ZoomRange {
-                min: 0,
-                max: DETAIL_MIN_ZOOM - 1,
-            },
-            tiles::Thinning::DropDensest {
-                importance_attr: None,
-            },
-        )?;
+        self.context_detail.flush()?;
+        let render = |context: &str, out: &str, min: u8, max: u8, thinning: tiles::Thinning| {
+            let layers =
+                [(Self::EDITS, Self::EDITS), (Self::CONTEXT, context)].map(|(name, file)| {
+                    TileLayer {
+                        name: name.to_string(),
+                        path: self.dir.path().join(format!("{file}.jsonl")),
+                    }
+                });
+            tiles::render_tiles(
+                &layers,
+                progress,
+                self.dir.path(),
+                out,
+                tiles::ZoomRange { min, max },
+                thinning,
+            )
+        };
+        let last = KEY_TILES_MAX_ZOOM;
+        let thinned = tiles::Thinning::DropDensest {
+            importance_attr: None,
+        };
+        let whole = tiles::Thinning::Never {
+            zoom_attr: None,
+            max_zoom: last,
+        };
+        let mut parts = vec![
+            render(Self::CONTEXT, "key-overview.pmtiles", 0, last - 1, thinned)?,
+            render(
+                Self::CONTEXT_DETAIL,
+                "key-detail.pmtiles",
+                last,
+                last,
+                whole,
+            )?,
+        ];
         // A key of context points only, such as a spider whose every
         // feature led to no edit, has no cells.
-        let path = if self.cells.is_empty() {
-            path
-        } else {
+        if !self.cells.is_empty() {
             let cells_layer = TileLayer {
                 name: EDIT_COUNT_CELLS_LAYER_NAME.to_string(),
                 path: self.dir.path().join("edit-count-cells.jsonl"),
@@ -865,7 +884,7 @@ impl TileInput {
             self.cells.write(&mut cells_w)?;
             cells_w.flush()?;
             drop(cells_w);
-            let cells_path = tiles::render_tiles(
+            parts.push(tiles::render_tiles(
                 std::slice::from_ref(&cells_layer),
                 progress,
                 self.dir.path(),
@@ -878,9 +897,9 @@ impl TileInput {
                     zoom_attr: Some(EDIT_COUNT_CELL_ZOOM_ATTR),
                     max_zoom: EDIT_COUNT_CELLS_MAX_ZOOM,
                 },
-            )?;
-            tiles::join_tiles(&[path, cells_path], self.dir.path(), "key-joined.pmtiles")?
-        };
+            )?);
+        }
+        let path = tiles::join_tiles(&parts, self.dir.path(), "key.pmtiles")?;
         let mut reader = BufReader::with_capacity(1 << 20, File::open(&path)?);
         let mut crc = flate2::Crc::new();
         let mut buf = vec![0u8; 1 << 20];
@@ -1211,6 +1230,7 @@ mod tests {
         KeyFeature::Context(KeyContext {
             fid,
             kind: "matched".to_string(),
+            icon: "maki-cafe".to_string(),
             class: "food".to_string(),
             importance: 0.3,
             x,
@@ -1233,25 +1253,25 @@ mod tests {
         assert_eq!(feature["properties"]["detail_offset"], 5_000_000_000_u64);
         assert_eq!(feature["properties"]["detail_length"], 6000);
 
-        // A context point takes them from `edits_context::ContextLayers::keys`.
+        // A context point takes them from `edits_context`.
         let line = json!({
             "type": "Feature",
             "geometry": {"type": "Point", "coordinates": [8.5, 47.4]},
             "properties": {
-                "fid": 7, "kind": "matched", "reason": "no_change",
-                "class": "food", "importance": 0.3, "spider": "denner_ch",
+                "fid": 7, "kind": "matched",
+                "icon": "maki-cafe", "class": "food", "importance": 0.3, "spider": "denner_ch",
                 "detail_offset": 5_000_000_000_u64, "detail_length": 6000,
             },
         })
         .to_string();
-        let (keys, point) = ContextLine::parse(&line)?.expect("a point");
+        let (keys, point) = ContextLine::parse(&line)?;
         assert_eq!(keys, ["spider/denner_ch"]);
         assert_eq!(point.detail, Some(block));
         let feature: Value = serde_json::from_str(&KeyFeature::Context(point).feature_json())?;
         assert_eq!(feature["properties"]["detail_offset"], 5_000_000_000_u64);
         assert_eq!(feature["properties"]["detail_length"], 6000);
-        // Not in the tiles of a large key, which have no per-feature
-        // values at coarse zooms.
+        // Not on the edits in the tiles of a large key, which are in the
+        // detail of `edits.pmtiles`.
         let overview: Value = serde_json::from_str(&edit("a", 8.5, 47.4).overview_line()?)?;
         assert!(overview["properties"].get("detail_offset").is_none());
 
@@ -1393,6 +1413,7 @@ mod tests {
                 "properties": {
                     "fid": 7,
                     "kind": "matched",
+                    "icon": "maki-cafe",
                     "class": "food",
                     "importance": 0.3,
                 },
@@ -1403,22 +1424,19 @@ mod tests {
 
     #[test]
     fn context_line_parses_detail() -> Result<()> {
-        let line = r#"{"type":"Feature","geometry":{"type":"Point","coordinates":[8.5,47.4]},"properties":{"fid":3,"kind":"unmatched","reason":"kind","class":"infrastructure","icon":"temaki-post_box","importance":0.12,"spider":"royal_mail_gb","relation":"missing_in_osm"}}"#;
-        let (keys, point) = ContextLine::parse(line)?.context("a point")?;
+        let line = r#"{"type":"Feature","geometry":{"type":"Point","coordinates":[8.5,47.4]},"properties":{"fid":3,"kind":"unmatched","class":"infrastructure","icon":"temaki-post_box","importance":0.12,"spider":"royal_mail_gb","relation":"missing_in_osm"}}"#;
+        let (keys, point) = ContextLine::parse(line)?;
         assert_eq!(keys, ["spider/royal_mail_gb"]);
         assert_eq!((point.fid, point.x, point.y), (3, 8.5, 47.4));
         assert_eq!(point.kind, "unmatched");
-        // A reason, as in releases before #1335, doesn't go into the
-        // key; it's in `details.zip`.
-        let feature: Value = serde_json::from_str(&KeyFeature::Context(point).feature_json())?;
-        assert!(feature["properties"].get("reason").is_none(), "{feature}");
+        assert_eq!(point.icon, "temaki-post_box");
         Ok(())
     }
 
     #[test]
     fn context_line_puts_deletion_candidate_in_its_keys() -> Result<()> {
-        let line = r#"{"type":"Feature","geometry":{"type":"Point","coordinates":[8.5,47.4]},"properties":{"fid":4,"kind":"deletion_candidate","class":"shopping","icon":"maki-shop","importance":0.3,"rule":"wikidata","osm:type":"node","osm:id":1,"osm:version":2,"spider":"a_ch;b_ch","wikidata":"Q1;Q2"}}"#;
-        let (keys, point) = ContextLine::parse(line)?.context("a point")?;
+        let line = r#"{"type":"Feature","geometry":{"type":"Point","coordinates":[8.5,47.4]},"properties":{"fid":4,"kind":"deletion_candidate","class":"shopping","icon":"maki-shop","importance":0.3,"spider":"a_ch;b_ch","wikidata":"Q1;Q2"}}"#;
+        let (keys, point) = ContextLine::parse(line)?;
         assert_eq!(
             keys,
             ["spider/a_ch", "spider/b_ch", "wikidata/Q1", "wikidata/Q2"]
@@ -1426,18 +1444,14 @@ mod tests {
         let feature: Value = serde_json::from_str(&KeyFeature::Context(point).feature_json())?;
         assert_eq!(
             feature["properties"],
-            json!({"fid": 4, "kind": "deletion_candidate", "class": "shopping", "importance": 0.3})
+            json!({
+                "fid": 4, "kind": "deletion_candidate", "icon": "maki-shop",
+                "class": "shopping", "importance": 0.3
+            })
         );
         // Without a spider or a Wikidata ID, it is in no key.
         let line = line.replace(r#","spider":"a_ch;b_ch","wikidata":"Q1;Q2""#, "");
-        assert!(ContextLine::parse(&line)?.context("a point")?.0.is_empty());
-        Ok(())
-    }
-
-    #[test]
-    fn context_line_skips_links() -> Result<()> {
-        let line = r#"{"type":"Feature","geometry":{"type":"LineString","coordinates":[[8.5001,47.4],[8.5,47.4]]},"properties":{"fid":3,"kind":"matched","part":"link"}}"#;
-        assert!(ContextLine::parse(line)?.is_none());
+        assert!(ContextLine::parse(&line)?.0.is_empty());
         Ok(())
     }
 
@@ -1511,6 +1525,15 @@ mod tests {
             .collect();
         layers.sort_unstable();
         assert_eq!(layers, ["context", "edit_count_cells", "edits"]);
+        // The last zoom has the context point with its row, so that a
+        // viewer can look it up without `edits.pmtiles`.
+        let context = metadata["vector_layers"]
+            .as_array()
+            .context("vector_layers")?
+            .iter()
+            .find(|layer| layer["id"] == "context")
+            .context("context layer")?;
+        assert_eq!(context["fields"]["fid"], "Number", "{context}");
         let header = offset - 30 - "spider/big.pmtiles".len();
         assert_eq!(u32_at(&zip, header), 0x0403_4b50);
         assert_eq!(u16_at(&zip, header + 8), 0, "stored");

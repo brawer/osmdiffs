@@ -24,13 +24,16 @@ says where; see [Details after a click](#details-after-a-click) and
 
 ## Layers
 
-Three layers: **`edits`**, the suggested edits; **`edit_count_cells`**,
-how many edits of each class there are in each part of a tile, from
-z0 to z12, for counting the edits in view; and **`context`**, the
-AllThePlaces features that led to no edit and the OpenStreetMap
-features that may be gone, from z10 on. See
-[The edit count cells](#the-edit-count-cells) and
-[The context layer](#the-context-layer).
+Two layers: **`edits`**, the suggested edits; and
+**`edit_count_cells`**, how many edits of each class there are in each
+part of a tile, from z0 to z12, for counting the edits in view. See
+[The edit count cells](#the-edit-count-cells).
+
+Places where we suggest no edit are not in this file, since there is
+nothing to do about them. The maps of one spider or Wikidata ID show
+them; see [The context points](#the-context-points). Releases up to
+2026-12-23 had them here too, from z10 on, in a third layer,
+`context`.
 
 The `edits` layer is built as two archives — a coarse **overview**
 (z0–12) and a **detail** (z13–14) — merged with `tile-join`. A
@@ -132,12 +135,12 @@ On the 2026-12-02 planet run, with 1.82 million edits, the layer has
 48 MB, about 3% of `edits.pmtiles`. The largest tile is 5.7 KB, at
 z4.
 
-## The context layer
+## The context points
 
-**`context`** shows, beneath the edits, what AllThePlaces says about
-places where we suggest no edit, so that a reviewer sees where the two
-sources already agree, and which AllThePlaces features we left alone
-and why. Each row of [`conflated.parquet`](CONFLATED_PARQUET.md) with
+The files of [`edits-by-key.zip`](#edits-by-keyzip) show, beneath the
+edits, what AllThePlaces says about places where we suggest no edit,
+so that whoever looks at one spider sees where the two sources already
+agree, and which AllThePlaces features we left alone and why. Each row of [`conflated.parquet`](CONFLATED_PARQUET.md) with
 an AllThePlaces side that led to no edit is one point:
 
 - **`kind: "matched"`** — AllThePlaces matched an OpenStreetMap
@@ -156,7 +159,7 @@ Each row without an AllThePlaces side is one point too:
   The point is at the OpenStreetMap feature. These are all the
   deletion candidates until the edits step suggests deleting some
   ([#1044](https://github.com/brawer/osmdiffs/issues/1044)); then the
-  layer will keep only those that became no `delete` edit.
+  files will keep only those that became no `delete` edit.
 
 A deletion candidate exists because some spider lacks the feature:
 its brand, network or operator is in AllThePlaces, of the same kind
@@ -182,92 +185,31 @@ brand's `deletion_candidates` and `deletion_candidates_by_name`,
 except that those don't compare kinds. Where several spiders share a
 brand in a country, the candidate goes to each.
 
-There are about twice as many of these as edits, so the layer starts
-at **z10**, where a tile covers about 40 km, and is built in passes of
-its own: in the same pass, tippecanoe would drop edits at coarse zooms
-to make room for them. Like the edits, it has an overview (z10–12) and
-a detail (z13–14).
-
-Starting earlier doesn't pay off. On the 2026-11-23 planet, a start at
-z4 would keep only 8.5% of the points at z4, 25% at z5 and 51% at z6,
-dropped where they are densest, and the tiles joined with the edits
-would grow to 868 KB from z4 to z8, over twice the largest tile today;
-z9 is the earliest start whose joined tiles stay under 500 KB. See
-[the measurements](../notes/2026-12-03-context-min-zoom.md).
-
-### z10–12
-
-Only `kind`, `class` (as for an edit, from the OpenStreetMap tags of a
-matched feature or deletion candidate and the AllThePlaces tags
-otherwise; see [Classes](#classes)) and `importance`.
-
-### z13–14
-
-What the map draws, and where the rest of what it shows after a click
-is:
+Each point has:
 
 - `fid` — the row in `conflated.parquet`, and in
   [`details.zip`](DETAILS.md).
-- `kind`, `class`, `importance` — as in z10–12; `icon`, as for an edit.
-- `likely_shift_deg` — for an unmatched point that OpenStreetMap lacks
-  (`relation: "missing_in_osm"`), if its spider's positions look like
-  Google Maps camera centers (by the rule in
-  [`spider-stats.parquet`](SPIDER_STATS.md#google-maps-camera-centers))
-  and the spider has a `google_camera_coords_offset_deg`: how many
-  degrees of longitude to **add** to the point's longitude to get
-  where the place likely is, rounded to seven decimals, about `0.0022`.
-  It is the negative of the spider's offset, which is AllThePlaces
-  minus OpenStreetMap. Unlike a corrected position (the warning
-  `position_corrected` in `details.zip`), the point was not moved: it
-  stays where AllThePlaces put it, and the shift is only a guess, so
-  that a viewer can warn that the place is likely 120–300 m east. In
-  the 2026-12-09 release, 68 spiders met the rule, with 13,047 places
-  missing from OpenStreetMap.
-- `local_share` — for a deletion candidate by `wikidata` or `name`,
-  the share of the brand's OpenStreetMap features nearby that
-  AllThePlaces matched, rounded to one decimal.
+- `kind` — see above.
+- `icon`, `class` — as for an edit, from the OpenStreetMap tags of a
+  matched feature or deletion candidate and the AllThePlaces tags
+  otherwise; see [Icons](#icons) and [Classes](#classes).
+- `importance` — as for an edit.
 - `detail_offset`, `detail_length` — where the block of
   [`details.zip`](DETAILS.md) with the point's row (by `fid`) is, as
-  for an edit. The block has the AllThePlaces and OpenStreetMap tags,
-  the match, such as its `relation` and `rule`, and the warnings. See
-  [Details after a click](#details-after-a-click).
+  for an edit; see [Details after a click](#details-after-a-click).
+  The row says why the point got no edit (`no_edit`), and where a
+  viewer can draw the place besides the point: `atp.position` and
+  `atp.likely_shift_deg`. See [Records](DETAILS.md#records).
 
-Releases up to 2026-12-21 also had `reason`, `spider`, `fetched`,
-`relation`, `rule`, `distance_m`, `position`, `position_shift_deg`,
-`osm:type`, `osm:id`, `osm:version`, `osm:name`, `wikidata`,
-`host:type`, `host:id`, `host:name`, `atp:name` and `atp:brand` here.
-A point's spiders and Wikidata IDs are still the keys of
-[`edits-by-key.zip`](#edits-by-keyzip) that it is in.
-
-Why a point got no edit is in its record in `details.zip`, as
-`no_edit` (see [Records](DETAILS.md#records)), with the codes that
-`reason` had here.
-
-Where the AllThePlaces position (the centroid of `atp_geometry`) of a
-matched point is 5 m or more from the point, the detail also has a
-line from it to the point, with only `fid`, `kind` and
-`part: "link"`, as for an edit. The points have no `part`, and an
-unmatched point, already at the AllThePlaces position, has no link.
-`edits-by-key.zip` leaves the links out.
-
-On the 2026-11-23 planet, 606,020 of the 823,566 matched points get a
-link, and 1,148 have a corrected position. The links make the detail
-23 MB larger (545 MB to 568 MB), and its largest tile grows from 157
-KB to 165 KB, so nothing is dropped. The corrected positions of the
-3,065 sources of edits add 0.26 MB to the edits' detail. See
-[the measurements](../notes/2026-12-05-context-links.md).
-
-On the 2026-11-23 planet, the layer has 3.06 million points: 758,000
-matched (739,000 `no_change`, 19,000 `charging_station`) and 2.30
-million unmatched, mostly `kind` (1.04 million: post boxes, parcel
-lockers and other kinds that we don't create), `spider_position`
-(525,000), `similar_nearby` (469,000), `no_kind` (157,000) and
-`shared_position` (51,000). It adds 119 MB at z10–12 and 548 MB at
-z13–14, and about 6 minutes to the build: 40 s to write the layers, 1
-min 9 s for the overview and 4 min for the detail, on a machine with
-4 cores. These were measured without unhealthy spiders and with empty
-lists of nondescript contacts, so the counts differ a little from a
-production run.
+On the 2026-11-23 planet, there are 3.06 million matched and unmatched
+points, about twice as many as edits: 758,000 matched (739,000
+`no_change`, 19,000 `charging_station`) and 2.30 million unmatched,
+mostly `kind` (1.04 million: post boxes, parcel lockers and other kinds
+that we don't create), `spider_position` (525,000), `similar_nearby`
+(469,000), `no_kind` (157,000) and `shared_position` (51,000). These
+were measured without unhealthy spiders and with empty lists of
+nondescript contacts, so the counts differ a little from a production
+run.
 
 The deletion candidates add 186,542 points on the same planet:
 173,350 by `wikidata`, 11,815 by `name`, 1,204 by `swiss_transit_id`
@@ -275,13 +217,12 @@ and 173 by `swiss_transit_stop`. Every one is attributed to a spider,
 and 90.6% to just one; most of the rest are brands that several
 spiders list, such as `subway_south_america` and `subway_us` (2,209),
 or fuel stations that also accept a fuel card, such as `shell` and
-`duck_thru_us` (1,138). Built in the same passes as the context points
-that the published `edits.pmtiles` of that run holds, they make the
-overview 125 MB instead of 116 MB, and the detail 584 MB instead of
-545 MB. The largest tile grows from 163 KB to 175 KB at z10 and from
-157 KB to 163 KB at z13, so neither pass drops anything. The passes
-take 8 s and 18 s longer. See
+`duck_thru_us` (1,138). See
 [the measurements](../notes/2026-12-05-context-deletion-candidates.md).
+
+As a layer of `edits.pmtiles`, all these points took about 700 MB
+([125 MB at z10–12 and 584 MB at z13–14](../notes/2026-12-05-context-deletion-candidates.md)),
+before the tiles lost what `details.zip` has.
 
 ## Icons
 
@@ -345,10 +286,10 @@ partners (112,000) and banks (106,000). Only 32 edits match no preset.
 
 ## Details after a click
 
-The points of the detail zooms, z13 and z14, of both the `edits` and
-the `context` layer, carry `detail_offset` and `detail_length`, and so
-does every feature of the GeoJSON keys of
-[`edits-by-key.zip`](#edits-by-keyzip)
+The points of the detail zooms, z13 and z14, carry `detail_offset`
+and `detail_length`, and so does every feature of the GeoJSON keys of
+[`edits-by-key.zip`](#edits-by-keyzip), and every context point at the
+last zoom, z12, of its PMTiles keys
 ([#1322](https://github.com/brawer/osmdiffs/issues/1322)). They say
 where the block of [`details.zip`](DETAILS.md) with what a viewer
 shows for a click on the point is: for an edit, the block of its first
@@ -362,8 +303,7 @@ line whose `edit.id` is the edit's `id`, or the line with the point's
 They are two properties rather than one packed number since the points
 of one block share both values, so that a vector tile stores each
 value once per block. Links (`part: "link"`), the overviews, and the
-PMTiles keys of `edits-by-key.zip`, which have no per-feature values at
-coarse zooms, don't have them. An edit whose `sources` have no `fid`,
+edits in the PMTiles keys of `edits-by-key.zip` don't have them. An edit whose `sources` have no `fid`,
 as in an `edits.parquet` from before the edits linked their sources,
 has neither.
 
@@ -379,11 +319,10 @@ Wikidata ID as brand, operator or network. The coarse zooms of
 `edits.pmtiles` have only some of a key's edits, so such a map loads
 every edit of the key from this archive and renders them in the
 browser. A spider's file also has the spider's
-[context points](#the-context-layer), the features that led to no
+[context points](#the-context-points), the features that led to no
 edit and the deletion candidates attributed to it, so that a spider
 page shows all of the spider's features at every zoom, matched or
-not, and where it may have lost places, where the `context` layer of the tiles
-starts at z10 and has no spider to filter on
+not, and where it may have lost places
 ([#1113](https://github.com/brawer/osmdiffs/issues/1113)). ⚠️ Like the
 tiles, it's for visualization only, and may change or go away without
 notice.
@@ -395,7 +334,7 @@ IDs it adds, a modify for those OpenStreetMap has and those it adds. A
 list such as `Q1;Q2` counts for each ID. A matched or unmatched
 context point counts for its spider only; a deletion candidate for
 each spider it is attributed to (see
-[The context layer](#the-context-layer)), and for each of its
+[The context points](#the-context-points)), and for each of its
 Wikidata IDs in `brand:wikidata`, `operator:wikidata` and
 `network:wikidata`.
 
@@ -439,28 +378,30 @@ files:
   says. First come the edits, in the order of `edits.parquet`, at the
   same spot as in the tiles, with `id`, `action`, `icon`, `class` and
   `importance`, as in [the detail](#z1314-the-detail). Then the
-  context points, in the order of the context layer (the deletion
-  candidates last), with `fid`, `kind`, `class` and `importance`, as
-  in [the context layer's detail](#z1314). An edit
+  context points, in the order of `conflated.parquet` (the deletion
+  candidates last), with `fid`, `kind`, `icon`, `class` and
+  `importance`; see [The context points](#the-context-points). An edit
   has `action`, a context point `kind`. Both have `detail_offset` and
   `detail_length`, where their block of `details.zip` is; see
   [Details after a click](#details-after-a-click).
 - `spider/<spider>.pmtiles` and `wikidata/<Q-ID>.pmtiles`, for a key
   with more than 100,000 features (edits and context points), too many
   for a browser to draw at once: a PMTiles archive from z0 to z12 with
-  the layers `edits` and `context`, whose features have the
-  properties of [the overview](#z012-the-overview) and of
-  [the context layer's overview](#z1012), built in one Tippecanoe pass
-  with `--drop-densest-as-needed`. Unlike `edits.pmtiles`, it has no
-  importance filter, and the context points start at z0: the map is
-  meant to show where the key's features are. Its tiles are compressed
-  with gzip inside the archive, as in `edits.pmtiles`, and the archive
-  is stored in the ZIP without further compression, so that a map
-  reads single tiles with range requests at `offset` plus the offsets
-  in the PMTiles header and directories. From z13 on, a map overzooms
-  the z12 tiles, which keep every feature.
+  the layers `edits`, with the properties of
+  [the overview](#z012-the-overview), and `context`, the context
+  points. A context point has only `kind`, `class` and `importance` up
+  to z11, and at z12 everything that it has in a GeoJSON key, since no
+  other tiles have it. Up to z11, the archive is built with Tippecanoe's
+  `--drop-densest-as-needed`. Unlike `edits.pmtiles`, it has no
+  importance filter: the map is meant to show where the key's features
+  are. The z12 tiles, which a map overzooms from z13 on, keep every
+  feature, whatever their size. The tiles are compressed with gzip
+  inside the archive, as in `edits.pmtiles`, and the archive is stored in
+  the ZIP without further compression, so that a map reads single tiles
+  with range requests at `offset` plus the offsets in the PMTiles header
+  and directories.
 
-  Since that pass thins out the edits, the archive also has the
+  Since the coarse zooms are thinned out, the archive also has the
   layer `edit_count_cells` for the key's edits, as in
   [`edits.pmtiles`](#the-edit-count-cells), built in a pass of its
   own that drops nothing and joined in with `tile-join`, so that a map
@@ -486,11 +427,11 @@ inflate either with `DecompressionStream('deflate-raw')`. For a
 PMTiles key, give the [PMTiles](https://github.com/protomaps/PMTiles)
 library a source whose range requests add `offset`. To show a clicked
 feature of a GeoJSON key, fetch its block of `details.zip` at
-`detail_offset`. For a clicked feature of a PMTiles key, fetch the z14
-tile of `edits.pmtiles` at its position and find
-the feature with its `id` (from a key's tiles, which have no `id`, the
-nearest point); for a context point, find the `context` feature with
-its `fid`.
+`detail_offset`. For a clicked edit of a PMTiles key, whose tiles
+have no `id`, fetch the z14 tile of `edits.pmtiles` at its position
+and take the nearest edit; for a context point, take the nearest one
+in the key's own z12 tile. To find a context point without a click, as
+for a shared link, look it up in the key of its spider.
 
 On the 2026-11-23 planet, the archive is 199 MB, up from 95 MB with
 edits only: the context points add 45 MB as GeoJSON, and the six keys
