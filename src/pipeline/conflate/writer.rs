@@ -166,6 +166,12 @@ pub(super) struct MatchInfo {
     /// How far the ATP position was moved east for [Self::position], in
     /// degrees of longitude. Subtract it to get AllThePlaces' own.
     pub(super) position_shift_deg: Option<f32>,
+    /// For a `missing_in_osm` row of a spider whose positions look like
+    /// Google Maps camera centers, how many degrees of longitude east
+    /// the place likely is. The row keeps the position AllThePlaces
+    /// gave, since nothing matched at either; see `atp::camera`. Not a
+    /// column: it becomes the warning `position_suspect`.
+    pub(super) likely_shift_deg: Option<f32>,
     /// For `missing_in_osm` and `located_in` rows, the OSM features
     /// nearby that are most like the ATP feature; see
     /// `conflate::similar`.
@@ -186,6 +192,7 @@ impl MatchInfo {
             local_share: None,
             position: None,
             position_shift_deg: None,
+            likely_shift_deg: None,
             similar: Vec::new(),
         }
     }
@@ -196,6 +203,7 @@ impl MatchInfo {
         MatchInfo {
             position: Some("google_camera_coords".to_string()),
             position_shift_deg: Some(shift_deg as f32),
+            likely_shift_deg: None,
             ..self
         }
     }
@@ -209,6 +217,7 @@ impl MatchInfo {
             local_share: None,
             position: None,
             position_shift_deg: None,
+            likely_shift_deg: None,
             similar: Vec::new(),
         }
     }
@@ -216,6 +225,15 @@ impl MatchInfo {
     /// This row, with `similar` for `match.evidence.similar_osm`.
     pub(super) fn with_similar(self, similar: Vec<Similar>) -> Self {
         MatchInfo { similar, ..self }
+    }
+
+    /// This row, whose place is likely `shift_deg` east of where
+    /// AllThePlaces put it; see [Self::likely_shift_deg].
+    pub(super) fn with_likely_shift(self, shift_deg: Option<f64>) -> Self {
+        MatchInfo {
+            likely_shift_deg: shift_deg.map(|s| s as f32),
+            ..self
+        }
     }
 
     pub(super) fn located_in(rule: &str) -> Self {
@@ -227,6 +245,7 @@ impl MatchInfo {
             local_share: None,
             position: None,
             position_shift_deg: None,
+            likely_shift_deg: None,
             similar: Vec::new(),
         }
     }
@@ -240,6 +259,7 @@ impl MatchInfo {
             local_share: local_share.map(|s| s as f32),
             position: None,
             position_shift_deg: None,
+            likely_shift_deg: None,
             similar: Vec::new(),
         }
     }
@@ -1638,6 +1658,26 @@ mod tests {
             row.matching.position.as_deref(),
             Some("google_camera_coords")
         );
+    }
+
+    /// A `missing_in_osm` row of a camera spider keeps its position and
+    /// warns that the place is likely further east.
+    #[test]
+    fn from_conflated_warns_about_suspect_positions() {
+        let dir = TempDir::new().expect("tempdir");
+        let pool = new_string_pool(&dir);
+        let mut cf = conflated_node_687015806(0);
+        cf.osm = None;
+        cf.matching = super::MatchInfo::missing_in_osm().with_likely_shift(Some(0.002_211_6));
+        let row = ParquetRow::from_conflated(cf, &pool).expect("row");
+        assert_eq!(
+            row.warnings,
+            [Warning::new(
+                "position_suspect",
+                vec!["google_camera".to_string(), "0.0022116".to_string()]
+            )]
+        );
+        assert_eq!(row.matching.position, None);
     }
 
     /// A row with only an `address.context` gets an `address` with

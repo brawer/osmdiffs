@@ -223,6 +223,10 @@ is:
   that a viewer can warn that the place is likely 120–300 m east. In
   the 2026-12-09 release, 68 spiders met the rule, with 13,047 places
   missing from OpenStreetMap.
+  The row in `details.zip` has the same as the warning
+  `position_suspect`, which tools should read instead, since
+  `likely_shift_deg` will go
+  ([#1343](https://github.com/brawer/osmdiffs/issues/1343)).
 - `local_share` — for a deletion candidate by `wikidata` or `name`,
   the share of the brand's OpenStreetMap features nearby that
   AllThePlaces matched, rounded to one decimal.

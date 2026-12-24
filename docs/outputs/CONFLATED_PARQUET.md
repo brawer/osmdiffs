@@ -276,6 +276,9 @@ Such a row also has the warning `position_corrected` (see
 [Warnings](#warnings)), which carries the same; tools should read that
 instead, since `position` and `position_shift_deg` will go
 ([#1323](https://github.com/brawer/osmdiffs/issues/1323)).
+A `missing_in_osm` row of such a spider keeps the position
+AllThePlaces gave, since the feature matched nothing at either
+position, and has the warning `position_suspect` instead.
 
 `match.evidence.similar_osm` lists, for `missing_in_osm` and
 `located_in` rows, the OpenStreetMap features within 100 m that are
@@ -670,15 +673,19 @@ lists them all.
 
 ### In `conflated.parquet`
 
-These say how we moved the AllThePlaces position, so `atp_geometry` is
-not where the spider put the feature. Every edit of `edits.parquet`
-that comes from such a row carries them, since the edit rests on our
-reading of where the place is.
+These are about the AllThePlaces position. The first two say how we
+moved it, so `atp_geometry` is not where the spider put the feature.
+Every edit of `edits.parquet` that comes from such a row carries them,
+since the edit rests on our reading of where the place is.
+`position_suspect` says that we did not move it, although the place is
+likely elsewhere. It comes only on `missing_in_osm` rows of spiders
+that never propose creates, so no edit carries it.
 
 | `code` | Meaning | `params` | Example `params` |
 | --- | --- | --- | --- |
 | `position_corrected` | We moved the AllThePlaces position before matching, and `atp_geometry` is the moved one. Today only for a spider whose positions are often the camera center of a Google Maps URL, about 0.0022° of longitude west of the place ([`2026-11-16-google-camera-coords.md`](../notes/2026-11-16-google-camera-coords.md)). Example wording: *Moved {meters} east: the source likely took this position from a Google Maps link, which lies west of the place. Check that the place is where the map shows it.* | The cause, `google_camera`; and how far we moved the position east, in degrees of longitude, rounded to seven decimals (about 1 cm). Subtract it to get the position AllThePlaces gave. | `["google_camera", "0.0022116"]` |
 | `datum_converted` | The spider gave positions in mainland China in a Chinese coordinate system, which is shifted by a few hundred meters, and we converted this one to WGS-84 ([`2026-11-09-china-datum.md`](../notes/2026-11-09-china-datum.md)). We found the system by comparing the spider's features with OpenStreetMap, so check the place is where the map shows it. Example wording: *Converted from a Chinese map coordinate system ({system}). Check that the place is where the map shows it.* | The system the spider used: `gcj02` or `bd09`. | `["gcj02"]`, `["bd09"]` |
+| `position_suspect` | The place is likely east of `atp_geometry`, but we left it where AllThePlaces put it, since it matched nothing in OpenStreetMap at either position. Today only for a spider whose positions are often the camera center of a Google Maps URL, about 0.0022° of longitude west of the place; a part of such a spider's positions are right, and nothing tells which ([#1343](https://github.com/brawer/osmdiffs/issues/1343)). Example wording: *Position may be off. Some of this brand's other locations are listed about {meters} too far west, so this one might be too. Check before using it.* | As for `position_corrected`: the cause, `google_camera`; and by how many degrees of longitude east the place likely is, rounded to seven decimals. Add it to get the likely position. | `["google_camera", "0.0022116"]` |
 
 These come with the row's `address`. An edit of `edits.parquet` that
 changes `addr:street` or `addr:housenumber` carries those of
