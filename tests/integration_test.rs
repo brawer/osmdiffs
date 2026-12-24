@@ -1228,7 +1228,7 @@ fn assert_details(workdir: &Path) -> Result<()> {
         .file_metadata()
         .num_rows() as u64;
     assert!(num_rows > 0);
-    let (mut with_atp, mut with_osm, mut with_shape) = (0, 0, 0);
+    let (mut with_atp, mut with_osm, mut with_shape, mut with_no_edit) = (0, 0, 0, 0);
     for fid in 0..num_rows {
         let records = block_of(fid)?;
         let record = records
@@ -1240,6 +1240,9 @@ fn assert_details(workdir: &Path) -> Result<()> {
             ["same", "located_in", "missing_in_osm", "deletion_candidate"].contains(&relation),
             "{record}"
         );
+        if record.get("atp").is_none() {
+            assert!(record.get("no_edit").is_none(), "{record}");
+        }
         if let Some(atp) = record.get("atp") {
             with_atp += 1;
             assert!(
@@ -1248,6 +1251,10 @@ fn assert_details(workdir: &Path) -> Result<()> {
             );
             let fetched = atp["fetched"].as_str().context("fetched")?;
             assert_eq!(fetched.len(), "2026-12-09".len(), "{record}");
+        }
+        if let Some(no_edit) = record.get("no_edit") {
+            with_no_edit += 1;
+            assert!(no_edit["code"].is_string(), "{record}");
         }
         if let Some(osm) = record.get("osm") {
             with_osm += 1;
@@ -1260,7 +1267,7 @@ fn assert_details(workdir: &Path) -> Result<()> {
             }
         }
     }
-    assert!(with_atp > 0 && with_osm > 0 && with_shape > 0);
+    assert!(with_atp > 0 && with_osm > 0 && with_shape > 0 && with_no_edit > 0);
 
     let file = std::fs::File::open(workdir.join("edits.parquet"))?;
     let mut num_edits = 0;
@@ -1298,6 +1305,13 @@ fn assert_details(workdir: &Path) -> Result<()> {
                 "{record}"
             );
             assert!(record["edit"]["proposed"].is_array(), "{record}");
+            // A source of an edit led to one, so it says no reason why not.
+            for r in records
+                .iter()
+                .filter(|r| fids.contains(&r["fid"].as_u64().unwrap()))
+            {
+                assert!(r.get("no_edit").is_none(), "{r}");
+            }
             for fid in &fids {
                 assert!(
                     records.iter().any(|r| r["fid"] == *fid),
@@ -1737,6 +1751,23 @@ fn assert_edits_tile_layers(workdir: &Path) -> Result<()> {
         let props = &feature["properties"];
         assert!(props["fid"].is_u64(), "{props}");
         assert_points_to_detail(&details, props)?;
+        // `details.zip` says why there's no edit, as the tiles do
+        // (#1335); a deletion candidate has no reason yet.
+        let record = detail_block(&details, props)?
+            .into_iter()
+            .find(|r| r["fid"] == props["fid"])
+            .context("the point's record")?;
+        match props.get("reason") {
+            Some(reason) => {
+                assert_eq!(record["no_edit"]["code"], *reason, "{record}");
+                assert_eq!(
+                    record["no_edit"]["params"],
+                    serde_json::json!([]),
+                    "{record}"
+                );
+            }
+            None => assert!(record.get("no_edit").is_none(), "{record}"),
+        }
         // No position in the fixtures was corrected.
         assert!(props.get("position").is_none(), "{props}");
         assert!(props.get("position_shift_deg").is_none(), "{props}");

@@ -85,10 +85,20 @@ Each line of an entry is one JSON object, for one row of
           "warnings": [{"code": "sources_disagree", "params": ["email"]}]}}
 ```
 
+A row that led to no edit has `no_edit` instead of `edit`:
+
+```json
+{"fid": 124,
+ "match": {"relation": "missing_in_osm"},
+ "atp": {"…": "…"},
+ "no_edit": {"code": "similar_nearby", "params": []}}
+```
+
 What a row doesn't have is left out: there is no `atp` for an
 OpenStreetMap feature that may be gone, no `osm` for a place missing
 in OpenStreetMap, no `address`, `warnings` or `edit` where there are
-none. Tag maps, and all other objects, are written with sorted keys.
+none, and no `no_edit` where there is an edit or no reason. Tag
+maps, and all other objects, are written with sorted keys.
 Readers must ignore fields they don't know, so that we can add some.
 
 * **`fid`** is the row's number in `conflated.parquet`, counted from
@@ -129,6 +139,35 @@ Readers must ignore fields they don't know, so that we can add some.
   sorted by key; and `warnings`, the edit's own, such as
   `sources_disagree`, if it has any (see
   [Warnings](EDITS_PARQUET.md#warnings)).
+
+* **`no_edit`** says why the row led to no edit, in the shape of a
+  warning: a `code`, and `params`, empty for now, so that a reader
+  can word it in its own language. Only rows with an AllThePlaces
+  side have it: a match (`same` or `located_in`) whose OpenStreetMap
+  feature got no modify, and a place that OpenStreetMap lacks that
+  became no create. A deletion candidate has none yet; once the edits
+  step suggests deleting some, it may say why the others got no
+  `delete`. The codes:
+  - `no_change` — matched, and the rules found nothing to change:
+    OpenStreetMap already agrees, or the differences are ones we
+    don't suggest edits for.
+  - `unhealthy_spider` — the spider looked broken this week, so the
+    edits step left out all its features.
+  - `charging_station` — charge points get no edits yet.
+  - `no_kind` — unmatched, and of no kind of place that we know.
+  - `no_position` — unmatched, without a position.
+  - for an unmatched feature that the create rules left out, the
+    rule, as counted in [`spider-stats.parquet`](SPIDER_STATS.md):
+    `kind` (a kind we don't create, such as post boxes),
+    `similar_nearby`, `spider_position`, `spider_country_position`,
+    `shared_position`, `twin`, `moved`, `matched_site`, `host_far`,
+    `coarse_position`, `incomplete` or `unnamed`.
+
+  These are the codes of `reason` in the `context` layer of
+  [`edits.pmtiles`](EDITS_TILES.md#the-context-layer), which come
+  from the same code. It is not a warning: warnings say what to check
+  before taking a row's data into OpenStreetMap, and there is nothing
+  to check about a row we suggest nothing for.
 
 ## Spider names
 

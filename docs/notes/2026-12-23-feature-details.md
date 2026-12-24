@@ -316,6 +316,9 @@ Each entry has one JSON object per line, one for each row of
           "proposed": [{"key": "phone", "value": "+41 44 …", "approved": true, "reason": "missing_in_osm"}]}}
 ```
 
+A row that led to no edit has `"no_edit": {"code": "similar_nearby", "params": []}`
+instead of `edit`.
+
 * **`atp`** is missing for OSM places that may be gone, **`osm`** for
   places missing in OSM, and **`edit`** where we suggest none. ATP
   calls its scrapers spiders; `spider` names the one that found the
@@ -366,6 +369,17 @@ Each entry has one JSON object per line, one for each row of
   The parquet files keep both sides apart, but the app can blur them:
   ATP has already turned the store's web pages into OSM tags, so there
   is little use in showing the store's own wording.
+* **`no_edit`** says why a place led to no edit, such as "OSM has a
+  similar place nearby", which the map shows after a click. It has
+  the shape of a warning, a `code` with `params`, so that the app can
+  word it in the reader's language, and `params` could later name the
+  similar OSM element, for example. It is a field of its own rather
+  than a warning: warnings say what to check before taking a row's
+  data into OSM, and the app shows them in a box at the top of the
+  panel, but there is nothing to check about `no_change`. The codes
+  are those of `reason` in the `context` layer, which leaves the tiles
+  in stage 8 ([#1335](https://github.com/brawer/osmdiffs/issues/1335)).
+  Deletion candidates have none yet.
 * **Unknown fields** must be ignored by readers, so that we can add
   fields without a new format.
 

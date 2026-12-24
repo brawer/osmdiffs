@@ -253,7 +253,8 @@ What a viewer needs to show a clicked point:
 
 - `fid` — the row in `conflated.parquet`, as in `conflated.pmtiles`.
 - `kind`, `class`, `importance` — as in z10–12; `icon`, as for an edit.
-- `reason` — why there's no edit:
+- `reason` — why there's no edit, the same code as `no_edit.code` in
+  [`details.zip`](DETAILS.md#records):
   - `no_change` — matched, and the rules found nothing to change:
     OpenStreetMap already agrees, or the differences are ones we
     don't suggest edits for.
