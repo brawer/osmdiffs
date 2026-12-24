@@ -11,10 +11,16 @@ archive, built with [Tippecanoe](https://github.com/felt/tippecanoe) —
 see [`pmtiles.io`](https://pmtiles.io) for how to open one in a
 browser, no server required.
 
-⚠️ **This file is for visualization only**, like
-[`conflated.pmtiles`](CONFLATED_TILES.md). Its structure may change at
+⚠️ **This file is for visualization only.** Its structure may change at
 any time, or we may stop producing it, without notice. To build on the
 edits, use [`edits.parquet`](EDITS_PARQUET.md) instead.
+
+Every byte in a tile is paid for by every pan of the map, so the tiles
+hold only what the map draws before anyone clicks. What it shows after
+a click, such as the tags, the changes, the sources and the warnings,
+is in [`details.zip`](DETAILS.md), and each point of the detail zooms
+says where; see [Details after a click](#details-after-a-click) and
+[`docs/notes/2026-12-23-feature-details.md`](../notes/2026-12-23-feature-details.md).
 
 ## Layers
 
@@ -26,19 +32,18 @@ features that may be gone, from z10 on. See
 [The edit count cells](#the-edit-count-cells) and
 [The context layer](#the-context-layer).
 
-The `edits` layer is built like `conflated.pmtiles` as two
-archives — a coarse **overview** (z0–12) and a **detail** (z13–14) —
-merged with `tile-join`. A feature's coordinates are rounded to 1e-7
-degrees, about 1 cm.
+The `edits` layer is built as two archives — a coarse **overview**
+(z0–12) and a **detail** (z13–14) — merged with `tile-join`. A
+feature's coordinates are rounded to 1e-7 degrees, about 1 cm.
 
 Every edit is a point: at the node for an edit of a node or a create,
 and at a point on the surface of the way or relation otherwise. The
-tiles don't repeat the element's shape; `conflated.pmtiles` has it,
-under the same `osm:type` and `osm:id`.
+tiles don't have the element's shape; `details.zip` has it, unless it
+is large.
 
 ### z0–12: the overview
 
-One point per edit, with only five properties:
+One point per edit, with only four properties:
 
 - `icon` — the [Maki](https://github.com/mapbox/maki) or
   [Temaki](https://github.com/rapideditor/temaki) icon for the kind of
@@ -48,86 +53,31 @@ One point per edit, with only five properties:
   such as `food` or `infrastructure`, or empty; see
   [Classes](#classes).
 - `action` — `modify` or `create`.
-- `topic` — the first of the edit's `topics`, such as `contact`.
-- `importance` — the edit's `importance`, rounded to two decimals.
+- `importance` — the edit's `importance`, rounded to one decimal,
+  enough to size the dots and order them.
 
 There's no `id` here: a value that differs for every feature defeats
-the vector tile's value dedup and would thin out the coarse zooms
-(see [`CONFLATED_TILES.md`](CONFLATED_TILES.md#z012-the-overview)). To
+the vector tile's value dedup and would thin out the coarse zooms. To
 get from a clicked overview point to its edit, fetch the z14 tile at
 that spot and take the nearest detail point.
 
-Coarse zooms show the most important edits, with the same filter as
-`conflated.pmtiles`: `importance >= 0.99` at z0, `>= 0.96` at z1,
-`>= 0.84` at z2, `>= 0.36` at z3, and every edit from z4 on. Where a
-tile would still be too large, tippecanoe's `--drop-densest-as-needed`
-thins it out further.
+Coarse zooms show the most important edits: `importance >= 0.99` at
+z0, `>= 0.96` at z1, `>= 0.84` at z2, `>= 0.36` at z3, and every edit
+from z4 on. Tippecanoe chooses them by the importance rounded to two
+decimals, which it then leaves out of the tiles. Where a tile would
+still be too large, tippecanoe's `--drop-densest-as-needed` thins it
+out further.
 
 ### z13–14: the detail
 
-Every edit, with everything a mapper needs to perform it except the
-element's tags and members, which a viewer fetches from the
-OpenStreetMap API by `osm:type` and `osm:id` when someone clicks the
-edit, as for `conflated.pmtiles`
-([#1026](https://github.com/brawer/osmdiffs/issues/1026)). Every zoom
-shows every edit (no random dot-dropping).
+Every edit, with what the map needs to draw it and to find its details
+after a click. Every zoom shows every edit (no random dot-dropping).
 
-- `id` — the edit's stable `id` in `edits.parquet`.
+- `id` — the edit's stable `id` in `edits.parquet`. A shared link names
+  an edit by it.
 - `action` — `modify` or `create`.
-- `topics` — the edit's `topics`, joined with `;`, such as
-  `contact;wikidata`.
 - `icon`, `class` — as in the overview.
 - `importance` — as in the overview.
-- `name` — what to call the place after the edit: the first of
-  `name`, `brand` and `operator` in the tags after the edit (the
-  OpenStreetMap tags with `changes` applied, or for a create, the new
-  node's tags). Omitted if none is set. A viewer can title a clicked
-  edit with it before the OpenStreetMap API answers
-  ([#1148](https://github.com/brawer/osmdiffs/issues/1148)).
-- `osm:type`, `osm:id`, `osm:version` — the element and the version
-  the edit was made for (`osm.modified.version`). Modifies only. An
-  editor compares `osm:version` with the live element to tell whether
-  it changed since.
-- `changes` — the edit's `changes` as a JSON string: an array of
-  objects with `key`, `old`, `new`, `reason` and `approved`, where
-  `old` or `new` may be `null` (no such tag in OpenStreetMap, or
-  remove the tag), and `atp`, AllThePlaces' value, for a
-  `needs_review` change only. `approved` is `true` if an editor should
-  start the line as *edited*, `false` if it should show it as
-  *different* for a mapper to decide; today only `needs_review`
-  changes are `false`. A tile built from an `edits.parquet` without
-  the field says `true`. See [Reasons](EDITS_PARQUET.md#reasons) and
-  [Approved](EDITS_PARQUET.md#approved). For example:
-
-  ```json
-  [{"key": "phone", "old": null, "new": "+49 30 45081234", "reason": "missing_in_osm", "approved": true},
-   {"key": "opening_hours", "old": "Mo-Fr 08:00-18:00; Apr-Oct Sa 09:00-12:00", "new": "Mo-Fr 08:00-18:00; Apr-Oct Sa 09:00-12:00",
-    "reason": "needs_review", "atp": "Mo-Fr 08:00-18:30", "approved": false}]
-  ```
-- `warnings` — the edit's `warnings` as a JSON string: an array of
-  objects with `code` and `params`, such as
-  `[{"code": "sources_disagree", "params": ["email"]}]`. Only on edits
-  that have any; see [Warnings](CONFLATED_PARQUET.md#warnings).
-- `sources` — the edit's `sources` as a JSON string: an array of
-  objects with `fid`, `spider`, `fetched` (the date, such as
-  `2026-11-20`) and `relation`, and `atp_ref`, `source_url`, `rule`,
-  `distance_m` (rounded to 0.1 m), `position` and `position_shift_deg`
-  where `edits.parquet` has them. `position` is `"google_camera_coords"`
-  where the source matched at a corrected AllThePlaces position, and
-  `position_shift_deg` (rounded to seven decimals, about 1 cm) how many
-  degrees of longitude it was moved east, as on the `part: "atp"`
-  features of [`conflated.pmtiles`](CONFLATED_TILES.md). The link
-  below starts at the corrected position; subtract
-  `position_shift_deg` from its longitude to get where AllThePlaces put
-  the place
-  ([#1114](https://github.com/brawer/osmdiffs/issues/1114)).
-  `fid` is the source's row in `conflated.parquet`, so a viewer finds
-  all of the source's AllThePlaces tags under that `fid` in
-  [`conflated.pmtiles`](CONFLATED_TILES.md)
-  ([#1138](https://github.com/brawer/osmdiffs/issues/1138)).
-- `host:type`, `host:id`, `host:name` — for a create inside another
-  place, the OpenStreetMap element it goes into, and its name if it
-  has one.
 - `detail_offset`, `detail_length` — where the block of
   [`details.zip`](DETAILS.md) with the edit is: `detail_offset` is
   where the block's deflated data starts in the file (past the entry's
@@ -140,6 +90,13 @@ Where the AllThePlaces position (the centroid of `atp_geometry`) is 5
 m or more from the edit's point, the detail also has a line from it to
 the point, with only `id`, `action` and `part: "link"`. The points
 have no `part`.
+
+Releases up to 2026-12-21 also had `topic` in the overview, and
+`topics`, `name`, `osm:type`, `osm:id`, `osm:version`, `changes`,
+`warnings`, `sources` and `host:type`, `host:id`, `host:name` in the
+detail, with `importance` rounded to two decimals. A z14 tile is now
+about a third as large; see
+[the measurements](../notes/2026-12-23-feature-details.md#measured-after-slimming).
 
 ## The edit count cells
 
@@ -199,8 +156,7 @@ Each row without an AllThePlaces side is one point too:
   The point is at the OpenStreetMap feature. These are all the
   deletion candidates until the edits step suggests deleting some
   ([#1044](https://github.com/brawer/osmdiffs/issues/1044)); then the
-  layer will keep only those that became no `delete` edit. On
-  `conflated.pmtiles`, they are the `deletion_candidate` layer.
+  layer will keep only those that became no `delete` edit.
 
 A deletion candidate exists because some spider lacks the feature:
 its brand, network or operator is in AllThePlaces, of the same kind
@@ -237,9 +193,7 @@ z4 would keep only 8.5% of the points at z4, 25% at z5 and 51% at z6,
 dropped where they are densest, and the tiles joined with the edits
 would grow to 868 KB from z4 to z8, over twice the largest tile today;
 z9 is the earliest start whose joined tiles stay under 500 KB. See
-[the measurements](../notes/2026-12-03-context-min-zoom.md). For a
-picture at country scale of where AllThePlaces is matched, see
-[`conflated.pmtiles`](CONFLATED_TILES.md), which starts at z4.
+[the measurements](../notes/2026-12-03-context-min-zoom.md).
 
 ### z10–12
 
@@ -249,39 +203,12 @@ otherwise; see [Classes](#classes)) and `importance`.
 
 ### z13–14
 
-What a viewer needs to show a clicked point:
+What the map draws, and where the rest of what it shows after a click
+is:
 
-- `fid` — the row in `conflated.parquet`, as in `conflated.pmtiles`.
+- `fid` — the row in `conflated.parquet`, and in
+  [`details.zip`](DETAILS.md).
 - `kind`, `class`, `importance` — as in z10–12; `icon`, as for an edit.
-- `reason` — why there's no edit, the same code as `no_edit.code` in
-  [`details.zip`](DETAILS.md#records):
-  - `no_change` — matched, and the rules found nothing to change:
-    OpenStreetMap already agrees, or the differences are ones we
-    don't suggest edits for.
-  - `unhealthy_spider` — the spider looked broken this week, so the
-    edits step left out all its features.
-  - `charging_station` — charge points get no edits yet.
-  - `no_kind` — unmatched, and of no kind of place that we know.
-  - `no_position` — unmatched, without a position.
-  - for an unmatched feature that the create rules left out, the
-    rule, as counted in [`spider-stats.parquet`](SPIDER_STATS.md):
-    `kind` (a kind we don't create, such as post boxes),
-    `similar_nearby`, `spider_position`, `spider_country_position`,
-    `shared_position`, `twin`,
-    `moved`, `matched_site`, `host_far`, `coarse_position`,
-    `incomplete` or `unnamed`.
-
-  A deletion candidate has no `reason` yet; once the edits step
-  suggests deleting some, it may say why the others got no `delete`.
-- `spider` — the spider of the AllThePlaces feature, or for a deletion
-  candidate, the spiders it is attributed to, sorted and separated by
-  `;` if there are several.
-- `fetched` (the date), `relation`, and `rule` and
-  `distance_m` (rounded to 0.1 m) of the match, where set.
-- `position`, `position_shift_deg` — for a matched point whose
-  AllThePlaces position was corrected before matching, as for a source
-  of an edit: `"google_camera_coords"`, and how many degrees of
-  longitude the position was moved east, rounded to seven decimals.
 - `likely_shift_deg` — for an unmatched point that OpenStreetMap lacks
   (`relation: "missing_in_osm"`), if its spider's positions look like
   Google Maps camera centers (by the rule in
@@ -290,36 +217,31 @@ What a viewer needs to show a clicked point:
   degrees of longitude to **add** to the point's longitude to get
   where the place likely is, rounded to seven decimals, about `0.0022`.
   It is the negative of the spider's offset, which is AllThePlaces
-  minus OpenStreetMap. Unlike `position_shift_deg`, the point was not
-  moved: it stays where AllThePlaces put it, and the shift is only a
-  guess, so that a viewer can warn that the place is likely 120–300 m
-  east. In the 2026-12-09 release, 68 spiders met the rule, with
-  13,047 places missing from OpenStreetMap.
-- A deletion candidate has only `rule`, the rule that flagged it: `wikidata`,
-  `name`, `swiss_transit_id` or `swiss_transit_stop`. For `wikidata`
-  and `name`, `local_share` (rounded to two decimals) is the share of
-  the brand's OpenStreetMap features nearby that AllThePlaces matched,
-  as in `conflated.pmtiles`.
-- `osm:type`, `osm:id`, `osm:version` — for a matched feature or a
-  deletion candidate, which a viewer fetches from the OpenStreetMap
-  API, as for an edit.
-- `osm:name` — the name of a deletion candidate, which has no
-  AllThePlaces tags to label it.
-- `wikidata` — for a deletion candidate, the Wikidata IDs in its
-  `brand:wikidata`, `operator:wikidata` and `network:wikidata`, sorted
-  and separated by `;`: its keys in
-  [`edits-by-key.zip`](#edits-by-keyzip).
-- `host:type`, `host:id`, `host:name` — for an unmatched tenant, the
-  place it is in.
+  minus OpenStreetMap. Unlike a corrected position (the warning
+  `position_corrected` in `details.zip`), the point was not moved: it
+  stays where AllThePlaces put it, and the shift is only a guess, so
+  that a viewer can warn that the place is likely 120–300 m east. In
+  the 2026-12-09 release, 68 spiders met the rule, with 13,047 places
+  missing from OpenStreetMap.
+- `local_share` — for a deletion candidate by `wikidata` or `name`,
+  the share of the brand's OpenStreetMap features nearby that
+  AllThePlaces matched, rounded to one decimal.
 - `detail_offset`, `detail_length` — where the block of
   [`details.zip`](DETAILS.md) with the point's row (by `fid`) is, as
-  for an edit. See [Details after a click](#details-after-a-click).
-- `atp:name`, `atp:brand` — the AllThePlaces tags that label the
-  point. For the others, a viewer fetches the z14 tile of
-  `conflated.pmtiles` at the point and takes the `part: "atp"` feature
-  with the same `fid`, which has every AllThePlaces tag. With all of
-  them here, the detail would have been 1.24 GB instead of 548 MB on
-  the 2026-11-23 planet.
+  for an edit. The block has the AllThePlaces and OpenStreetMap tags,
+  the match, such as its `relation` and `rule`, and the warnings. See
+  [Details after a click](#details-after-a-click).
+
+Releases up to 2026-12-21 also had `reason`, `spider`, `fetched`,
+`relation`, `rule`, `distance_m`, `position`, `position_shift_deg`,
+`osm:type`, `osm:id`, `osm:version`, `osm:name`, `wikidata`,
+`host:type`, `host:id`, `host:name`, `atp:name` and `atp:brand` here.
+A point's spiders and Wikidata IDs are still the keys of
+[`edits-by-key.zip`](#edits-by-keyzip) that it is in.
+
+Why a point got no edit is in its record in `details.zip`, as
+`no_edit` (see [Records](DETAILS.md#records)), with the codes that
+`reason` had here.
 
 Where the AllThePlaces position (the centroid of `atp_geometry`) of a
 matched point is 5 m or more from the point, the detail also has a
@@ -445,8 +367,9 @@ coarse zooms, don't have them. An edit whose `sources` have no `fid`,
 as in an `edits.parquet` from before the edits linked their sources,
 has neither.
 
-The other properties of the points stay for now, until the viewers
-read them from `details.zip`.
+Everything else that the panel shows comes from the block, not from
+the tiles
+([#1323](https://github.com/brawer/osmdiffs/issues/1323)).
 
 ## `edits-by-key.zip`
 
@@ -460,7 +383,7 @@ browser. A spider's file also has the spider's
 edit and the deletion candidates attributed to it, so that a spider
 page shows all of the spider's features at every zoom, matched or
 not, and where it may have lost places, where the `context` layer of the tiles
-starts at z10 and has no spider to filter on below z13
+starts at z10 and has no spider to filter on
 ([#1113](https://github.com/brawer/osmdiffs/issues/1113)). ⚠️ Like the
 tiles, it's for visualization only, and may change or go away without
 notice.
@@ -471,8 +394,10 @@ Wikidata ID in `brand:wikidata`, `operator:wikidata` or
 IDs it adds, a modify for those OpenStreetMap has and those it adds. A
 list such as `Q1;Q2` counts for each ID. A matched or unmatched
 context point counts for its spider only; a deletion candidate for
-each spider it is attributed to, and for each Wikidata ID in its
-`wikidata`.
+each spider it is attributed to (see
+[The context layer](#the-context-layer)), and for each of its
+Wikidata IDs in `brand:wikidata`, `operator:wikidata` and
+`network:wikidata`.
 
 The archive is a standard ZIP, so `unzip -l` lists it and `unzip -p`
 prints an entry. Every GeoJSON entry is deflated, at the highest
@@ -498,8 +423,8 @@ files:
     to show for it, such as `OurAirports Data` or `Denner`: the
     `attribution:name` of its dataset attributes (or else
     `attribution:name:en`, or else the first other
-    `attribution:name:*` by language tag), unless it reads as a
-    credit line such as `Contains public sector information licensed under ...`;
+    `attribution:name:*` by key), unless it reads as a credit line
+    such as `Contains public sector information licensed under ...`;
     or else, if every one of its features refers to the same single
     brand, operator or network Wikidata ID, that ID's name. A spider
     with features that refer to several IDs, or some to none, gets no
@@ -512,12 +437,11 @@ files:
   in Fiji, `west` is greater than `east`, as
   [RFC 7946](https://www.rfc-editor.org/rfc/rfc7946#section-5.2)
   says. First come the edits, in the order of `edits.parquet`, at the
-  same spot as in the tiles, with `id`, `action`, `topics` (joined
-  with `;`), `icon`, `class` and `importance`, as in
-  [the detail](#z1314-the-detail). Then the context points, in the
-  order of the context layer (the deletion candidates last), with
-  `fid`, `kind`, `reason` (but not a deletion candidate), `class` and
-  `importance`, as in [the context layer's detail](#z1314). An edit
+  same spot as in the tiles, with `id`, `action`, `icon`, `class` and
+  `importance`, as in [the detail](#z1314-the-detail). Then the
+  context points, in the order of the context layer (the deletion
+  candidates last), with `fid`, `kind`, `class` and `importance`, as
+  in [the context layer's detail](#z1314). An edit
   has `action`, a context point `kind`. Both have `detail_offset` and
   `detail_length`, where their block of `details.zip` is; see
   [Details after a click](#details-after-a-click).
@@ -620,7 +544,7 @@ id-tagging-schema 7.3.0, on a machine with 4 cores:
 - The largest tile is 430 KB, at z3 and z5, under tippecanoe's 500 KB
   limit. The largest detail tile is 120 KB at z13 and 48 KB at z14,
   so the detail drops nothing.
-- `name` makes the detail 39 MB larger. On the 2026-12-02 planet
+- `name`, which the detail had until 2026-12-21, made it 39 MB larger. On the 2026-12-02 planet
   run, 1.78 million of the 1.82 million edits have one (every create,
   and 96% of the modifies), and the detail pass grew from 887 MB to
   926 MB. Its largest tile grows from 131 KB to 137 KB at z13 and

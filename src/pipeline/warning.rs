@@ -168,12 +168,6 @@ pub(crate) fn read_if_present(batch: &RecordBatch, row: usize) -> Result<Vec<War
     }
 }
 
-/// `warnings` as the tiles carry them: a JSON array of
-/// `{"code": ..., "params": [...]}` objects.
-pub(crate) fn to_json(warnings: &[Warning]) -> String {
-    serde_json::to_string(warnings).expect("warnings serialize to JSON")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -209,13 +203,13 @@ mod tests {
     }
 
     #[test]
-    fn writes_json_for_the_tiles() {
+    fn writes_json_for_details_zip() {
         let warnings = [
             Warning::with_param("sources_disagree", "email"),
             Warning::bare("replaces_email"),
         ];
         assert_eq!(
-            to_json(&warnings),
+            serde_json::to_string(&warnings).expect("JSON"),
             r#"[{"code":"sources_disagree","params":["email"]},{"code":"replaces_email","params":[]}]"#
         );
     }

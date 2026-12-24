@@ -3,7 +3,7 @@
 //! file -- shared by every reader in this crate that walks a
 //! `ParquetRecordBatchReaderBuilder`-produced batch by hand:
 //! `places::reader` (flat columns, for `alltheplaces.parquet`) and
-//! `pipeline::edits`/`pipeline::conflated_tiles` (nested `atp`/`osm`
+//! `pipeline::edits`/`pipeline::details` (nested `atp`/`osm`
 //! struct columns, for `conflated.parquet`).
 //!
 //! [`RecordBatch::column_by_name`] and [`StructArray::column_by_name`]

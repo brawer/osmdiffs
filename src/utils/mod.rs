@@ -46,7 +46,7 @@ pub(crate) struct FileDigest {
 ///
 /// Deliberately a plain buffered read, not `memmap2::Mmap`: some of the
 /// files hashed here are large (`conflated.parquet` ~750 MB,
-/// `conflated.pmtiles` ~1.8 GB), and mmap'ing something that large risks
+/// `edits.pmtiles` ~1 GB), and mmap'ing something that large risks
 /// inflating RSS/page-cache accounting in ways that could trip this
 /// pipeline's own cgroup memory-limit warnings (see
 /// `pipeline::memstats`); a small fixed buffer keeps memory flat

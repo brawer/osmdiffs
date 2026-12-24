@@ -47,7 +47,6 @@
 //! of `index.json` until the two agree, and then copies the data file
 //! behind it.
 
-use super::conflated_tiles::{DETAIL_MIN_ZOOM, geometry_to_geojson_line};
 use super::details::{BlockRef, Details};
 use super::edits::spill::Spill;
 use super::edits_tiles::{
@@ -55,7 +54,7 @@ use super::edits_tiles::{
     EditCountCells, EditTileRow, read_edit,
 };
 use super::id_presets::Presets;
-use super::tiles::{self, round_importance};
+use super::tiles::{self, DETAIL_MIN_ZOOM, geometry_to_geojson_line, round_importance};
 use crate::TileLayer;
 use crate::geometry::bbox::{Bounds, BoundsBuilder};
 use crate::make_progress_bar;
@@ -151,7 +150,6 @@ impl Format {
 struct KeyEdit {
     id: String,
     action: String,
-    topics: String,
     icon: String,
     class: String,
     importance: f64,
@@ -166,7 +164,6 @@ impl KeyEdit {
         Self {
             id: edit.id.clone(),
             action: edit.action.clone(),
-            topics: edit.topics.join(";"),
             icon: edit.icon.clone(),
             class: edit.class.to_string(),
             importance: round_importance(edit.importance),
@@ -183,7 +180,6 @@ impl KeyEdit {
 struct KeyContext {
     fid: u64,
     kind: String,
-    reason: String,
     class: String,
     importance: f64,
     x: f64,
@@ -192,7 +188,7 @@ struct KeyContext {
     detail: Option<BlockRef>,
 }
 
-/// A line of the context layer's detail, as `edits_context` writes it;
+/// A line of `edits_context::ContextLayers::keys`;
 /// only the properties that go into a key.
 #[derive(Deserialize)]
 struct ContextLine {
@@ -213,16 +209,14 @@ enum ContextGeometry {
     },
 }
 
-/// `reason` is `None` for a deletion candidate, which has no
-/// AllThePlaces side, and so is `spider` if no spider is responsible
-/// for it; a deletion candidate's `spider` may list several, separated
-/// by `;`. `wikidata` is set only for a deletion candidate. A link
-/// has only `fid`, `kind` and `part`.
+/// `spider` is `None` for a deletion candidate if no spider is
+/// responsible for it; a deletion candidate's `spider` may list
+/// several, separated by `;`. `wikidata` is set only for a deletion
+/// candidate. A link has only `fid`, `kind` and `part`.
 #[derive(Deserialize)]
 struct ContextProperties {
     fid: u64,
     kind: String,
-    reason: Option<String>,
     #[serde(default)]
     class: String,
     #[serde(default)]
@@ -267,7 +261,6 @@ impl ContextLine {
             KeyContext {
                 fid: p.fid,
                 kind: p.kind,
-                reason: p.reason.unwrap_or_default(),
                 class: p.class,
                 importance: p.importance,
                 x,
@@ -302,35 +295,27 @@ impl KeyFeature {
     }
 
     /// The feature in its key's FeatureCollection. An edit has `id`,
-    /// `action`, `topics` (joined with `;`), `icon`, `class` and
-    /// `importance` (rounded to two decimals), as in the detail of
-    /// `edits.pmtiles`; a context point has `fid`, `kind`, `reason`
-    /// (but not a deletion candidate), `class` and `importance`, as in
-    /// the detail of the context layer. Both have `detail_offset` and
-    /// `detail_length`, where their block is in `details.zip`.
+    /// `action`, `icon`, `class` and `importance` (rounded to one
+    /// decimal), as in the detail of `edits.pmtiles`; a context point
+    /// has `fid`, `kind`, `class` and `importance`, as in the detail of
+    /// the context layer. Both have `detail_offset` and `detail_length`,
+    /// where their block is in `details.zip`, which has everything else
+    /// that the map shows after a click.
     fn feature_json(&self) -> String {
         let mut properties = match self {
             KeyFeature::Edit(e) => json!({
                 "id": e.id,
                 "action": e.action,
-                "topics": e.topics,
                 "icon": e.icon,
                 "class": e.class,
                 "importance": e.importance,
             }),
-            KeyFeature::Context(c) => {
-                let mut p = json!({
-                    "fid": c.fid,
-                    "kind": c.kind,
-                    "reason": c.reason,
-                    "class": c.class,
-                    "importance": c.importance,
-                });
-                if c.reason.is_empty() {
-                    p.as_object_mut().map(|p| p.remove("reason"));
-                }
-                p
-            }
+            KeyFeature::Context(c) => json!({
+                "fid": c.fid,
+                "kind": c.kind,
+                "class": c.class,
+                "importance": c.importance,
+            }),
         };
         let detail = match self {
             KeyFeature::Edit(e) => e.detail,
@@ -349,16 +334,15 @@ impl KeyFeature {
     }
 
     /// The feature for a key's tiles, with only the properties of the
-    /// overviews of `edits.pmtiles`: `icon`, `class`, `action`, `topic`
-    /// (the first of `topics`) and `importance` for an edit, `kind`,
-    /// `class` and `importance` for a context point.
+    /// overviews of `edits.pmtiles`: `icon`, `class`, `action` and
+    /// `importance` for an edit, `kind`, `class` and `importance` for a
+    /// context point.
     fn overview_line(&self) -> Result<String> {
         let properties = match self {
             KeyFeature::Edit(e) => json!({
                 "icon": e.icon,
                 "class": e.class,
                 "action": e.action,
-                "topic": e.topics.split(';').next().unwrap_or_default(),
                 "importance": e.importance,
             }),
             KeyFeature::Context(c) => json!({
@@ -430,8 +414,8 @@ struct StoredEntry {
     inflated_len: usize,
 }
 
-/// Scans `edits.parquet` and the detail of the context layer
-/// (`edits_context::ContextLayers::detail`) once each, and writes
+/// Scans `edits.parquet` and the points of the context layer
+/// (`edits_context::ContextLayers::keys`) once each, and writes
 /// `edits-by-key.zip` into `workdir`, with icons from the
 /// id-tagging-schema presets in `presets`, names for the Wikidata IDs
 /// from `brand-names.tsv` in `workdir`, names for the spiders from
@@ -920,7 +904,7 @@ fn entry_keys(edit: &EditTileRow) -> Vec<String> {
     let mut spiders: Vec<&str> = edit
         .sources
         .iter()
-        .filter_map(|source| source["spider"].as_str())
+        .map(|source| source.spider.as_str())
         .filter(|spider| is_spider_name(spider))
         .collect();
     spiders.sort_unstable();
@@ -1214,7 +1198,6 @@ mod tests {
         KeyFeature::Edit(KeyEdit {
             id: id.to_string(),
             action: "modify".to_string(),
-            topics: "contact;website".to_string(),
             icon: String::new(),
             class: String::new(),
             importance: 0.5,
@@ -1228,9 +1211,8 @@ mod tests {
         KeyFeature::Context(KeyContext {
             fid,
             kind: "matched".to_string(),
-            reason: "no_change".to_string(),
             class: "food".to_string(),
-            importance: 0.25,
+            importance: 0.3,
             x,
             y,
             detail: None,
@@ -1251,13 +1233,13 @@ mod tests {
         assert_eq!(feature["properties"]["detail_offset"], 5_000_000_000_u64);
         assert_eq!(feature["properties"]["detail_length"], 6000);
 
-        // A context point takes them from the context layer's detail.
+        // A context point takes them from `edits_context::ContextLayers::keys`.
         let line = json!({
             "type": "Feature",
             "geometry": {"type": "Point", "coordinates": [8.5, 47.4]},
             "properties": {
                 "fid": 7, "kind": "matched", "reason": "no_change",
-                "class": "food", "importance": 0.25, "spider": "denner_ch",
+                "class": "food", "importance": 0.3, "spider": "denner_ch",
                 "detail_offset": 5_000_000_000_u64, "detail_length": 6000,
             },
         })
@@ -1411,9 +1393,8 @@ mod tests {
                 "properties": {
                     "fid": 7,
                     "kind": "matched",
-                    "reason": "no_change",
                     "class": "food",
-                    "importance": 0.25,
+                    "importance": 0.3,
                 },
             })
         );
@@ -1426,10 +1407,11 @@ mod tests {
         let (keys, point) = ContextLine::parse(line)?.context("a point")?;
         assert_eq!(keys, ["spider/royal_mail_gb"]);
         assert_eq!((point.fid, point.x, point.y), (3, 8.5, 47.4));
-        assert_eq!(
-            (point.kind.as_str(), point.reason.as_str()),
-            ("unmatched", "kind")
-        );
+        assert_eq!(point.kind, "unmatched");
+        // A reason, as in releases before #1335, doesn't go into the
+        // key; it's in `details.zip`.
+        let feature: Value = serde_json::from_str(&KeyFeature::Context(point).feature_json())?;
+        assert!(feature["properties"].get("reason").is_none(), "{feature}");
         Ok(())
     }
 
@@ -1441,7 +1423,6 @@ mod tests {
             keys,
             ["spider/a_ch", "spider/b_ch", "wikidata/Q1", "wikidata/Q2"]
         );
-        assert_eq!(point.reason, "");
         let feature: Value = serde_json::from_str(&KeyFeature::Context(point).feature_json())?;
         assert_eq!(
             feature["properties"],
@@ -1466,12 +1447,12 @@ mod tests {
         let e = parse(edit("x", 1.0, 2.0).overview_line()?)?;
         assert_eq!(
             e["properties"],
-            json!({"icon": "", "class": "", "action": "modify", "topic": "contact", "importance": 0.5})
+            json!({"icon": "", "class": "", "action": "modify", "importance": 0.5})
         );
         let c = parse(context(7, 3.0, 4.0).overview_line()?)?;
         assert_eq!(
             c["properties"],
-            json!({"kind": "matched", "class": "food", "importance": 0.25})
+            json!({"kind": "matched", "class": "food", "importance": 0.3})
         );
         assert_eq!(c["geometry"]["coordinates"], json!([3.0, 4.0]));
         Ok(())

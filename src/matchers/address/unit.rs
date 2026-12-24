@@ -583,17 +583,11 @@ pub(crate) fn unit_labels(found: &[Unit], keep_words: bool) -> Vec<String> {
     out.into_iter().map(|(_, label)| label).collect()
 }
 
-/// Whether ATP's `addr:unit` is understood: it is only unit numbers
-/// (`100`, `L48`, `7;8`, `#4`), or only units with their word (`Suite
-/// 100`, `Shop 7 & 8`). `Level 2`, `Westfield` and `Level 2, Shop 5`
-/// are not.
-pub(crate) fn is_understood_unit(value: &str) -> bool {
-    parse_unit(value, false).is_some()
-}
-
 /// ATP's `addr:unit` as [osm_unit] writes it, or `None` if it isn't
-/// understood ([is_understood_unit]). If `keep_words`, units keep their
-/// word, as [unit_labels] writes them.
+/// understood: if it is neither only unit numbers (`100`, `L48`, `7;8`,
+/// `#4`) nor only units with their word (`Suite 100`, `Shop 7 & 8`), as
+/// `Level 2`, `Westfield` and `Level 2, Shop 5`. If `keep_words`, units
+/// keep their word, as [unit_labels] writes them.
 fn parse_unit(value: &str, keep_words: bool) -> Option<String> {
     let value = value.trim();
     // `#160`, `#5 & 6`, as `Unit #160` would be read, but bare.
@@ -938,7 +932,7 @@ mod tests {
             "Suite 100",
             "Shop 7 & 8",
         ] {
-            assert!(is_understood_unit(unit), "{unit}");
+            assert!(parse_unit(unit, false).is_some(), "{unit}");
         }
         for unit in [
             "",
@@ -950,7 +944,7 @@ mod tests {
             "Ground Floor",
             "2nd",
         ] {
-            assert!(!is_understood_unit(unit), "{unit}");
+            assert!(parse_unit(unit, false).is_none(), "{unit}");
         }
     }
 

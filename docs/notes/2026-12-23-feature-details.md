@@ -374,10 +374,11 @@ instead of `edit`.
   the shape of a warning, a `code` with `params`, so that the app can
   word it in the reader's language. For `similar_nearby`, `params`
   names the similar OSM elements, such as `way/456`, so that the app
-  can link to them or outline them; the other codes have none yet. It is a field of its own rather
-  than a warning: warnings say what to check before taking a row's
-  data into OSM, and the app shows them in a box at the top of the
-  panel, but there is nothing to check about `no_change`. The codes
+  can link to them or outline them; the other codes have none yet.
+  It is a field of its own rather than a warning: warnings say what
+  to check before taking a row's data into OSM, and the app shows
+  them in a box at the top of the panel, but there is nothing to
+  check about `no_change`. The codes
   are those of `reason` in the `context` layer, which leaves the tiles
   in stage 8 ([#1335](https://github.com/brawer/osmdiffs/issues/1335)).
   Deletion candidates have none yet.
@@ -476,6 +477,38 @@ archive of its own, from z0 to z12.
   every feature and is overzoomed from z13 on, would save that
   request where people click most; we should measure what it costs
   first.
+
+## Measured after slimming
+
+With stage 8 done
+([#1323](https://github.com/brawer/osmdiffs/issues/1323)), we measured
+again on the release of 2026-12-21, whose tiles already had
+`detail_offset` and `detail_length` but still every other property.
+We sampled 400 z14 tiles of `edits.pmtiles` at random rows of
+`conflated.parquet`, as above, and re-encoded each tile twice with the
+same encoder: once as published, once with only the properties that
+the slimmed tiles keep, `importance` rounded to one decimal, both
+gzipped. Re-encoding makes a tile 3% larger than tippecanoe's, so the
+table gives the published size and the share that slimming keeps:
+
+| z14 tile, mean | Published | Slimmed | Kept |
+| --- | ---: | ---: | ---: |
+| whole tile | 6.44 KB | 2.15 KB | 33% |
+| `edits` layer alone | | | 27% |
+| `context` layer alone | | | 45% |
+
+The published tiles were 6.44 KB, against 6.0 KB on 2026-12-09, before
+stage 6 added the offsets. Slimming takes a z14 tile to about a third,
+smaller than the 3 KB we expected, since the `context` layer lost its
+tags, match and OpenStreetMap element too, which the estimate left
+out. With `importance` at two decimals, the slimmed tiles would be 7%
+larger (2.37 KB instead of 2.21 KB, re-encoded).
+
+The coarse zooms still choose their edits by `importance` rounded to
+two decimals, as before. That finer value goes to tippecanoe in a
+property of its own, and the same feature filter that chooses by it
+leaves it out of the tiles (an `attribute-filter`, since tippecanoe's
+`-x` would drop the property before the filter sees it).
 
 ## Implementation plan
 

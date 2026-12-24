@@ -707,10 +707,11 @@ The `PUBLIC_S3_*` bucket, mostly under `data/`:
 |---|---|
 | `data/conflated-<YYYYMMDD>-<hash8>.parquet` | the data product |
 | `data/conflated-<YYYYMMDD>-<hash8>.cdx.json` | its CycloneDX provenance BOM as a standalone sidecar (`<hash8>` is the Parquet's, so the two names pair) |
-| `data/conflated-<YYYYMMDD>-<hash8>.pmtiles` | visualization of the above; debugging aid |
 | `data/spider-stats-<YYYYMMDD>-<hash8>.parquet` | per-spider statistics; debugging aid |
 | `data/edits-<YYYYMMDD>-<hash8>.parquet` | suggested edits; experimental format, may change without notice |
 | `data/details-<YYYYMMDD>-<hash8>.zip` | what the map of the edits shows after a click, in blocks; see [`DETAILS.md`](outputs/DETAILS.md) |
+| `data/edits-<YYYYMMDD>-<hash8>.pmtiles` | map of the suggested edits; visualization aid, see [`EDITS_TILES.md`](outputs/EDITS_TILES.md) |
+| `data/edits-by-key-<YYYYMMDD>-<hash8>.zip` | the edits by spider and Wikidata ID, for the map; visualization aid |
 | `data/datapackage.json` | the manifest, overwritten each run, uploaded last |
 | `gc/superseded.json` | the releases the manifest replaced, for [garbage collection](#garbage-collection); overwritten each run |
 

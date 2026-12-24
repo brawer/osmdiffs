@@ -51,8 +51,8 @@ RUN apk update && \
 #
 # `make install` also installs tile-join -- a sibling binary from this
 # same source tree/commit, used by pipeline::tiles::join_tiles to merge
-# conflated.pmtiles' overview and detail passes (see
-# pipeline::conflated_tiles' module doc comment). Not a second
+# edits.pmtiles' overview and detail passes (see
+# pipeline::edits_tiles' module doc comment). Not a second
 # dependency to track: same repo, same commit, same static-link
 # treatment, same license.
 

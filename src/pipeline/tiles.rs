@@ -2,15 +2,87 @@ use crate::{TileLayer, make_progress_bar};
 use anyhow::{Ok, Result};
 use indicatif::MultiProgress;
 use serde::Deserialize;
+use serde_json::{Map, Value};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+/// Zoom level at which the detail pass of `edits.pmtiles` takes over
+/// from its coarse overview pass, for the edits (see `edits_tiles`) and
+/// the `context` layer (see `edits_context`) alike. The overview pass
+/// is built up to `DETAIL_MIN_ZOOM - 1`; the detail pass starts at
+/// `DETAIL_MIN_ZOOM`. There must be neither a gap nor an overlap
+/// between the two ranges, or `tile-join` either leaves a hole or
+/// duplicates content at the boundary zoom.
+pub(crate) const DETAIL_MIN_ZOOM: u8 = 13;
+
+/// Highest zoom level the detail pass builds. Deliberately an explicit
+/// ceiling, not tippecanoe's `-zg`/`--extend-zooms-if-still-dropping`:
+/// that combination keeps adding zoom levels until every crowded
+/// feature has separated into its own tile, which never happens for a
+/// connector line whose two ends are nearly coincident (a *good*
+/// match!) -- such a line never spatially separates from its own
+/// endpoint no matter how far you zoom in. An early, unbounded
+/// prototype reached z19 chasing that impossible separation before an
+/// unrelated internal limit stopped it (see the investigation note
+/// linked from #775). [`MIN_CONNECTOR_LENGTH_METERS`] heads off most
+/// such cases at the source, but this ceiling is the hard backstop
+/// regardless.
+///
+/// z14 rather than deeper because, with every point kept at every
+/// detail zoom (`-r 1`, #916), deeper zooms would only repeat the same
+/// features in smaller tiles: z15 and z16 took 2.4 GB of the 4.45 GB
+/// 2026-11-09 planet archive of `conflated.pmtiles`, a file we no
+/// longer publish. A z14 tile resolves positions to about 0.6 m at the
+/// equator, well below [`MIN_CONNECTOR_LENGTH_METERS`], and map clients
+/// overzoom it beyond z14. Measurements in
+/// `docs/notes/2026-11-15-detail-max-zoom.md`.
+pub(crate) const DETAIL_MAX_ZOOM: u8 = 14;
+
+/// Below this length, a link line's endpoints are close enough that
+/// drawing a line between them adds no visual information to a
+/// reviewer -- and is exactly the degenerate geometry
+/// [`DETAIL_MAX_ZOOM`]'s doc comment describes. Comfortably above
+/// typical GPS/geocoding noise (a few meters) and well below "this
+/// match looks meaningfully offset" (tens of meters); real offsets
+/// measured against a full-planet run ranged from ~0.2m (a coincident
+/// match) up to the matcher's own ~400m search-radius cap.
+pub(crate) const MIN_CONNECTOR_LENGTH_METERS: f64 = 5.0;
+
+/// The x and y of the Web Mercator tile at `zoom` that holds
+/// `(lon, lat)`, clamped to the map at the poles and the antimeridian.
+pub(super) fn tile_of(lon: f64, lat: f64, zoom: u8) -> (u32, u32) {
+    let n = f64::from(1u32 << zoom);
+    let lat = lat.clamp(-85.051_128_78, 85.051_128_78).to_radians();
+    let x = (lon + 180.0) / 360.0 * n;
+    let y = (1.0 - lat.tan().asinh() / std::f64::consts::PI) / 2.0 * n;
+    let clamp = |v: f64| (v.floor().max(0.0) as u32).min((1u32 << zoom) - 1);
+    (clamp(x), clamp(y))
+}
+
+/// A GeoJSON feature with `geometry` and `properties`, as one line of
+/// the GeoJSON Lines that tippecanoe reads.
+pub(crate) fn geometry_to_geojson_line(
+    geometry: &geo::Geometry<f64>,
+    properties: Map<String, Value>,
+) -> anyhow::Result<String> {
+    let feature = geojson::Feature {
+        bbox: None,
+        geometry: Some(geojson::Geometry::from(geometry)),
+        id: None,
+        properties: Some(properties),
+        foreign_members: None,
+    };
+    let mut line = feature.to_string();
+    line.push('\n');
+    Ok(line)
+}
+
 /// Which zoom levels [`render_tiles`] builds: `-Z<min> -z<max>`, an
 /// explicit, non-negotiable range. Never tippecanoe's automatic `-zg
 /// --extend-zooms-if-still-dropping`, which doesn't terminate on the
-/// kind of degenerate geometry that `conflated_tiles::DETAIL_MAX_ZOOM`'s
-/// doc comment describes.
+/// kind of degenerate geometry that [`DETAIL_MAX_ZOOM`]'s doc comment
+/// describes.
 pub struct ZoomRange {
     pub min: u8,
     pub max: u8,
@@ -20,14 +92,14 @@ pub struct ZoomRange {
 pub enum Thinning<'a> {
     /// `--drop-densest-as-needed`: thin out any tile that would be too
     /// large. With an `importance_attr`, also show only the most
-    /// important features at coarse zooms; see [`importance_filter`].
+    /// important features at coarse zooms, and leave that property out
+    /// of the tiles; see [`importance_filter`].
     DropDensest { importance_attr: Option<&'a str> },
     /// `--no-feature-limit --no-tile-size-limit`: keep every feature,
     /// however large a tile gets. Only for small inputs, such as
-    /// `conflated_tiles::ConflatedLayers::spider_cells`, whose whole
-    /// point is that nothing gets dropped. With a `zoom_attr`, show
-    /// each feature only at the zoom level in that property; see
-    /// [`zoom_filter`].
+    /// `edits_tiles::EditsLayers::cells`, whose whole point is that
+    /// nothing gets dropped. With a `zoom_attr`, show each feature only
+    /// at the zoom level in that property; see [`zoom_filter`].
     Never {
         zoom_attr: Option<&'a str>,
         max_zoom: u8,
@@ -59,9 +131,23 @@ const TOP_SHARE_AT_Z0: f64 = 0.01;
 /// From this zoom level on, tiles show features of any importance.
 const ALL_FEATURES_ZOOM: u8 = 4;
 
-/// Rounds `importance` to two decimals for writing it into tiles, so a
-/// tile holds at most 101 distinct values of it.
+/// Rounds `importance` to one decimal for writing it into tiles, so a
+/// tile holds at most 11 distinct values of it. The map only sizes and
+/// orders its dots by it, for which steps of 0.1 are enough; with two
+/// decimals, a z14 tile of `edits.pmtiles` was 4% larger (see
+/// `docs/notes/2026-12-23-feature-details.md`).
 pub(crate) fn round_importance(importance: f32) -> f64 {
+    (f64::from(importance) * 10.0).round() / 10.0
+}
+
+/// The property that [`importance_filter`] chooses features by, with
+/// `importance` rounded by [`filter_importance`]. Only tippecanoe reads
+/// it; the tiles leave it out.
+pub(crate) const FILTER_IMPORTANCE_ATTR: &str = "filter_importance";
+
+/// Rounds `importance` to two decimals for [`importance_filter`],
+/// which needs finer steps than the tiles: at z0, it keeps the top 1%.
+pub(crate) fn filter_importance(importance: f32) -> f64 {
     (f64::from(importance) * 100.0).round() / 100.0
 }
 
@@ -80,6 +166,12 @@ fn min_importance_at_zoom(zoom: u8) -> f64 {
 /// A filter rather than a per-feature `"tippecanoe": {"minzoom": N}`,
 /// because with tippecanoe v2.49 the latter made it drop nearly all
 /// features at every zoom (2 of 1,436 at z0 in a Swiss test run).
+///
+/// The filter also leaves `attr` out of the tiles, with an
+/// `attribute-filter` that is never true: it is needed to choose the
+/// features, but every byte in a tile is paid for by every pan of the
+/// map. Tippecanoe's `-x` wouldn't do, since it drops the property
+/// before the filter sees it.
 fn importance_filter(attr: &str) -> String {
     let mut any = vec![
         serde_json::json!("any"),
@@ -92,7 +184,7 @@ fn importance_filter(attr: &str) -> String {
             [">=", attr, min_importance_at_zoom(zoom)]
         ]));
     }
-    serde_json::json!({ "*": any }).to_string()
+    serde_json::json!({ "*": ["all", any, ["attribute-filter", attr, false]] }).to_string()
 }
 
 pub fn render_tiles(
@@ -162,8 +254,8 @@ fn make_tippecanoe_command(
     // filter decides what coarse zooms show; without one, every zoom
     // shows every point. Tippecanoe's default rate of 2.5 (or any rate
     // above 1) drops a share of points at each zoom below the base
-    // zoom. In the `conflated.pmtiles` detail pass, which then ran
-    // from z13 to z16, that hid a third of the points at z14, leaving
+    // zoom. In the detail pass of `conflated.pmtiles`, a file we no
+    // longer publish, which then ran from z13 to z16, that hid a third of the points at z14, leaving
     // `link` lines without their host or ATP point
     // ([#916](https://github.com/brawer/osmdiffs/issues/916)).
     // `--drop-densest-as-needed` still thins out any tile that would
@@ -205,13 +297,12 @@ fn make_tippecanoe_command(
 
 /// Merges PMTiles archives built at disjoint zoom ranges into one,
 /// via `tile-join` (a sibling binary tippecanoe's own build already
-/// produces -- see `Containerfile`). Used to combine
-/// `conflated.pmtiles`' coarse overview pass (built with
-/// `ZoomRange { min: 0, max: DETAIL_MIN_ZOOM - 1 }`) and its
-/// high-zoom detail pass (`ZoomRange { min: DETAIL_MIN_ZOOM, max:
-/// DETAIL_MAX_ZOOM }`) into one file spanning the whole range -- see
-/// `pipeline::conflated_tiles`' module doc comment for why that split
-/// exists. `tile-join` itself warns (not an error) about the two
+/// produces -- see `Containerfile`). Used to combine the coarse
+/// overview pass of `edits.pmtiles` (built with `ZoomRange { min: 0,
+/// max: DETAIL_MIN_ZOOM - 1 }`) and its high-zoom detail pass
+/// (`ZoomRange { min: DETAIL_MIN_ZOOM, max: DETAIL_MAX_ZOOM }`) into one
+/// file spanning the whole range -- see `pipeline::edits_tiles`' module
+/// doc comment for why that split exists. `tile-join` itself warns (not an error) about the two
 /// inputs' differing max zoom; that's expected here, not a sign
 /// something went wrong.
 pub fn join_tiles(inputs: &[PathBuf], workdir: &Path, out_filename: &str) -> Result<PathBuf> {
@@ -244,8 +335,8 @@ fn make_tile_join_command(inputs: &[PathBuf], out_path: &Path) -> Command {
     // Clear all environment variables, so we don't leak secrets to an untrusted subprocess.
     // `--no-tile-size-limit`: tile-join would otherwise skip any
     // joined tile over 500 KB. Each input keeps its own tiles small
-    // enough, but `conflated_tiles`' `spider_cells` layer comes on top
-    // of the overview, which already fills a tile at coarse zooms.
+    // enough, but the `edit_count_cells` layer of `edits_tiles` comes on
+    // top of the overview, which already fills a tile at coarse zooms.
     cmd.env_clear()
         .env("PATH", env!("PATH"))
         .arg("--force")
@@ -278,11 +369,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tile_of_web_mercator() {
+        assert_eq!(tile_of(0.0, 0.0, 0), (0, 0));
+        assert_eq!(tile_of(8.5, 47.4, 1), (1, 0));
+        // Zürich, as on openstreetmap.org.
+        assert_eq!(tile_of(8.5417, 47.3769, 13), (4290, 2868));
+        // Clamped at the poles and the antimeridian.
+        assert_eq!(tile_of(180.0, -90.0, 3), (7, 7));
+        assert_eq!(tile_of(-180.0, 90.0, 3), (0, 0));
+    }
+
+    #[test]
     fn test_round_importance() {
-        assert_eq!(round_importance(0.98765), 0.99);
-        assert_eq!(round_importance(0.4567), 0.46);
+        assert_eq!(round_importance(0.98765), 1.0);
+        assert_eq!(round_importance(0.4567), 0.5);
         assert_eq!(round_importance(0.0), 0.0);
         assert_eq!(round_importance(1.0), 1.0);
+        assert_eq!(filter_importance(0.98765), 0.99);
+        assert_eq!(filter_importance(0.4567), 0.46);
     }
 
     #[test]
@@ -298,12 +402,17 @@ mod tests {
         assert_eq!(
             filter,
             serde_json::json!({"*": [
-                "any",
-                [">=", "$zoom", 4],
-                ["all", [">=", "$zoom", 0], [">=", "imp", 0.99]],
-                ["all", [">=", "$zoom", 1], [">=", "imp", 0.96]],
-                ["all", [">=", "$zoom", 2], [">=", "imp", 0.84]],
-                ["all", [">=", "$zoom", 3], [">=", "imp", 0.36]],
+                "all",
+                [
+                    "any",
+                    [">=", "$zoom", 4],
+                    ["all", [">=", "$zoom", 0], [">=", "imp", 0.99]],
+                    ["all", [">=", "$zoom", 1], [">=", "imp", 0.96]],
+                    ["all", [">=", "$zoom", 2], [">=", "imp", 0.84]],
+                    ["all", [">=", "$zoom", 3], [">=", "imp", 0.36]],
+                ],
+                // Chooses by `imp`, but leaves it out of the tiles.
+                ["attribute-filter", "imp", false],
             ]})
         );
     }
@@ -405,11 +514,11 @@ mod tests {
             args.iter().any(|a| a == "-z14"),
             "expected -z14 in {args:?}"
         );
-        // The detail pass of conflated.pmtiles must keep every point
-        // at every zoom (#916).
+        // The detail pass must keep every point at every zoom (#916).
         let r = args.iter().position(|a| a == "-r").expect("-r");
         assert_eq!(args[r + 1], "1");
         assert!(!args.iter().any(|a| a == "-j"), "no filter: {args:?}");
+        assert!(!args.iter().any(|a| a == "-x"), "{args:?}");
     }
 
     #[test]
