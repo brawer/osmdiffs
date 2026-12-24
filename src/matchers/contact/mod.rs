@@ -13,7 +13,7 @@
 //! `docs/notes/2026-11-06-website-matching.md`.
 
 use crate::tables::U64Set;
-use crate::utils::countries;
+use crate::utils::{countries, phone};
 use anyhow::{Context, Result};
 use std::path::Path;
 use std::str::FromStr;
@@ -238,11 +238,7 @@ impl AtpContacts {
 /// second in all. In some countries, such as India, Thailand or Japan,
 /// a fifth or more of OSM's numbers are in national format.
 fn parse_national_phone(part: &str, country: Option<phonenumber::country::Id>) -> Option<u64> {
-    let number = phonenumber::parse(country, part).ok()?;
-    if !phonenumber::is_valid(&number) {
-        return None;
-    }
-    let e164 = number.format().mode(phonenumber::Mode::E164).to_string();
+    let e164 = phone::format_valid(country, part, phonenumber::Mode::E164)?;
     parse_phone_number(&e164)
 }
 

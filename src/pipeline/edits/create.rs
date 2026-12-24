@@ -37,6 +37,7 @@ use crate::pipeline::warning::Warning;
 use crate::utils::countries::{self, Country};
 use crate::utils::opening_hours as oh;
 use crate::utils::parquet::{get_string, get_u64};
+use crate::utils::phone;
 use anyhow::{Context, Result};
 use arrow::array::{Array, ListArray, StringArray, StructArray, UInt64Array};
 use geo::{Closest, ClosestPoint, Contains, Distance, Geometry, Haversine, InteriorPoint, Point};
@@ -1195,13 +1196,8 @@ fn contact_keys(tags: &[(String, String)]) -> HashSet<String> {
         for part in v.split(';').map(str::trim).filter(|p| !p.is_empty()) {
             match base {
                 "phone" => {
-                    if let Ok(n) = phonenumber::parse(None, part)
-                        && phonenumber::is_valid(&n)
-                    {
-                        keys.insert(format!(
-                            "phone:{}",
-                            n.format().mode(phonenumber::Mode::E164)
-                        ));
+                    if let Some(n) = phone::format_valid(None, part, phonenumber::Mode::E164) {
+                        keys.insert(format!("phone:{n}"));
                     }
                 }
                 "email" => {

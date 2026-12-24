@@ -7,6 +7,7 @@
 pub(crate) mod countries;
 pub(crate) mod opening_hours;
 pub(crate) mod parquet;
+pub(crate) mod phone;
 
 use anyhow::{Context, Result};
 use aws_lc_rs::digest::{Context as DigestContext, SHA256, SHA512};

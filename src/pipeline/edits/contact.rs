@@ -5,6 +5,7 @@ use super::agreement::values_agree;
 use super::{Change, Reason, Tags};
 use crate::matchers::contact::{Nondescript, normalize_email, normalize_url, registrable_domain};
 use crate::pipeline::warning::Warning;
+use crate::utils::phone;
 use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 
@@ -298,10 +299,7 @@ fn valid_numbers(value: &str) -> Option<Vec<String>> {
         .split(';')
         .map(str::trim)
         .filter(|p| !p.is_empty())
-        .map(|part| {
-            let n = phonenumber::parse(None, part).ok()?;
-            phonenumber::is_valid(&n).then(|| n.format().mode(phonenumber::Mode::E164).to_string())
-        })
+        .map(|part| phone::format_valid(None, part, phonenumber::Mode::E164))
         .collect()
 }
 
@@ -334,9 +332,7 @@ pub(super) fn invalid_number_warnings(
         .filter(|p| !p.is_empty())
         .filter(|part| valid_numbers(part).is_none())
         .map(|part| {
-            let valid_there = region.is_some_and(|r| {
-                phonenumber::parse(Some(r), part).is_ok_and(|n| phonenumber::is_valid(&n))
-            });
+            let valid_there = region.is_some_and(|r| phone::is_valid(Some(r), part));
             match (valid_there, country) {
                 (true, Some(country)) => Warning::new(
                     PHONE_WITHOUT_COUNTRY,
@@ -401,12 +397,9 @@ pub(super) fn format_phone(value: &str) -> String {
         .split(';')
         .map(str::trim)
         .filter(|p| !p.is_empty())
-        .map(|part| match phonenumber::parse(None, part) {
-            Ok(n) if phonenumber::is_valid(&n) => n
-                .format()
-                .mode(phonenumber::Mode::International)
-                .to_string(),
-            _ => part.to_string(),
+        .map(|part| {
+            phone::format_valid(None, part, phonenumber::Mode::International)
+                .unwrap_or_else(|| part.to_string())
         })
         .collect::<Vec<_>>()
         .join(";")
