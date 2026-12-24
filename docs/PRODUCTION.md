@@ -584,8 +584,27 @@ page faults with each step
   the likely camera shifts
   ([#1297](https://github.com/brawer/osmdiffs/issues/1297)) and the
   position warnings
-  ([#1328](https://github.com/brawer/osmdiffs/issues/1328)); which of
-  them costs the time isn't measured yet.
+  ([#1328](https://github.com/brawer/osmdiffs/issues/1328)). The time
+  went into checking phone numbers
+  ([#1334](https://github.com/brawer/osmdiffs/issues/1334)): the
+  `invalid_phone` warnings of
+  [#1177](https://github.com/brawer/osmdiffs/issues/1177) parse every
+  phone and fax number of every source, and the `phonenumber` crate
+  keeps the regular expressions of all threads in one cache of 100
+  entries behind one lock. Numbers from many countries keep evicting
+  each other's patterns, and each miss compiles one while the other
+  threads wait. On the 2.68 million phone numbers of the AllThePlaces
+  run of 2026-12-12, in random order, the phone checks of a source
+  (`invalid_number_warnings`, `valid_numbers` and `format_phone`) took
+  1,525 µs a number on 4 threads. Now each thread has its own
+  database (`src/utils/phone.rs`), and `make_edits` decides the OSM
+  features in spatial order, by the S2 cell of their position, so a
+  thread sees the numbers of one country after another and a cache of
+  256 patterns holds them. Sorted by country, the same numbers take
+  1.5 µs to parse and validate. On Switzerland, Austria, Belgium and
+  Luxembourg with every row twenty times, the decide loop took 13.7
+  seconds against 29.5 on `main`, with the same peak memory and the
+  same `edits.parquet`.
 - The new `write_details` took 3 minutes, for a `details.zip` of
   1.13GB in 185,616 blocks.
 

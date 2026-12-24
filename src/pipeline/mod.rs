@@ -628,6 +628,9 @@ fn run_pipeline_steps(
 fn run_step<T>(name: &str, step: impl FnOnce() -> Result<T>) -> Result<T> {
     let guard = StepLog::start(name);
     let result = step();
+    // Before the step's end snapshot, so that it shows the memory
+    // without the phone number databases.
+    crate::utils::phone::release();
     guard.finish(&result);
     result
 }
