@@ -1539,7 +1539,9 @@ pub(super) fn hours_outside_host(tenant: &str, host: &str) -> bool {
 }
 
 /// The ID of a create: stable across weeks while the same spiders list
-/// the place under the same refs.
+/// the place under the same refs. A source without a ref goes by its
+/// position and its kind, so that a fuel station and the shop that the
+/// spider lists at the same point get different IDs (#1333).
 pub(super) fn create_id(sources: &[Source]) -> String {
     let mut parts: Vec<String> = sources
         .iter()
@@ -1547,7 +1549,10 @@ pub(super) fn create_id(sources: &[Source]) -> String {
             Some(r) => format!("{}/{r}", s.spider),
             None => {
                 let (x, y) = s.atp_point.unwrap_or_default();
-                format!("{}/@{x:.5},{y:.5}", s.spider)
+                match create_category(&s.tags) {
+                    Some(kind) => format!("{}/@{x:.5},{y:.5}/{kind}", s.spider),
+                    None => format!("{}/@{x:.5},{y:.5}", s.spider),
+                }
             }
         })
         .collect();
@@ -2237,6 +2242,7 @@ mod tests {
                 create_id(&[Source {
                     spider: "croma".to_string(),
                     atp_point: Some((x, y)),
+                    tags: edit.sources[0].tags.clone(),
                     ..Source::default()
                 }]),
                 "same as without a ref"
@@ -3113,6 +3119,29 @@ mod tests {
         assert_ne!(
             create_id(&[source("vw", None)]),
             create_id(&[source("vw", Some("1"))])
+        );
+    }
+
+    #[test]
+    fn test_create_id_without_ref_differs_by_kind() {
+        // As shell_au: a fuel station and the shop inside it, at one
+        // point and without a ref (#1333).
+        let source = |tags: &[(&str, &str)]| Source {
+            spider: "shell_au".to_string(),
+            atp_point: Some((151.47335, -33.11592)),
+            tags: tags
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            ..Source::default()
+        };
+        let fuel = create_id(&[source(&[("amenity", "fuel"), ("shop", "yes")])]);
+        let shop = create_id(&[source(&[("shop", "convenience"), ("brand", "OTR")])]);
+        assert_ne!(fuel, shop);
+        assert_eq!(
+            fuel,
+            create_id(&[source(&[("amenity", "fuel"), ("name", "Shell")])]),
+            "same kind, same point, same id"
         );
     }
 }
