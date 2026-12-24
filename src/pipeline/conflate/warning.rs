@@ -15,7 +15,15 @@ use crate::places::Place;
 /// east, such as `["google_camera", "0.0001234"]`.
 pub(super) const POSITION_CORRECTED: &str = "position_corrected";
 
-/// The cause of [POSITION_CORRECTED] for a position that the spider
+/// The place is likely not where AllThePlaces put it, but we left it
+/// there, since it matched nothing in OSM at either position. Today only
+/// for a spider whose positions are often Google Maps camera centers.
+/// Its params are those of [POSITION_CORRECTED]: the cause, and by how
+/// many degrees of longitude east the place likely is
+/// ([brawer/osmdiffs#1343](https://github.com/brawer/osmdiffs/issues/1343)).
+pub(super) const POSITION_SUSPECT: &str = "position_suspect";
+
+/// The cause of [POSITION_CORRECTED] and [POSITION_SUSPECT] for a position that the spider
 /// took from a Google Maps camera center; see `atp::camera`.
 const GOOGLE_CAMERA: &str = "google_camera";
 
@@ -26,8 +34,8 @@ pub(super) const DATUM_CONVERTED: &str = "datum_converted";
 
 /// The warnings about where the ATP position of a row came from:
 /// [DATUM_CONVERTED] if `atp` was converted from another datum at
-/// import, and [POSITION_CORRECTED] if `matching` was made at a
-/// corrected position.
+/// import, [POSITION_CORRECTED] if `matching` was made at a corrected
+/// position, and [POSITION_SUSPECT] if the place likely is elsewhere.
 pub(super) fn position_warnings(atp: Option<&Place>, matching: &MatchInfo) -> Vec<Warning> {
     let mut warnings = Vec::new();
     if let Some(datum) = atp.and_then(|a| a.converted_from.as_deref()) {
@@ -38,6 +46,12 @@ pub(super) fn position_warnings(atp: Option<&Place>, matching: &MatchInfo) -> Ve
     {
         warnings.push(Warning::new(
             POSITION_CORRECTED,
+            vec![GOOGLE_CAMERA.to_string(), format_shift(shift)],
+        ));
+    }
+    if let Some(shift) = matching.likely_shift_deg {
+        warnings.push(Warning::new(
+            POSITION_SUSPECT,
             vec![GOOGLE_CAMERA.to_string(), format_shift(shift)],
         ));
     }
@@ -110,6 +124,22 @@ mod tests {
         let both = position_warnings(Some(&place(Some("bd09"))), &camera);
         let codes: Vec<&str> = both.iter().map(|w| w.code.as_str()).collect();
         assert_eq!(codes, [DATUM_CONVERTED, POSITION_CORRECTED]);
+    }
+
+    #[test]
+    fn test_position_suspect() {
+        let missing = MatchInfo::missing_in_osm();
+        assert!(position_warnings(Some(&place(None)), &missing).is_empty());
+        let suspect = MatchInfo::missing_in_osm().with_likely_shift(Some(0.002_211_6));
+        assert_eq!(
+            position_warnings(Some(&place(None)), &suspect),
+            [Warning::new(
+                POSITION_SUSPECT,
+                vec!["google_camera".to_string(), "0.0022116".to_string()]
+            )]
+        );
+        let none = MatchInfo::missing_in_osm().with_likely_shift(None);
+        assert!(position_warnings(Some(&place(None)), &none).is_empty());
     }
 
     #[test]
