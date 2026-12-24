@@ -143,9 +143,22 @@ struct ModifyRow {
     country: Option<Country>,
 }
 
-/// Rows that matched an OSM feature, by OSM type, OSM ID and row in
+/// Rows that matched an OSM feature, by the S2 cell of the feature's
+/// position ([modify_cell]), OSM type, OSM ID and row in
 /// `conflated.parquet`; the item is `(osm_tags, position, source)`.
-pub(super) type ModifySpill = Spill<(String, u64, u64), (Tags, Option<(f64, f64)>, Source)>;
+pub(super) type ModifySpill = Spill<(u64, String, u64, u64), (Tags, Option<(f64, f64)>, Source)>;
+
+/// The first part of the [ModifySpill] key: the S2 leaf cell of the
+/// OSM feature's `position`, or `u64::MAX` without one. All rows of a
+/// feature have its position, so they stay together; the features
+/// come in spatial order, so the threads that decide them see the
+/// phone numbers of one country after another, and the phone number
+/// patterns of a few countries at a time fit the cache of
+/// [crate::utils::phone]
+/// ([brawer/osmdiffs#1334](https://github.com/brawer/osmdiffs/issues/1334)).
+fn modify_cell(position: Option<(f64, f64)>) -> u64 {
+    position.map_or(u64::MAX, s2_cell_id)
+}
 
 /// Create candidates, by latitude ([ordered]) and row.
 pub(super) type CandidateSpill = Spill<(u64, u64), Candidate>;
@@ -510,8 +523,10 @@ pub(super) fn first_pass(
                         pass.matched_sites.add(&source.spider, category, point);
                     }
                     let (osm_type, osm_id) = key;
-                    pass.modifies
-                        .push((osm_type, osm_id, row_index), &(osm_tags, position, source))?;
+                    pass.modifies.push(
+                        (modify_cell(position), osm_type, osm_id, row_index),
+                        &(osm_tags, position, source),
+                    )?;
                 }
                 FirstPassRow::Create(mut candidate) => {
                     candidate.source.fid = row_index;
@@ -562,7 +577,7 @@ pub(super) fn group_elements(modifies: ModifySpill, path: &Path) -> Result<Recor
     let mut writer = RecordWriter::create(path)?;
     let mut current: Option<GroupedElement> = None;
     for item in modifies.sorted()? {
-        let ((osm_type, osm_id, row), (tags, position, source)) = item?;
+        let ((_, osm_type, osm_id, row), (tags, position, source)) = item?;
         if let Some(c) = &mut current
             && c.key.0 == osm_type
             && c.key.1 == osm_id

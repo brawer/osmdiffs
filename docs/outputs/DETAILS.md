@@ -114,27 +114,13 @@ Readers must ignore fields they don't know, so that we can add some.
   `address_line`, the one-line address that AllThePlaces gave, if any,
   with `unparsed`, the parts we didn't understand, as run lengths of
   code points (see
-  [One-line address](CONFLATED_PARQUET.md#one-line-address)). Two more
-  fields are for rows that led to no edit, for a viewer to draw:
-  - `position` — for a match, where AllThePlaces put the feature (the
-    centroid of `atp_geometry`), as `[longitude, latitude]` in degrees
-    rounded to 1e-7, if that is 5 m or more from the point on the
-    OpenStreetMap feature where the map draws it. For an edit,
-    [`edits.pmtiles`](EDITS_TILES.md#z1314-the-detail) has a line from
-    there.
-  - `likely_shift_deg` — for a place that OpenStreetMap lacks
-    (`relation: "missing_in_osm"`), if its spider's positions look like
-    Google Maps camera centers (by the rule in
-    [`spider-stats.parquet`](SPIDER_STATS.md#google-maps-camera-centers))
-    and the spider has a `google_camera_coords_offset_deg`: how many
-    degrees of longitude to **add** to the AllThePlaces position to get
-    where the place likely is, rounded to seven decimals, about
-    `0.0022`. It is the negative of the spider's offset, which is
-    AllThePlaces minus OpenStreetMap. Unlike a corrected position (the
-    warning `position_corrected`), it is only a guess, so that a viewer
-    can warn that the place is likely 120–300 m east. In the 2026-12-09
-    release, 68 spiders met the rule, with 13,047 places missing from
-    OpenStreetMap.
+  [One-line address](CONFLATED_PARQUET.md#one-line-address)). For a
+  match that led to no edit, `position` is where AllThePlaces put the
+  feature (the centroid of `atp_geometry`), as `[longitude, latitude]`
+  in degrees rounded to 1e-7, if that is 5 m or more from the point on
+  the OpenStreetMap feature where the map draws it. For an edit,
+  [`edits.pmtiles`](EDITS_TILES.md#z1314-the-detail) has a line from
+  there.
 * **`osm`** is the OpenStreetMap feature (for `located_in`, the host):
   `type`, `id`, `version` and `tags` as of the planet the pipeline
   read. Before uploading an edit, check that `version` is unchanged.

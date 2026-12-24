@@ -276,6 +276,9 @@ Such a row also has the warning `position_corrected` (see
 [Warnings](#warnings)), which carries the same; tools should read that
 instead, since `position` and `position_shift_deg` will go
 ([#1323](https://github.com/brawer/osmdiffs/issues/1323)).
+A `missing_in_osm` row of such a spider keeps the position
+AllThePlaces gave, since the feature matched nothing at either
+position, and has the warning `position_suspect` instead.
 
 `match.evidence.similar_osm` lists, for `missing_in_osm` and
 `located_in` rows, the OpenStreetMap features within 100 m that are
@@ -656,6 +659,13 @@ word each code in the reader's language, put the params into the
 sentence, and link the OpenStreetMap elements among them. Tools should
 ignore codes they don't know, since we will add more.
 
+Each code's Meaning ends in an example wording, which shows what the
+warning tells a mapper about the place. It is a proposal for tool
+authors, not a string to copy: word it as fits the tool. Names in
+braces stand for params, such as `{key}`, or for what a tool works
+out from them, such as `{meters}` for a shift in degrees of
+longitude at the place's latitude.
+
 The same warnings, with the same codes and params, are in the
 `warnings` of [`edits.parquet`](EDITS_PARQUET.md#warnings) and of
 [`details.zip`](DETAILS.md), which add some of their own. This section
@@ -663,15 +673,19 @@ lists them all.
 
 ### In `conflated.parquet`
 
-These say how we moved the AllThePlaces position, so `atp_geometry` is
-not where the spider put the feature. Every edit of `edits.parquet`
-that comes from such a row carries them, since the edit rests on our
-reading of where the place is.
+These are about the AllThePlaces position. The first two say how we
+moved it, so `atp_geometry` is not where the spider put the feature.
+Every edit of `edits.parquet` that comes from such a row carries them,
+since the edit rests on our reading of where the place is.
+`position_suspect` says that we did not move it, although the place is
+likely elsewhere. It comes only on `missing_in_osm` rows of spiders
+that never propose creates, so no edit carries it.
 
 | `code` | Meaning | `params` | Example `params` |
 | --- | --- | --- | --- |
-| `position_corrected` | We moved the AllThePlaces position before matching, and `atp_geometry` is the moved one. Today only for a spider whose positions are often the camera center of a Google Maps URL, about 0.0022° of longitude west of the place ([`2026-11-16-google-camera-coords.md`](../notes/2026-11-16-google-camera-coords.md)). | The cause, `google_camera`; and how far we moved the position east, in degrees of longitude, rounded to seven decimals (about 1 cm). Subtract it to get the position AllThePlaces gave. | `["google_camera", "0.0022116"]` |
-| `datum_converted` | The spider gave positions in mainland China in a Chinese coordinate system, which is shifted by a few hundred meters, and we converted this one to WGS-84 ([`2026-11-09-china-datum.md`](../notes/2026-11-09-china-datum.md)). We found the system by comparing the spider's features with OpenStreetMap, so check the place is where the map shows it. | The system the spider used: `gcj02` or `bd09`. | `["gcj02"]`, `["bd09"]` |
+| `position_corrected` | We moved the AllThePlaces position before matching, and `atp_geometry` is the moved one. Today only for a spider whose positions are often the camera center of a Google Maps URL, about 0.0022° of longitude west of the place ([`2026-11-16-google-camera-coords.md`](../notes/2026-11-16-google-camera-coords.md)). Example wording: *Moved {meters} east: the source likely took this position from a Google Maps link, which lies west of the place. Check that the place is where the map shows it.* | The cause, `google_camera`; and how far we moved the position east, in degrees of longitude, rounded to seven decimals (about 1 cm). Subtract it to get the position AllThePlaces gave. | `["google_camera", "0.0022116"]` |
+| `datum_converted` | The spider gave positions in mainland China in a Chinese coordinate system, which is shifted by a few hundred meters, and we converted this one to WGS-84 ([`2026-11-09-china-datum.md`](../notes/2026-11-09-china-datum.md)). We found the system by comparing the spider's features with OpenStreetMap, so check the place is where the map shows it. Example wording: *Converted from a Chinese map coordinate system ({system}). Check that the place is where the map shows it.* | The system the spider used: `gcj02` or `bd09`. | `["gcj02"]`, `["bd09"]` |
+| `position_suspect` | The place is likely east of `atp_geometry`, but we left it where AllThePlaces put it, since it matched nothing in OpenStreetMap at either position. Today only for a spider whose positions are often the camera center of a Google Maps URL, about 0.0022° of longitude west of the place; a part of such a spider's positions are right, and nothing tells which ([#1343](https://github.com/brawer/osmdiffs/issues/1343)). Example wording: *Position may be off. Some of this brand's other locations are listed about {meters} too far west, so this one might be too. Check before using it.* | As for `position_corrected`: the cause, `google_camera`; and by how many degrees of longitude east the place likely is, rounded to seven decimals. Add it to get the likely position. | `["google_camera", "0.0022116"]` |
 
 These come with the row's `address`. An edit of `edits.parquet` that
 changes `addr:street` or `addr:housenumber` carries those of
@@ -679,10 +693,10 @@ changes `addr:street` or `addr:housenumber` carries those of
 
 | `code` | Meaning | `params` | Example `params` |
 | --- | --- | --- | --- |
-| `side_conflict` | The street in `address` ends in a side of town, such as `Memorial Drive NE`, that the AllThePlaces address doesn't give, and the address names another direction that went into no tag, as `2836 Memorial Drive, SE`. The street is probably on the wrong side. | The directions that the address names. | `["SE"]` |
-| `unit_guessed` | `addr:unit` in `address` was a comma part of nothing but a number or letter, as `105` in `1501 50 Ave, 105`. That is most likely a unit, but nothing in the address says so; it might also be a store number. | The part as written. | `["105"]` |
-| `direction_differs` | The street in `address` was found by its name alone, since no street nearby has the name as the address writes it, and its directions differ from the address's: `Troy Road` for `594 N. Troy Road`, or `North Franklin Street` for `600 Franklin St.`. The place may be on another street of that name that OpenStreetMap doesn't have, or that is farther away. | The directions that the address gives; none if it gives none. | `["N"]`, `[]` |
-| `side_nearby` | The street in `address` ends in a side of town that the AllThePlaces address doesn't give, and a street of the same name with another side, or with none, is within about 2 km, as `Main Street SE` near the `Main Street S` that we found for `2700 Main Street`. Check which one the place is on. | The OpenStreetMap elements of those other streets, one for each name, nearest first; none if OpenStreetMap knows a street only from the `addr:street` of its addresses. | `["way/82546462", "relation/456"]`, `[]` |
+| `side_conflict` | The street in `address` ends in a side of town, such as `Memorial Drive NE`, that the AllThePlaces address doesn't give, and the address names another direction that went into no tag, as `2836 Memorial Drive, SE`. The street is probably on the wrong side. Example wording: *The address says {directions}, but the street we found is on another side of town. Check which street the place is on.* | The directions that the address names. | `["SE"]` |
+| `unit_guessed` | `addr:unit` in `address` was a comma part of nothing but a number or letter, as `105` in `1501 50 Ave, 105`. That is most likely a unit, but nothing in the address says so; it might also be a store number. Example wording: *We read “{part}” as the unit, but it might be a store number.* | The part as written. | `["105"]` |
+| `direction_differs` | The street in `address` was found by its name alone, since no street nearby has the name as the address writes it, and its directions differ from the address's: `Troy Road` for `594 N. Troy Road`, or `North Franklin Street` for `600 Franklin St.`. The place may be on another street of that name that OpenStreetMap doesn't have, or that is farther away. Example wording: *The address says {directions} (or gives no direction), but the street we found by its name doesn't. The place may be on another street of that name.* | The directions that the address gives; none if it gives none. | `["N"]`, `[]` |
+| `side_nearby` | The street in `address` ends in a side of town that the AllThePlaces address doesn't give, and a street of the same name with another side, or with none, is within about 2 km, as `Main Street SE` near the `Main Street S` that we found for `2700 Main Street`. Check which one the place is on. Example wording: *Another street of this name is nearby: {streets}. Check which one the place is on.* | The OpenStreetMap elements of those other streets, one for each name, nearest first; none if OpenStreetMap knows a street only from the `addr:street` of its addresses. | `["way/82546462", "relation/456"]`, `[]` |
 
 All of these are only checked in the United States and Canada, where streets
 of the same name on several sides of town are common, as in Tulsa,
@@ -696,16 +710,16 @@ go out.
 
 | `code` | Meaning | `params` | Example `params` |
 | --- | --- | --- | --- |
-| `sources_disagree` | Sources gave different values for a key, so that key isn't edited. | The key: `phone`, `fax`, `email`, `website`, `heritage:website`, `opening_hours` or `collection_times`. | `["email"]` |
-| `replaces_email` | The edit replaces an email address that isn't generic. Both may be right, such as a hotel's own address and its chain's; look before applying. | None. | `[]` |
-| `personal_email` | A new email address looks like a person's, such as `first.last@example.com`. The store published it, but look before it goes into OSM. Some store addresses get this warning too. | None. | `[]` |
-| `invalid_phone` | A phone or fax number from AllThePlaces isn't a valid number, such as `0800 FLOWERS`, so it isn't edited ([#1177](https://github.com/brawer/osmdiffs/issues/1177)). | The key, and the number as AllThePlaces gives it; for a value of several numbers, one warning for each bad one. | `["phone", "0800 FLOWERS"]` |
-| `phone_without_country` | Like `invalid_phone`, but the number would be valid in the feature's `addr:country`: it lacks its country code, which most likely needs a fix in the spider. | The key, the number, and the country. | `["phone", "030 4508 1234", "DE"]` |
-| `wikidata_unmatched` | Lining up the Wikidata IDs would drop one of OSM's IDs, so they aren't edited. | None. | `[]` |
-| `cash_differs` | The edit changes a bitcoin ATM's `cash_in` or `cash_out`. Most spiders give one value for all ATMs of the brand, such as `cash_out=no`, while a mapper who was there may know that this one pays out cash. | None. | `[]` |
-| `former_brand` | The edit replaces a brand that AllThePlaces' brand replaced. The place may still carry the old brand's signs for a while. Before applying, check recent street-level imagery, or the place itself, for the brand on the sign; older imagery may predate the rebranding. | None. | `[]` |
-| `needs_street_level_verification` | The edit adds details that aerial imagery doesn't show and that few mappers have mapped, such as what a fountain's trough is made of. Check them on the ground or on street-level photos, such as Mapillary or Panoramax, before applying. | None. | `[]` |
-| `hours_outside_host` | A new place inside another is open at times when its host, per OSM's `opening_hours`, is closed. One of them may be wrong. | None. | `[]` |
+| `sources_disagree` | Sources gave different values for a key, so that key isn't edited. Example wording: *Sources disagree on {key}, so it isn't changed.* | The key: `phone`, `fax`, `email`, `website`, `heritage:website`, `opening_hours` or `collection_times`. | `["email"]` |
+| `replaces_email` | The edit replaces an email address that isn't generic. Both may be right, such as a hotel's own address and its chain's; look before applying. Example wording: *This replaces an existing email address. Both may be right, such as a hotel's own address and its chain's.* | None. | `[]` |
+| `personal_email` | A new email address looks like a person's, such as `first.last@example.com`. The store published it, but look before it goes into OSM. Some store addresses get this warning too. Example wording: *The new email address may belong to a person. Check before adding it.* | None. | `[]` |
+| `invalid_phone` | A phone or fax number from AllThePlaces isn't a valid number, such as `0800 FLOWERS`, so it isn't edited ([#1177](https://github.com/brawer/osmdiffs/issues/1177)). Example wording: *“{number}” is not a valid phone number, so {key} isn't changed.* | The key, and the number as AllThePlaces gives it; for a value of several numbers, one warning for each bad one. | `["phone", "0800 FLOWERS"]` |
+| `phone_without_country` | Like `invalid_phone`, but the number would be valid in the feature's `addr:country`: it lacks its country code, which most likely needs a fix in the spider. Example wording: *“{number}” lacks the country code for {country}, so {key} isn't changed.* | The key, the number, and the country. | `["phone", "030 4508 1234", "DE"]` |
+| `wikidata_unmatched` | Lining up the Wikidata IDs would drop one of OSM's IDs, so they aren't edited. Example wording: *The Wikidata IDs aren't changed, since that would drop one of OpenStreetMap's.* | None. | `[]` |
+| `cash_differs` | The edit changes a bitcoin ATM's `cash_in` or `cash_out`. Most spiders give one value for all ATMs of the brand, such as `cash_out=no`, while a mapper who was there may know that this one pays out cash. Example wording: *This changes whether the ATM takes or pays out cash. The brand gives one value for all its ATMs, and someone who was there may know better.* | None. | `[]` |
+| `former_brand` | The edit replaces a brand that AllThePlaces' brand replaced. The place may still carry the old brand's signs for a while. Before applying, check recent street-level imagery, or the place itself, for the brand on the sign; older imagery may predate the rebranding. Example wording: *The place was rebranded, so it may still carry the old brand's signs. Check recent street-level imagery.* | None. | `[]` |
+| `needs_street_level_verification` | The edit adds details that aerial imagery doesn't show and that few mappers have mapped, such as what a fountain's trough is made of. Check them on the ground or on street-level photos, such as Mapillary or Panoramax, before applying. Example wording: *Aerial imagery doesn't show these details. Check them on the ground or on street-level photos.* | None. | `[]` |
+| `hours_outside_host` | A new place inside another is open at times when its host, per OSM's `opening_hours`, is closed. One of them may be wrong. Example wording: *Open at times when the place it is in is closed. One of the two opening hours may be wrong.* | None. | `[]` |
 
 ## Geometry
 

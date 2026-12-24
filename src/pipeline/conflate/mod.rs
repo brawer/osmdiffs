@@ -556,7 +556,12 @@ fn produce_rows(
             return Ok(false);
         }
         let similar = similar::nearest_similar(atp, None, osm)?;
-        let matching = MatchInfo::missing_in_osm().with_similar(similar);
+        // A feature of a camera spider that matched nowhere stays put,
+        // but may well be further east.
+        let likely_shift = camera_spiders.get(&atp.spider).map(|offset| -offset);
+        let matching = MatchInfo::missing_in_osm()
+            .with_similar(similar)
+            .with_likely_shift(likely_shift);
         send_row(atp, None, matching, osm, rows, &out)?;
         Ok(true)
     };

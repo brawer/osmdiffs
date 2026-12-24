@@ -37,8 +37,6 @@ use super::edits::create::{self, CreateOutcomes};
 use super::edits::spill::Spill;
 use super::edits_by_key::DosDateTime;
 use super::edits_context::round_point;
-use super::edits_tiles::round_shift;
-use super::likely_shifts::LikelyShifts;
 use super::no_edit::{self, NoEditRules};
 use super::spider_stats::{SpiderName, read_spider_names};
 use super::tiles::MIN_CONNECTOR_LENGTH_METERS;
@@ -276,11 +274,6 @@ struct Atp {
     /// For an edit, the tiles have it.
     #[serde(skip_serializing_if = "Option::is_none")]
     position: Option<[f64; 2]>,
-    /// For a feature that OpenStreetMap lacks and that led to no edit,
-    /// degrees of longitude to add to its position to get where the
-    /// place likely is; see [`LikelyShifts`].
-    #[serde(skip_serializing_if = "Option::is_none")]
-    likely_shift_deg: Option<f64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -385,10 +378,8 @@ pub fn write_details(
         outcomes: &outcomes,
         unhealthy,
     };
-    let likely_shifts = LikelyShifts::read(spider_stats)?;
     let ctx = RecordContext {
         names: &names,
-        likely_shifts: &likely_shifts,
         rules: &rules,
     };
 
@@ -625,8 +616,6 @@ fn read_copies(
 struct RecordContext<'a> {
     /// Names for the spiders.
     names: &'a HashMap<String, SpiderName>,
-    /// How far the features of some spiders likely are from their place.
-    likely_shifts: &'a LikelyShifts,
     /// Why a row led to no edit.
     rules: &'a NoEditRules<'a>,
 }
@@ -646,22 +635,16 @@ fn record(
     let matching = get_struct(batch, "match")?;
     let evidence = get_struct(matching, "evidence")?;
     let round_dm = |d: f32| (f64::from(d) * 10.0).round() / 10.0;
-    let relation = get_string(matching, "relation", row)?;
     let mut atp = atp(batch, row, ctx.names)?;
-    if let (Some(atp), Some(no_edit)) = (&mut atp, &no_edit) {
-        if no_edit.matched {
-            atp.position = distant_atp_position(batch, row)?;
-        } else {
-            atp.likely_shift_deg = ctx
-                .likely_shifts
-                .get(&atp.spider, &relation)
-                .map(round_shift);
-        }
+    if let (Some(atp), Some(no_edit)) = (&mut atp, &no_edit)
+        && no_edit.matched
+    {
+        atp.position = distant_atp_position(batch, row)?;
     }
     Ok(Record {
         fid,
         matching: Match {
-            relation,
+            relation: get_string(matching, "relation", row)?,
             rule: get_optional_string(evidence, "rule", row)?,
             distance_m: get_optional_f32(evidence, "distance_m", row)?.map(round_dm),
         },
@@ -724,7 +707,6 @@ fn atp(
             unparsed: line.unparsed,
         }),
         position: None,
-        likely_shift_deg: None,
     }))
 }
 
@@ -1538,7 +1520,6 @@ mod tests {
                     unparsed: vec![],
                 }),
                 position: Some([8.4780629, 47.1920018]),
-                likely_shift_deg: Some(0.0022116),
             }),
             osm: None,
             address: None,
@@ -1563,7 +1544,7 @@ mod tests {
                 r#"{"fid":7,"match":{"relation":"same","rule":"brand_name","distance_m":12.3},"#,
                 r#""atp":{"spider":"shell","spider_name":"Shell","fetched":"2026-11-20","tags":{"brand":"Shell","name":"Shell"},"#,
                 r#""address_line":{"text":"Bahnhofstr. 1","unparsed":[]},"#,
-                r#""position":[8.4780629,47.1920018],"likely_shift_deg":0.0022116},"#,
+                r#""position":[8.4780629,47.1920018]},"#,
                 r#""warnings":[{"code":"replaces_email","params":[]}],"#,
                 r#""edit":{"id":"c-1","action":"create","sources":[7],"#,
                 r#""proposed":[{"key":"fax","value":null,"approved":false,"reason":"differs"}],"#,

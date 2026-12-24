@@ -71,3 +71,5 @@ wkt = "0.15.0"
 
 [build-dependencies]
 prost-build = "0.14.4"
+# Reads `cargo metadata` to find the phone number metadata; see build.rs.
+serde_json = { version = "1.0.150", default-features = false, features = ["std"] }

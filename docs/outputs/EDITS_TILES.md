@@ -197,9 +197,11 @@ Each point has:
 - `detail_offset`, `detail_length` — where the block of
   [`details.zip`](DETAILS.md) with the point's row (by `fid`) is, as
   for an edit; see [Details after a click](#details-after-a-click).
-  The row says why the point got no edit (`no_edit`), and where a
-  viewer can draw the place besides the point: `atp.position` and
-  `atp.likely_shift_deg`. See [Records](DETAILS.md#records).
+  The row says why the point got no edit (`no_edit`), and where the
+  place may be instead of at the point: `atp.position` (see
+  [Records](DETAILS.md#records)), and the warnings `position_corrected`
+  and `position_suspect` (see
+  [Warnings](CONFLATED_PARQUET.md#warnings)).
 
 On the 2026-11-23 planet, there are 3.06 million matched and unmatched
 points, about twice as many as edits: 758,000 matched (739,000
