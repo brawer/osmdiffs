@@ -5,19 +5,24 @@
 //! The crate's own functions, such as `phonenumber::parse`, share one
 //! database. Its regular expressions sit in one cache of 100 entries,
 //! behind one `Mutex` that every match holds, from compiling to the end
-//! of the match. The metadata has some 2300 patterns, so numbers from
-//! many countries keep evicting each other's patterns, and each miss
-//! compiles a pattern while the other threads wait. On 2.68 million
-//! phone numbers of the AllThePlaces run of 2026-12-12, in random
-//! order as `make_edits` meets them, parsing and validating took
-//! 820 µs a number on 4 threads, slower than on one.
+//! of the match. The metadata has some 2300 patterns, so where numbers
+//! of many countries come mixed, they keep evicting each other's
+//! patterns, and each miss compiles a pattern while the other threads
+//! wait. On 2.68 million phone numbers of the AllThePlaces run of
+//! 2026-12-12, in random order, parsing and validating took 820 µs a
+//! number on 4 threads, slower than on one.
 //!
-//! Here each thread has its own database, whose cache holds every
-//! pattern, so a thread compiles each pattern once and never waits for
-//! another. On the same numbers, that took 3.8 µs a number on 4
-//! threads. A thread's compiled patterns and their match caches take
-//! up to 300 MB once it has seen numbers from all countries, so
-//! [release] frees them at the end of each pipeline step.
+//! Here each thread has its own database, so no thread waits for
+//! another. Its cache still holds only some patterns, since a compiled
+//! pattern and its match caches take some 100–250 KB a thread, but
+//! `make_edits` decides the OSM features in spatial order, so a
+//! thread sees the numbers of one country after another, whose
+//! patterns fit. On the same numbers sorted by country, that took
+//! 1.5 µs a number on 4 threads. [release] frees the databases at the
+//! end of each pipeline step.
+//!
+//! Callers that see numbers of many countries mixed pay for it: the
+//! same numbers in random order took 175 µs a number.
 
 use phonenumber::country::Id;
 use phonenumber::metadata::Database;
@@ -28,9 +33,9 @@ use std::cell::RefCell;
 /// `build.rs` in the crate's source.
 const METADATA: &str = include_str!(env!("PHONENUMBER_METADATA"));
 
-/// How many regular expressions a thread keeps compiled. More than the
-/// patterns in [METADATA], so none is compiled twice; a test checks.
-const REGEX_CACHE_CAPACITY: usize = 4096;
+/// How many regular expressions a thread keeps compiled: enough for the
+/// patterns of a few countries, as at a border.
+const REGEX_CACHE_CAPACITY: usize = 256;
 
 thread_local! {
     /// This thread's database, made on first use.
@@ -130,26 +135,6 @@ mod tests {
                 "{part}"
             );
         }
-    }
-
-    /// The cache holds every pattern of the metadata, so no thread
-    /// compiles one twice. Counts each place where the metadata gives
-    /// a pattern, some of which repeat.
-    #[test]
-    fn cache_holds_every_pattern() {
-        let patterns = METADATA.matches("Pattern>").count() / 2
-            + [
-                "<leadingDigits>",
-                " pattern=\"",
-                " leadingDigits=\"",
-                " internationalPrefix=\"",
-                " nationalPrefixForParsing=\"",
-            ]
-            .iter()
-            .map(|p| METADATA.matches(p).count())
-            .sum::<usize>();
-        assert!(patterns > 3000, "{patterns} patterns");
-        assert!(REGEX_CACHE_CAPACITY > patterns, "{patterns} patterns");
     }
 
     #[test]
