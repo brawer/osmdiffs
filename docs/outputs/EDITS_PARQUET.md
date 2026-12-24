@@ -206,15 +206,16 @@ AllThePlaces position was corrected before matching, as
 `position_shift_deg` says how many degrees of longitude it was moved
 east. Both are null otherwise, which is nearly always. Such an edit
 also has the warning `position_corrected`, which tools should read
-instead, since these two fields will go
-([#1323](https://github.com/brawer/osmdiffs/issues/1323)).
+instead: `edits.pmtiles` no longer has the sources at all
+([#1323](https://github.com/brawer/osmdiffs/issues/1323)), and these two
+fields may go here too.
 
 A source's `fid` is the ordinal of its row in
 [`conflated.parquet`](CONFLATED_PARQUET.md), counted from 0. It is
-the same `fid` as in [`conflated.pmtiles`](CONFLATED_TILES.md) and in
-the `context` layer of [`edits.pmtiles`](EDITS_TILES.md), so a viewer
-can look up all of the place's AllThePlaces tags, not only the ones
-the edit reads
+the same `fid` as in [`details.zip`](DETAILS.md) and in the `context`
+layer of [`edits.pmtiles`](EDITS_TILES.md), so a viewer can look up
+all of the place's AllThePlaces tags, not only the ones the edit
+reads
 ([#1138](https://github.com/brawer/osmdiffs/issues/1138)). As a
 row ordinal, it changes from one release to the next.
 

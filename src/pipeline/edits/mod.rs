@@ -49,7 +49,6 @@ mod fountain;
 mod fuel;
 mod host_service;
 mod opening_hours;
-pub(crate) mod osm_ready;
 mod post_partner;
 mod read;
 mod rebrand;
@@ -168,9 +167,8 @@ impl Change {
 /// One `conflated.parquet` row that feeds an edit.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Source {
-    /// The row's ordinal in `conflated.parquet`, the `fid` of its
-    /// feature in `conflated.pmtiles` and in the `context` layer of
-    /// `edits.pmtiles`.
+    /// The row's ordinal in `conflated.parquet`, its `fid` in
+    /// `details.zip`.
     pub fid: u64,
     pub spider: String,
     /// `atp.fetched.timestamp`, in Unix milliseconds.

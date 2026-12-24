@@ -33,7 +33,6 @@ pub(crate) const EXTERNAL_SORT_CHUNK_BYTES: usize = 512 * 1024 * 1024;
 mod atp;
 mod brand_totals;
 mod conflate;
-mod conflated_tiles;
 mod cpustats;
 mod datapackage;
 mod details;
@@ -303,90 +302,6 @@ fn run_pipeline_steps(
         upload::upload_conflated(&conflated, &date, progress)
     })?);
 
-    // `conflated.pmtiles` shows every ATP feature, matched or not (see
-    // conflated_tiles's own doc comment), to visualize the matching step.
-    //
-    // It is built in two zoom-bounded passes, joined together, rather
-    // than one -zg/auto-zoom build: an overview pass (one minimal
-    // feature per row -- no tags -- up to DETAIL_MIN_ZOOM - 1) and a
-    // detail pass (full-tag features, DETAIL_MIN_ZOOM..DETAIL_MAX_ZOOM;
-    // matched rows up to three each, unmatched rows one). See
-    // conflated_tiles::DETAIL_MAX_ZOOM's doc comment for why the detail
-    // pass can't use tippecanoe's automatic zoom selection, and the
-    // conflated_tiles module doc comment for why the overview carries
-    // no tags. Both passes' input layers come from one
-    // extract_conflated_layers scan, not two.
-    let conflated_layers = run_step("extract_conflated_layers", || {
-        conflated_tiles::extract_conflated_layers(&conflated, progress, workdir)
-    })?;
-    let conflated_overview = run_step("render_conflated_overview", || {
-        tiles::render_tiles(
-            &[
-                conflated_layers.overview_matched.clone(),
-                conflated_layers.overview_unmatched.clone(),
-                conflated_layers.overview_deletion_candidates.clone(),
-            ],
-            progress,
-            workdir,
-            "conflated-overview.pmtiles",
-            tiles::ZoomRange {
-                min: 0,
-                max: conflated_tiles::DETAIL_MIN_ZOOM - 1,
-            },
-            tiles::Thinning::DropDensest {
-                importance_attr: Some("importance"),
-            },
-        )
-    })?;
-    let conflated_detail = run_step("render_conflated_detail", || {
-        tiles::render_tiles(
-            &[
-                conflated_layers.detail_matched.clone(),
-                conflated_layers.detail_unmatched.clone(),
-                conflated_layers.detail_deletion_candidates.clone(),
-            ],
-            progress,
-            workdir,
-            "conflated-detail.pmtiles",
-            tiles::ZoomRange {
-                min: conflated_tiles::DETAIL_MIN_ZOOM,
-                max: conflated_tiles::DETAIL_MAX_ZOOM,
-            },
-            tiles::Thinning::DropDensest {
-                importance_attr: None,
-            },
-        )
-    })?;
-    // Per spider and grid cell, one point with counts, never dropped,
-    // so that a map filtered to one spider shows where it is at zooms
-    // where the overview is thinned out (#949).
-    let conflated_spider_cells = run_step("render_conflated_spider_cells", || {
-        tiles::render_tiles(
-            std::slice::from_ref(&conflated_layers.spider_cells),
-            progress,
-            workdir,
-            "conflated-spider-cells.pmtiles",
-            tiles::ZoomRange {
-                min: 0,
-                max: conflated_tiles::SPIDER_CELLS_MAX_ZOOM,
-            },
-            tiles::Thinning::Never {
-                zoom_attr: Some(conflated_tiles::SPIDER_CELL_ZOOM_ATTR),
-                max_zoom: conflated_tiles::SPIDER_CELLS_MAX_ZOOM,
-            },
-        )
-    })?;
-    let conflated_tiles_out = run_step("join_conflated_tiles", || {
-        tiles::join_tiles(
-            &[conflated_overview, conflated_detail, conflated_spider_cells],
-            workdir,
-            "conflated.pmtiles",
-        )
-    })?;
-    published.push(run_step("upload_conflated_tiles", || {
-        upload::upload_conflated_tiles(&conflated_tiles_out, &date, progress)
-    })?);
-
     // Named in the file's metadata, so that a page can show the change
     // from last week (#999).
     let previous_spider_stats = inputs
@@ -462,11 +377,11 @@ fn run_pipeline_steps(
         upload::upload_details(&details.path, &date, progress)
     })?);
 
-    // `edits.pmtiles` shows the suggested edits on a map, built like
-    // `conflated.pmtiles`: an overview pass with few properties per
-    // edit, and a detail pass with everything a mapper needs, joined
-    // into one layer. See `edits_tiles` and
-    // docs/notes/2026-11-28-edits-map.md.
+    // `edits.pmtiles` shows the suggested edits on a map: an overview
+    // pass with few properties per edit, and a detail pass whose points
+    // say where their block of `details.zip` is, joined into one layer.
+    // See `edits_tiles`, docs/notes/2026-11-28-edits-map.md and
+    // docs/notes/2026-12-23-feature-details.md.
     let edits_layers = run_step("extract_edits_layers", || {
         edits_tiles::extract_edits_layers(
             &edits,
@@ -484,10 +399,10 @@ fn run_pipeline_steps(
             "edits-overview.pmtiles",
             tiles::ZoomRange {
                 min: 0,
-                max: conflated_tiles::DETAIL_MIN_ZOOM - 1,
+                max: tiles::DETAIL_MIN_ZOOM - 1,
             },
             tiles::Thinning::DropDensest {
-                importance_attr: Some("importance"),
+                importance_attr: Some(tiles::FILTER_IMPORTANCE_ATTR),
             },
         )
     })?;
@@ -498,8 +413,8 @@ fn run_pipeline_steps(
             workdir,
             "edits-detail.pmtiles",
             tiles::ZoomRange {
-                min: conflated_tiles::DETAIL_MIN_ZOOM,
-                max: conflated_tiles::DETAIL_MAX_ZOOM,
+                min: tiles::DETAIL_MIN_ZOOM,
+                max: tiles::DETAIL_MAX_ZOOM,
             },
             tiles::Thinning::DropDensest {
                 importance_attr: None,
@@ -549,7 +464,7 @@ fn run_pipeline_steps(
             "edits-context-overview.pmtiles",
             tiles::ZoomRange {
                 min: edits_context::CONTEXT_MIN_ZOOM,
-                max: conflated_tiles::DETAIL_MIN_ZOOM - 1,
+                max: tiles::DETAIL_MIN_ZOOM - 1,
             },
             tiles::Thinning::DropDensest {
                 importance_attr: None,
@@ -563,8 +478,8 @@ fn run_pipeline_steps(
             workdir,
             "edits-context-detail.pmtiles",
             tiles::ZoomRange {
-                min: conflated_tiles::DETAIL_MIN_ZOOM,
-                max: conflated_tiles::DETAIL_MAX_ZOOM,
+                min: tiles::DETAIL_MIN_ZOOM,
+                max: tiles::DETAIL_MAX_ZOOM,
             },
             tiles::Thinning::DropDensest {
                 importance_attr: None,
@@ -598,7 +513,7 @@ fn run_pipeline_steps(
         edits_by_key::build_edits_by_key(
             &edits,
             &details,
-            &context_layers.detail.path,
+            &context_layers.keys,
             &id_presets::path(workdir),
             &spider_stats,
             anchor,

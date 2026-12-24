@@ -12,8 +12,8 @@
 //! - `kind: "unmatched"`, at the AllThePlaces feature, for one that
 //!   OpenStreetMap lacks and that became no create.
 //!
-//! with `reason` saying why there's no edit, as `pipeline::no_edit`
-//! decides it; `details.zip` has the same reason as `no_edit`.
+//! `details.zip` says why there's no edit (`no_edit`, see
+//! `pipeline::no_edit`); the tiles don't.
 //!
 //! Each row without an AllThePlaces side, an OpenStreetMap feature that
 //! may be gone (see `conflate::deletion`), becomes a point of
@@ -29,20 +29,24 @@
 //!
 //! In the detail, a matched point whose AllThePlaces position is
 //! [`MIN_CONNECTOR_LENGTH_METERS`] or more away also gets a line from
-//! there (`part: "link"`), as an edit does, and a point whose
-//! AllThePlaces position was corrected before matching carries
-//! `position` and `position_shift_deg`, as the `part: "atp"` features
-//! of `conflated.pmtiles` do, so that a viewer can draw where
-//! AllThePlaces put the place. An unmatched point that OpenStreetMap
-//! lacks (`missing_in_osm`) stays where AllThePlaces put it, but if its
-//! spider gives Google Maps camera centers, it carries
+//! there (`part: "link"`), as an edit does, so that a viewer can draw
+//! where AllThePlaces put the place. An unmatched point that
+//! OpenStreetMap lacks (`missing_in_osm`) stays where AllThePlaces put
+//! it, but if its spider gives Google Maps camera centers, it carries
 //! `likely_shift_deg`, the spider's offset turned around, so that a
 //! viewer can warn that the place is likely east of the point
 //! ([#1296](https://github.com/brawer/osmdiffs/issues/1296)).
 //!
 //! Every detail point has `detail_offset` and `detail_length`, where
 //! the block with its row is in `details.zip` (see `pipeline::details`),
-//! so that a click needs one range request.
+//! so that a click needs one range request. Everything that block has,
+//! such as the tags, the match and the OpenStreetMap element, stays out
+//! of the tiles, since every pan of the map pays for each byte in them;
+//! see `docs/notes/2026-12-23-feature-details.md`. A third file of
+//! GeoJSON Lines ([`ContextLayers::keys`]), which goes into no tiles,
+//! repeats each detail point with the keys of `edits-by-key.zip` that
+//! it is in: its `spider` and, for a deletion candidate, its
+//! `wikidata`.
 //!
 //! There are about twice as many of these points as edits, so they
 //! start at [`CONTEXT_MIN_ZOOM`], in passes of their own: sharing the
@@ -51,24 +55,20 @@
 
 use super::atp::camera::looks_like_google_camera_coords;
 use super::conflate::deletion::{PlaceKind, atp_names, candidate_names, has_swiss_ifopt};
-use super::conflated_tiles::{MIN_CONNECTOR_LENGTH_METERS, geometry_to_geojson_line};
 use super::details::{BlockRef, DetailBlocks, Details};
 use super::edits::create::{self, CreateOutcomes};
 use super::edits_tiles::{round_shift, wikidata_ids};
 use super::id_presets::{Geometry, Presets};
-use super::no_edit::{self, NoEdit, NoEditRules, Reason};
+use super::no_edit::{self, NoEdit, NoEditRules};
 use super::spider_stats::wikidata_ids as wikidata_numbers;
-use super::tiles::round_importance;
+use super::tiles::{MIN_CONNECTOR_LENGTH_METERS, geometry_to_geojson_line, round_importance};
 use crate::utils::countries::{Country, country};
 use crate::utils::parquet::{
-    get_binary, get_f32, get_f32_if_present, get_optional_f32, get_optional_string, get_string,
-    get_string_if_present, get_struct, get_tags, get_u32, get_u64,
+    get_binary, get_f32, get_optional_f32, get_optional_string, get_string, get_struct, get_tags,
 };
 use crate::{TileLayer, make_progress_bar};
 use anyhow::{Context, Result};
-use arrow::array::{
-    Array, Float32Array, RecordBatch, StringArray, TimestampMillisecondArray, UInt64Array,
-};
+use arrow::array::{Array, Float32Array, RecordBatch, StringArray, UInt64Array};
 use geo::{Centroid, Distance, Haversine, InteriorPoint};
 use geo_traits::to_geo::ToGeoGeometry;
 use indicatif::MultiProgress;
@@ -101,19 +101,17 @@ pub struct ContextLayers {
     pub overview: TileLayer,
     /// Fed to the detail pass, `DETAIL_MIN_ZOOM` to `DETAIL_MAX_ZOOM`.
     pub detail: TileLayer,
+    /// For `pipeline::edits_by_key`, not for the tiles: the points of
+    /// the detail, without links, each with the keys it is in, its
+    /// `spider` (for a deletion candidate, the spiders it is
+    /// attributed to, separated by `;`) and, for a deletion candidate,
+    /// its `wikidata`.
+    pub keys: PathBuf,
 }
-
-/// The AllThePlaces tags in the detail, enough to label a clicked
-/// point. A viewer finds the others under the same `fid` in the z14
-/// tile of `conflated.pmtiles`: on the 2026-11-23 planet, all tags
-/// would have made the detail 1.24 GB instead of 548 MB.
-const ATP_KEYS: [&str; 2] = ["name", "brand"];
 
 /// The OpenStreetMap side of a row.
 struct OsmSide {
     osm_type: String,
-    osm_id: u64,
-    version: u32,
     tags: Vec<(String, String)>,
     point: Option<geo::Point<f64>>,
 }
@@ -143,17 +141,7 @@ impl Kind {
 
 /// The AllThePlaces side of a point, `None` for a deletion candidate.
 struct AtpSide {
-    reason: Reason,
     spider: String,
-    fetched: Option<String>,
-    relation: String,
-    distance_m: Option<f32>,
-    /// `match.evidence.position`: how the AllThePlaces position was
-    /// corrected before matching, today only `google_camera_coords`.
-    position: Option<String>,
-    /// `match.evidence.position_shift_deg`: degrees of longitude the
-    /// AllThePlaces position was moved east by [`Self::position`].
-    position_shift_deg: Option<f32>,
     /// For a feature that OpenStreetMap lacks, degrees of longitude to
     /// add to its position to get where the place likely is, if its
     /// spider gives Google Maps camera centers; see [`LikelyShifts`].
@@ -161,7 +149,6 @@ struct AtpSide {
     /// The centroid of `atp_geometry`, rounded to 1e-7 degrees: where
     /// a matched point's link starts.
     point: Option<geo::Point<f64>>,
-    tags: Vec<(String, String)>,
 }
 
 /// One point of the layer.
@@ -172,18 +159,18 @@ struct ContextPoint {
     icon: String,
     class: &'static str,
     importance: f32,
-    /// `match.evidence.rule`.
-    rule: Option<String>,
     /// `match.evidence.local_share`, for a deletion candidate of the
     /// brand rules: the share of OpenStreetMap features of the brand
     /// nearby that AllThePlaces matched.
     local_share: Option<f32>,
     atp: Option<AtpSide>,
-    osm: Option<OsmSide>,
     point: geo::Point<f64>,
     /// For a deletion candidate, the spiders that it is attributed to;
     /// see [`SpiderIndex`].
     spiders: Vec<String>,
+    /// For a deletion candidate, the Wikidata IDs of its keys in
+    /// `edits-by-key.zip`, as for an edit; see `edits_tiles::wikidata_ids`.
+    wikidata: Vec<String>,
     /// Where the block with the row is in `details.zip`.
     detail: Option<BlockRef>,
 }
@@ -228,53 +215,47 @@ impl ContextPoint {
         Ok(lines)
     }
 
-    /// The detail point, with what a viewer shows for a click.
+    /// The detail point: `fid`, `kind`, `class`, `icon`, `importance`,
+    /// `likely_shift_deg` and `local_share` where set, and where its
+    /// block of `details.zip` is.
     fn to_detail_point_geojson_line(&self) -> Result<String> {
+        geometry_to_geojson_line(
+            &geo::Geometry::Point(self.point),
+            self.detail_point_properties(),
+        )
+    }
+
+    /// The detail point with its keys in `edits-by-key.zip`, `spider`
+    /// and `wikidata`, for [`ContextLayers::keys`].
+    fn to_keys_geojson_line(&self) -> Result<String> {
+        let mut p = self.detail_point_properties();
+        if let Some(atp) = &self.atp {
+            p.insert("spider".to_string(), Value::from(atp.spider.as_str()));
+        }
+        if !self.spiders.is_empty() {
+            p.insert("spider".to_string(), Value::from(self.spiders.join(";")));
+        }
+        if !self.wikidata.is_empty() {
+            p.insert("wikidata".to_string(), Value::from(self.wikidata.join(";")));
+        }
+        geometry_to_geojson_line(&geo::Geometry::Point(self.point), p)
+    }
+
+    fn detail_point_properties(&self) -> Map<String, Value> {
         let mut p = Map::new();
         p.insert("fid".to_string(), Value::from(self.fid));
         p.insert("kind".to_string(), Value::from(self.kind()));
-        if let Some(atp) = &self.atp {
-            p.insert("reason".to_string(), Value::from(atp.reason.as_str()));
-        }
         p.insert("class".to_string(), Value::from(self.class));
         p.insert("icon".to_string(), Value::from(self.icon.as_str()));
         p.insert(
             "importance".to_string(),
             Value::from(round_importance(self.importance)),
         );
-        if let Some(atp) = &self.atp {
-            p.insert("spider".to_string(), Value::from(atp.spider.as_str()));
-            if let Some(fetched) = &atp.fetched {
-                p.insert("fetched".to_string(), Value::from(fetched.as_str()));
-            }
-            p.insert("relation".to_string(), Value::from(atp.relation.as_str()));
-        }
-        if !self.spiders.is_empty() {
-            p.insert("spider".to_string(), Value::from(self.spiders.join(";")));
-        }
-        if let Some(rule) = &self.rule {
-            p.insert("rule".to_string(), Value::from(rule.as_str()));
-        }
-        if let Some(d) = self.atp.as_ref().and_then(|atp| atp.distance_m) {
-            let d = (f64::from(d) * 10.0).round() / 10.0;
-            p.insert("distance_m".to_string(), Value::from(d));
-        }
-        if let Some(atp) = &self.atp {
-            if let Some(position) = &atp.position {
-                p.insert("position".to_string(), Value::from(position.as_str()));
-            }
-            if let Some(shift) = atp.position_shift_deg {
-                p.insert(
-                    "position_shift_deg".to_string(),
-                    Value::from(round_shift(shift)),
-                );
-            }
-            if let Some(shift) = atp.likely_shift_deg {
-                p.insert(
-                    "likely_shift_deg".to_string(),
-                    Value::from(round_shift(shift)),
-                );
-            }
+        if let Some(shift) = self.atp.as_ref().and_then(|atp| atp.likely_shift_deg) {
+            p.insert(
+                "likely_shift_deg".to_string(),
+                Value::from(round_shift(shift)),
+            );
         }
         if let Some(share) = self.local_share {
             p.insert(
@@ -282,50 +263,10 @@ impl ContextPoint {
                 Value::from(round_importance(share)),
             );
         }
-        if let Some(osm) = &self.osm {
-            // The matched feature or deletion candidate, or a tenant's
-            // host.
-            let own = self.kind != Kind::Unmatched;
-            let prefix = if own { "osm" } else { "host" };
-            p.insert(format!("{prefix}:type"), Value::from(osm.osm_type.as_str()));
-            p.insert(format!("{prefix}:id"), Value::from(osm.osm_id));
-            if own {
-                p.insert("osm:version".to_string(), Value::from(osm.version));
-            }
-            let name = osm.tags.iter().find(|(k, _)| k == "name");
-            match (self.kind, name) {
-                // A deletion candidate has no AllThePlaces name to
-                // label it.
-                (Kind::DeletionCandidate, Some((_, name))) => {
-                    p.insert("osm:name".to_string(), Value::from(name.as_str()));
-                }
-                (Kind::Unmatched, Some((_, name))) => {
-                    p.insert("host:name".to_string(), Value::from(name.as_str()));
-                }
-                _ => {}
-            }
-        }
         if let Some(detail) = &self.detail {
             detail.insert_into(&mut p);
         }
-        if self.kind == Kind::DeletionCandidate
-            && let Some(osm) = &self.osm
-        {
-            // The keys of `edits-by-key.zip` that the deletion candidate
-            // is in, as for an edit.
-            let ids = wikidata_ids(&osm.tags, &[]);
-            if !ids.is_empty() {
-                p.insert("wikidata".to_string(), Value::from(ids.join(";")));
-            }
-        }
-        if let Some(atp) = &self.atp {
-            for (k, v) in &atp.tags {
-                if ATP_KEYS.contains(&k.as_str()) {
-                    p.insert(format!("atp:{k}"), Value::from(v.as_str()));
-                }
-            }
-        }
-        geometry_to_geojson_line(&geo::Geometry::Point(self.point), p)
+        p
     }
 }
 
@@ -411,8 +352,6 @@ fn osm_side(batch: &RecordBatch, row: usize) -> Result<Option<OsmSide>> {
     let wkb = get_binary(batch, "osm_geometry", row)?;
     Ok(Some(OsmSide {
         osm_type: get_string(osm_struct, "type", row)?,
-        osm_id: get_u64(osm_struct, "id", row)?,
-        version: get_u32(get_struct(osm_struct, "modified")?, "version", row)?,
         tags: get_tags(osm_struct, "tags", row)?,
         point: read_wkb(&wkb)
             .ok()
@@ -616,7 +555,7 @@ fn deletion_point(
             .ok()
             .and_then(|g| g.to_geometry().centroid())
             .and_then(|c| country(c.x(), c.y())),
-        rule: rule.clone(),
+        rule,
         wikidata: wikidata_numbers(refs()),
         names: candidate_names(refs()),
         kind: PlaceKind::of_osm(refs()),
@@ -630,12 +569,11 @@ fn deletion_point(
         icon: place.icon.to_string(),
         class: place.class.as_str(),
         importance: get_f32(batch, "importance", row)?,
-        rule,
         local_share: get_optional_f32(evidence, "local_share", row)?,
         atp: None,
-        osm: Some(osm),
         point: round_point(point),
         spiders: Vec::new(),
+        wikidata: wikidata_ids(&osm.tags, &[]),
         detail: ctx.blocks.of_row(fid),
     };
     Ok(Some((point, attribution)))
@@ -670,17 +608,11 @@ fn context_point(
     if !matches!(relation.as_str(), "same" | "located_in" | "missing_in_osm") {
         return Ok(None);
     }
-    let Some(NoEdit {
-        reason, matched, ..
-    }) = ctx.rules.of_row(batch, row, fid)?
-    else {
+    let Some(NoEdit { matched, .. }) = ctx.rules.of_row(batch, row, fid)? else {
         return Ok(None);
     };
     let osm = osm_side(batch, row)?;
-    let fetched_struct = get_struct(atp, "fetched")?;
-    let spider = get_string(fetched_struct, "spider", row)?;
-    let evidence = get_struct(matching, "evidence")?;
-    let rule = get_optional_string(evidence, "rule", row)?;
+    let spider = get_string(get_struct(atp, "fetched")?, "spider", row)?;
     let atp_tags = get_tags(atp, "tags", row)?;
     let atp_point = read_wkb(&get_binary(batch, "atp_geometry", row)?)
         .ok()
@@ -696,12 +628,6 @@ fn context_point(
     let Some(point) = point else {
         return Ok(None);
     };
-    let fetched = fetched_struct
-        .column_by_name("timestamp")
-        .and_then(|c| c.as_any().downcast_ref::<TimestampMillisecondArray>())
-        .filter(|c| c.is_valid(row))
-        .and_then(|c| time::UtcDateTime::from_unix_timestamp(c.value(row).div_euclid(1000)).ok())
-        .map(|t| t.date().to_string());
     let likely_shift_deg = ctx.likely_shifts.get(&spider, &relation);
     Ok(Some(RowPoint::Atp(ContextPoint {
         fid,
@@ -713,24 +639,15 @@ fn context_point(
         icon: place.icon.to_string(),
         class: place.class.as_str(),
         importance: get_f32(batch, "importance", row)?,
-        rule,
         local_share: None,
         atp: Some(AtpSide {
-            reason,
             spider,
-            fetched,
-            relation,
-            distance_m: get_optional_f32(evidence, "distance_m", row)?,
-            // Not in files from before the camera correction.
-            position: get_string_if_present(evidence, "position", row)?,
-            position_shift_deg: get_f32_if_present(evidence, "position_shift_deg", row)?,
             likely_shift_deg,
             point: atp_point.map(round_point),
-            tags: atp_tags,
         }),
-        osm,
         point: round_point(point),
         spiders: Vec::new(),
+        wikidata: Vec::new(),
         detail: ctx.blocks.of_row(fid),
     })))
 }
@@ -766,10 +683,11 @@ pub fn extract_context_layers(
             name: String::from(CONTEXT_LAYER_NAME),
             path: workdir.join("edits-context-detail.jsonl"),
         },
+        keys: workdir.join("edits-context-keys.jsonl"),
     };
     let outcomes_path = create::outcomes_path(workdir);
     if super::is_current(
-        &[&layers.overview.path, &layers.detail.path],
+        &[&layers.overview.path, &layers.detail.path, &layers.keys],
         &[
             conflated,
             edits,
@@ -809,8 +727,10 @@ pub fn extract_context_layers(
         path
     };
     let (overview_tmp, detail_tmp) = (tmp(&layers.overview), tmp(&layers.detail));
+    let keys_tmp = layers.keys.with_extension("jsonl.tmp");
     let mut overview_w = BufWriter::with_capacity(32768, File::create(&overview_tmp)?);
     let mut detail_w = BufWriter::with_capacity(32768, File::create(&detail_tmp)?);
+    let mut keys_w = BufWriter::with_capacity(32768, File::create(&keys_tmp)?);
 
     let (mut base, mut num_matched, mut num_unmatched) = (0u64, 0u64, 0u64);
     let mut num_links = 0u64;
@@ -818,7 +738,7 @@ pub fn extract_context_layers(
     let mut deletions = Vec::new();
     for batch in builder.build()? {
         let batch = batch?;
-        type Lines = (Option<AtpKeys>, Option<(Kind, String, Vec<String>)>);
+        type Lines = (Option<AtpKeys>, Option<(Kind, String, Vec<String>, String)>);
         let rows: Vec<(Lines, Option<(ContextPoint, Attribution)>)> = (0..batch.num_rows())
             .into_par_iter()
             .map(|row| {
@@ -838,6 +758,7 @@ pub fn extract_context_layers(
                                 point.kind,
                                 point.to_overview_geojson_line()?,
                                 point.to_detail_geojson_lines()?,
+                                point.to_keys_geojson_line()?,
                             )),
                         ),
                         None,
@@ -850,7 +771,7 @@ pub fn extract_context_layers(
                 index.add(keys);
             }
             deletions.extend(deletion);
-            let Some((kind, overview, detail)) = lines else {
+            let Some((kind, overview, detail, keys_line)) = lines else {
                 continue;
             };
             if kind == Kind::Matched {
@@ -863,6 +784,7 @@ pub fn extract_context_layers(
             for line in detail {
                 detail_w.write_all(line.as_bytes())?;
             }
+            keys_w.write_all(keys_line.as_bytes())?;
         }
         base += batch.num_rows() as u64;
         progress_bar.inc(batch.num_rows() as u64);
@@ -878,12 +800,15 @@ pub fn extract_context_layers(
         for line in point.to_detail_geojson_lines()? {
             detail_w.write_all(line.as_bytes())?;
         }
+        keys_w.write_all(point.to_keys_geojson_line()?.as_bytes())?;
     }
     overview_w.flush()?;
     detail_w.flush()?;
-    drop((overview_w, detail_w));
+    keys_w.flush()?;
+    drop((overview_w, detail_w, keys_w));
     rename(&overview_tmp, &layers.overview.path)?;
     rename(&detail_tmp, &layers.detail.path)?;
+    rename(&keys_tmp, &layers.keys)?;
     progress_bar.finish_with_message(format!(
         "{num_matched} matched, {num_unmatched} unmatched without an edit, \
          {num_deletion} deletion candidates, {num_links} links"
@@ -1006,24 +931,16 @@ mod tests {
             kind: Kind::Matched,
             icon: "maki-grocery".to_string(),
             class: "shopping",
-            importance: 0.5,
-            rule: Some("brand".to_string()),
+            importance: 0.46,
             local_share: None,
             atp: Some(AtpSide {
-                reason: Reason::NoChange,
                 spider: "denner_ch".to_string(),
-                fetched: None,
-                relation: "same".to_string(),
-                distance_m: Some(12.0),
-                position: None,
-                position_shift_deg: None,
                 likely_shift_deg: None,
                 point: atp_point,
-                tags: Vec::new(),
             }),
-            osm: None,
             point: geo::point!(x: 8.54, y: 47.37),
             spiders: Vec::new(),
+            wikidata: Vec::new(),
             detail: None,
         }
     }
@@ -1089,28 +1006,55 @@ mod tests {
     }
 
     #[test]
-    fn corrected_position() -> Result<()> {
-        let mut point = matched(Some(geo::point!(x: 8.5401, y: 47.37)));
-        let lines = point.to_detail_geojson_lines()?;
-        for line in &lines {
-            let props = &parse(line)["properties"];
-            assert!(props.get("position").is_none(), "{props}");
-            assert!(props.get("position_shift_deg").is_none(), "{props}");
-        }
-        let atp = point.atp.as_mut().expect("atp side");
-        atp.position = Some("google_camera_coords".to_string());
-        atp.position_shift_deg = Some(0.002_211_6);
-        let lines = point.to_detail_geojson_lines()?;
-        let props = &parse(&lines[0])["properties"];
-        assert_eq!(props["position"], "google_camera_coords");
-        assert_eq!(props["position_shift_deg"], Value::from(0.0022116));
-        // Only the point carries them, as only the `part: "atp"`
-        // feature does in `conflated.pmtiles`.
-        let link = &parse(&lines[1])["properties"];
-        assert!(link.get("position").is_none(), "{link}");
-        // Never in the overview.
+    fn detail_point_has_only_what_the_map_draws() -> Result<()> {
+        let point = ContextPoint {
+            detail: Some(BlockRef {
+                offset: 50,
+                length: 700,
+            }),
+            ..matched(None)
+        };
+        let props = &parse(&point.to_detail_geojson_lines()?[0])["properties"];
+        assert_eq!(
+            props,
+            &serde_json::json!({
+                "fid": 7, "kind": "matched", "class": "shopping",
+                "icon": "maki-grocery", "importance": 0.5,
+                "detail_offset": 50, "detail_length": 700
+            })
+        );
+        // The keys file adds the spider, for `edits-by-key.zip`.
+        let keys = parse(&point.to_keys_geojson_line()?);
+        assert_eq!(keys["properties"]["spider"], "denner_ch");
+        assert_eq!(
+            keys["geometry"],
+            parse(&point.to_detail_geojson_lines()?[0])["geometry"]
+        );
         let overview = parse(&point.to_overview_geojson_line()?);
-        assert!(overview["properties"].get("position").is_none());
+        assert_eq!(
+            overview["properties"],
+            serde_json::json!({"kind": "matched", "class": "shopping", "importance": 0.5})
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn deletion_candidate_has_its_keys() -> Result<()> {
+        let point = ContextPoint {
+            kind: Kind::DeletionCandidate,
+            local_share: Some(0.123),
+            atp: None,
+            spiders: vec!["denner_ch".to_string(), "denner_li".to_string()],
+            wikidata: vec!["Q379911".to_string()],
+            ..matched(None)
+        };
+        let props = &parse(&point.to_keys_geojson_line()?)["properties"];
+        assert_eq!(props["spider"], "denner_ch;denner_li");
+        assert_eq!(props["wikidata"], "Q379911");
+        assert_eq!(props["local_share"], Value::from(0.1));
+        let detail = &parse(&point.to_detail_geojson_lines()?[0])["properties"];
+        assert!(detail.get("spider").is_none(), "{detail}");
+        assert!(detail.get("wikidata").is_none(), "{detail}");
         Ok(())
     }
 
@@ -1192,7 +1136,6 @@ mod tests {
             ..matched(None)
         };
         let atp = point.atp.as_mut().expect("atp side");
-        atp.relation = "missing_in_osm".to_string();
         atp.spider = "aspen_dental_us".to_string();
         let props = &parse(&point.to_detail_geojson_lines()?[0])["properties"];
         assert!(props.get("likely_shift_deg").is_none(), "{props}");
@@ -1203,9 +1146,6 @@ mod tests {
         assert_eq!(lines.len(), 1);
         let props = &parse(&lines[0])["properties"];
         assert_eq!(props["likely_shift_deg"], Value::from(0.0022116));
-        // Unlike a corrected position, the point wasn't moved.
-        assert!(props.get("position").is_none(), "{props}");
-        assert!(props.get("position_shift_deg").is_none(), "{props}");
         let overview = parse(&point.to_overview_geojson_line()?);
         assert!(overview["properties"].get("likely_shift_deg").is_none());
         Ok(())

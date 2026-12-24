@@ -246,16 +246,6 @@ graph TD
     CONFLATE --> DIAGNOSTICS[conflate.spider-diagnostics.tsv]
     CONFLATED --> UPLOAD_CONFLATED(upload_conflated) --> S3A[("public S3")]
 
-    CONFLATED --> EXTRACT_CONFLATED_LAYERS(extract_conflated_layers)
-    EXTRACT_CONFLATED_LAYERS --> OVERVIEW_LAYERS["matched.jsonl,<br/>unmatched.jsonl,<br/>deletion-candidates.jsonl<br/>(minimal, no tags)"]
-    EXTRACT_CONFLATED_LAYERS --> DETAIL_LAYERS["matched-detail.jsonl,<br/>unmatched-detail.jsonl,<br/>deletion-candidates-detail.jsonl<br/>(ATP tags, few OSM tags)"]
-    OVERVIEW_LAYERS --> RENDER_CONFLATED_OVERVIEW("render_conflated_overview<br/>(tippecanoe, z0..12)") --> OVERVIEW_PMTILES[conflated-overview.pmtiles]
-    DETAIL_LAYERS --> RENDER_CONFLATED_DETAIL("render_conflated_detail<br/>(tippecanoe, z13..16)") --> DETAIL_PMTILES[conflated-detail.pmtiles]
-    OVERVIEW_PMTILES --> JOIN_CONFLATED_TILES(join_conflated_tiles/tile-join)
-    DETAIL_PMTILES --> JOIN_CONFLATED_TILES
-    JOIN_CONFLATED_TILES --> CONFLATED_PMTILES[conflated.pmtiles]
-    CONFLATED_PMTILES --> UPLOAD_CONFLATED_TILES(upload_conflated_tiles) --> S3C[("public S3")]
-
     CONFLATED --> SPIDER_STATS(compute_spider_stats)
     SPIDER_COUNTS --> SPIDER_STATS
     DIAGNOSTICS --> SPIDER_STATS
@@ -294,7 +284,6 @@ graph TD
 
     CONFLATED --> UPLOAD_BOM(upload_conflated_bom) --> S3A
     UPLOAD_CONFLATED --> UPLOAD_DATAPACKAGE
-    UPLOAD_CONFLATED_TILES --> UPLOAD_DATAPACKAGE
     UPLOAD_SPIDER_STATS --> UPLOAD_DATAPACKAGE
     UPLOAD_EDITS --> UPLOAD_DATAPACKAGE
     UPLOAD_EDITS_TILES --> UPLOAD_DATAPACKAGE
@@ -303,7 +292,7 @@ graph TD
     UPLOAD_BOM --> UPLOAD_DATAPACKAGE(upload_datapackage<br/>data/datapackage.json) --> S3A
 
     classDef process fill:#fce4ec,stroke:#ad1457,stroke-width:2px,color:#4a0e28,font-weight:bold;
-    class FETCH_INPUTS,IMPORT_ATP,OSMVIEWS_RANKS,COLLECT_WIKI,QRANK_QUANTILES,IMPORT_OSM,CONFLATE,UPLOAD_CONFLATED,EXTRACT_CONFLATED_LAYERS,RENDER_CONFLATED_OVERVIEW,RENDER_CONFLATED_DETAIL,JOIN_CONFLATED_TILES,UPLOAD_CONFLATED_TILES,EXTRACT_EDITS_LAYERS,RENDER_EDITS_OVERVIEW,RENDER_EDITS_DETAIL,JOIN_EDITS_TILES,UPLOAD_EDITS_TILES,BUILD_EDITS_BY_KEY,UPLOAD_EDITS_BY_KEY,WRITE_DETAILS,UPLOAD_DETAILS,SPIDER_STATS,UPLOAD_SPIDER_STATS,UPLOAD_BOM,UPLOAD_DATAPACKAGE process;
+    class FETCH_INPUTS,IMPORT_ATP,OSMVIEWS_RANKS,COLLECT_WIKI,QRANK_QUANTILES,IMPORT_OSM,CONFLATE,UPLOAD_CONFLATED,EXTRACT_EDITS_LAYERS,RENDER_EDITS_OVERVIEW,RENDER_EDITS_DETAIL,JOIN_EDITS_TILES,UPLOAD_EDITS_TILES,BUILD_EDITS_BY_KEY,UPLOAD_EDITS_BY_KEY,WRITE_DETAILS,UPLOAD_DETAILS,SPIDER_STATS,UPLOAD_SPIDER_STATS,UPLOAD_BOM,UPLOAD_DATAPACKAGE process;
 ```
 
 (Pink boxes are processing steps; plain rectangles are the files they
@@ -539,102 +528,6 @@ fetch away.
   writing) for 3.8M ATP features against the full OpenStreetMap
   planet, on the #665 bare-VM run. **10m37s** on the cpx42 run,
   writing 1,731,159 rows (719,507 matched).
-- **`extract_conflated_layers`**
-  ([`src/pipeline/conflated_tiles.rs`](../src/pipeline/conflated_tiles.rs))
-  — scans every row of `conflated.parquet` (matched or not) exactly once, writing all the layers
-  `conflated.pmtiles`' passes need:
-  - the coarse **overview** `matched`/`unmatched` layers — one
-    deliberately minimal feature per row: `spider`, `relation`,
-    `importance` (rounded to two decimals), and `osm:type`/`osm:id`
-    when the row has an OSM feature, but **no tags and no `fid`**.
-    Only `same` rows go to `matched`; a `located_in` row goes to
-    `unmatched`, since its OSM feature is only its host. At
-    z0 a single tile holds the whole planet, and every per-feature byte
-    counts: tags push the tile so far past tippecanoe’s size limit that
-    `--drop-densest-as-needed` guts it to a few hundred features
-    worldwide, and even a per-feature `fid` (unique, so it defeats the
-    vector tile’s columnar value dedup) costs ~20× the low-zoom density
-    (measured: full tags → ~370 features at z0; `+fid` → ~7k; overview
-    as it stands → ~40k, a workable world map).
-  - the high-zoom **detail** `matched`/`unmatched` layers — features
-    with tags at z13+, where a tile covers a few km. A matched row
-    yields up to three: the ATP point with its full `atp:*` set, the
-    OSM shape with only `osm:type`/`osm:id`/`osm:version`, `osm:name`
-    and the keys that say what kind of place it is (the web app fetches
-    the rest from the OSM API on click, #1026), and a connector line
-    between their centroids with no tags at all. A `located_in` row
-    yields the same three, with the host as `part: "host"`; any other unmatched row yields one (its ATP point
-    with the full `atp:*` set). Every detail feature carries `fid`, the
-    row’s ordinal in `conflated.parquet` — it groups a matched row’s
-    up-to-three features and cross-references the parquet. Detail
-    features with an OSM side carry `osm:version`, from
-    `osm.modified.version`. To go from a
-    clicked overview feature to the full record: `matched` features
-    join on `osm:type`+`osm:id`; `unmatched` (which have no id —
-    `conflated.parquet` carries none for the ATP side) on the nearest
-    same-`spider` `part: "atp"` detail feature.
-  - the **`deletion_candidate`** layers — rows without an ATP side:
-    OSM features that nothing in ATP matched but that may be gone (see
-    `conflate::deletion`). The overview feature is the OSM shape with
-    `relation`, `rule` (the row's `match.evidence.rule`), `importance`
-    and `osm:type`/`osm:id`; the detail feature adds `osm:version`,
-    `osm:name` and the kind keys, `fid`, `part: "osm"` and `local_share`. They have no
-    `spider` and don't count towards `spider_cells`.
-
-  Rows whose ATP↔OSM offset is below `MIN_CONNECTOR_LENGTH_METERS` (a
-  documented constant, currently 5m) omit the connector — it would
-  draw a visually meaningless near-zero-length line, and is exactly the
-  degenerate geometry that makes tippecanoe’s automatic zoom selection
-  never terminate, see the next step. See
-  [`docs/outputs/CONFLATED_TILES.md`](outputs/CONFLATED_TILES.md).
-  **~4.6s**, writing 730,512 matched / 1,013,503 unmatched rows and
-  2,038,379 matched-detail + 1,013,503 unmatched-detail features, on a
-  full-planet `conflated.parquet` (local run, Apple Silicon — not the
-  cpx42 numbers elsewhere on this page).
-- **`render_conflated_overview`**
-  ([`src/pipeline/tiles.rs`](../src/pipeline/tiles.rs)) — runs
-  [tippecanoe](https://github.com/felt/tippecanoe) over the overview
-  layers, bounded to z0–12 (`ZoomRange`, not tippecanoe’s
-  automatic zoom selection — see `render_conflated_detail` below for
-  why), to build `conflated-overview.pmtiles`. A tippecanoe feature
-  filter (`-j`) on the rounded `importance` decides what coarse zooms
-  show: the top 1% at z0, 4% at z1, 16% at z2, 64% at z3 and everything
-  from z4 on (four times as many per zoom, since each tile splits into
-  four), with no random dot-dropping (`-r 1`) and
-  `--drop-densest-as-needed` only as the safety net for oversized
-  tiles. A per-feature `"tippecanoe": {"minzoom": N}` would be the
-  obvious way, but with tippecanoe v2.49 it made tippecanoe drop nearly
-  all features at every zoom. **~1m45s**, **1.76 GB
-  peak RSS**, **~750 MB output** on a full-planet `conflated.parquet`
-  (same local run as `extract_conflated_layers` above). _(These
-  figures predate the minimal-overview change, which cuts the output
-  several-fold; not yet re-measured on a full planet.)_
-- **`render_conflated_detail`**
-  ([`src/pipeline/tiles.rs`](../src/pipeline/tiles.rs)) — tippecanoe
-  again, over the `matched-detail.jsonl` / `unmatched-detail.jsonl`
-  layers, bounded to z13–14 this time
-  (`conflated_tiles::DETAIL_MIN_ZOOM`/`DETAIL_MAX_ZOOM`, two more
-  documented constants), building `conflated-detail.pmtiles`.
-  Deliberately *not* `-zg`/`--extend-zooms-if-still-dropping`: that
-  combination keeps adding zoom levels until every crowded feature has
-  separated into its own tile, which never happens for a connector
-  line whose two ends are nearly coincident (a *good* match) — such a
-  line never spatially separates from its own endpoint no matter how
-  far you zoom in. An early, unbounded prototype of this feature
-  reached z19 chasing that impossible separation before an unrelated
-  internal limit stopped it; seeing the actual PMTiles header
-  (`min_zoom`/`max_zoom` bytes) is what caught this, not a guess.
-  **~2m04s**, **2.15 GB peak RSS**, **~1.0 GB output** on the same run.
-- **`join_conflated_tiles`**
-  ([`src/pipeline/tiles.rs`](../src/pipeline/tiles.rs)) — merges the
-  overview and detail archives into the final `conflated.pmtiles` with
-  [`tile-join`](https://github.com/felt/tippecanoe) (a sibling binary
-  from tippecanoe’s own build, see `Containerfile`), tippecanoe’s own
-  documented tool for exactly this coarse/detail split (`man
-  tippecanoe`’s “Show countries at low zoom levels but states at
-  higher zoom levels” example). **~2m41s**, **2.16 GB peak RSS**,
-  **~1.8 GB output** (z0–16) on the same run — total added cost over a
-  single-pass `conflated.pmtiles` build: **~4m47s**, **+~1.05 GB**.
 - **`compute_spider_stats`**
   ([`src/pipeline/spider_stats.rs`](../src/pipeline/spider_stats.rs))
   — scans `conflated.parquet` once and writes `spider-stats.parquet`,
@@ -708,16 +601,25 @@ fetch away.
   `render_edits_detail` / `join_edits_tiles`**
   ([`src/pipeline/edits_tiles.rs`](../src/pipeline/edits_tiles.rs)) —
   turn `edits.parquet` into `edits.pmtiles`, a map of the suggested
-  edits, the same way as `conflated.pmtiles`: one scan writes an
-  overview layer (one point per edit, with four properties) and a
-  detail layer (one point per edit with everything a mapper needs,
-  plus a line from the AllThePlaces position), each with the icon of
-  the best-matching id-tagging-schema preset, which tippecanoe
-  renders at z0–12 and z13–14, and `tile-join` merges
-  ([plan](notes/2026-11-28-edits-map.md)). The detail points, and
-  those of the `context` layer, carry `detail_offset` and
-  `detail_length`, the block of `details.zip` that `write_details`
-  reports for them. See
+  edits: one scan writes an overview layer (one point per edit, with
+  four properties) and a detail layer (one point per edit with what
+  the map draws, plus a line from the AllThePlaces position), each
+  with the icon of the best-matching id-tagging-schema preset, which
+  tippecanoe renders at z0–12 and z13–14, and `tile-join` merges
+  ([plan](notes/2026-11-28-edits-map.md)). Both passes have explicit
+  zoom bounds (`tiles::ZoomRange`), never tippecanoe's `-zg`, which
+  doesn't terminate on near-zero-length link lines (see
+  `tiles::DETAIL_MAX_ZOOM`). In the overview, a tippecanoe feature
+  filter (`-j`) on the importance rounded to two decimals decides what
+  coarse zooms show: the top 1% at z0, 4% at z1, 16% at z2, 64% at z3
+  and everything from z4 on, with no random dot-dropping (`-r 1`) and
+  `--drop-densest-as-needed` only as the safety net for oversized
+  tiles; the same filter leaves that property out of the tiles. The
+  detail points, and those of the `context` layer, carry
+  `detail_offset` and `detail_length`, the block of `details.zip` that
+  `write_details` reports for them, and little else: a click reads
+  the rest from the block
+  ([#1323](https://github.com/brawer/osmdiffs/issues/1323)). See
   [`docs/outputs/EDITS_TILES.md`](outputs/EDITS_TILES.md) for the
   layer and its properties.
 - **`build_edits_by_key`**
@@ -739,7 +641,7 @@ fetch away.
   equals an earlier key's shares it. The ZIP is written by hand, since
   the index must know where the other entries' data starts. See
   [`docs/outputs/EDITS_TILES.md`](outputs/EDITS_TILES.md#edits-by-keyzip).
-- **`upload_conflated` / `upload_conflated_tiles` / `upload_spider_stats` / `upload_edits` / `upload_details` / `upload_edits_tiles` / `upload_edits_by_key`**
+- **`upload_conflated` / `upload_spider_stats` / `upload_edits` / `upload_details` / `upload_edits_tiles` / `upload_edits_by_key`**
   ([`src/pipeline/upload.rs`](../src/pipeline/upload.rs)) — push the
   data output, its tiles and the spider statistics to the public (`PUBLIC_S3_*`)
   bucket, each under a dated, content-hashed key

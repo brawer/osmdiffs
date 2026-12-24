@@ -379,19 +379,6 @@ const CONFLATED: Publish = Publish {
     sha512: true,
 };
 
-const CONFLATED_TILES: Publish = Publish {
-    name: "conflated-tiles",
-    stem: "conflated",
-    ext: "pmtiles",
-    title: "conflated.pmtiles \u{2014} visualization of conflated.parquet",
-    description: "Debugging aid for reviewing the matching step. Not a data product; \
-        structure may change, or production may stop, without notice.",
-    format: "pmtiles",
-    mediatype: "application/vnd.pmtiles",
-    describes: None,
-    sha512: false,
-};
-
 const EDITS: Publish = Publish {
     name: "edits",
     stem: "edits",
@@ -531,14 +518,6 @@ pub fn upload_spider_stats(
     progress: &MultiProgress,
 ) -> Result<PublishedFile> {
     publish(&SPIDER_STATS, stats, date, progress)
-}
-
-pub fn upload_conflated_tiles(
-    tiles: &Path,
-    date: &str,
-    progress: &MultiProgress,
-) -> Result<PublishedFile> {
-    publish(&CONFLATED_TILES, tiles, date, progress)
 }
 
 /// Writes the standalone CycloneDX BOM sidecar for `conflated.parquet`
@@ -786,12 +765,12 @@ mod tests {
     #[test]
     fn skips_upload_when_config_is_none() -> Result<()> {
         let dir = TempDir::new()?;
-        let path = dir.path().join("conflated.pmtiles");
+        let path = dir.path().join("edits.pmtiles");
         std::fs::write(&path, b"tiles")?;
         upload_file_with_config(
             None,
             &path,
-            "conflated.pmtiles",
+            "edits.pmtiles",
             "application/vnd.pmtiles",
             "upload.tiles",
             &hidden_progress(),
@@ -836,20 +815,20 @@ mod tests {
         let config = test_config(&server);
 
         let mock = server
-            .mock("PUT", "/test-bucket/conflated.pmtiles")
+            .mock("PUT", "/test-bucket/edits.pmtiles")
             .match_header("content-type", "application/vnd.pmtiles")
             .with_status(200)
             .with_header("ETag", "\"abc123\"")
             .create();
 
         let dir = TempDir::new()?;
-        let path = dir.path().join("conflated.pmtiles");
+        let path = dir.path().join("edits.pmtiles");
         std::fs::write(&path, b"small file, well under the multipart threshold")?;
 
         upload_file_with_config(
             Some(&config),
             &path,
-            "conflated.pmtiles",
+            "edits.pmtiles",
             "application/vnd.pmtiles",
             "upload.tiles",
             &hidden_progress(),

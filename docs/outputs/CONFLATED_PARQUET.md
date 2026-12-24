@@ -657,10 +657,9 @@ sentence, and link the OpenStreetMap elements among them. Tools should
 ignore codes they don't know, since we will add more.
 
 The same warnings, with the same codes and params, are in the
-`warnings` of [`edits.parquet`](EDITS_PARQUET.md#warnings) and of the
-tiles ([`edits.pmtiles`](EDITS_TILES.md),
-[`conflated.pmtiles`](CONFLATED_TILES.md)), which add some of their
-own. This section lists them all.
+`warnings` of [`edits.parquet`](EDITS_PARQUET.md#warnings) and of
+[`details.zip`](DETAILS.md), which add some of their own. This section
+lists them all.
 
 ### In `conflated.parquet`
 
@@ -690,12 +689,10 @@ of the same name on several sides of town are common, as in Tulsa,
 Calgary and Edmonton
 ([#1271](https://github.com/brawer/osmdiffs/issues/1271)).
 
-### In the edits and tiles
+### In the edits
 
 These come from the edits step, on an edit whose other changes still
-go out. `unparsed_unit`, `invalid_phone` and `phone_without_country`
-are also on the AllThePlaces features of `conflated.pmtiles`, about
-their `atp:*` tags.
+go out.
 
 | `code` | Meaning | `params` | Example `params` |
 | --- | --- | --- | --- |
@@ -709,7 +706,6 @@ their `atp:*` tags.
 | `former_brand` | The edit replaces a brand that AllThePlaces' brand replaced. The place may still carry the old brand's signs for a while. Before applying, check recent street-level imagery, or the place itself, for the brand on the sign; older imagery may predate the rebranding. | None. | `[]` |
 | `needs_street_level_verification` | The edit adds details that aerial imagery doesn't show and that few mappers have mapped, such as what a fountain's trough is made of. Check them on the ground or on street-level photos, such as Mapillary or Panoramax, before applying. | None. | `[]` |
 | `hours_outside_host` | A new place inside another is open at times when its host, per OSM's `opening_hours`, is closed. One of them may be wrong. | None. | `[]` |
-| `unparsed_unit` | AllThePlaces' own `addr:unit` is more than unit numbers, such as `Level 2` or `Westfield`, so it stays as written ([#1207](https://github.com/brawer/osmdiffs/issues/1207)). Only in `conflated.pmtiles`. | None. | `[]` |
 
 ## Geometry
 

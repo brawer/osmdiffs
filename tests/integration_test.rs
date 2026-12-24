@@ -187,11 +187,9 @@ fn test_pipeline() -> Result<()> {
 
     assert_conflated_parquet(&workdir.path().join("conflated.parquet"))?;
     assert_edits_parquet(&workdir.path().join("edits.parquet"))?;
-    assert_conflated_tile_layers(workdir.path())?;
-    assert!(
-        workdir.path().join("conflated.pmtiles").exists(),
-        "conflated.pmtiles was not produced"
-    );
+    // No longer published, since `details.zip` has what the app took
+    // from it (#1115).
+    assert!(!workdir.path().join("conflated.pmtiles").exists());
     assert_edits_tile_layers(workdir.path())?;
     assert_edits_by_key(workdir.path())?;
     assert_details(workdir.path())?;
@@ -236,15 +234,14 @@ fn assert_publish_artifacts(workdir: &Path) -> Result<()> {
     assert_eq!(manifest["name"], "osmdiffs");
 
     let resources = manifest["resources"].as_array().context("no resources")?;
-    // conflated + bom + conflated-tiles + spider-stats + edits + edits-tiles
-    // + edits-by-key + details
-    assert_eq!(resources.len(), 8, "manifest resources: {resources:#?}");
+    // conflated + bom + spider-stats + edits + edits-tiles + edits-by-key
+    // + details
+    assert_eq!(resources.len(), 7, "manifest resources: {resources:#?}");
     // Resource name -> the workdir file it was uploaded from (the local
     // copies keep their undated names; only the S3 key and the manifest
     // path carry the date+hash).
     let local_name = |name: &str| match name {
         "conflated" => "conflated.parquet",
-        "conflated-tiles" => "conflated.pmtiles",
         // The edits step adds its counts to the published copy.
         "spider-stats" => "spider-stats.published.parquet",
         "edits" => "edits.parquet",
@@ -295,38 +292,6 @@ fn assert_publish_artifacts(workdir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The spider of each row of `conflated.parquet`, in row order;
-/// `None` for a row without an AllThePlaces feature.
-fn conflated_spiders(path: &Path) -> Result<Vec<Option<String>>> {
-    use arrow::array::{Array, StringArray, StructArray};
-    use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
-
-    let reader = ParquetRecordBatchReaderBuilder::try_new(std::fs::File::open(path)?)?.build()?;
-    let mut spiders = Vec::new();
-    for batch in reader {
-        let batch = batch?;
-        let atp = batch
-            .column_by_name("atp")
-            .and_then(|c| c.as_any().downcast_ref::<StructArray>())
-            .context("atp")?;
-        let fetched = atp
-            .column_by_name("fetched")
-            .and_then(|c| c.as_any().downcast_ref::<StructArray>())
-            .context("atp.fetched")?;
-        let spider = fetched
-            .column_by_name("spider")
-            .and_then(|c| c.as_any().downcast_ref::<StringArray>())
-            .context("atp.fetched.spider")?;
-        spiders.extend(
-            (0..batch.num_rows()).map(|i| atp.is_valid(i).then(|| spider.value(i).to_string())),
-        );
-    }
-    Ok(spiders)
-}
-
-/// Checks `spider-stats.parquet` against the fixture: one row per
-/// spider, in order, with the counts that `assert_conflated_parquet`
-/// expects of `conflated.parquet`.
 fn assert_spider_stats(path: &Path) -> Result<()> {
     use arrow::array::{Array, ListArray, StringArray, StructArray, UInt64Array};
     use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
@@ -677,8 +642,6 @@ fn test_kept_workdir_rebuilds_after_newer_osm() -> Result<()> {
         "wikidata-ids",
         "qrank-quantiles",
         "conflated.parquet",
-        "matched.jsonl",
-        "conflated.pmtiles",
         "spider-stats.parquet",
         "edits.parquet",
         "edits.jsonl",
@@ -1430,10 +1393,9 @@ fn assert_edits_by_key(workdir: &Path) -> Result<()> {
                         "icon",
                         "id",
                         "importance",
-                        "topics",
                     ]
                 } else if kind == "wikidata" {
-                    // Only deletion candidates, which have no reason.
+                    // Only deletion candidates.
                     assert_eq!(f["properties"]["kind"], "deletion_candidate", "{f}");
                     wikidata_context.push(key.clone());
                     &[
@@ -1455,6 +1417,8 @@ fn assert_edits_by_key(workdir: &Path) -> Result<()> {
                         "kind",
                     ]
                 } else {
+                    // What the panel shows, such as why the place led
+                    // to no edit, is in `details.zip`.
                     &[
                         "class",
                         "detail_length",
@@ -1462,7 +1426,6 @@ fn assert_edits_by_key(workdir: &Path) -> Result<()> {
                         "fid",
                         "importance",
                         "kind",
-                        "reason",
                     ]
                 };
                 assert_eq!(props, expected, "{f}");
@@ -1498,7 +1461,7 @@ fn assert_edits_by_key(workdir: &Path) -> Result<()> {
     };
     assert_eq!(edits_in_spiders.len(), num_edits);
     // Every context point is in the key of each of its spiders.
-    let num_context_points = std::fs::read_to_string(workdir.join("edits-context-detail.jsonl"))?
+    let num_context_points = std::fs::read_to_string(workdir.join("edits-context-keys.jsonl"))?
         .lines()
         .map(|line| -> Result<u64> {
             let feature: serde_json::Value = serde_json::from_str(line)?;
@@ -1603,11 +1566,17 @@ fn assert_edits_tile_layers(workdir: &Path) -> Result<()> {
             .map(String::as_str)
             .collect();
         keys.sort();
+        // The finer importance only chooses the edits of the coarse
+        // zooms; the tiles leave it out.
         assert_eq!(
             keys,
-            ["action", "class", "icon", "importance", "topic"],
+            ["action", "class", "filter_importance", "icon", "importance"],
             "{feature}"
         );
+        let importance = feature["properties"]["importance"]
+            .as_f64()
+            .context("importance")?;
+        assert_eq!((importance * 10.0).round() / 10.0, importance, "{feature}");
         // Every edit in the test data matches a preset, so it has a class.
         let class = feature["properties"]["class"].as_str().unwrap_or_default();
         assert!(
@@ -1645,7 +1614,6 @@ fn assert_edits_tile_layers(workdir: &Path) -> Result<()> {
 
     let details = std::fs::read(workdir.join("details.zip"))?;
     let detail = read_features("edits-detail.jsonl")?;
-    let conflated_spiders = conflated_spiders(&workdir.join("conflated.parquet"))?;
     let (points, links): (Vec<_>, Vec<_>) = detail
         .iter()
         .partition(|f| f["properties"].get("part").is_none());
@@ -1659,42 +1627,33 @@ fn assert_edits_tile_layers(workdir: &Path) -> Result<()> {
         let props = &point["properties"];
         assert_eq!(point["geometry"]["type"], "Point", "{point}");
         assert!(props["id"].is_string(), "{props}");
-        // A click fetches the block with the edit in one request.
+        // A click fetches the block with the edit in one request, and
+        // the block has everything the panel shows.
         assert_points_to_detail(&details, props)?;
-        let changes: serde_json::Value =
-            serde_json::from_str(props["changes"].as_str().context("changes")?)?;
-        assert!(
-            !changes.as_array().context("changes")?.is_empty(),
+        let mut keys: Vec<&str> = props
+            .as_object()
+            .context("properties")?
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                "action",
+                "class",
+                "detail_length",
+                "detail_offset",
+                "icon",
+                "id",
+                "importance"
+            ],
             "{props}"
         );
-        let sources: serde_json::Value =
-            serde_json::from_str(props["sources"].as_str().context("sources")?)?;
-        assert!(sources[0]["spider"].is_string(), "{props}");
-        // No spider in the fixtures has Google camera positions, so no
-        // source was matched at a corrected position.
-        for source in sources.as_array().context("sources")? {
-            assert!(source.get("position").is_none(), "{source}");
-            assert!(source.get("position_shift_deg").is_none(), "{source}");
-            // `fid` is the source's row in conflated.parquet.
-            let fid = source["fid"].as_u64().context("fid")? as usize;
-            assert_eq!(
-                conflated_spiders.get(fid).cloned().flatten().as_deref(),
-                source["spider"].as_str(),
-                "{source}"
-            );
-        }
-        match props["action"].as_str() {
-            Some("modify") => assert!(props["osm:version"].is_u64(), "{props}"),
-            Some("create") => {
-                assert!(props.get("osm:id").is_none(), "{props}");
-                // Every create is named, after the place or its brand.
-                assert!(props["name"].is_string(), "{props}");
-            }
-            other => panic!("unexpected action {other:?}"),
-        }
-        if let Some(name) = props.get("name") {
-            assert!(!name.as_str().context("name")?.is_empty(), "{props}");
-        }
+        assert!(
+            ["modify", "create"].contains(&props["action"].as_str().unwrap_or_default()),
+            "{props}"
+        );
     }
 
     // The `context` layer: what led to no edit. In the fixtures, the
@@ -1709,6 +1668,18 @@ fn assert_edits_tile_layers(workdir: &Path) -> Result<()> {
             .partition(|f| f["properties"].get("part").is_none());
     assert_eq!(context.len(), context_detail.len());
     assert_eq!(context.len(), 6, "{context_detail:#?}");
+    // By `fid`, the points as `edits-by-key.zip` reads them: one for
+    // each point of the detail.
+    let context_keys: BTreeMap<u64, serde_json::Value> = read_features("edits-context-keys.jsonl")?
+        .into_iter()
+        .map(|f| {
+            Ok((
+                f["properties"]["fid"].as_u64().context("fid")?,
+                f["properties"].clone(),
+            ))
+        })
+        .collect::<Result<_>>()?;
+    assert_eq!(context_keys.len(), context_detail.len());
     for feature in &context {
         assert_eq!(feature["geometry"]["type"], "Point", "{feature}");
         let mut keys: Vec<&str> = feature["properties"]
@@ -1751,82 +1722,74 @@ fn assert_edits_tile_layers(workdir: &Path) -> Result<()> {
         let props = &feature["properties"];
         assert!(props["fid"].is_u64(), "{props}");
         assert_points_to_detail(&details, props)?;
-        // `details.zip` says why there's no edit, as the tiles do
-        // (#1335); a deletion candidate has no reason yet.
+        // Only what the map draws; the rest is in the block.
+        for key in props.as_object().context("properties")?.keys() {
+            assert!(
+                [
+                    "fid",
+                    "kind",
+                    "class",
+                    "icon",
+                    "importance",
+                    "likely_shift_deg",
+                    "local_share",
+                    "detail_offset",
+                    "detail_length",
+                ]
+                .contains(&key.as_str()),
+                "{key}: {props}"
+            );
+        }
+        assert!(props["class"].is_string(), "{props}");
+        assert!(props["icon"].is_string(), "{props}");
         let record = detail_block(&details, props)?
             .into_iter()
             .find(|r| r["fid"] == props["fid"])
-            .context("the point's record")?;
-        match props.get("reason") {
-            Some(reason) => {
-                assert_eq!(record["no_edit"]["code"], *reason, "{record}");
-                // Only `similar_nearby`, which the fixture lacks, has
-                // params.
-                assert_ne!(reason, "similar_nearby", "{record}");
-                assert_eq!(
-                    record["no_edit"]["params"],
-                    serde_json::json!([]),
-                    "{record}"
-                );
-            }
-            None => assert!(record.get("no_edit").is_none(), "{record}"),
-        }
-        // No position in the fixtures was corrected.
-        assert!(props.get("position").is_none(), "{props}");
-        assert!(props.get("position_shift_deg").is_none(), "{props}");
-        assert!(props["class"].is_string(), "{props}");
+            .context("the row in its block")?;
+        // What `edits-by-key.zip` reads to put the point into its keys.
+        let keys = context_keys
+            .get(&props["fid"].as_u64().context("fid")?)
+            .context("the point's keys")?;
         let kind = props["kind"].as_str().context("kind")?;
         *kinds.entry(kind.to_string()).or_insert(0) += 1;
         if kind == "deletion_candidate" {
             // At the OpenStreetMap node, with the rule that flagged it,
             // and no AllThePlaces side.
-            assert_eq!(props["osm:type"], "node", "{props}");
-            assert_eq!(props["osm:id"], 13426824598_u64, "{props}");
-            assert_eq!(props["osm:version"], 1, "{props}");
-            assert_eq!(props["osm:name"], "Denner", "{props}");
-            assert_eq!(props["rule"], "wikidata", "{props}");
+            assert_eq!(record["osm"]["type"], "node", "{record}");
+            assert_eq!(record["osm"]["id"], 13426824598_u64, "{record}");
+            assert_eq!(record["match"]["rule"], "wikidata", "{record}");
+            assert!(record.get("atp").is_none(), "{record}");
             assert_eq!(props["local_share"], 0.5, "{props}");
             // Its brand's Wikidata ID, and the spider that lists the
             // brand's other shops but not this one: its keys in
             // `edits-by-key.zip`.
-            assert!(props["wikidata"].is_string(), "{props}");
-            assert_eq!(props["spider"], "denner_ch", "{props}");
+            assert!(keys["wikidata"].is_string(), "{keys}");
+            assert_eq!(keys["spider"], "denner_ch", "{keys}");
             assert_eq!(props["class"], "shopping", "{props}");
-            assert!(props["icon"].is_string(), "{props}");
-            for key in ["reason", "relation", "fetched"] {
-                assert!(props.get(key).is_none(), "{props}");
-            }
-            assert!(
-                !props
-                    .as_object()
-                    .context("properties")?
-                    .keys()
-                    .any(|k| k.starts_with("atp:")),
-                "{props}"
-            );
+            // No reason yet (#1335).
+            assert!(record.get("no_edit").is_none(), "{record}");
             continue;
         }
-        assert_eq!(props["reason"], "unhealthy_spider", "{props}");
-        assert!(props["spider"].is_string(), "{props}");
-        // Only the AllThePlaces tags that label the point; a viewer
-        // finds the others in `conflated.pmtiles` by `fid`.
-        for key in props.as_object().context("properties")?.keys() {
-            if let Some(tag) = key.strip_prefix("atp:") {
-                assert!(["name", "brand"].contains(&tag), "{props}");
-            }
-        }
+        // `details.zip` says why there's no edit (#1335). Only
+        // `similar_nearby`, which the fixture lacks, has params.
+        assert_eq!(record["no_edit"]["code"], "unhealthy_spider", "{record}");
+        assert_eq!(
+            record["no_edit"]["params"],
+            serde_json::json!([]),
+            "{record}"
+        );
+        assert_eq!(keys["spider"], record["atp"]["spider"], "{keys}");
         match kind {
             // The Misenso shop inside its host: drawn at the host, a
             // modify that the edits step left out.
             "matched" => {
-                assert_eq!(props["relation"], "located_in", "{props}");
-                assert_eq!(props["osm:type"], "way", "{props}");
-                assert_eq!(props["osm:id"], 25432556, "{props}");
-                assert!(props["osm:version"].is_u64(), "{props}");
+                assert_eq!(record["match"]["relation"], "located_in", "{record}");
+                assert_eq!(record["osm"]["type"], "way", "{record}");
+                assert_eq!(record["osm"]["id"], 25432556, "{record}");
             }
             "unmatched" => {
-                assert_eq!(props["relation"], "missing_in_osm", "{props}");
-                assert!(props.get("osm:id").is_none(), "{props}");
+                assert_eq!(record["match"]["relation"], "missing_in_osm", "{record}");
+                assert!(record.get("osm").is_none(), "{record}");
             }
             other => panic!("unexpected kind {other}"),
         }
@@ -1839,200 +1802,6 @@ fn assert_edits_tile_layers(workdir: &Path) -> Result<()> {
             ("unmatched".to_string(), 4)
         ])
     );
-    Ok(())
-}
-
-fn assert_conflated_tile_layers(workdir: &Path) -> Result<()> {
-    let read_features = |name: &str| -> Result<Vec<serde_json::Value>> {
-        let path = workdir.join(name);
-        let content =
-            std::fs::read_to_string(&path).with_context(|| format!("could not read {path:?}"))?;
-        content
-            .lines()
-            .map(|line| Ok(serde_json::from_str(line)?))
-            .collect()
-    };
-
-    let overview_matched = read_features("matched.jsonl")?;
-    let overview_unmatched = read_features("unmatched.jsonl")?;
-    let detail_matched = read_features("matched-detail.jsonl")?;
-    let detail_unmatched = read_features("unmatched-detail.jsonl")?;
-    // The second Denner, which the Denner spider doesn't list: the OSM
-    // node, with the rule that flagged it, at every zoom.
-    let overview_deletion = read_features("deletion-candidates.jsonl")?;
-    let detail_deletion = read_features("deletion-candidates-detail.jsonl")?;
-    assert_eq!(overview_deletion.len(), 1, "{overview_deletion:#?}");
-    assert_eq!(detail_deletion.len(), 1, "{detail_deletion:#?}");
-    for feature in overview_deletion.iter().chain(&detail_deletion) {
-        let props = &feature["properties"];
-        assert_eq!(feature["geometry"]["type"], "Point");
-        assert_eq!(props["relation"], "deletion_candidate");
-        assert_eq!(props["rule"], "wikidata");
-        assert_eq!(props["osm:type"], "node");
-        assert_eq!(props["osm:id"], 13426824598_u64);
-        assert!(props.get("spider").is_none(), "{feature}");
-    }
-    let overview = &overview_deletion[0]["properties"];
-    assert!(overview.get("osm:brand").is_none(), "{overview}");
-    assert!(overview.get("fid").is_none(), "{overview}");
-    assert!(overview["importance"].is_f64(), "{overview}");
-    let detail = &detail_deletion[0]["properties"];
-    assert_eq!(detail["part"], "osm");
-    // Only the name and the kind of place: the web app fetches the
-    // other tags from the OSM API (#1026).
-    assert_eq!(detail["osm:name"], "Denner");
-    assert_eq!(detail["osm:shop"], "supermarket");
-    assert_eq!(detail["osm:version"], 1);
-    assert!(detail.get("osm:brand").is_none(), "{detail}");
-    assert!(detail["fid"].is_u64(), "{detail}");
-    // One matched Denner and this one, within the radius.
-    assert_eq!(detail["local_share"], 0.5);
-
-    // The spider cells count every conflated row once at each zoom, so
-    // a map filtered to one spider can show all of it at coarse zooms.
-    let spider_cells = read_features("spider-cells.jsonl")?;
-    for zoom in 0..=8 {
-        let at_zoom = || {
-            spider_cells
-                .iter()
-                .filter(move |f| f["properties"]["z"] == zoom)
-        };
-        let sum = |key: &str| -> u64 {
-            at_zoom()
-                .map(|f| f["properties"][key].as_u64().expect(key))
-                .sum()
-        };
-        // One of the unmatched is `located_in` the Zugerland mall.
-        assert_eq!(
-            (
-                sum("n"),
-                sum("same"),
-                sum("missing_in_osm"),
-                sum("located_in")
-            ),
-            (8, 3, 4, 1)
-        );
-        // At z0, each of the five spiders with rows has one cell.
-        if zoom == 0 {
-            assert_eq!(at_zoom().count(), 5, "{spider_cells:#?}");
-        }
-    }
-    assert_eq!(
-        overview_matched.len(),
-        3,
-        "expected 3 overview-matched features, got:\n{overview_matched:#?}"
-    );
-    assert_eq!(
-        overview_unmatched.len(),
-        5,
-        "expected 5 overview-unmatched features, got:\n{overview_unmatched:#?}"
-    );
-
-    // Overview features are minimal: spider + matched, plus
-    // osm:type/osm:id when matched, and *no* tags and *no* fid (every
-    // low-zoom byte counts).
-    for feature in overview_matched.iter().chain(&overview_unmatched) {
-        assert_eq!(feature["type"], "Feature");
-        assert!(
-            feature["properties"].get("fid").is_none(),
-            "overview feature must not carry fid: {feature}"
-        );
-        assert!(
-            feature["properties"]["spider"].is_string(),
-            "overview feature has no spider: {feature}"
-        );
-        let taglike: Vec<&String> = feature["properties"]
-            .as_object()
-            .expect("properties should be an object")
-            .keys()
-            .filter(|k| {
-                (k.starts_with("atp:") || k.starts_with("osm:"))
-                    && k.as_str() != "osm:type"
-                    && k.as_str() != "osm:id"
-            })
-            .collect();
-        assert!(
-            taglike.is_empty(),
-            "overview feature must carry no tags, found {taglike:?}: {feature}"
-        );
-    }
-    for feature in &overview_matched {
-        assert_eq!(feature["properties"]["relation"], "same");
-    }
-    // The ATP feature in the Zugerland mall is `located_in` it.
-    let relation = |f: &&serde_json::Value| f["properties"]["relation"].clone();
-    assert_eq!(
-        overview_unmatched
-            .iter()
-            .filter(|f| relation(f) == "located_in")
-            .count(),
-        1,
-        "{overview_unmatched:#?}"
-    );
-    for feature in &overview_unmatched {
-        if relation(&feature) == "located_in" {
-            continue;
-        }
-        assert_eq!(feature["properties"]["relation"], "missing_in_osm");
-        assert!(
-            feature["properties"].get("osm:type").is_none(),
-            "unmatched overview feature should carry no osm:* properties: {feature}"
-        );
-    }
-
-    // The detail layers carry the tags the overview drops. Matched rows
-    // contribute 2-3 features each (atp / osm / optional link); unmatched
-    // rows one.
-    assert!(
-        detail_matched.len() >= 6 && detail_matched.len() <= 9,
-        "expected 2-3 matched-detail features per matched row, got {}:\n{detail_matched:#?}",
-        detail_matched.len()
-    );
-    // Four `missing_in_osm` rows with one feature each, and the
-    // `located_in` one with its atp, host and link features.
-    assert_eq!(
-        detail_unmatched.len(),
-        7,
-        "expected 7 unmatched-detail features, got:\n{detail_unmatched:#?}"
-    );
-    for feature in detail_matched.iter().chain(&detail_unmatched) {
-        assert!(
-            ["atp", "osm", "host", "link"]
-                .contains(&feature["properties"]["part"].as_str().unwrap_or("")),
-            "detail feature has no valid part: {feature}"
-        );
-        assert!(
-            feature["properties"]["fid"].is_u64(),
-            "detail feature has no fid: {feature}"
-        );
-    }
-
-    // MediaMarkt, matched to OSM way/737021556, a polygon. Its overview feature is
-    // the bare OSM shape; the tags live on the detail features. The
-    // overview carries no fid, so the join to detail is on osm:id (the
-    // matched-feature join key a viewer would use too).
-    let media_markt = overview_matched
-        .iter()
-        .find(|f| f["properties"]["osm:id"] == 737021556)
-        .expect("expected an overview feature for OSM feature 737021556");
-    assert_eq!(media_markt["properties"]["osm:type"], "way");
-    assert_eq!(media_markt["geometry"]["type"], "Polygon");
-    let media_markt_osm = detail_matched
-        .iter()
-        .find(|f| f["properties"]["osm:id"] == 737021556 && f["properties"]["part"] == "osm")
-        .expect("expected a matched-detail osm feature for OSM way/737021556");
-    let fid = &media_markt_osm["properties"]["fid"];
-    assert!(
-        fid.is_u64(),
-        "detail feature must carry an fid: {media_markt_osm}"
-    );
-    // The atp side of the same match shares that fid.
-    let media_markt_atp = detail_matched
-        .iter()
-        .find(|f| &f["properties"]["fid"] == fid && f["properties"]["part"] == "atp")
-        .expect("expected the matched-detail atp feature sharing MediaMarkt's fid");
-    assert_eq!(media_markt_atp["properties"]["atp:shop"], "electronics");
-
     Ok(())
 }
 
@@ -2065,11 +1834,11 @@ fn test_help_flag() {
         .stdout(predicates::str::contains("--version"));
 }
 
-/// The Wikidata IDs of the deletion candidates in the detail of the
-/// `context` layer, in order.
+/// The Wikidata IDs of the deletion candidates of the `context` layer,
+/// in order, from what `edits-by-key.zip` reads.
 fn context_wikidata(workdir: &Path) -> Result<Vec<String>> {
     let mut ids = Vec::new();
-    for line in std::fs::read_to_string(workdir.join("edits-context-detail.jsonl"))?.lines() {
+    for line in std::fs::read_to_string(workdir.join("edits-context-keys.jsonl"))?.lines() {
         let feature: serde_json::Value = serde_json::from_str(line)?;
         let props = &feature["properties"];
         if props["kind"] == "deletion_candidate"

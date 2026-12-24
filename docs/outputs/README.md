@@ -9,9 +9,6 @@ pipeline’s code, not for people using its output.)
 - [`CONFLATED_PARQUET.md`](CONFLATED_PARQUET.md) — `conflated.parquet`,
   pairing AllThePlaces features with their matching OpenStreetMap
   features.
-- [`CONFLATED_TILES.md`](CONFLATED_TILES.md) — `conflated.pmtiles`,
-  visualizing `conflated.parquet`, matched or not, useful for
-  debugging.
 - [`EDITS_PARQUET.md`](EDITS_PARQUET.md) — `edits.parquet`, tag
   changes to OpenStreetMap that AllThePlaces suggests, for people to
   review. Experimental: the format may change without notice.
@@ -87,15 +84,17 @@ The `conflated` resource is [`conflated.parquet`](CONFLATED_PARQUET.md);
 provenance BOM as a standalone file. `spider-stats` is
 [`spider-stats.parquet`](SPIDER_STATS.md), a debugging aid like the
 tiles. `edits` is [`edits.parquet`](EDITS_PARQUET.md), whose format is
-still experimental. The two `*-tiles` resources,
-[`conflated-tiles`](CONFLATED_TILES.md) and
-[`edits-tiles`](EDITS_TILES.md), are
-PMTiles archives you can open right in the browser via
+still experimental. [`edits-tiles`](EDITS_TILES.md) is a PMTiles
+archive you can open right in the browser via
 [`pmtiles.io`](https://pmtiles.io) (append
-`#url=<the-url>&inspectFeatures=true`) — but they’re a debugging aid,
+`#url=<the-url>&inspectFeatures=true`) — but it’s a visualization aid,
 not a data product; build on `conflated.parquet` or `edits.parquet`
 instead. The same goes for
 [`edits-by-key`](EDITS_TILES.md#edits-by-keyzip), the edits of each
 spider and Wikidata ID as GeoJSON (or, for the largest, PMTiles) in a
 ZIP, for the map. And for [`details`](DETAILS.md), what the map shows after a click
 on a place, in blocks of neighbours in a ZIP.
+
+Releases up to 2026-12-21 also had `conflated-tiles`, a map of every
+row of `conflated.parquet`; see [`CONFLATED_TILES.md`](CONFLATED_TILES.md)
+for why it is gone and what to use instead.

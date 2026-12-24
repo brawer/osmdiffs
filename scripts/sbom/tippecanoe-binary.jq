@@ -5,8 +5,8 @@
 # binary from the felt/tippecanoe build that we ship alongside
 # osmdiffs in the OCI container image -- tippecanoe itself, or its
 # sibling tile-join (used by pipeline::tiles::join_tiles to merge
-# conflated.pmtiles' overview and detail passes; see
-# pipeline::conflated_tiles' module doc comment for why that split
+# edits.pmtiles' overview and detail passes; see
+# pipeline::edits_tiles' module doc comment for why that split
 # exists). Both binaries come from the exact same source tree, at the
 # exact same pinned commit, with the exact same static-link treatment
 # against musl/sqlite/zlib -- this template is instantiated once per
