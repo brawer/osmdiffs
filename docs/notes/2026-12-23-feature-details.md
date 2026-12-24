@@ -316,7 +316,7 @@ Each entry has one JSON object per line, one for each row of
           "proposed": [{"key": "phone", "value": "+41 44 …", "approved": true, "reason": "missing_in_osm"}]}}
 ```
 
-A row that led to no edit has `"no_edit": {"code": "similar_nearby", "params": []}`
+A row that led to no edit has `"no_edit": {"code": "similar_nearby", "params": ["way/456"]}`
 instead of `edit`.
 
 * **`atp`** is missing for OSM places that may be gone, **`osm`** for
@@ -372,8 +372,9 @@ instead of `edit`.
 * **`no_edit`** says why a place led to no edit, such as "OSM has a
   similar place nearby", which the map shows after a click. It has
   the shape of a warning, a `code` with `params`, so that the app can
-  word it in the reader's language, and `params` could later name the
-  similar OSM element, for example. It is a field of its own rather
+  word it in the reader's language. For `similar_nearby`, `params`
+  names the similar OSM elements, such as `way/456`, so that the app
+  can link to them or outline them; the other codes have none yet. It is a field of its own rather
   than a warning: warnings say what to check before taking a row's
   data into OSM, and the app shows them in a box at the top of the
   panel, but there is nothing to check about `no_change`. The codes

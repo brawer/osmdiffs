@@ -457,7 +457,7 @@ pub(crate) fn create_category(tags: &[(String, String)]) -> Option<String> {
 /// How close an OSM feature of an agreeing kind may be, in meters,
 /// before we take it for the place itself: farther for large sites,
 /// whose position the spider and OSM may put far apart.
-pub(super) fn similar_radius_m(category: &str) -> f32 {
+pub(crate) fn similar_radius_m(category: &str) -> f32 {
     const LARGE: &[&str] = &[
         "amenity=fuel",
         "amenity=hospital",

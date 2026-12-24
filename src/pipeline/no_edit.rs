@@ -11,9 +11,11 @@
 //! ([#1044](https://github.com/brawer/osmdiffs/issues/1044)).
 
 use super::edits::create::{self, CreateOutcomes, Outcome};
-use crate::utils::parquet::{get_optional_string, get_string, get_struct, get_tags, get_u64};
+use crate::utils::parquet::{
+    get_f32, get_optional_string, get_string, get_struct, get_tags, get_u64,
+};
 use anyhow::{Context, Result};
-use arrow::array::{Array, RecordBatch, StructArray};
+use arrow::array::{Array, ListArray, RecordBatch, StructArray};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use std::collections::{BTreeSet, HashSet};
 use std::fs::File;
@@ -52,9 +54,14 @@ impl Reason {
 }
 
 /// Why a row led to no edit, and where a map draws it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct NoEdit {
     pub(crate) reason: Reason,
+    /// Details of the reason. For `similar_nearby`, the OpenStreetMap
+    /// features that made the create rules take the place for one OSM
+    /// already has, such as `way/123`, nearest first; see
+    /// [`similar_params`]. Empty for the other reasons.
+    pub(crate) params: Vec<String>,
     /// Whether the map draws it at the OpenStreetMap feature it
     /// matched, rather than where AllThePlaces put it. A tenant
     /// (`located_in`) that became no create is drawn where it would
@@ -131,8 +138,69 @@ impl NoEditRules<'_> {
         } else {
             Reason::NoPosition
         };
-        Ok(Some(NoEdit { reason, matched }))
+        let params = match reason {
+            Reason::Skip(create::Skip::Similar) => similar_params(
+                get_struct(matching, "evidence")?,
+                row,
+                create::create_category(&tags).as_deref(),
+            )?,
+            _ => Vec::new(),
+        };
+        Ok(Some(NoEdit {
+            reason,
+            params,
+            matched,
+        }))
     }
+}
+
+/// The features of `match.evidence.similar_osm` that make a row
+/// `similar_nearby` (see `edits::create`), as `type/id`, nearest
+/// first: the nearest one of an agreeing kind, if it is within
+/// `similar_radius_m` of the AllThePlaces feature's `category`, and
+/// the nearest one whose name shares a distinctive word.
+fn similar_params(
+    evidence: &StructArray,
+    row: usize,
+    category: Option<&str>,
+) -> Result<Vec<String>> {
+    let Some(list) = evidence
+        .column_by_name("similar_osm")
+        .and_then(|c| c.as_any().downcast_ref::<ListArray>())
+    else {
+        return Ok(Vec::new());
+    };
+    if list.is_null(row) {
+        return Ok(Vec::new());
+    }
+    let values = list.value(row);
+    let entries = values
+        .as_any()
+        .downcast_ref::<StructArray>()
+        .context("match.evidence.similar_osm items are not structs")?;
+    let radius = category.map(create::similar_radius_m);
+    // The nearest of each `by`, as (distance, `type/id`).
+    let (mut by_category, mut by_name) = (None, None);
+    for i in 0..entries.len() {
+        let d = get_f32(entries, "distance_m", i)?;
+        let slot: &mut Option<(f32, String)> = match get_string(entries, "by", i)?.as_str() {
+            "category" if radius.is_some_and(|r| d <= r) => &mut by_category,
+            "name" => &mut by_name,
+            _ => continue,
+        };
+        if slot.as_ref().is_none_or(|(best, _)| d < *best) {
+            let id = format!(
+                "{}/{}",
+                get_string(entries, "type", i)?,
+                get_u64(entries, "id", i)?
+            );
+            *slot = Some((d, id));
+        }
+    }
+    let mut found: Vec<(f32, String)> = by_category.into_iter().chain(by_name).collect();
+    found.sort_by(|a, b| a.0.total_cmp(&b.0));
+    found.dedup_by(|a, b| a.1 == b.1);
+    Ok(found.into_iter().map(|(_, id)| id).collect())
 }
 
 /// The OpenStreetMap features that `edits` modifies.
@@ -149,4 +217,87 @@ pub(crate) fn modified_features(edits: &Path) -> Result<HashSet<(String, u64)>> 
         }
     }
     Ok(modified)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use arrow::array::{
+        ArrayRef, Float32Builder, ListBuilder, StringBuilder, StructBuilder, UInt64Builder,
+    };
+    use arrow::datatypes::{DataType, Field, Fields};
+    use std::sync::Arc;
+
+    /// `match.evidence` with one row whose `similar_osm` is `similar`,
+    /// as (type, id, distance_m, by).
+    fn evidence(similar: &[(&str, u64, f32, &str)]) -> StructArray {
+        let fields = Fields::from(vec![
+            Field::new("type", DataType::Utf8, false),
+            Field::new("id", DataType::UInt64, false),
+            Field::new("distance_m", DataType::Float32, false),
+            Field::new("by", DataType::Utf8, false),
+        ]);
+        let mut builder = ListBuilder::new(StructBuilder::new(
+            fields.clone(),
+            vec![
+                Box::new(StringBuilder::new()),
+                Box::new(UInt64Builder::new()),
+                Box::new(Float32Builder::new()),
+                Box::new(StringBuilder::new()),
+            ],
+        ))
+        .with_field(Field::new("item", DataType::Struct(fields), false));
+        let entries = builder.values();
+        for (t, id, d, by) in similar {
+            entries
+                .field_builder::<StringBuilder>(0)
+                .unwrap()
+                .append_value(t);
+            entries
+                .field_builder::<UInt64Builder>(1)
+                .unwrap()
+                .append_value(*id);
+            entries
+                .field_builder::<Float32Builder>(2)
+                .unwrap()
+                .append_value(*d);
+            entries
+                .field_builder::<StringBuilder>(3)
+                .unwrap()
+                .append_value(by);
+            entries.append(true);
+        }
+        builder.append(!similar.is_empty());
+        let list: ArrayRef = Arc::new(builder.finish());
+        StructArray::from(vec![(
+            Arc::new(Field::new("similar_osm", list.data_type().clone(), true)),
+            list,
+        )])
+    }
+
+    #[test]
+    fn similar_params_name_the_features_that_count() -> Result<()> {
+        let category = Some("shop=bakery");
+        // Nearest first, each `by` once.
+        let ev = evidence(&[
+            ("way", 2, 40.0, "category"),
+            ("node", 1, 20.0, "name"),
+            ("node", 3, 30.0, "category"),
+            ("node", 4, 80.0, "name"),
+        ]);
+        assert_eq!(similar_params(&ev, 0, category)?, ["node/1", "node/3"]);
+
+        // A feature of an agreeing kind counts only within the radius.
+        let ev = evidence(&[("way", 2, 70.0, "category"), ("node", 1, 90.0, "name")]);
+        assert_eq!(similar_params(&ev, 0, category)?, ["node/1"]);
+        let fuel = Some("amenity=fuel");
+        assert_eq!(similar_params(&ev, 0, fuel)?, ["way/2", "node/1"]);
+
+        // One feature that is both is listed once.
+        let ev = evidence(&[("way", 2, 10.0, "category"), ("way", 2, 10.0, "name")]);
+        assert_eq!(similar_params(&ev, 0, category)?, ["way/2"]);
+
+        assert!(similar_params(&evidence(&[]), 0, category)?.is_empty());
+        Ok(())
+    }
 }

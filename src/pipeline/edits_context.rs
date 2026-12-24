@@ -670,7 +670,10 @@ fn context_point(
     if !matches!(relation.as_str(), "same" | "located_in" | "missing_in_osm") {
         return Ok(None);
     }
-    let Some(NoEdit { reason, matched }) = ctx.rules.of_row(batch, row, fid)? else {
+    let Some(NoEdit {
+        reason, matched, ..
+    }) = ctx.rules.of_row(batch, row, fid)?
+    else {
         return Ok(None);
     };
     let osm = osm_side(batch, row)?;

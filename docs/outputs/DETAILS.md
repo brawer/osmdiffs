@@ -91,7 +91,7 @@ A row that led to no edit has `no_edit` instead of `edit`:
 {"fid": 124,
  "match": {"relation": "missing_in_osm"},
  "atp": {"…": "…"},
- "no_edit": {"code": "similar_nearby", "params": []}}
+ "no_edit": {"code": "similar_nearby", "params": ["way/456"]}}
 ```
 
 What a row doesn't have is left out: there is no `atp` for an
@@ -141,8 +141,14 @@ Readers must ignore fields they don't know, so that we can add some.
   [Warnings](EDITS_PARQUET.md#warnings)).
 
 * **`no_edit`** says why the row led to no edit, in the shape of a
-  warning: a `code`, and `params`, empty for now, so that a reader
-  can word it in its own language. Only rows with an AllThePlaces
+  warning: a `code` and `params`, so that a reader can word it in its
+  own language. `params` is empty except for `similar_nearby`, where
+  it names the OpenStreetMap features that made us take the place for
+  one OpenStreetMap already has, such as `["way/123", "node/456"]`,
+  nearest first: the nearest one of an agreeing kind, if it is close
+  enough (50 m, or 100 m for large sites), and the nearest one whose
+  name shares a distinctive word (see
+  `match.evidence.similar_osm` in [`conflated.parquet`](CONFLATED_PARQUET.md)). Only rows with an AllThePlaces
   side have it: a match (`same` or `located_in`) whose OpenStreetMap
   feature got no modify, and a place that OpenStreetMap lacks that
   became no create. A deletion candidate has none yet; once the edits

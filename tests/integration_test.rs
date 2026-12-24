@@ -1760,6 +1760,9 @@ fn assert_edits_tile_layers(workdir: &Path) -> Result<()> {
         match props.get("reason") {
             Some(reason) => {
                 assert_eq!(record["no_edit"]["code"], *reason, "{record}");
+                // Only `similar_nearby`, which the fixture lacks, has
+                // params.
+                assert_ne!(reason, "similar_nearby", "{record}");
                 assert_eq!(
                     record["no_edit"]["params"],
                     serde_json::json!([]),

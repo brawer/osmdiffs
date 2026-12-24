@@ -625,7 +625,7 @@ fn record(
         None => ctx
             .rules
             .of_row(batch, row, fid)?
-            .map(|n| Warning::bare(n.reason.as_str())),
+            .map(|n| Warning::new(n.reason.as_str(), n.params)),
     };
     let matching = get_struct(batch, "match")?;
     let evidence = get_struct(matching, "evidence")?;
