@@ -35,6 +35,7 @@
 
 use super::edits::spill::Spill;
 use super::edits_by_key::DosDateTime;
+use super::spider_stats::{SpiderName, read_spider_names};
 use crate::make_progress_bar;
 use crate::pipeline::warning::{self, Warning};
 use crate::utils::parquet::{
@@ -248,6 +249,10 @@ struct Match {
 #[derive(Debug, Serialize)]
 struct Atp {
     spider: String,
+    /// A name to show for the spider, from `spider-stats.parquet`; see
+    /// `spider_stats::read_spider_names`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    spider_name: Option<SpiderName>,
     /// The date the spider fetched the feature, `YYYY-MM-DD`.
     fetched: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -321,19 +326,21 @@ struct Stats {
 }
 
 /// Writes `details.zip` into `workdir` from `conflated` and `edits`,
-/// every entry dated `modified`, the pipeline's anchor timestamp; see
-/// the module docs. Returns where the blocks are, so that the tiles can
+/// with names for the spiders from `spider_stats`
+/// (`spider-stats.parquet`), every entry dated `modified`, the
+/// pipeline's anchor timestamp; see the module docs. Returns where the blocks are, so that the tiles can
 /// point to them.
 pub fn write_details(
     conflated: &Path,
     edits: &Path,
+    spider_stats: &Path,
     modified: time::UtcDateTime,
     progress: &MultiProgress,
     workdir: &Path,
 ) -> Result<Details> {
     let path = workdir.join("details.zip");
     let blocks_path = blocks_path(workdir);
-    if super::is_current(&[&path, &blocks_path], &[conflated, edits])? {
+    if super::is_current(&[&path, &blocks_path], &[conflated, edits, spider_stats])? {
         return Ok(Details {
             blocks: DetailBlocks::read(&blocks_path)?,
             path,
@@ -341,9 +348,10 @@ pub fn write_details(
     }
     let start = Instant::now();
     let mut stats = Stats::default();
+    let names = read_spider_names(spider_stats)?;
 
     let (sorted_edits, copied) = sort_edits(edits, workdir)?;
-    let mut copies = read_copies(conflated, &copied)?;
+    let mut copies = read_copies(conflated, &copied, &names)?;
     stats.copies = copies.len() as u64;
 
     let file = File::open(conflated).with_context(|| format!("could not open {conflated:?}"))?;
@@ -389,7 +397,7 @@ pub fn write_details(
                 let fid = base + row as u64;
                 let edit = batch_edits.get(&fid).cloned();
                 let sources = edit.as_ref().map(|e| e.sources.clone()).unwrap_or_default();
-                let record = record(&batch, row, fid, edit)
+                let record = record(&batch, row, fid, edit, &names)
                     .with_context(|| format!("could not read row {fid}"))?;
                 let shape = record.osm.as_ref().is_some_and(|o| o.shape.is_some());
                 let too_large =
@@ -542,7 +550,11 @@ fn read_edit(batch: &RecordBatch, row: usize) -> Result<Edit> {
 }
 
 /// The lines of the rows `fids` of `conflated`, without edits.
-fn read_copies(conflated: &Path, fids: &HashSet<u64>) -> Result<HashMap<u64, String>> {
+fn read_copies(
+    conflated: &Path,
+    fids: &HashSet<u64>,
+    names: &HashMap<String, SpiderName>,
+) -> Result<HashMap<u64, String>> {
     let mut copies = HashMap::new();
     if fids.is_empty() {
         return Ok(copies);
@@ -556,7 +568,7 @@ fn read_copies(conflated: &Path, fids: &HashSet<u64>) -> Result<HashMap<u64, Str
             .into_par_iter()
             .filter(|fid| fids.contains(fid))
             .map(|fid| {
-                let record = record(&batch, (fid - base) as usize, fid, None)
+                let record = record(&batch, (fid - base) as usize, fid, None, names)
                     .with_context(|| format!("could not read row {fid}"))?;
                 Ok((fid, to_line(&record)?))
             })
@@ -567,8 +579,15 @@ fn read_copies(conflated: &Path, fids: &HashSet<u64>) -> Result<HashMap<u64, Str
     Ok(copies)
 }
 
-/// The record of `row` of a batch of `conflated.parquet`, at `fid`.
-fn record(batch: &RecordBatch, row: usize, fid: u64, edit: Option<Edit>) -> Result<Record> {
+/// The record of `row` of a batch of `conflated.parquet`, at `fid`,
+/// with the spider's name from `names`.
+fn record(
+    batch: &RecordBatch,
+    row: usize,
+    fid: u64,
+    edit: Option<Edit>,
+    names: &HashMap<String, SpiderName>,
+) -> Result<Record> {
     let matching = get_struct(batch, "match")?;
     let evidence = get_struct(matching, "evidence")?;
     let round_dm = |d: f32| (f64::from(d) * 10.0).round() / 10.0;
@@ -579,7 +598,7 @@ fn record(batch: &RecordBatch, row: usize, fid: u64, edit: Option<Edit>) -> Resu
             rule: get_optional_string(evidence, "rule", row)?,
             distance_m: get_optional_f32(evidence, "distance_m", row)?.map(round_dm),
         },
-        atp: atp(batch, row)?,
+        atp: atp(batch, row, names)?,
         osm: osm(batch, row)?,
         address: address(batch, row)?,
         warnings: warning::read_if_present(batch, row)?,
@@ -587,7 +606,11 @@ fn record(batch: &RecordBatch, row: usize, fid: u64, edit: Option<Edit>) -> Resu
     })
 }
 
-fn atp(batch: &RecordBatch, row: usize) -> Result<Option<Atp>> {
+fn atp(
+    batch: &RecordBatch,
+    row: usize,
+    names: &HashMap<String, SpiderName>,
+) -> Result<Option<Atp>> {
     let atp = get_struct(batch, "atp")?;
     if atp.is_null(row) {
         return Ok(None);
@@ -602,8 +625,10 @@ fn atp(batch: &RecordBatch, row: usize) -> Result<Option<Atp>> {
         .with_context(|| format!("timestamp {millis} out of range"))?
         .date()
         .to_string();
+    let spider = get_string(fetched, "spider", row)?;
     Ok(Some(Atp {
-        spider: get_string(fetched, "spider", row)?,
+        spider_name: names.get(&spider).cloned(),
+        spider,
         fetched: date,
         source_uri: get_string_if_present(fetched, "source_uri", row)?,
         tags: get_tags(atp, "tags", row)?.into_iter().collect(),
@@ -1413,6 +1438,7 @@ mod tests {
             },
             atp: Some(Atp {
                 spider: "shell".to_string(),
+                spider_name: Some(SpiderName::One("Shell".to_string())),
                 fetched: "2026-11-20".to_string(),
                 source_uri: None,
                 tags: [("name", "Shell"), ("brand", "Shell")]
@@ -1443,7 +1469,7 @@ mod tests {
             to_line(&record)?,
             concat!(
                 r#"{"fid":7,"match":{"relation":"same","rule":"brand_name","distance_m":12.3},"#,
-                r#""atp":{"spider":"shell","fetched":"2026-11-20","tags":{"brand":"Shell","name":"Shell"},"#,
+                r#""atp":{"spider":"shell","spider_name":"Shell","fetched":"2026-11-20","tags":{"brand":"Shell","name":"Shell"},"#,
                 r#""address_line":{"text":"Bahnhofstr. 1","unparsed":[]}},"#,
                 r#""warnings":[{"code":"replaces_email","params":[]}],"#,
                 r#""edit":{"id":"c-1","action":"create","sources":[7],"#,
