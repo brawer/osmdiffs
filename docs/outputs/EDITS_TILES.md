@@ -497,8 +497,8 @@ files:
     to show for it, such as `OurAirports Data` or `Denner`: the
     `attribution:name` of its dataset attributes (or else
     `attribution:name:en`, or else the first other
-    `attribution:name:*` by key), unless it reads as a credit line
-    such as `Contains public sector information licensed under ...`;
+    `attribution:name:*` by language tag), unless it reads as a
+    credit line such as `Contains public sector information licensed under ...`;
     or else, if every one of its features refers to the same single
     brand, operator or network Wikidata ID, that ID's name. A spider
     with features that refer to several IDs, or some to none, gets no

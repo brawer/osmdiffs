@@ -447,7 +447,7 @@ fn run_pipeline_steps(
     // `detail_length`, where their block is (#1322).
     // See `details` and docs/notes/2026-12-23-feature-details.md.
     let details = run_step("write_details", || {
-        details::write_details(&conflated, &edits, anchor, progress, workdir)
+        details::write_details(&conflated, &edits, &spider_stats, anchor, progress, workdir)
     })?;
     published.push(run_step("upload_details", || {
         upload::upload_details(&details.path, &date, progress)

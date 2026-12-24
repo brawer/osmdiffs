@@ -46,7 +46,7 @@ use parquet::basic::{Compression, ZstdLevel};
 use parquet::file::metadata::KeyValue;
 use parquet::file::properties::WriterProperties;
 use rayon::prelude::*;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::File;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -1806,9 +1806,19 @@ fn batch(rows: &[Row], lookups: &Lookups, schema: &Arc<Schema>) -> Result<Record
 }
 
 /// A name to show for each spider in `spider_stats`, a file that
+/// [compute_spider_stats] wrote, where there is one, as one string: the
+/// [SpiderName::preferred] of [read_spider_names].
+pub(super) fn read_display_names(spider_stats: &Path) -> Result<HashMap<String, String>> {
+    Ok(read_spider_names(spider_stats)?
+        .into_iter()
+        .map(|(spider, name)| (spider, name.preferred().to_string()))
+        .collect())
+}
+
+/// The name of each spider in `spider_stats`, a file that
 /// [compute_spider_stats] wrote, where there is one; see
 /// [spider_display_name].
-pub(super) fn read_display_names(spider_stats: &Path) -> Result<HashMap<String, String>> {
+pub(super) fn read_spider_names(spider_stats: &Path) -> Result<HashMap<String, SpiderName>> {
     let file =
         File::open(spider_stats).with_context(|| format!("could not open {spider_stats:?}"))?;
     let builder = ParquetRecordBatchReaderBuilder::try_new(file)?;
@@ -1863,6 +1873,33 @@ pub(super) fn read_display_names(spider_stats: &Path) -> Result<HashMap<String, 
     Ok(out)
 }
 
+/// The name of a spider, to show for it: one for readers of any
+/// language, or one per language, by BCP 47 language tag, such as
+/// `de` and `en` for `stadt_zuerich_ch`. Serializes as a string or as
+/// an object with sorted keys, as `details.zip` has it.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(untagged)]
+pub(super) enum SpiderName {
+    One(String),
+    /// Never empty.
+    ByLanguage(BTreeMap<String, String>),
+}
+
+impl SpiderName {
+    /// The one name to show where there is room for only one, as in the
+    /// index of `edits-by-key.zip`: the English name, or else the first
+    /// by language tag.
+    pub(super) fn preferred(&self) -> &str {
+        match self {
+            SpiderName::One(name) => name,
+            SpiderName::ByLanguage(names) => names
+                .get("en")
+                .or_else(|| names.values().next())
+                .map_or("", String::as_str),
+        }
+    }
+}
+
 /// A name to show for a spider with dataset attributes `attributes`
 /// and features of `brands`, its per-country entries of Wikidata ID
 /// and name (`None` for the features without an ID).
@@ -1872,34 +1909,42 @@ pub(super) fn read_display_names(spider_stats: &Path) -> Result<HashMap<String, 
 ///
 /// 1. `attribution:name` among the attributes, whom AllThePlaces asks
 ///    its users to credit for the data, such as `OurAirports Data`;
-/// 2. `attribution:name:en`, then the first other `attribution:name:*`
-///    by key, for spiders that only give the name in some languages;
+/// 2. every `attribution:name:*` whose suffix is a language tag (see
+///    [is_language_tag]), one name per language, for spiders that only
+///    give the name in some languages, such as `stadt_zuerich_ch` in
+///    German and English;
 /// 3. the name of the one brand, operator or network that every
 ///    feature of the spider refers to, as for `denner_ch`. A spider
 ///    with any feature that refers to another ID, or to none, gets no
 ///    name this way: a register of fuel stations that sets
 ///    `brand:wikidata` only for the brands it knows isn't the one brand
-///    it happens to know.
+///    it happens to know. Such a name is in one language only.
 fn spider_display_name(
     attributes: &[(String, String)],
     brands: &[(Option<&str>, Option<&str>)],
-) -> Option<String> {
-    let attribute = |key: &str| {
-        attributes
-            .iter()
-            .find(|(k, v)| k == key && is_attribution_name(v))
-            .map(|(_, v)| v.trim().to_string())
-    };
-    if let Some(name) = attribute("attribution:name").or_else(|| attribute("attribution:name:en")) {
-        return Some(name);
-    }
-    let mut localized: Vec<&(String, String)> = attributes
+) -> Option<SpiderName> {
+    if let Some((_, name)) = attributes
         .iter()
-        .filter(|(k, v)| k.starts_with("attribution:name:") && is_attribution_name(v))
+        .find(|(k, v)| k == "attribution:name" && is_attribution_name(v))
+    {
+        return Some(SpiderName::One(name.trim().to_string()));
+    }
+    let mut localized: Vec<(&str, &str)> = attributes
+        .iter()
+        .filter_map(|(k, v)| {
+            let language = k.strip_prefix("attribution:name:")?;
+            (is_language_tag(language) && is_attribution_name(v)).then_some((language, v.trim()))
+        })
         .collect();
     localized.sort();
-    if let Some((_, name)) = localized.first() {
-        return Some(name.trim().to_string());
+    let mut by_language = BTreeMap::new();
+    for (language, name) in localized {
+        by_language
+            .entry(language.to_string())
+            .or_insert_with(|| name.to_string());
+    }
+    if !by_language.is_empty() {
+        return Some(SpiderName::ByLanguage(by_language));
     }
     let (first_id, name) = brands.first()?;
     let id = (*first_id)?;
@@ -1909,7 +1954,21 @@ fn spider_display_name(
     // The same ID has the same name in every country.
     name.map(str::trim)
         .filter(|name| !name.is_empty())
-        .map(str::to_string)
+        .map(|name| SpiderName::One(name.to_string()))
+}
+
+/// Whether `s` reads as a BCP 47 language tag, such as `en`, `de-CH`
+/// or `zh-Hant`: a language subtag of two or three letters, then
+/// subtags of one to eight letters or digits, separated by hyphens.
+/// Loose, but enough to keep keys such as `attribution:name:short`
+/// apart from languages.
+fn is_language_tag(s: &str) -> bool {
+    let mut subtags = s.split('-');
+    let language = subtags.next().unwrap_or_default();
+    (2..=3).contains(&language.len())
+        && language.bytes().all(|b| b.is_ascii_alphabetic())
+        && subtags
+            .all(|t| (1..=8).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_alphanumeric()))
 }
 
 /// Whether an `attribution:name` reads as the name of whom to credit,
@@ -2732,6 +2791,49 @@ mod tests {
     }
 
     #[test]
+    fn test_is_language_tag() {
+        for tag in [
+            "en",
+            "de",
+            "ja",
+            "gsw",
+            "de-CH",
+            "zh-Hant",
+            "zh-Hant-TW",
+            "es-419",
+        ] {
+            assert!(is_language_tag(tag), "{tag}");
+        }
+        for tag in [
+            "",
+            "e",
+            "short",
+            "de-",
+            "-de",
+            "de_CH",
+            "12",
+            "de-toolongtag",
+        ] {
+            assert!(!is_language_tag(tag), "{tag}");
+        }
+    }
+
+    #[test]
+    fn test_spider_name_to_json() -> Result<()> {
+        let one = SpiderName::One("OpenTransportData.swiss".to_string());
+        assert_eq!(serde_json::to_string(&one)?, r#""OpenTransportData.swiss""#);
+        let zurich = SpiderName::ByLanguage(BTreeMap::from([
+            ("en".to_string(), "City of Zurich".to_string()),
+            ("de".to_string(), "Stadt Zürich".to_string()),
+        ]));
+        assert_eq!(
+            serde_json::to_string(&zurich)?,
+            r#"{"de":"Stadt Zürich","en":"City of Zurich"}"#
+        );
+        Ok(())
+    }
+
+    #[test]
     fn test_spider_display_name() {
         let attrs = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
             pairs
@@ -2740,8 +2842,19 @@ mod tests {
                 .collect()
         };
         let denner = [(Some("Q379911"), Some("Denner"))];
-        let name = |a: &[(&str, &str)], b: &[(Option<&str>, Option<&str>)]| {
+        let full_name = |a: &[(&str, &str)], b: &[(Option<&str>, Option<&str>)]| {
             spider_display_name(&attrs(a), b)
+        };
+        let name = |a: &[(&str, &str)], b: &[(Option<&str>, Option<&str>)]| {
+            full_name(a, b).map(|n| n.preferred().to_string())
+        };
+        let by_language = |pairs: &[(&str, &str)]| {
+            SpiderName::ByLanguage(
+                pairs
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
+            )
         };
 
         // The attribution comes first, then English, then any language.
@@ -2750,13 +2863,36 @@ mod tests {
             ("attribution:name", " OurAirports Data "),
             ("attribution:name:en", "City of Zurich"),
         ];
-        assert_eq!(name(&all, &denner).as_deref(), Some("OurAirports Data"));
+        assert_eq!(
+            full_name(&all, &denner),
+            Some(SpiderName::One("OurAirports Data".to_string()))
+        );
         assert_eq!(name(&all[2..], &denner).as_deref(), Some("City of Zurich"));
         let localized = [
             ("attribution:name:fr", "Ville de Zurich"),
-            ("attribution:name:de", "Stadt Zürich"),
+            ("attribution:name:de", " Stadt Zürich"),
         ];
         assert_eq!(name(&localized, &[]).as_deref(), Some("Stadt Zürich"));
+
+        // All the languages are kept, but not keys that aren't one.
+        let zurich = [
+            ("attribution:name:en", "City of Zurich"),
+            ("attribution:name:de", "Stadt Zürich"),
+            ("attribution:name:short", "Zürich"),
+            ("attribution:name:de-CH", "© Stadt Zürich"),
+        ];
+        assert_eq!(
+            full_name(&zurich, &denner),
+            Some(by_language(&[
+                ("de", "Stadt Zürich"),
+                ("en", "City of Zurich")
+            ]))
+        );
+        assert_eq!(name(&zurich, &denner).as_deref(), Some("City of Zurich"));
+        assert_eq!(
+            full_name(&[("attribution:name:short", "Zürich")], &denner),
+            Some(SpiderName::One("Denner".to_string()))
+        );
         assert_eq!(
             name(&[("attribution:name", " "), ("license", "CC0")], &denner).as_deref(),
             Some("Denner")

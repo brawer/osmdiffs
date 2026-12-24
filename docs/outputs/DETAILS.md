@@ -72,7 +72,7 @@ Each line of an entry is one JSON object, for one row of
 ```json
 {"fid": 123,
  "match": {"relation": "same", "rule": "brand_name", "distance_m": 12.3},
- "atp": {"spider": "shell", "fetched": "2026-11-20", "source_uri": "https://…",
+ "atp": {"spider": "shell", "spider_name": "Shell", "fetched": "2026-11-20", "source_uri": "https://…",
          "tags": {"brand": "Shell", "…": "…"},
          "address_line": {"text": "Bahnhofstr. 12", "unparsed": []}},
  "osm": {"type": "way", "id": 456, "version": 7, "tags": {"…": "…"},
@@ -97,7 +97,8 @@ Readers must ignore fields they don't know, so that we can add some.
   `match.evidence.distance_m` (rounded to decimeters) of
   `conflated.parquet`; see [Match](CONFLATED_PARQUET.md#match).
 * **`atp`** is the AllThePlaces feature: `spider`, the spider that
-  found it; `fetched`, the date the spider fetched it (UTC);
+  found it; `spider_name`, a name to show for the spider (see
+  [Spider names](#spider-names)); `fetched`, the date the spider fetched it (UTC);
   `source_uri`, the URL that AllThePlaces read it from, often an API
   rather than a page for people; `tags`, its OSM-style tags; and
   `address_line`, the one-line address that AllThePlaces gave, if any,
@@ -128,3 +129,40 @@ Readers must ignore fields they don't know, so that we can add some.
   sorted by key; and `warnings`, the edit's own, such as
   `sources_disagree`, if it has any (see
   [Warnings](EDITS_PARQUET.md#warnings)).
+
+## Spider names
+
+`atp.spider_name` is a name to show for the spider, as the map does
+in the panel after a click on a place without a brand: for example
+`OpenTransportData.swiss` instead of `opentransportdata_swiss`. It
+is either a string or an object:
+
+```json
+"spider_name": "OpenTransportData.swiss"
+"spider_name": {"de": "Stadt Zürich", "en": "City of Zurich"}
+```
+
+* **A string** is the only name, for readers of any language.
+* **An object** has one name per language, keyed by
+  [BCP 47](https://www.rfc-editor.org/info/bcp47) language tag, with
+  sorted keys. A reader takes the best match for its user's
+  languages, else `en`, else the first by key.
+* A spider without a name has no `spider_name`; readers show
+  `spider` instead.
+
+The names come from [`spider-stats.parquet`](SPIDER_STATS.md):
+
+1. `attribution:name` of the spider's dataset attributes, whom
+   AllThePlaces asks its users to credit for the data, as a string;
+2. otherwise, every `attribution:name:*` whose suffix is a language
+   tag, such as `attribution:name:de` and `attribution:name:en`, as
+   an object;
+3. otherwise, if every feature of the spider refers to the same
+   single brand, operator or network Wikidata ID, that ID's name, as
+   a string, such as `Denner` for `denner_ch`.
+
+Values that read as a credit line rather than a name, such as
+`Contains public sector information licensed under ...`, are passed
+over. The `name` of a spider in the index of
+[`edits-by-key.zip`](EDITS_TILES.md) is the same name, always as a
+string: the English one, or else the first by language tag.
