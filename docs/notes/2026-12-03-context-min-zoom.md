@@ -1,7 +1,7 @@
 # Starting the context layer below z10
 
 The `context` layer of `edits.pmtiles` (the AllThePlaces features that led to no edit; see
-[`EDITS_TILES.md`](../outputs/EDITS_TILES.md#the-context-layer)) starts at z10, so from z0 to z9 the edits map shows
+[`EDITS_TILES.md`](../outputs/EDITS_TILES.md#the-context-points)) starts at z10, so from z0 to z9 the edits map shows
 only edits. `conflated.pmtiles` shows its rows from z4 on, so one can see at country scale where AllThePlaces is
 matched and where it is missing. For [#1111](https://github.com/brawer/osmdiffs/issues/1111), we measured what it
 would cost to start `context` at z4 or z6 instead, in its own Tippecanoe pass as today, with

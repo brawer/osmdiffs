@@ -554,12 +554,6 @@ fn column<'a, T: 'static>(batch: &'a RecordBatch, name: &str) -> Result<&'a T> {
     downcast(array.as_ref(), name)
 }
 
-/// Rounds a shift in degrees of longitude to 1e-7 degrees, about 1 cm,
-/// so that the tiles hold no float32 noise.
-pub(super) fn round_shift(shift: f32) -> f64 {
-    (f64::from(shift) * 1e7).round() / 1e7
-}
-
 /// The field `name` of `src`, or `None` if it has none.
 fn optional_field<'a, T: 'static>(src: &'a StructArray, name: &str) -> Result<Option<&'a T>> {
     src.column_by_name(name)

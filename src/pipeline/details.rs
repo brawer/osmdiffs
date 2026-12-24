@@ -36,8 +36,10 @@
 use super::edits::create::{self, CreateOutcomes};
 use super::edits::spill::Spill;
 use super::edits_by_key::DosDateTime;
+use super::edits_context::round_point;
 use super::no_edit::{self, NoEditRules};
 use super::spider_stats::{SpiderName, read_spider_names};
+use super::tiles::MIN_CONNECTOR_LENGTH_METERS;
 use crate::make_progress_bar;
 use crate::pipeline::warning::{self, Warning};
 use crate::utils::parquet::{
@@ -54,7 +56,7 @@ use arrow::datatypes::{
 };
 use flate2::Compression;
 use flate2::write::DeflateEncoder;
-use geo::{MapCoords, Simplify};
+use geo::{Centroid, Distance, Haversine, InteriorPoint, MapCoords, Simplify};
 use geo_traits::to_geo::ToGeoGeometry;
 use indicatif::MultiProgress;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
@@ -266,6 +268,12 @@ struct Atp {
     tags: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     address_line: Option<AddressLine>,
+    /// For a match that led to no edit, where AllThePlaces put the
+    /// feature, `[longitude, latitude]`, if that is at least
+    /// [`MIN_CONNECTOR_LENGTH_METERS`] from the OpenStreetMap feature.
+    /// For an edit, the tiles have it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    position: Option<[f64; 2]>,
 }
 
 #[derive(Debug, Serialize)]
@@ -622,14 +630,17 @@ fn record(
 ) -> Result<Record> {
     let no_edit = match edit {
         Some(_) => None,
-        None => ctx
-            .rules
-            .of_row(batch, row, fid)?
-            .map(|n| Warning::new(n.reason.as_str(), n.params)),
+        None => ctx.rules.of_row(batch, row, fid)?,
     };
     let matching = get_struct(batch, "match")?;
     let evidence = get_struct(matching, "evidence")?;
     let round_dm = |d: f32| (f64::from(d) * 10.0).round() / 10.0;
+    let mut atp = atp(batch, row, ctx.names)?;
+    if let (Some(atp), Some(no_edit)) = (&mut atp, &no_edit)
+        && no_edit.matched
+    {
+        atp.position = distant_atp_position(batch, row)?;
+    }
     Ok(Record {
         fid,
         matching: Match {
@@ -637,13 +648,32 @@ fn record(
             rule: get_optional_string(evidence, "rule", row)?,
             distance_m: get_optional_f32(evidence, "distance_m", row)?.map(round_dm),
         },
-        atp: atp(batch, row, ctx.names)?,
+        atp,
         osm: osm(batch, row)?,
         address: address(batch, row)?,
         warnings: warning::read_if_present(batch, row)?,
         edit,
-        no_edit,
+        no_edit: no_edit.map(|n| Warning::new(n.reason.as_str(), n.params)),
     })
+}
+
+/// Where AllThePlaces put the feature of a matched `row` (the centroid
+/// of `atp_geometry`), if that is at least
+/// [`MIN_CONNECTOR_LENGTH_METERS`] from where the map draws it, on the
+/// OpenStreetMap feature.
+fn distant_atp_position(batch: &RecordBatch, row: usize) -> Result<Option<[f64; 2]>> {
+    let geometry = |name: &str| -> Result<Option<geo::Geometry<f64>>> {
+        Ok(read_wkb(&get_binary(batch, name, row)?)
+            .ok()
+            .map(|g| g.to_geometry()))
+    };
+    let atp = geometry("atp_geometry")?.and_then(|g| g.centroid());
+    let osm = geometry("osm_geometry")?.and_then(|g| g.interior_point());
+    Ok(atp
+        .map(round_point)
+        .zip(osm.map(round_point))
+        .filter(|&(atp, osm)| Haversine.distance(atp, osm) >= MIN_CONNECTOR_LENGTH_METERS)
+        .map(|(atp, _)| [atp.x(), atp.y()]))
 }
 
 fn atp(
@@ -676,6 +706,7 @@ fn atp(
             text: line.text,
             unparsed: line.unparsed,
         }),
+        position: None,
     }))
 }
 
@@ -1488,6 +1519,7 @@ mod tests {
                     text: "Bahnhofstr. 1".to_string(),
                     unparsed: vec![],
                 }),
+                position: Some([8.4780629, 47.1920018]),
             }),
             osm: None,
             address: None,
@@ -1511,7 +1543,8 @@ mod tests {
             concat!(
                 r#"{"fid":7,"match":{"relation":"same","rule":"brand_name","distance_m":12.3},"#,
                 r#""atp":{"spider":"shell","spider_name":"Shell","fetched":"2026-11-20","tags":{"brand":"Shell","name":"Shell"},"#,
-                r#""address_line":{"text":"Bahnhofstr. 1","unparsed":[]}},"#,
+                r#""address_line":{"text":"Bahnhofstr. 1","unparsed":[]},"#,
+                r#""position":[8.4780629,47.1920018]},"#,
                 r#""warnings":[{"code":"replaces_email","params":[]}],"#,
                 r#""edit":{"id":"c-1","action":"create","sources":[7],"#,
                 r#""proposed":[{"key":"fax","value":null,"approved":false,"reason":"differs"}],"#,

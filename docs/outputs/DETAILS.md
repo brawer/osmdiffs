@@ -37,7 +37,7 @@ order.
 
 The map doesn't read the central directory. The points of the detail
 zooms of [`edits.pmtiles`](EDITS_TILES.md#details-after-a-click), and
-the features of the GeoJSON keys of `edits-by-key.zip`, say where
+the features of `edits-by-key.zip`, say where
 their block's data starts and how long it is, in `detail_offset` and
 `detail_length`
 ([#1322](https://github.com/brawer/osmdiffs/issues/1322)). Without
@@ -114,7 +114,13 @@ Readers must ignore fields they don't know, so that we can add some.
   `address_line`, the one-line address that AllThePlaces gave, if any,
   with `unparsed`, the parts we didn't understand, as run lengths of
   code points (see
-  [One-line address](CONFLATED_PARQUET.md#one-line-address)).
+  [One-line address](CONFLATED_PARQUET.md#one-line-address)). For a
+  match that led to no edit, `position` is where AllThePlaces put the
+  feature (the centroid of `atp_geometry`), as `[longitude, latitude]`
+  in degrees rounded to 1e-7, if that is 5 m or more from the point on
+  the OpenStreetMap feature where the map draws it. For an edit,
+  [`edits.pmtiles`](EDITS_TILES.md#z1314-the-detail) has a line from
+  there.
 * **`osm`** is the OpenStreetMap feature (for `located_in`, the host):
   `type`, `id`, `version` and `tags` as of the planet the pipeline
   read. Before uploading an edit, check that `version` is unchanged.
@@ -169,9 +175,7 @@ Readers must ignore fields they don't know, so that we can add some.
     `shared_position`, `twin`, `moved`, `matched_site`, `host_far`,
     `coarse_position`, `incomplete` or `unnamed`.
 
-  These are the codes of `reason` in the `context` layer of
-  [`edits.pmtiles`](EDITS_TILES.md#the-context-layer), which come
-  from the same code. It is not a warning: warnings say what to check
+  It is not a warning: warnings say what to check
   before taking a row's data into OpenStreetMap, and there is nothing
   to check about a row we suggest nothing for.
 

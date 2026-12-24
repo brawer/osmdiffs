@@ -2,12 +2,12 @@
 
 For [#1110](https://github.com/brawer/osmdiffs/issues/1110), the `context` layer of `edits.pmtiles` gets a third kind,
 `deletion_candidate`: every row of `conflated.parquet` without an AllThePlaces side, drawn at the OpenStreetMap feature
-(see [`EDITS_TILES.md`](../outputs/EDITS_TILES.md#the-context-layer)). Until the edits step suggests deleting some
+(see [`EDITS_TILES.md`](../outputs/EDITS_TILES.md#the-context-points)). Until the edits step suggests deleting some
 ([#1044](https://github.com/brawer/osmdiffs/issues/1044)), that is all of them. This note measures what they cost on
 the planet.
 
 Each candidate is also attributed to the spiders whose features made its rule apply (see
-[`EDITS_TILES.md`](../outputs/EDITS_TILES.md#the-context-layer)), so that it shows on their spider pages.
+[`EDITS_TILES.md`](../outputs/EDITS_TILES.md#the-context-points)), so that it shows on their spider pages.
 
 **Result:** 186,542 points, which make the overview 8.6 MB larger (116 MB to 125 MB) and the detail 39 MB larger (545
 MB to 584 MB). No tile comes near tippecanoe's 500 KB limit, so neither pass drops anything. Every candidate is
