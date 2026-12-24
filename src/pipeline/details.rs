@@ -33,8 +33,10 @@
 //! so that memory stays at the sort's buffer, a batch of records, and
 //! the copied rows.
 
+use super::edits::create::{self, CreateOutcomes};
 use super::edits::spill::Spill;
 use super::edits_by_key::DosDateTime;
+use super::no_edit::{self, NoEditRules};
 use super::spider_stats::{SpiderName, read_spider_names};
 use crate::make_progress_bar;
 use crate::pipeline::warning::{self, Warning};
@@ -235,6 +237,10 @@ struct Record {
     warnings: Vec<Warning>,
     #[serde(skip_serializing_if = "Option::is_none")]
     edit: Option<Edit>,
+    /// Why the row led to no edit, as a code with `params`, the shape
+    /// of a warning; see `pipeline::no_edit`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    no_edit: Option<Warning>,
 }
 
 #[derive(Debug, Serialize)]
@@ -328,19 +334,27 @@ struct Stats {
 /// Writes `details.zip` into `workdir` from `conflated` and `edits`,
 /// with names for the spiders from `spider_stats`
 /// (`spider-stats.parquet`), every entry dated `modified`, the
-/// pipeline's anchor timestamp; see the module docs. Returns where the blocks are, so that the tiles can
-/// point to them.
+/// pipeline's anchor timestamp; see the module docs. Says why a row
+/// led to no edit by the create outcomes that `edits::make_edits`
+/// wrote and the spiders it left out as `unhealthy`. Returns where the
+/// blocks are, so that the tiles can point to them.
+#[allow(clippy::too_many_arguments)]
 pub fn write_details(
     conflated: &Path,
     edits: &Path,
     spider_stats: &Path,
+    unhealthy: &BTreeSet<String>,
     modified: time::UtcDateTime,
     progress: &MultiProgress,
     workdir: &Path,
 ) -> Result<Details> {
     let path = workdir.join("details.zip");
     let blocks_path = blocks_path(workdir);
-    if super::is_current(&[&path, &blocks_path], &[conflated, edits, spider_stats])? {
+    let outcomes_path = create::outcomes_path(workdir);
+    if super::is_current(
+        &[&path, &blocks_path],
+        &[conflated, edits, spider_stats, &outcomes_path],
+    )? {
         return Ok(Details {
             blocks: DetailBlocks::read(&blocks_path)?,
             path,
@@ -349,9 +363,20 @@ pub fn write_details(
     let start = Instant::now();
     let mut stats = Stats::default();
     let names = read_spider_names(spider_stats)?;
+    let outcomes = CreateOutcomes::read(&outcomes_path)?;
+    let modified_features = no_edit::modified_features(edits)?;
+    let rules = NoEditRules {
+        modified: &modified_features,
+        outcomes: &outcomes,
+        unhealthy,
+    };
+    let ctx = RecordContext {
+        names: &names,
+        rules: &rules,
+    };
 
     let (sorted_edits, copied) = sort_edits(edits, workdir)?;
-    let mut copies = read_copies(conflated, &copied, &names)?;
+    let mut copies = read_copies(conflated, &copied, &ctx)?;
     stats.copies = copies.len() as u64;
 
     let file = File::open(conflated).with_context(|| format!("could not open {conflated:?}"))?;
@@ -397,7 +422,7 @@ pub fn write_details(
                 let fid = base + row as u64;
                 let edit = batch_edits.get(&fid).cloned();
                 let sources = edit.as_ref().map(|e| e.sources.clone()).unwrap_or_default();
-                let record = record(&batch, row, fid, edit, &names)
+                let record = record(&batch, row, fid, edit, &ctx)
                     .with_context(|| format!("could not read row {fid}"))?;
                 let shape = record.osm.as_ref().is_some_and(|o| o.shape.is_some());
                 let too_large =
@@ -553,7 +578,7 @@ fn read_edit(batch: &RecordBatch, row: usize) -> Result<Edit> {
 fn read_copies(
     conflated: &Path,
     fids: &HashSet<u64>,
-    names: &HashMap<String, SpiderName>,
+    ctx: &RecordContext,
 ) -> Result<HashMap<u64, String>> {
     let mut copies = HashMap::new();
     if fids.is_empty() {
@@ -568,7 +593,7 @@ fn read_copies(
             .into_par_iter()
             .filter(|fid| fids.contains(fid))
             .map(|fid| {
-                let record = record(&batch, (fid - base) as usize, fid, None, names)
+                let record = record(&batch, (fid - base) as usize, fid, None, ctx)
                     .with_context(|| format!("could not read row {fid}"))?;
                 Ok((fid, to_line(&record)?))
             })
@@ -579,15 +604,29 @@ fn read_copies(
     Ok(copies)
 }
 
-/// The record of `row` of a batch of `conflated.parquet`, at `fid`,
-/// with the spider's name from `names`.
+/// What a record needs beyond its row.
+struct RecordContext<'a> {
+    /// Names for the spiders.
+    names: &'a HashMap<String, SpiderName>,
+    /// Why a row led to no edit.
+    rules: &'a NoEditRules<'a>,
+}
+
+/// The record of `row` of a batch of `conflated.parquet`, at `fid`.
 fn record(
     batch: &RecordBatch,
     row: usize,
     fid: u64,
     edit: Option<Edit>,
-    names: &HashMap<String, SpiderName>,
+    ctx: &RecordContext,
 ) -> Result<Record> {
+    let no_edit = match edit {
+        Some(_) => None,
+        None => ctx
+            .rules
+            .of_row(batch, row, fid)?
+            .map(|n| Warning::new(n.reason.as_str(), n.params)),
+    };
     let matching = get_struct(batch, "match")?;
     let evidence = get_struct(matching, "evidence")?;
     let round_dm = |d: f32| (f64::from(d) * 10.0).round() / 10.0;
@@ -598,11 +637,12 @@ fn record(
             rule: get_optional_string(evidence, "rule", row)?,
             distance_m: get_optional_f32(evidence, "distance_m", row)?.map(round_dm),
         },
-        atp: atp(batch, row, names)?,
+        atp: atp(batch, row, ctx.names)?,
         osm: osm(batch, row)?,
         address: address(batch, row)?,
         warnings: warning::read_if_present(batch, row)?,
         edit,
+        no_edit,
     })
 }
 
@@ -1464,6 +1504,7 @@ mod tests {
                 }],
                 warnings: vec![Warning::with_param("sources_disagree", "email")],
             }),
+            no_edit: None,
         };
         assert_eq!(
             to_line(&record)?,
@@ -1477,6 +1518,20 @@ mod tests {
                 r#""warnings":[{"code":"sources_disagree","params":["email"]}]}}"#,
                 "\n"
             )
+        );
+
+        // A row that led to no edit says why.
+        let record = Record {
+            edit: None,
+            no_edit: Some(Warning::bare("similar_nearby")),
+            ..record
+        };
+        assert!(
+            to_line(&record)?.ends_with(
+                r#""warnings":[{"code":"replaces_email","params":[]}],"no_edit":{"code":"similar_nearby","params":[]}}
+"#
+            ),
+            "{record:?}"
         );
         Ok(())
     }

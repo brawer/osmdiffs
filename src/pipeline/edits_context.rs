@@ -12,8 +12,8 @@
 //! - `kind: "unmatched"`, at the AllThePlaces feature, for one that
 //!   OpenStreetMap lacks and that became no create.
 //!
-//! with `reason` saying why there's no edit. For create candidates, the
-//! edits step records the reason per row (`edits::create::Outcome`).
+//! with `reason` saying why there's no edit, as `pipeline::no_edit`
+//! decides it; `details.zip` has the same reason as `no_edit`.
 //!
 //! Each row without an AllThePlaces side, an OpenStreetMap feature that
 //! may be gone (see `conflate::deletion`), becomes a point of
@@ -53,9 +53,10 @@ use super::atp::camera::looks_like_google_camera_coords;
 use super::conflate::deletion::{PlaceKind, atp_names, candidate_names, has_swiss_ifopt};
 use super::conflated_tiles::{MIN_CONNECTOR_LENGTH_METERS, geometry_to_geojson_line};
 use super::details::{BlockRef, DetailBlocks, Details};
-use super::edits::create::{self, CreateOutcomes, Outcome};
+use super::edits::create::{self, CreateOutcomes};
 use super::edits_tiles::{round_shift, wikidata_ids};
 use super::id_presets::{Geometry, Presets};
+use super::no_edit::{self, NoEdit, NoEditRules, Reason};
 use super::spider_stats::wikidata_ids as wikidata_numbers;
 use super::tiles::round_importance;
 use crate::utils::countries::{Country, country};
@@ -66,8 +67,7 @@ use crate::utils::parquet::{
 use crate::{TileLayer, make_progress_bar};
 use anyhow::{Context, Result};
 use arrow::array::{
-    Array, Float32Array, RecordBatch, StringArray, StructArray, TimestampMillisecondArray,
-    UInt64Array,
+    Array, Float32Array, RecordBatch, StringArray, TimestampMillisecondArray, UInt64Array,
 };
 use geo::{Centroid, Distance, Haversine, InteriorPoint};
 use geo_traits::to_geo::ToGeoGeometry;
@@ -75,7 +75,7 @@ use indicatif::MultiProgress;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use rayon::prelude::*;
 use serde_json::{Map, Value};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::fs::{File, rename};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -108,37 +108,6 @@ pub struct ContextLayers {
 /// tile of `conflated.pmtiles`: on the 2026-11-23 planet, all tags
 /// would have made the detail 1.24 GB instead of 548 MB.
 const ATP_KEYS: [&str; 2] = ["name", "brand"];
-
-/// Why a row of `conflated.parquet` led to no edit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Reason {
-    /// Matched, and the rules found nothing to change in OpenStreetMap.
-    NoChange,
-    /// The spider looked broken this week, so the edits step left out
-    /// all its features.
-    UnhealthySpider,
-    /// Charge points get no edits for now.
-    ChargingStation,
-    /// Not matched, and of no kind that we create.
-    NoKind,
-    /// Not matched, without a position.
-    NoPosition,
-    /// Not matched, and the create rules left it out.
-    Skip(create::Skip),
-}
-
-impl Reason {
-    fn as_str(self) -> &'static str {
-        match self {
-            Reason::NoChange => "no_change",
-            Reason::UnhealthySpider => "unhealthy_spider",
-            Reason::ChargingStation => "charging_station",
-            Reason::NoKind => "no_kind",
-            Reason::NoPosition => "no_position",
-            Reason::Skip(skip) => skip.as_str(),
-        }
-    }
-}
 
 /// The OpenStreetMap side of a row.
 struct OsmSide {
@@ -362,10 +331,8 @@ impl ContextPoint {
 
 /// What a row needs to decide whether it's in the layer, beyond itself.
 struct RowContext<'a> {
-    /// The OpenStreetMap features that `edits.parquet` modifies.
-    modified: &'a HashSet<(String, u64)>,
-    outcomes: &'a CreateOutcomes,
-    unhealthy: &'a BTreeSet<String>,
+    /// Why a row led to no edit, if it did.
+    rules: &'a NoEditRules<'a>,
     presets: &'a Presets,
     likely_shifts: &'a LikelyShifts,
     /// The blocks of `details.zip`.
@@ -703,19 +670,13 @@ fn context_point(
     if !matches!(relation.as_str(), "same" | "located_in" | "missing_in_osm") {
         return Ok(None);
     }
+    let Some(NoEdit {
+        reason, matched, ..
+    }) = ctx.rules.of_row(batch, row, fid)?
+    else {
+        return Ok(None);
+    };
     let osm = osm_side(batch, row)?;
-    let outcome = ctx.outcomes.get(fid);
-    if outcome == Outcome::Created {
-        return Ok(None);
-    }
-    if let Some(osm) = &osm
-        && relation != "missing_in_osm"
-        && ctx.modified.contains(&(osm.osm_type.clone(), osm.osm_id))
-        && !matches!(outcome, Outcome::Skipped(_))
-    {
-        return Ok(None);
-    }
-
     let fetched_struct = get_struct(atp, "fetched")?;
     let spider = get_string(fetched_struct, "spider", row)?;
     let evidence = get_struct(matching, "evidence")?;
@@ -724,31 +685,6 @@ fn context_point(
     let atp_point = read_wkb(&get_binary(batch, "atp_geometry", row)?)
         .ok()
         .and_then(|g| g.to_geometry().centroid());
-
-    // A tenant that became no create is drawn where it would go, like a
-    // feature that OSM lacks; any other `located_in` row is a service
-    // or partner of its host, drawn at the host.
-    let matched = match outcome {
-        Outcome::Skipped(_) => false,
-        _ => relation != "missing_in_osm" && osm.is_some(),
-    };
-    let reason = if ctx.unhealthy.contains(&spider) {
-        Reason::UnhealthySpider
-    } else if rule.as_deref() == Some("charging_station")
-        || atp_tags
-            .iter()
-            .any(|(k, v)| k == "amenity" && v == "charging_station")
-    {
-        Reason::ChargingStation
-    } else if let Outcome::Skipped(skip) = outcome {
-        Reason::Skip(skip)
-    } else if matched {
-        Reason::NoChange
-    } else if create::create_category(&atp_tags).is_none() {
-        Reason::NoKind
-    } else {
-        Reason::NoPosition
-    };
 
     let (point, place) = if matched {
         let osm = osm.as_ref().expect("matched rows have an osm side");
@@ -805,22 +741,6 @@ fn round_point(p: geo::Point<f64>) -> geo::Point<f64> {
     geo::point!(x: round(p.x()), y: round(p.y()))
 }
 
-/// The OpenStreetMap features that `edits` modifies.
-fn modified_features(edits: &Path) -> Result<HashSet<(String, u64)>> {
-    let file = File::open(edits).with_context(|| format!("could not open {edits:?}"))?;
-    let mut modified = HashSet::new();
-    for batch in ParquetRecordBatchReaderBuilder::try_new(file)?.build()? {
-        let batch = batch?;
-        let osm: &StructArray = get_struct(&batch, "osm")?;
-        for row in 0..batch.num_rows() {
-            if osm.is_valid(row) {
-                modified.insert((get_string(osm, "type", row)?, get_u64(osm, "id", row)?));
-            }
-        }
-    }
-    Ok(modified)
-}
-
 /// Scans `conflated` once and writes the overview and detail of the
 /// `context` layer, leaving out what led to an edit in `edits`. Reads
 /// the create outcomes that `edits::make_edits` wrote, and takes the
@@ -864,12 +784,15 @@ pub fn extract_context_layers(
     let start = Instant::now();
     let presets = Presets::open(presets)?;
     let outcomes = CreateOutcomes::read(&outcomes_path)?;
-    let modified = modified_features(edits)?;
+    let modified = no_edit::modified_features(edits)?;
     let likely_shifts = LikelyShifts::read(spider_stats)?;
-    let ctx = RowContext {
+    let rules = NoEditRules {
         modified: &modified,
         outcomes: &outcomes,
         unhealthy,
+    };
+    let ctx = RowContext {
+        rules: &rules,
         presets: &presets,
         likely_shifts: &likely_shifts,
         blocks: &details.blocks,
