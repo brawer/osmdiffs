@@ -53,6 +53,11 @@ const RARE_SHARE: f64 = 0.05;
 /// at least this.
 const CITY_SHARE: f64 = 0.5;
 
+/// A kind of unit is the one that a country's `addr:city` usually
+/// names if at least this share of the OSM values there that name a
+/// unit name one of this kind.
+const KIND_SHARE: f64 = 0.5;
+
 /// How many countries the logs list.
 pub(super) const TOP_COUNTRIES: usize = 40;
 
@@ -309,6 +314,20 @@ impl CityNames {
             }
         }
         self
+    }
+
+    /// The kind of unit, such as `admin_level=8`, that OSM's `addr:city`
+    /// usually names in `country`: the one that at least [KIND_SHARE]
+    /// of the values that name a unit there name, if at least
+    /// [MIN_FEATURES] do.
+    pub(super) fn city_kind(&self, country: [u8; 2]) -> Option<&str> {
+        let counts = self.countries.get(&country)?;
+        let named: u64 = counts.kinds.values().sum();
+        counts
+            .kinds
+            .iter()
+            .find(|(_, n)| **n >= MIN_FEATURES && **n as f64 >= KIND_SHARE * named as f64)
+            .map(|(kind, _)| kind.as_str())
     }
 
     /// What OSM's features say about the unit with OSM feature id `id`.

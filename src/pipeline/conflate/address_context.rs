@@ -33,8 +33,10 @@
 //! high enough ([CityUnit::is_city]), the most local boundary, or else
 //! place area. So it is Berlin in Charlottenburg, a state that OSM's
 //! addresses use as their city, and the city of Zürich rather than its
-//! canton. Units with too few OSM features that have `addr:city` give
-//! none. If several units are found, such as two cities near their
+//! canton. A unit with too few OSM features that have `addr:city` to
+//! tell, such as a small village, counts if it is of the kind that
+//! the country's `addr:city` usually names ([CityNames::city_kind]),
+//! such as `admin_level=8` in Switzerland. If several units are found, such as two cities near their
 //! common border, the feature's `addr:city` picks one, OSM's or else
 //! ATP's; without it, the most local one if there is just one at that
 //! level, else none. Unlike the country and state, the city has no
@@ -200,21 +202,24 @@ impl AddressContext {
         Some(AddressContext {
             country: Some(country),
             state,
-            city: cities.and_then(|cities| city(units, cities, hints.city)),
+            city: cities.and_then(|cities| city(code, units, cities, hints.city)),
         })
     }
 }
 
-/// The city among `units`, by what `cities` learned, if need be the one
-/// that `hint`, a value of `addr:city`, names; see the module
-/// documentation.
-fn city(units: &[AdminUnit], cities: &CityNames, hint: Option<&str>) -> Option<City> {
-    let learned = |u: &AdminUnit| cities.unit(u.feature_id()).filter(|c| c.is_city());
-    let found: Vec<AdminUnit> = units
-        .iter()
-        .copied()
-        .filter(|u| learned(u).is_some())
-        .collect();
+/// The city among `units` in the country `code`, by what `cities`
+/// learned, if need be the one that `hint`, a value of `addr:city`,
+/// names; see the module documentation.
+fn city(code: &str, units: &[AdminUnit], cities: &CityNames, hint: Option<&str>) -> Option<City> {
+    let country: Option<[u8; 2]> = code.as_bytes().try_into().ok();
+    let kind = country.and_then(|c| cities.city_kind(c));
+    let learned = |u: &AdminUnit| cities.unit(u.feature_id());
+    let is_city = |u: &AdminUnit| match learned(u) {
+        Some(c) if c.share().is_some() => c.is_city(),
+        // Too few features to tell.
+        _ => Some(u.kind()) == kind,
+    };
+    let found: Vec<AdminUnit> = units.iter().copied().filter(is_city).collect();
     // Boundaries before place areas, then the most local boundary.
     let rank = |u: &AdminUnit| {
         let level = city_names::admin_level(u.kind());
@@ -397,6 +402,7 @@ fn unique<T: PartialEq>(mut values: impl Iterator<Item = T>) -> Option<T> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::city_names::CountryCities;
     use super::*;
     use crate::tables::{AdminLookupStats, AdminTable, AdminTableWriter, NameKind, NewAdminUnit};
     use geo::{LineString, MultiPolygon, Polygon};
@@ -676,7 +682,8 @@ mod tests {
         let mut writer = AdminTableWriter::create(&dir.path().join("admin.table"), 1)?;
         let covering = [(CellID::from_face(0), false)];
         // The canton of Zürich; the city of Zürich, and Kilchberg, which
-        // overlap at their border; and a place area in the city.
+        // overlap at their border; a place area in the city; and the
+        // village of Hirzel.
         type Unit<'u> = (
             &'u str,
             &'u str,
@@ -684,7 +691,7 @@ mod tests {
             Option<u64>,
             MultiPolygon,
         );
-        let units: [Unit; 4] = [
+        let units: [Unit; 5] = [
             (
                 "admin_level=4",
                 "Zürich",
@@ -713,6 +720,7 @@ mod tests {
                 None,
                 square(0.2, 0.2, 0.1),
             ),
+            ("admin_level=8", "Hirzel", &[], None, square(0.0, 0.7, 0.2)),
         ];
         for (i, (kind, name, localized, wikidata_id, geometry)) in units.iter().enumerate() {
             writer.add(&NewAdminUnit {
@@ -748,14 +756,18 @@ mod tests {
         cities
             .units
             .insert(4, learn(20, 20, &[("Wollishofen", 20)]));
-        let city = |lat, lng, hint: Option<&'static str>| {
+        // Hirzel has too few features to tell, but in Switzerland,
+        // `addr:city` usually names a municipality.
+        cities.units.insert(5, learn(3, 3, &[("Hirzel", 3)]));
+        let mut ch = CountryCities::default();
+        ch.kinds.insert("admin_level=8".to_string(), 900);
+        ch.kinds.insert("place=suburb".to_string(), 20);
+        cities.countries.insert(*b"CH", ch);
+        let city_in = |country, lat, lng, hint: Option<&'static str>| {
             let units = table.units_at(lat, lng, &mut AdminLookupStats::default());
-            let hints = Hints {
-                city: hint,
-                ..Hints::default()
-            };
-            city(&units, &cities, hints.city)
+            city(country, &units, &cities, hint)
         };
+        let city = |lat, lng, hint| city_in("CH", lat, lng, hint);
         let pair = |k: &str, v: &str| (k.to_string(), v.to_string());
         // In the city, the city with its names, not the canton or the
         // place area, which is no boundary.
@@ -798,6 +810,19 @@ mod tests {
             city(0.25, 0.25, Some("Wollishofen")).map(|c| c.names),
             Some(vec![pair("und", "Wollishofen")])
         );
+        // A village with too few features, if of the country's kind.
+        assert_eq!(
+            city(0.8, 0.1, None),
+            Some(City {
+                wikidata_id: None,
+                names: vec![pair("und", "Hirzel")],
+                osm_tag: Some(CityTag {
+                    key: "addr:city".to_string(),
+                    value: "Hirzel".to_string(),
+                }),
+            })
+        );
+        assert_eq!(city_in("LI", 0.8, 0.1, None), None);
         // Outside any city, and without what OSM's features say, none.
         assert_eq!(city(0.75, 0.25, Some("Zürich")), None);
         let units = table.units_at(0.25, 0.25, &mut AdminLookupStats::default());

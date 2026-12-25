@@ -697,8 +697,11 @@ its districts; the city of Zürich, not its canton. We learn it from
 OpenStreetMap's features: a boundary counts if at least 10 features
 with `addr:city` lie in it and at least half of them name it. Of
 those around the location, `city` is the most local one, or a
-`place=*` area if no boundary counts. So boundaries where few features
-have `addr:city`, as in many villages, give no `city`. Where several
+`place=*` area if no boundary counts. A boundary with fewer than 10
+such features, as in many villages, counts if it is of the kind that
+the country's `addr:city` usually names: the kind that at least half
+of OpenStreetMap's `addr:city` values there name, such as
+`admin_level=8` in Switzerland. Where several
 are found, as within about 200 m of the border between two cities,
 the feature's own `addr:city` picks one, the OpenStreetMap feature's
 or else the AllThePlaces feature's; without it, `city` is the most
@@ -710,7 +713,7 @@ tag, such as `fr` for `name:fr`. A boundary that has only a `name`
 gives it under `und`, the BCP 47 tag for an undetermined language.
 `city.osm_tag` is how OpenStreetMap's features there spell it in
 `addr:city`, the spelling that most of them use, if at least three
-do; it may differ from all `names`, as `Biel/Bienne` does.
+do, so a village may have none; it may differ from all `names`, as `Biel/Bienne` does.
 
 ## Warnings
 
