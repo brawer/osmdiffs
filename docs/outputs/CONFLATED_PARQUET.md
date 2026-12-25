@@ -736,7 +736,9 @@ OpenStreetMap tags it with different keys by country. Of
 `addr:neighbourhood`, `addr:suburb`, `addr:quarter`, `addr:district`,
 `addr:subdistrict` and `addr:townland`, the key of a country is the
 one that most of its OpenStreetMap features have, if at least 10 do;
-it is `neighbourhood.osm_tag.key`. The unit is then found as for
+it is `neighbourhood.osm_tag.key`. Turkey always uses
+`addr:neighbourhood` and Thailand `addr:subdistrict`, because there
+`addr:district` names a larger unit, which may be tagged more often. The unit is then found as for
 `city`, from the values of that key instead of `addr:city`, among the
 units within the city: a boundary at a higher `admin_level` than the
 city's, or a `place=*` area. Its `names` and `osm_tag.value` are as

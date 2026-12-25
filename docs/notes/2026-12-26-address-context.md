@@ -1,0 +1,214 @@
+# Address context: where a place lies, as OSM's addresses say it
+
+*December 2026. Part of
+[#1319](https://github.com/brawer/osmdiffs/issues/1319); built in
+[#1351](https://github.com/brawer/osmdiffs/pull/1351) (state),
+[#1352](https://github.com/brawer/osmdiffs/pull/1352) (city) and
+[#1353](https://github.com/brawer/osmdiffs/pull/1353) (neighbourhood);
+builds on the admin-unit table
+([`2026-12-12-admin-units.md`](2026-12-12-admin-units.md)) and the state
+conventions ([`2026-12-13-state-conventions.md`](2026-12-13-state-conventions.md)).*
+
+`address.context` in `conflated.parquet` and `details.zip` says where a
+place lies: its country, state, city and, in some countries, its
+neighbourhood. It is looked up at the place's location in OpenStreetMap
+(OSM)'s boundaries, not taken from the place's own tags. This note says
+what the context is for, why it can't be a simple lookup, and how each
+field is computed. The fields themselves are documented in
+[`CONFLATED_PARQUET.md`](../outputs/CONFLATED_PARQUET.md#context).
+
+## What it is for
+
+1. **Showing a formatted address in the web app.** A mapper reviewing a
+   place wants to read its address as people write it there:
+   `Halkapınar Mahallesi Pakistan Bulvarı No:19/11A Konak/İzmir` in
+   Turkey, `Bahnhofstrasse 1, 8001 Zürich` in Switzerland. AllThePlaces
+   (ATP) often gives only part of it, such as a street and house
+   number, or a city in the wrong form. The context fills in the rest
+   from OSM, so the app can format a whole address for any place
+   ([osmdiffs-app#159](https://github.com/brawer/osmdiffs-app/issues/159)).
+2. **Setting tags by OSM's conventions.** When the app suggests
+   `addr:*` tags, they should look like the tags that mappers nearby
+   already use. OSM has no single convention: the state is
+   `addr:state=CA` in the United States and `addr:province=東京都` in
+   Japan; the neighbourhood is `addr:neighbourhood` in Turkey and
+   `addr:suburb` in Brazil; Biel's `addr:city` is `Biel/Bienne`, which
+   is neither of its `name:de` and `name:fr`. Each unit of the context
+   has an `osm_tag` with the key and value that OSM uses there, where
+   we know them. For the state, `expected` also says whether OSM's
+   addresses there usually have the tag at all, so the app doesn't
+   suggest `addr:state` in India, where few addresses have it.
+3. **Localization.** The app shows the address in the reader's
+   language where it can. The city and neighbourhood have `names` by
+   BCP 47 language tag, from OSM's `name:<lang>` tags, so a French
+   reader sees `Bienne` and a German one `Biel`. A unit with only a
+   `name` gives it under `und`, the tag for an undetermined language.
+   The country and state have Wikidata items, whose labels the app can
+   look up in any language; their localized names will follow.
+
+`address.tags` is different. It holds the `addr:*` tags to write, and
+needs a street that OSM confirmed. The context follows from the
+location alone, so every row that has a location has one, even where
+ATP's address couldn't be matched.
+
+## Why it isn't a simple lookup
+
+A point-in-polygon lookup gives the units around a place, but not which
+of them is the state, the city or the neighbourhood, nor how addresses
+name them. OSM's data model leaves that to each country, and sometimes
+to each region:
+
+- **`admin_level` means different things.** 4 is a canton in
+  Switzerland and a prefecture in Japan; 8 is a municipality in
+  Germany and a *mahalle* in Turkey. In the Philippines, addresses
+  name the province (4), not the region (3).
+- **`addr:city` names different levels.** In most of Germany it is the
+  municipality (8), but in Berlin the state (4), never its districts.
+  In Greater London it is the post town `London`, not the borough.
+  In Turkey it is the province, and the district goes into
+  `addr:district`.
+- **Keys and forms differ.** The state is `addr:state` or
+  `addr:province`, as a code (`NSW`) or a name (`Nova Scotia`), and in
+  Canada this differs by province. The neighbourhood has no common key
+  at all.
+- **Units are mapped in different ways.** A neighbourhood may be a
+  boundary relation, a `place=*` area, or only a `place=*` node. Some
+  states have no `ISO3166-2` code in OSM (in Korea), or one of another
+  country (Puerto Rico's is `US-PR`).
+- **Borders overlap in our table.** The admin-unit table simplifies
+  polygons and grows them by up to 200 m, so that no place falls out
+  of its unit. Near a border, two units of the same kind are found.
+
+A table by country would be wrong in Berlin, London, Canada and Italy
+from the start. So where we can, we learn the conventions from OSM's
+own features, unit by unit, and keep hand-written tables for what
+can't be learned reliably.
+
+## How each field is computed
+
+The location is the centroid of the matched OSM feature, or else of
+the ATP feature, which is usually less accurate. The admin-unit table
+gives the units whose (grown) polygon contains it. Before matching,
+`conflate` goes once over every OSM feature in the feature index and
+counts how its `addr:*` tags name the units around it
+(`osm_addresses::learn`); that is what "learned" means below.
+
+| Field | Which unit | `osm_tag` | Source |
+|---|---|---|---|
+| `country` | the built-in country borders | none | code built in; Wikidata item from the `admin_level=2` unit |
+| `state` | the unit with an `ISO3166-2` code of the country at the lowest `admin_level`, or the kind that the state table names | `addr:state` or `addr:province`, code or name | hand-written state table (`state_table.rs`) |
+| `city` | the most local unit that OSM's `addr:city` values name | `addr:city`, OSM's most common spelling | learned (`city_names.rs`) |
+| `neighbourhood` | the same, within the city, from the country's key | the country's key and spelling | learned (`neighbourhoods.rs`), countries and two keys by hand |
+
+### Country
+
+The code comes from the country borders that the pipeline has built
+in, which are coarse but have no gaps. The Wikidata item is the
+`wikidata` tag of the `admin_level=2` unit with that `ISO3166-1` code.
+
+### State
+
+The state is the unit with an `ISO3166-2` code of that country, at the
+lowest `admin_level` that has one: the canton (`CH-ZH`), the US state
+(`US-CA`), the French region (`FR-ARA`) rather than the département.
+Where the state table knows which kind of unit addresses name, it is
+one of those instead, with or without a code: the province in the
+Philippines, Puerto Rico as a state of its own.
+
+`osm_tag` comes from that hand-written table, for the United States,
+Puerto Rico, Canada, Australia, India, Uruguay, Japan, Korea, the
+Philippines and South Africa. We first tried to learn the convention
+from OSM, as the state-conventions note describes. The planet run
+showed that a rule by unit predicts 97.5% of OSM's values, but OSM
+itself is inconsistent in Canada, Mexico and Argentina. A short table,
+seeded from those logs and taginfo, is predictable and easy to fix.
+
+### City
+
+`CityNames` counts, for every OSM feature with `addr:city`, which unit
+around it the value names, by name, `name:<lang>`, `ref` or match key.
+A unit's *share* is the part of the features in it whose `addr:city`
+names it, once at least 10 features lie in it. A unit counts as a city
+if its share is at least one half. Berlin's share is close to 1, and
+Charlottenburg's close to 0, since its features say `Berlin`. The
+city is the most local boundary that counts, or else a `place=*`
+area.
+
+A small village has fewer than 10 features with `addr:city`, too few
+to tell. It still counts if it is of the kind that the country's
+`addr:city` usually names: the kind that at least half of OSM's
+values in the country name, such as `admin_level=8` in Switzerland.
+
+`osm_tag.value` is the spelling that most of the unit's features use,
+if at least 3 do. The same counts already normalize ATP's own
+`addr:city` in `address.tags`, as the admin-units note describes.
+
+### Neighbourhood
+
+Only some address formats name a unit below the city. The list is the
+13 countries where both Google's
+[libaddressinput](https://github.com/google/libaddressinput) (a `%D`
+line) and OpenCage's
+[address-formatting](https://github.com/OpenCageData/address-formatting)
+templates have one: Brazil (*bairro*), China and Korea (区, 구),
+Colombia, Ireland (townland), Iran, Mexico (*colonia*), Malaysia, New
+Zealand, the Philippines (*barangay*), Pakistan, Thailand (*tambon*,
+*khwaeng*) and South Africa. Turkey is added by hand: neither source
+has a line for it, but Turkish addresses name the *mahalle* first, as
+the address-formats note found. Elsewhere, there is no
+`neighbourhood`, even if OSM has `place=suburb` areas, so the app
+doesn't add a part that local addresses leave out. OpenCage's
+templates have a neighbourhood line in about 60 countries, but they
+follow what Nominatim returns more than postal practice.
+
+The key differs by country, so in those countries `Neighbourhoods`
+counts, for each of `addr:neighbourhood`, `addr:suburb`,
+`addr:quarter`, `addr:district`, `addr:subdistrict` and
+`addr:townland`, what `CityNames` counts for `addr:city`. A country's
+key is the one most of its features have, if at least 10 do. In Turkey
+and Thailand, `addr:district` is a larger unit (the *ilçe*, the
+*amphoe*) that may be tagged more often than the neighbourhood, so
+their keys are fixed: `addr:neighbourhood` and `addr:subdistrict`.
+The unit is then found as for the city, from the values of that key,
+but only among units within the city: a boundary at a higher
+`admin_level` than the city's, or a `place=*` area.
+
+### Near a border
+
+Where the grown polygons overlap, two countries, states, cities or
+neighbourhoods are found. OSM asks mappers to tag the address near
+borders, so the place's own tags pick one: `addr:country`, `addr:state`
+or `addr:province`, `addr:city`, or the neighbourhood's key, the OSM
+feature's first, else ATP's. Without a tag that picks one, the field
+is null rather than a guess. The country and state also have
+`near_border`, which is true exactly there, so a formatter can prefer
+the place's own tags. The city and neighbourhood have none: a
+neighbouring city is as plausible as the one found, and the hint or a
+null already covers it.
+
+## What we don't do yet
+
+- **Postcode.** OSM has `boundary=postal_code` in some countries and
+  only `addr:postcode` on features in most. That needs its own note.
+- **Localized names of the country and state.** For now, only their
+  Wikidata items.
+- **Neighbourhoods as place nodes.** Neighbourhoods that OSM maps only
+  as nodes, not as areas, give no `neighbourhood`. Turkey's *mahalle*
+  are boundaries, but Brazil and Mexico may lose some. The street
+  matcher's neighbourhood-name index, which has nodes, could fill this.
+- **Deletion candidates** have no context yet, since they have no ATP
+  feature.
+- **Size.** Some cities have `name:<lang>` in 100 or more languages.
+  How much that adds to `details.zip` is to be measured
+  ([#1324](https://github.com/brawer/osmdiffs/issues/1324)).
+
+## What the next planet run should tell us
+
+| Question | Logged as |
+|---|---|
+| Which kind of unit `addr:city` names, by country | `admin units: OSM addr:city in XX`: `kinds` |
+| Which key each country uses for the neighbourhood, and how many values name a unit | `admin units: OSM neighbourhoods in XX`: `key`, `kind`, `values_matched` |
+| Whether the state table agrees with OSM | `admin units: addr:state table against OSM in XX`, as in the state-conventions note |
+
+If a country's neighbourhood key or kind looks wrong, as `addr:district`
+did for Turkey, it can get a fixed key like Turkey and Thailand.

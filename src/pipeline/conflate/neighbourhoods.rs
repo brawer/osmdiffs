@@ -14,7 +14,10 @@
 //! `addr:suburb` elsewhere. So for each of [KEYS], [Neighbourhoods]
 //! learns from OSM's features what [CityNames] learns for `addr:city`:
 //! which units the values name, and how they spell them. In a country,
-//! the key is the one most features there have.
+//! the key is the one most features there have, except where
+//! [FIXED_KEYS] says: in Turkey and Thailand, `addr:district` is a
+//! larger unit (the *ilçe*, the *amphoe*), which may be tagged more
+//! often than the neighbourhood.
 
 use super::city_names::{CityNames, MIN_FEATURES};
 use crate::tables::AdminUnit;
@@ -35,6 +38,11 @@ pub(super) const KEYS: [&str; 6] = [
     "addr:subdistrict",
     "addr:townland",
 ];
+
+/// The key of the neighbourhood in countries where the one that most
+/// features have may be another unit; see the module documentation.
+const FIXED_KEYS: [(&[u8; 2], &str); 2] =
+    [(b"TR", "addr:neighbourhood"), (b"TH", "addr:subdistrict")];
 
 /// Whether addresses in `country` name a neighbourhood.
 pub(super) fn named_in(country: [u8; 2]) -> bool {
@@ -69,11 +77,16 @@ impl Neighbourhoods {
 
     /// The key for the neighbourhood in `country`, and what was learned
     /// about it: of [KEYS], the one that most OSM features there have,
-    /// if at least [MIN_FEATURES] do; the first of [KEYS] on a tie.
-    /// `None` if addresses there name no neighbourhood.
+    /// if at least [MIN_FEATURES] do; the first of [KEYS] on a tie; or
+    /// the one of [FIXED_KEYS]. `None` if addresses there name no
+    /// neighbourhood.
     pub(super) fn key(&self, country: [u8; 2]) -> Option<(usize, &CityNames)> {
         if !named_in(country) {
             return None;
+        }
+        if let Some((_, key)) = FIXED_KEYS.iter().find(|(c, _)| **c == country) {
+            let i = KEYS.iter().position(|k| k == key)?;
+            return Some((i, &self.by_key[i]));
         }
         let values = |names: &CityNames| names.countries.get(&country).map_or(0, |c| c.values);
         let (i, names) = self
@@ -130,7 +143,10 @@ mod tests {
             learned.add(*b"BR", 1, "Copacabana", &[]);
             learned.add(*b"DE", 1, "Kreuzberg", &[]);
         }
-        learned.add(*b"TR", 1, "Çankaya", &[]);
+        // More Turkish features have `addr:district`, the ilçe.
+        for _ in 0..2 * MIN_FEATURES {
+            learned.add(*b"TR", 3, "Çankaya", &[]);
+        }
         learned.add(*b"MX", 1, "Centro", &[]);
         let learned = learned.merge(Neighbourhoods::default());
         assert_eq!(
@@ -140,6 +156,11 @@ mod tests {
         assert_eq!(
             learned.key(*b"BR").map(|(i, _)| KEYS[i]),
             Some("addr:suburb")
+        );
+        // In Thailand, the subdistrict, even without features.
+        assert_eq!(
+            learned.key(*b"TH").map(|(i, _)| KEYS[i]),
+            Some("addr:subdistrict")
         );
         // Too few features, or a country whose addresses name none.
         assert!(learned.key(*b"MX").is_none());
