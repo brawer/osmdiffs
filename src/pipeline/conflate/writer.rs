@@ -26,7 +26,7 @@ use std::{
 
 use super::ConflatedFeature;
 use super::address::{Address, address_line};
-use super::address_context::{AddressContext, City, Region, State};
+use super::address_context::{AddressContext, Locality, Region, State};
 use super::similar::Similar;
 use super::warning::Warning;
 use crate::{
@@ -98,7 +98,8 @@ pub struct ParquetWriter {
     context_present: NullBufferBuilder,
     context_country: RegionBuilder,
     context_state: StateBuilder,
-    context_city: CityBuilder,
+    context_city: LocalityBuilder,
+    context_neighbourhood: LocalityBuilder,
 
     warnings: ListBuilder<StructBuilder>,
 }
@@ -389,9 +390,9 @@ fn osm_tag_fields() -> arrow_schema::Fields {
     .into()
 }
 
-/// Builds the city of `address.context`: its `wikidata_id`, its
+/// Builds the city or neighbourhood of `address.context`: its `wikidata_id`, its
 /// `names` by language, and its `osm_tag`.
-struct CityBuilder {
+struct LocalityBuilder {
     present: NullBufferBuilder,
     wikidata_ids: StringBuilder,
     names: MapBuilder<StringBuilder, StringBuilder>,
@@ -400,9 +401,9 @@ struct CityBuilder {
     osm_tag_values: StringBuilder,
 }
 
-impl CityBuilder {
-    fn new(capacity: usize) -> CityBuilder {
-        CityBuilder {
+impl LocalityBuilder {
+    fn new(capacity: usize) -> LocalityBuilder {
+        LocalityBuilder {
             present: NullBufferBuilder::new(capacity),
             wikidata_ids: StringBuilder::with_capacity(capacity, 0),
             names: ParquetWriter::new_key_value_map_builder(capacity),
@@ -412,7 +413,7 @@ impl CityBuilder {
         }
     }
 
-    fn append(&mut self, city: Option<&City>) -> Result<()> {
+    fn append(&mut self, city: Option<&Locality>) -> Result<()> {
         self.present.append(city.is_some());
         self.wikidata_ids
             .append_option(city.and_then(|c| c.wikidata_id).map(|id| format!("Q{id}")));
@@ -433,7 +434,7 @@ impl CityBuilder {
 
     fn finish(&mut self, fields: arrow_schema::Fields) -> Result<StructArray> {
         let osm_tag = StructArray::try_new(
-            city_osm_tag_fields(),
+            locality_osm_tag_fields(),
             vec![
                 Arc::new(self.osm_tag_keys.finish()) as ArrayRef,
                 Arc::new(self.osm_tag_values.finish()) as ArrayRef,
@@ -453,7 +454,7 @@ impl CityBuilder {
 }
 
 /// The fields of `address.context.city.osm_tag`.
-fn city_osm_tag_fields() -> arrow_schema::Fields {
+fn locality_osm_tag_fields() -> arrow_schema::Fields {
     vec![
         Field::new("key", DataType::Utf8, false),
         Field::new("value", DataType::Utf8, false),
@@ -722,7 +723,8 @@ impl ParquetWriter {
             context_present: NullBufferBuilder::new(max_rows_per_group),
             context_country: RegionBuilder::new(max_rows_per_group),
             context_state: StateBuilder::new(max_rows_per_group),
-            context_city: CityBuilder::new(max_rows_per_group),
+            context_city: LocalityBuilder::new(max_rows_per_group),
+            context_neighbourhood: LocalityBuilder::new(max_rows_per_group),
             warnings: crate::pipeline::warning::list_builder(),
         })
     }
@@ -753,7 +755,7 @@ impl ParquetWriter {
     }
 
     /// Appends `address.context`: null without a context, and in it
-    /// `country`, `state` and `city` null if unknown.
+    /// `country`, `state`, `city` and `neighbourhood` null if unknown.
     fn append_context(&mut self, context: Option<&AddressContext>) -> Result<()> {
         self.context_present.append(context.is_some());
         self.context_country
@@ -761,7 +763,9 @@ impl ParquetWriter {
         self.context_state
             .append(context.and_then(|c| c.state.as_ref()));
         self.context_city
-            .append(context.and_then(|c| c.city.as_ref()))
+            .append(context.and_then(|c| c.city.as_ref()))?;
+        self.context_neighbourhood
+            .append(context.and_then(|c| c.neighbourhood.as_ref()))
     }
 
     fn new_key_value_map_builder(capacity: usize) -> MapBuilder<StringBuilder, StringBuilder> {
@@ -1226,12 +1230,16 @@ impl ParquetWriter {
         let country_struct = self.context_country.finish(child_fields("country"))?;
         let state_struct = self.context_state.finish(child_fields("state"))?;
         let city_struct = self.context_city.finish(child_fields("city"))?;
+        let neighbourhood_struct = self
+            .context_neighbourhood
+            .finish(child_fields("neighbourhood"))?;
         let context_struct = StructArray::try_new(
             context_fields.clone(),
             vec![
                 Arc::new(country_struct) as ArrayRef,
                 Arc::new(state_struct) as ArrayRef,
                 Arc::new(city_struct) as ArrayRef,
+                Arc::new(neighbourhood_struct) as ArrayRef,
             ],
             self.context_present.finish(),
         )?;
@@ -1663,16 +1671,24 @@ mod schema {
         // The unit that OSM's features name in `addr:city`, with its
         // names by BCP 47 language tag, and `osm_tag`, how OSM spells
         // it there, if learned. See `conflate::address_context`.
-        let city = Field::new_struct(
-            "city",
-            vec![
-                Field::new("wikidata_id", DataType::Utf8, NULLABLE),
-                new_key_value_field("names"),
-                Field::new_struct("osm_tag", super::city_osm_tag_fields(), NULLABLE),
-            ],
+        // `neighbourhood` is the same, in the countries whose addresses
+        // name one, with the key that OSM uses there in `osm_tag`.
+        let locality = |name: &str| {
+            Field::new_struct(
+                name,
+                vec![
+                    Field::new("wikidata_id", DataType::Utf8, NULLABLE),
+                    new_key_value_field("names"),
+                    Field::new_struct("osm_tag", super::locality_osm_tag_fields(), NULLABLE),
+                ],
+                NULLABLE,
+            )
+        };
+        let context = Field::new_struct(
+            "context",
+            vec![country, state, locality("city"), locality("neighbourhood")],
             NULLABLE,
         );
-        let context = Field::new_struct("context", vec![country, state, city], NULLABLE);
         let address = Field::new_struct(
             "address",
             vec![new_key_value_field("tags"), context],
@@ -1858,7 +1874,7 @@ mod tests {
     /// empty tags; a row with neither gets none.
     #[test]
     fn writes_address_context() -> Result<()> {
-        use super::super::address_context::CityTag;
+        use super::super::address_context::LocalityTag;
         use super::super::state_table::OsmTag;
         use arrow::array::{Array, AsArray};
         use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
@@ -1880,23 +1896,25 @@ mod tests {
                 near_border: true,
                 osm_tag: None,
             }),
-            city: Some(City {
+            city: Some(Locality {
                 wikidata_id: Some(72),
                 names: vec![
                     ("de".to_string(), "Zürich".to_string()),
                     ("fr".to_string(), "Zurich".to_string()),
                 ],
-                osm_tag: Some(CityTag {
+                osm_tag: Some(LocalityTag {
                     key: "addr:city".to_string(),
                     value: "Zürich".to_string(),
                 }),
             }),
+            neighbourhood: None,
         });
         let mut gb = conflated_node_687015806(0);
         gb.address_context = Some(AddressContext {
             country: Some(region("GB", None, false)),
             state: None,
             city: None,
+            neighbourhood: None,
         });
         let mut kr = conflated_node_687015806(0);
         kr.address_context = Some(AddressContext {
@@ -1911,10 +1929,18 @@ mod tests {
                     expected: true,
                 }),
             }),
-            city: Some(City {
+            city: Some(Locality {
                 wikidata_id: None,
                 names: vec![("und".to_string(), "광산구".to_string())],
                 osm_tag: None,
+            }),
+            neighbourhood: Some(Locality {
+                wikidata_id: Some(12345),
+                names: vec![("ko".to_string(), "신가동".to_string())],
+                osm_tag: Some(LocalityTag {
+                    key: "addr:district".to_string(),
+                    value: "신가동".to_string(),
+                }),
             }),
         });
         for mut cf in [ch, gb, conflated_node_687015806(0), kr] {
@@ -2001,6 +2027,14 @@ mod tests {
         let column = |name| osm_tag.column_by_name(name).expect("column of osm_tag");
         assert_eq!(column("key").as_string::<i32>().value(0), "addr:city");
         assert_eq!(column("value").as_string::<i32>().value(0), "Zürich");
+        let neighbourhood = context.column_by_name("neighbourhood");
+        let neighbourhood = neighbourhood.expect("neighbourhood").as_struct();
+        assert!(neighbourhood.is_null(0) && neighbourhood.is_valid(3));
+        let column = |name| neighbourhood.column_by_name(name).expect("column");
+        assert_eq!(column("wikidata_id").as_string::<i32>().value(3), "Q12345");
+        let osm_tag = column("osm_tag");
+        let key = osm_tag.as_struct().column_by_name("key").expect("key");
+        assert_eq!(key.as_string::<i32>().value(3), "addr:district");
         Ok(())
     }
 

@@ -2,9 +2,11 @@
 //! the feature index: how each state-level unit is written in
 //! `addr:state` or `addr:province` ([StateConventions], #1185), and
 //! which units `addr:city` names and how it spells them ([CityNames],
-//! #1188).
+//! #1188), and the same for the keys of neighbourhoods
+//! ([Neighbourhoods]).
 
 use super::city_names::CityNames;
+use super::neighbourhoods::{self, Neighbourhoods};
 use super::state_conventions::{StateConventions, StateKey};
 use crate::make_progress_bar;
 use crate::matchers::OsmCandidate;
@@ -20,6 +22,7 @@ use std::time::Instant;
 pub(super) struct Learned {
     pub(super) states: StateConventions,
     pub(super) cities: CityNames,
+    pub(super) neighbourhoods: Neighbourhoods,
 }
 
 impl Learned {
@@ -27,13 +30,14 @@ impl Learned {
         Learned {
             states: self.states.merge(other.states),
             cities: self.cities.merge(other.cities),
+            neighbourhoods: self.neighbourhoods.merge(other.neighbourhoods),
         }
     }
 }
 
 /// Goes over every feature of `osm`, and counts how its `addr:state`,
-/// `addr:province` and `addr:city` name the units of `table` around
-/// it. Logs what it learned.
+/// `addr:province`, `addr:city` and the keys of neighbourhoods name
+/// the units of `table` around it. Logs what it learned.
 pub(super) fn learn(
     table: &AdminTable,
     osm: &OsmFeatures,
@@ -59,6 +63,7 @@ pub(super) fn learn(
             };
             let mut states: Vec<(StateKey, &str)> = Vec::new();
             let mut city: Option<&str> = None;
+            let mut neighbourhoods: Vec<(usize, &str)> = Vec::new();
             for (k, v) in candidate.tags() {
                 let v = v.trim();
                 if v.is_empty() {
@@ -66,11 +71,13 @@ pub(super) fn learn(
                 }
                 if k == "addr:city" {
                     city = Some(v);
+                } else if let Some(i) = neighbourhoods::KEYS.iter().position(|key| *key == k) {
+                    neighbourhoods.push((i, v));
                 } else if let Some(key) = StateKey::ALL.into_iter().find(|key| key.tag() == k) {
                     states.push((key, v));
                 }
             }
-            if states.is_empty() && city.is_none() {
+            if states.is_empty() && city.is_none() && neighbourhoods.is_empty() {
                 return Ok(acc);
             }
             if !states.is_empty() {
@@ -87,6 +94,9 @@ pub(super) fn learn(
                 .country(r)
                 .map(|c| c.code_bytes())
                 .unwrap_or(*b"--");
+            if states.is_empty() && city.is_none() && !neighbourhoods::named_in(country) {
+                return Ok(acc);
+            }
             let units =
                 table.units_at(centroid.y(), centroid.x(), &mut AdminLookupStats::default());
             for (key, value) in states {
@@ -94,6 +104,9 @@ pub(super) fn learn(
             }
             if let Some(city) = city {
                 acc.cities.add(country, city, &units);
+            }
+            for (key, value) in neighbourhoods {
+                acc.neighbourhoods.add(country, key, value, &units);
             }
             Ok(acc)
         })
@@ -103,5 +116,6 @@ pub(super) fn learn(
     learned.states.log(elapsed_ms);
     super::state_table::log_check(&learned.states);
     learned.cities.log(elapsed_ms);
+    learned.neighbourhoods.log();
     Ok(learned)
 }

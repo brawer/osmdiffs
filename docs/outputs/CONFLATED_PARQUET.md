@@ -90,6 +90,12 @@ address                                      STRUCT, nullable — null without t
       osm_tag STRUCT                         nullable — how OSM spells it, where we learned it, see below
         key   UTF8                           non-null ("addr:city")
         value UTF8                           non-null, such as "Biel/Bienne"
+    neighbourhood STRUCT                     nullable — only where addresses name one, such as Turkey, see below
+      wikidata_id UTF8                       nullable
+      names   MAP<UTF8, UTF8>                non-null map — by BCP 47 language tag, as for city
+      osm_tag STRUCT                         nullable — how OSM tags it, where we learned it
+        key   UTF8                           non-null, such as "addr:neighbourhood" or "addr:suburb"
+        value UTF8                           non-null, such as "Halkapınar Mahallesi"
 
 warnings      LIST<STRUCT>                   non-null, mostly empty — what a reviewer should check, see below
   code        UTF8                           non-null, such as "side_nearby"
@@ -633,7 +639,8 @@ besides its tags. It is looked up at the centroid of the OpenStreetMap
 feature, or for rows without one at the centroid of the AllThePlaces
 feature, which is usually less accurate. `deletion_candidate` rows,
 which have no AllThePlaces feature, have none yet. For now, it has the
-country, the state and the city; more fields will follow.
+country, the state, the city and, where addresses name one, the
+neighbourhood; more fields will follow.
 
 ```text
 {"country": {"code": "CH", "wikidata_id": "Q39", "near_border": false},
@@ -714,6 +721,27 @@ gives it under `und`, the BCP 47 tag for an undetermined language.
 `city.osm_tag` is how OpenStreetMap's features there spell it in
 `addr:city`, the spelling that most of them use, if at least three
 do, so a village may have none; it may differ from all `names`, as `Biel/Bienne` does.
+
+`neighbourhood` is the unit below the city that addresses name: the
+*mahalle* in Turkey, the *bairro* in Brazil, the *colonia* in Mexico,
+the *barangay* in the Philippines. It is only there in the countries
+whose address format has a line for it, both in Google's
+libaddressinput and in OpenCage's address-formatting templates:
+Brazil, China, Colombia, Ireland, Iran, Korea, Mexico, Malaysia, New
+Zealand, the Philippines, Pakistan, Thailand and South Africa; and in
+Turkey, where neither has one, but addresses name the *mahalle* before
+the street. Elsewhere it is null.
+
+OpenStreetMap tags it with different keys by country. Of
+`addr:neighbourhood`, `addr:suburb`, `addr:quarter`, `addr:district`,
+`addr:subdistrict` and `addr:townland`, the key of a country is the
+one that most of its OpenStreetMap features have, if at least 10 do;
+it is `neighbourhood.osm_tag.key`. The unit is then found as for
+`city`, from the values of that key instead of `addr:city`, among the
+units within the city: a boundary at a higher `admin_level` than the
+city's, or a `place=*` area. Its `names` and `osm_tag.value` are as
+for `city`. Neighbourhoods that OpenStreetMap maps only as place nodes,
+not as areas, give none.
 
 ## Warnings
 

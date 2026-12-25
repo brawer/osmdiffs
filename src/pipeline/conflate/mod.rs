@@ -71,6 +71,7 @@ pub(super) mod diagnostics;
 pub(super) mod evidence;
 mod local_coverage;
 mod located_in;
+mod neighbourhoods;
 mod osm_addresses;
 mod s2_util;
 mod similar;
@@ -228,6 +229,7 @@ pub fn conflate(
         let learned = osm_addresses::learn(table, osm, progress)?;
         admin_units.set_state_conventions(learned.states);
         admin_units.set_city_names(learned.cities);
+        admin_units.set_neighbourhoods(learned.neighbourhoods);
     }
     let atp_reader = PlaceReader::open(atp)?;
     let num_atp_features = atp_reader.total_rows() as u64;
@@ -1404,8 +1406,9 @@ fn send_row(
         Some(table) => table.units_at(lat, lng, &mut crate::tables::AdminLookupStats::default()),
         None => Vec::new(),
     };
-    // Near a border, the feature's own `addr:country`, `addr:state` and
-    // `addr:city` pick among the units found: OSM's, or else ATP's.
+    // Near a border, the feature's own `addr:country`, `addr:state`,
+    // `addr:city` and neighbourhood pick among the units found: OSM's,
+    // or else ATP's.
     let atp_tags: Vec<(&str, &str)> = atp
         .tags
         .iter()
@@ -1416,8 +1419,16 @@ fn send_row(
         .map(address_context::Hints::from_tags)
         .unwrap_or_default()
         .or(address_context::Hints::from_tags(&atp_tags));
-    let address_context =
-        address_context::AddressContext::at(lat, lng, &units, rows.admin_units.city_names(), hints);
+    let address_context = address_context::AddressContext::at(
+        lat,
+        lng,
+        &units,
+        address_context::Learned {
+            cities: rows.admin_units.city_names(),
+            neighbourhoods: rows.admin_units.neighbourhoods(),
+        },
+        hints,
+    );
     let conflated = ConflatedFeature {
         atp: Some(atp.deep_clone()),
         osm: feature,
