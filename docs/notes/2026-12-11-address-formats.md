@@ -3070,7 +3070,10 @@ In `unparsed.rs`, everywhere: a number of one or two digits after a
 place (`Praha 12`, `Brno 2`, `Vyškov 1`, district and post office
 numbers) and a Czech post office's `u` (*near*) with up to four
 words after it (`Hrádek u Rokycan`, `Ovčáry u Kostelce nad Labem`) at
-the end of a part count as understood.
+the end of a part count as understood. So do they after a value of
+the feature's own tags, such as `addr:city` or `addr:state`: Packeta
+gives `addr:state=Praha` for its points in Prague, and `Praha 12`
+then is `Praha`, known from that tag, and `12`.
 
 ### How we measured
 
@@ -3153,10 +3156,12 @@ change. Over all features of the two runs, not just the samples:
   OSM's house numbers, which `import_osm` doesn't build. Until then,
   such an address shouldn't be suggested where the building already
   has one.
-- **`Praha 12` as a place.** In these runs `Praha` was not a place
-  around many features in Prague, so `Praha 12` stays unparsed in
-  615 Packeta lines. Other towns (`Brno 2`) work. I haven't found out
-  why.
+- **`Praha 12` as a place.** In these runs, `Praha 12` stayed
+  unparsed in 615 Packeta lines. `Praha` is a place around them, but
+  Packeta also gives `addr:state=Praha`, so the line's `Praha` counted
+  as that tag's value and left `12` on its own. Since
+  [#1307](https://github.com/brawer/osmdiffs/issues/1307), a district
+  number after a tag's value counts as understood, as after a place.
 - **Swapped numbers.** `Krnovská 218/669` and `Branišovská 43/233`
   where OSM has `669/218` and `233/43`, a handful of lines. They now
   give swapped `addr:conscriptionnumber` and `addr:streetnumber`.

@@ -356,10 +356,19 @@ fn is_understood(part: &str, known: &[&str], is_place: &mut dyn FnMut(&str) -> b
     for value in known {
         mask_occurrences(&chars, part.len(), value.trim(), &mut masked);
     }
-    let rest: String = chars
-        .iter()
-        .map(|&(i, c)| if masked[i] { ' ' } else { c })
-        .collect();
+    // Each occurrence of a known value becomes one [KNOWN] word, so
+    // that what qualifies it can follow it as it would a place: `Praha
+    // 4` with `addr:state=Praha`.
+    let mut rest = String::with_capacity(part.len());
+    for &(i, c) in &chars {
+        if !masked[i] {
+            rest.push(c);
+        } else if i == 0 || !masked[i - 1] {
+            rest.push(' ');
+            rest.push(KNOWN);
+            rest.push(' ');
+        }
+    }
     // `São Paulo/SP` is `São`, `Paulo` and `SP`, but `S/N` stays.
     let words: Vec<&str> = rest
         .split_whitespace()
@@ -371,11 +380,20 @@ fn is_understood(part: &str, known: &[&str], is_place: &mut dyn FnMut(&str) -> b
                 w.split('/').collect()
             }
         })
-        .filter(|w| w.chars().any(char::is_alphanumeric))
+        .filter(|w| *w == KNOWN_WORD || w.chars().any(char::is_alphanumeric))
         .collect();
     let mut i = 0;
     'words: while i < words.len() {
-        for j in (i + 1..=words.len().min(i + MAX_PLACE_WORDS)).rev() {
+        if words[i] == KNOWN_WORD {
+            i = after_place(&words, i + 1);
+            continue;
+        }
+        // A place name stops before a known value.
+        let end = words[i..]
+            .iter()
+            .position(|w| *w == KNOWN_WORD)
+            .map_or(words.len(), |k| i + k);
+        for j in (i + 1..=end.min(i + MAX_PLACE_WORDS)).rev() {
             let span = words[i..j].join(" ");
             if is_place(&span) {
                 i = after_place(&words, j);
@@ -413,6 +431,13 @@ fn is_understood(part: &str, known: &[&str], is_place: &mut dyn FnMut(&str) -> b
     }
     true
 }
+
+/// Stands for a value of `known` in the words of a part; see
+/// [is_understood]. Not alphanumeric, so no place name can contain it.
+const KNOWN: char = '\u{FFFC}';
+
+/// [KNOWN] as a word.
+const KNOWN_WORD: &str = "\u{FFFC}";
 
 /// Where the words of a part go on after a place that ends at `j`,
 /// skipping what only qualifies the place: the number of a district
@@ -587,6 +612,22 @@ mod tests {
         let line = "Hlavní 5, Praha 123";
         let used = [&line[..line.find(',').unwrap()]];
         assert_eq!(unparsed(line, &used, &[], &mut places).len(), 1);
+        // The same after a known value, as Packeta gives
+        // `addr:state=Praha`; brawer/osmdiffs#1307.
+        let line = "Praha 4, Zelený pruh 1091/111";
+        let used = [&line[line.find(',').unwrap() + 2..]];
+        assert_eq!(texts(line, &used, &["Praha"]), Vec::<&str>::new());
+        assert_eq!(texts(line, &used, &[]), vec!["Praha 4"]);
+        let line = "Praha 123, Zelený pruh 1091/111";
+        let used = [&line[line.find(',').unwrap() + 2..]];
+        assert_eq!(texts(line, &used, &["Praha"]), vec!["Praha 123"]);
+        // A place name doesn't reach across a known value.
+        let line = "Hlavní 5, Krč Praha";
+        let used = [&line[..line.find(',').unwrap()]];
+        assert_eq!(
+            unparsed(line, &used, &["Praha"], &mut |p| p == "Krč Praha").len(),
+            1
+        );
         // Only whole words: `Evaton Mall` is no place.
         let line = "Golden Hwy 1, Evaton Mall";
         let used = [&line[0..10], &line[11..12]];
