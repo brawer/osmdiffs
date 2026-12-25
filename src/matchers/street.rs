@@ -621,6 +621,9 @@ mod tests {
     #[test]
     fn test_same_street() {
         for (a, b) in [
+            ("Čsl. armády", "Československé armády"),
+            ("Třída Čs. armády", "třída Československé armády"),
+            ("Nám. Čsl. legií", "Náměstí Československých legií"),
             ("Darmstädter Str.", "Darmstädter Straße"),
             ("SZÉCHENYI U.", "Széchenyi utca"),
             ("KÖRMENDI ÚT", "Körmendi út"),

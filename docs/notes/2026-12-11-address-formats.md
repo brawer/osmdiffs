@@ -3064,9 +3064,15 @@ Slovakia (by `addr:country`, or else by its location):
 - If the usual matching finds no street, `ul.`, `ulica`, `ulice` and
   `trieda` at the start or end, and titles (`gen.`, `Dr.`, `Ing.`,
   `prof.`, ...) may be missing on either side, and an initial
-  matches a word it starts (`A.` for `Antona`). At least one word that
+  matches a word it starts (`A.` for `Antona`). So does a word that
+  either side cuts short, with a dot after at least three letters, as
+  OSM's `Osvoboz. pol. vězňů` for `Osvobozených politických vězňů` and
+  `Vít. Nezvala` for `Vítězslava Nezvala`. At least one word that
   isn't an initial must be the same, and just one street nearby may
   fit.
+- `čsl.` and `čs.` stand for the Czech `československé` and
+  `československých`, which libpostal's dictionaries lack; they have
+  `čsl.` only for the Slovak `československej`.
 
 In `unparsed.rs`, everywhere: a number of one or two digits after a
 place (`Praha 12`, `Brno 2`, `Vyškov 1`, district and post office
@@ -3167,7 +3173,13 @@ change. Over all features of the two runs, not just the samples:
   where OSM has `669/218` and `233/43`. Handled since #1307 where
   OSM's addresses nearby have them; see "House numbers from OSM".
 - **Abbreviations in OSM.** `Osvoboz. pol. vězňů`, `Vít. Nezvala`
-  and `Čsl. armády` are OSM's names; ATP writes them out.
+  and `Čsl. armády` are OSM's names; ATP writes them out. Handled
+  since [#1307](https://github.com/brawer/osmdiffs/issues/1307), see
+  above. In the runs on the extracts of 22 December, 37 more Czech
+  and 26 more Slovak addresses find their street. Where OSM's road
+  and its addresses spell a street differently, as `Československé
+  armády` and `Čsl. armády` in Tábor, the road's name now wins for
+  an ATP line that writes it either way.
 - **Evidence numbers.** `č. ev.` (`addr:provisionalnumber`, 10% of
   OSM's Czech addresses) is rare in ATP and not handled.
 - Shops, malls and hosts in brackets (`(Kaufland)`, `OC Futurum`)

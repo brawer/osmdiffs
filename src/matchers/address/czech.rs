@@ -156,18 +156,42 @@ const TITLES: &[&str] = &[
     "arm",
 ];
 
+/// A word cut short, as signs do with long names, keeps at least this
+/// many letters: `Osvoboz.` for `Osvobozených`, `Vít.` for
+/// `Vítězslava`.
+const MIN_TRUNCATED_CHARS: usize = 3;
+
+/// A folded word of a street name, and whether the name cut it short:
+/// `pol` of `Osvoboz. pol. vězňů`, written with a dot after at least
+/// [MIN_TRUNCATED_CHARS] letters. A [TITLES] word is no such word.
+struct StreetWord {
+    word: String,
+    truncated: bool,
+}
+
 /// The folded words of a street name without the [STREET_WORDS] at its
 /// start or end and without [TITLES], if something is left.
-fn czech_street_words(name: &str) -> Vec<String> {
-    let mut words: Vec<String> = match_key(name)
-        .split(' ')
-        .filter(|w| !w.is_empty() && !TITLES.contains(w))
-        .map(str::to_string)
-        .collect();
-    if words.len() > 1 && STREET_WORDS.contains(&words[0].as_str()) {
+fn czech_street_words(name: &str) -> Vec<StreetWord> {
+    let mut words: Vec<StreetWord> = Vec::new();
+    for token in name.split_whitespace() {
+        let folded = match_key(token);
+        let mut parts: Vec<&str> = folded.split(' ').filter(|w| !w.is_empty()).collect();
+        let last = parts.pop();
+        let dot = token.trim_end_matches([',', ';']).ends_with('.');
+        for word in parts.into_iter().chain(last) {
+            let truncated =
+                dot && Some(word) == last && word.chars().count() >= MIN_TRUNCATED_CHARS;
+            words.push(StreetWord {
+                word: word.to_string(),
+                truncated,
+            });
+        }
+    }
+    words.retain(|w| !TITLES.contains(&w.word.as_str()));
+    if words.len() > 1 && STREET_WORDS.contains(&words[0].word.as_str()) {
         words.remove(0);
     }
-    if words.len() > 1 && STREET_WORDS.contains(&words[words.len() - 1].as_str()) {
+    if words.len() > 1 && STREET_WORDS.contains(&words[words.len() - 1].word.as_str()) {
         words.pop();
     }
     words
@@ -180,18 +204,33 @@ fn czech_street_words(name: &str) -> Vec<String> {
 /// with the first names as initials (`A. Bernoláka` for `Antona
 /// Bernoláka`, `M.R.Štefánika` for `Milana Rastislava Štefánika`). At
 /// least one word that is no initial must be the same, so that `A. B.`
-/// matches nothing.
+/// matches nothing. Either name may also cut words short, as OSM's
+/// `Osvoboz. pol. vězňů` for `Osvobozených politických vězňů` and
+/// `Vít. Nezvala` for `Vítězslava Nezvala`, with a dot after at least
+/// three letters; here too, one word that is no initial must be the
+/// same.
 pub(crate) fn same_czech_street(written: &str, osm: &str) -> bool {
     let (a, b) = (czech_street_words(written), czech_street_words(osm));
     if a.is_empty() || a.len() != b.len() {
         return false;
     }
     let initial = |w: &str| w.chars().count() == 1 && w.chars().all(char::is_alphabetic);
+    // `short`, cut short, is the start of `long`.
+    let cut = |short: &StreetWord, long: &StreetWord| {
+        short.truncated
+            && long.word.chars().count() > short.word.chars().count()
+            && long.word.starts_with(short.word.as_str())
+    };
     let mut full_word = false;
     for (x, y) in a.iter().zip(&b) {
-        if x == y {
-            full_word |= !initial(x);
-        } else if !(initial(x) && y.chars().count() > 1 && y.starts_with(x.as_str())) {
+        if x.word == y.word {
+            full_word |= !initial(&x.word);
+        } else if !(initial(&x.word)
+            && y.word.chars().count() > 1
+            && y.word.starts_with(x.word.as_str()))
+            && !cut(x, y)
+            && !cut(y, x)
+        {
             return false;
         }
     }
@@ -295,6 +334,23 @@ mod tests {
         assert!(!same_czech_street("A. B.", "Antona Bernoláka"));
         assert!(!same_czech_street("Hlavná", "Hlavná trieda 2"));
         assert!(!same_czech_street("ulica", "Hlavná"));
+        // Words that OSM's name, or the address, cuts short.
+        assert!(same_czech_street(
+            "Osvobozených politických vězňů",
+            "Osvoboz. pol. vězňů"
+        ));
+        assert!(same_czech_street("Vítězslava Nezvala", "Vít. Nezvala"));
+        assert!(same_czech_street("Vít. Nezvala", "Vítězslava Nezvala"));
+        assert!(same_czech_street("Ul. Vítězslava Nezvala", "Vít. Nezvala"));
+        // Not without a dot, nor with fewer than three letters, nor
+        // with another start, nor with no whole word the same.
+        assert!(!same_czech_street("Vítězslava Nezvala", "Vít Nezvala"));
+        assert!(!same_czech_street("Vítězslava Nezvala", "Vi. Nezvala"));
+        assert!(!same_czech_street("Vítězslava Nezvala", "Vác. Nezvala"));
+        assert!(!same_czech_street("Vítězslava Nezvala", "Vít. Nezv."));
+        assert!(!same_czech_street("Nezvalova", "Nezv."));
+        // `nám.` is cut short, but the same on both sides.
+        assert!(same_czech_street("Nám. T. G. M.", "nám. T. G. Masaryka"));
     }
 
     #[test]
