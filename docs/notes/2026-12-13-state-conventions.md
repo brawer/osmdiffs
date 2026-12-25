@@ -269,3 +269,35 @@ values (`same`, `rewritten`, `names_country`, `other_level`,
 - Picking a language for the `localized` form; a unit only says that
   one of its `name:<lang>` matched, not which. CLDR's subdivision names
   might help here.
+
+## Passing the tag to the web app
+
+*December 2026.*
+
+The normalized tag in `address.tags` is only there if the street was
+confirmed. In the release of 2026-12-21, 2 of 129,725 places in Japan
+with a state from ATP had it. So the web app compared ATP's
+`addr:state` with OSM's: of its 791,601 suggestions to add a state to a
+matched place, 453,163 were in countries that aren't in the table, where
+OSM rarely has one, and 15,690 suggested `addr:state` for a feature that
+already had `addr:province`.
+
+`address.context.state.osm_tag` now has the tag for the place's
+location, for every place in a country of the table. Two things changed
+in the table:
+
+- **`expected`** says whether OSM's addresses usually have the tag. How
+  consistently they spell it doesn't tell: India spells it consistently,
+  but only 2% of the matched features with `addr:city` have it, and in
+  Uruguay none does.
+- **Canada** is now covered as a whole. The key is clear, and ATP's
+  `addr:state` was wrong everywhere but in two provinces. The form isn't:
+  matched features in Ontario have `Ontario` 1,569 and `ON` 1,044 times,
+  in Québec `QC` 757 and `Québec` 725 times. We write the code, as the
+  OSM wiki asks, except in Nova Scotia, New Brunswick and Prince Edward
+  Island, where most features have the name. This also applies to
+  `address.tags`.
+
+In countries of the table, `address.context.state` is the unit of the
+table's kind. In the Philippines, this moves it from the region to the
+province, which is what `addr:province` names there.

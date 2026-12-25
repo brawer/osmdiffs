@@ -77,9 +77,13 @@ address                                      STRUCT, nullable — null without t
       wikidata_id UTF8                       nullable, such as "Q39"
       near_border BOOLEAN                    non-null — within about 200 m of the border, see below
     state     STRUCT                         nullable
-      code    UTF8                           non-null, ISO 3166-2, such as "CH-ZH"
+      code    UTF8                           nullable, ISO 3166-2, such as "CH-ZH"
       wikidata_id UTF8                       nullable, such as "Q11943"
       near_border BOOLEAN                    non-null — within about 200 m of the border, see below
+      osm_tag STRUCT                         nullable — how OSM tags it, where we know, see below
+        key   UTF8                           non-null ("addr:state" | "addr:province")
+        value UTF8                           non-null, such as "CA" or "東京都"
+        expected BOOLEAN                     non-null — whether addresses in OSM usually have the tag
 
 warnings      LIST<STRUCT>                   non-null, mostly empty — what a reviewer should check, see below
   code        UTF8                           non-null, such as "side_nearby"
@@ -628,6 +632,9 @@ country and the state; more fields will follow.
 ```text
 {"country": {"code": "CH", "wikidata_id": "Q39", "near_border": false},
  "state": {"code": "CH-ZH", "wikidata_id": "Q11943", "near_border": false}}
+{"country": {"code": "JP", "wikidata_id": "Q17", "near_border": false},
+ "state": {"code": "JP-13", "wikidata_id": "Q1490", "near_border": false,
+           "osm_tag": {"key": "addr:province", "value": "東京都", "expected": true}}}
 ```
 
 `country.code` comes from the country borders that the pipeline has
@@ -638,6 +645,26 @@ boundary in OpenStreetMap, the `admin_level=2` unit with that
 one: the canton in Switzerland (`CH-ZH`), the state in the United
 States (`US-CA`), the region in France (`FR-ARA`) rather than the
 département (`FR-01`). It is null where no boundary has such a code.
+
+`state.osm_tag` is the tag that names the state in OpenStreetMap's
+addresses. Its key and form differ by country, and in Canada by
+province: `addr:state=CA` in the United States, `addr:province=東京都`
+in Japan. It comes from a table that we maintain by hand, for the
+United States, Puerto Rico, Canada, Australia, India, Uruguay, Japan,
+Korea, the Philippines and South Africa, and is null elsewhere.
+`expected` is whether addresses in OpenStreetMap usually have the tag.
+It is false in India and Uruguay, where the few that have it agree on how
+to write it. Only suggest adding the tag where `expected` is true.
+Unlike `address.tags`, `osm_tag` doesn't need a street that
+OpenStreetMap confirmed, nor a state from AllThePlaces: it follows from
+the location alone.
+
+In the countries of that table, `state` is the unit that addresses
+name: in the Philippines the province (`PH-CAV`), not the region
+(`PH-40`), except where there is no province, as in Metro Manila
+(`PH-00`, without `osm_tag`). Such a unit may have no `ISO3166-2` code
+in OpenStreetMap, and then `state.code` is null; Puerto Rico's is
+`US-PR`.
 
 Boundaries are grown by up to 200 m, so within about 200 m of a border
 two countries or states can both be found. Then the feature's own

@@ -26,7 +26,7 @@ use std::{
 
 use super::ConflatedFeature;
 use super::address::{Address, address_line};
-use super::address_context::{AddressContext, Region};
+use super::address_context::{AddressContext, Region, State};
 use super::similar::Similar;
 use super::warning::Warning;
 use crate::{
@@ -97,7 +97,7 @@ pub struct ParquetWriter {
     address_tags: MapBuilder<StringBuilder, StringBuilder>,
     context_present: NullBufferBuilder,
     context_country: RegionBuilder,
-    context_state: RegionBuilder,
+    context_state: StateBuilder,
 
     warnings: ListBuilder<StructBuilder>,
 }
@@ -265,8 +265,8 @@ impl MatchInfo {
     }
 }
 
-/// Builds a country or state of `address.context`: its `code`, and
-/// its `wikidata_id` as a Wikidata item id, such as `Q39`.
+/// Builds the country of `address.context`: its `code`, and its
+/// `wikidata_id` as a Wikidata item id, such as `Q39`.
 struct RegionBuilder {
     present: NullBufferBuilder,
     codes: StringBuilder,
@@ -308,6 +308,84 @@ impl RegionBuilder {
             self.present.finish(),
         )?)
     }
+}
+
+/// Builds the state of `address.context`, with its `osm_tag`; else like
+/// [RegionBuilder].
+struct StateBuilder {
+    present: NullBufferBuilder,
+    codes: StringBuilder,
+    wikidata_ids: StringBuilder,
+    near_border: BooleanBuilder,
+    osm_tag_present: NullBufferBuilder,
+    osm_tag_keys: StringBuilder,
+    osm_tag_values: StringBuilder,
+    osm_tag_expected: BooleanBuilder,
+}
+
+impl StateBuilder {
+    fn new(capacity: usize) -> StateBuilder {
+        StateBuilder {
+            present: NullBufferBuilder::new(capacity),
+            codes: StringBuilder::with_capacity(capacity, 0),
+            wikidata_ids: StringBuilder::with_capacity(capacity, 0),
+            near_border: BooleanBuilder::with_capacity(capacity),
+            osm_tag_present: NullBufferBuilder::new(capacity),
+            osm_tag_keys: StringBuilder::with_capacity(capacity, 0),
+            osm_tag_values: StringBuilder::with_capacity(capacity, 0),
+            osm_tag_expected: BooleanBuilder::with_capacity(capacity),
+        }
+    }
+
+    fn append(&mut self, state: Option<&State>) {
+        self.present.append(state.is_some());
+        self.codes
+            .append_option(state.and_then(|s| s.code.as_deref()));
+        self.wikidata_ids
+            .append_option(state.and_then(|s| s.wikidata_id).map(|id| format!("Q{id}")));
+        self.near_border
+            .append_value(state.is_some_and(|s| s.near_border));
+        let tag = state.and_then(|s| s.osm_tag.as_ref());
+        self.osm_tag_present.append(tag.is_some());
+        self.osm_tag_keys
+            .append_value(tag.map(|t| t.key.as_str()).unwrap_or_default());
+        self.osm_tag_values
+            .append_value(tag.map(|t| t.value.as_str()).unwrap_or_default());
+        self.osm_tag_expected
+            .append_value(tag.is_some_and(|t| t.expected));
+    }
+
+    fn finish(&mut self, fields: arrow_schema::Fields) -> Result<StructArray> {
+        let osm_tag = StructArray::try_new(
+            osm_tag_fields(),
+            vec![
+                Arc::new(self.osm_tag_keys.finish()) as ArrayRef,
+                Arc::new(self.osm_tag_values.finish()) as ArrayRef,
+                Arc::new(self.osm_tag_expected.finish()) as ArrayRef,
+            ],
+            self.osm_tag_present.finish(),
+        )?;
+        Ok(StructArray::try_new(
+            fields,
+            vec![
+                Arc::new(self.codes.finish()) as ArrayRef,
+                Arc::new(self.wikidata_ids.finish()) as ArrayRef,
+                Arc::new(self.near_border.finish()) as ArrayRef,
+                Arc::new(osm_tag) as ArrayRef,
+            ],
+            self.present.finish(),
+        )?)
+    }
+}
+
+/// The fields of `address.context.state.osm_tag`.
+fn osm_tag_fields() -> arrow_schema::Fields {
+    vec![
+        Field::new("key", DataType::Utf8, false),
+        Field::new("value", DataType::Utf8, false),
+        Field::new("expected", DataType::Boolean, false),
+    ]
+    .into()
 }
 
 /// Whether ATP's tag `key=value` is the unsplit address line that
@@ -570,7 +648,7 @@ impl ParquetWriter {
             address_tags: Self::new_key_value_map_builder(max_rows_per_group),
             context_present: NullBufferBuilder::new(max_rows_per_group),
             context_country: RegionBuilder::new(max_rows_per_group),
-            context_state: RegionBuilder::new(max_rows_per_group),
+            context_state: StateBuilder::new(max_rows_per_group),
             warnings: crate::pipeline::warning::list_builder(),
         })
     }
@@ -1483,22 +1561,28 @@ mod schema {
         // ISO 3166 code and Wikidata item. See
         // `conflate::address_context`.
         // `address` is null if there is neither.
-        let region = |name: &str| {
-            Field::new_struct(
-                name,
-                vec![
-                    Field::new("code", DataType::Utf8, NOT_NULLABLE),
-                    Field::new("wikidata_id", DataType::Utf8, NULLABLE),
-                    Field::new("near_border", DataType::Boolean, NOT_NULLABLE),
-                ],
-                NULLABLE,
-            )
-        };
-        let context = Field::new_struct(
-            "context",
-            vec![region("country"), region("state")],
+        let country = Field::new_struct(
+            "country",
+            vec![
+                Field::new("code", DataType::Utf8, NOT_NULLABLE),
+                Field::new("wikidata_id", DataType::Utf8, NULLABLE),
+                Field::new("near_border", DataType::Boolean, NOT_NULLABLE),
+            ],
             NULLABLE,
         );
+        // A few states have no ISO 3166-2 code. `osm_tag` is how OSM
+        // tags the state, if `conflate::state_table` says.
+        let state = Field::new_struct(
+            "state",
+            vec![
+                Field::new("code", DataType::Utf8, NULLABLE),
+                Field::new("wikidata_id", DataType::Utf8, NULLABLE),
+                Field::new("near_border", DataType::Boolean, NOT_NULLABLE),
+                Field::new_struct("osm_tag", super::osm_tag_fields(), NULLABLE),
+            ],
+            NULLABLE,
+        );
+        let context = Field::new_struct("context", vec![country, state], NULLABLE);
         let address = Field::new_struct(
             "address",
             vec![new_key_value_field("tags"), context],
@@ -1684,6 +1768,7 @@ mod tests {
     /// empty tags; a row with neither gets none.
     #[test]
     fn writes_address_context() -> Result<()> {
+        use super::super::state_table::OsmTag;
         use arrow::array::{Array, AsArray};
         use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
         let dir = TempDir::new()?;
@@ -1698,14 +1783,33 @@ mod tests {
         };
         ch.address_context = Some(AddressContext {
             country: Some(region("CH", Some(39), false)),
-            state: Some(region("CH-ZH", Some(11943), true)),
+            state: Some(State {
+                code: Some("CH-ZH".to_string()),
+                wikidata_id: Some(11943),
+                near_border: true,
+                osm_tag: None,
+            }),
         });
         let mut gb = conflated_node_687015806(0);
         gb.address_context = Some(AddressContext {
             country: Some(region("GB", None, false)),
             state: None,
         });
-        for mut cf in [ch, gb, conflated_node_687015806(0)] {
+        let mut kr = conflated_node_687015806(0);
+        kr.address_context = Some(AddressContext {
+            country: Some(region("KR", Some(884), false)),
+            state: Some(State {
+                code: None,
+                wikidata_id: None,
+                near_border: false,
+                osm_tag: Some(OsmTag {
+                    key: "addr:province".to_string(),
+                    value: "광주광역시".to_string(),
+                    expected: true,
+                }),
+            }),
+        });
+        for mut cf in [ch, gb, conflated_node_687015806(0), kr] {
             cf.osm = None; // an ATP-only row
             writer.write(ParquetRow::from_conflated(cf, &pool)?, 0.5)?;
         }
@@ -1754,6 +1858,14 @@ mod tests {
             [false, false]
         );
         assert!(near_border(state).next().expect("row 0"));
+        assert!(state.is_valid(3) && code.is_null(3));
+        let osm_tag = state.column_by_name("osm_tag").expect("osm_tag");
+        let osm_tag = osm_tag.as_struct();
+        assert!(osm_tag.is_null(0) && osm_tag.is_valid(3));
+        let column = |name| osm_tag.column_by_name(name).expect("column of osm_tag");
+        assert_eq!(column("key").as_string::<i32>().value(3), "addr:province");
+        assert_eq!(column("value").as_string::<i32>().value(3), "광주광역시");
+        assert!(column("expected").as_boolean().value(3));
         Ok(())
     }
 
