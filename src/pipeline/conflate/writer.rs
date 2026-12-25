@@ -26,7 +26,7 @@ use std::{
 
 use super::ConflatedFeature;
 use super::address::{Address, address_line};
-use super::address_context::{AddressContext, Region, State};
+use super::address_context::{AddressContext, City, Region, State};
 use super::similar::Similar;
 use super::warning::Warning;
 use crate::{
@@ -98,6 +98,7 @@ pub struct ParquetWriter {
     context_present: NullBufferBuilder,
     context_country: RegionBuilder,
     context_state: StateBuilder,
+    context_city: CityBuilder,
 
     warnings: ListBuilder<StructBuilder>,
 }
@@ -388,6 +389,78 @@ fn osm_tag_fields() -> arrow_schema::Fields {
     .into()
 }
 
+/// Builds the city of `address.context`: its `wikidata_id`, its
+/// `names` by language, and its `osm_tag`.
+struct CityBuilder {
+    present: NullBufferBuilder,
+    wikidata_ids: StringBuilder,
+    names: MapBuilder<StringBuilder, StringBuilder>,
+    osm_tag_present: NullBufferBuilder,
+    osm_tag_keys: StringBuilder,
+    osm_tag_values: StringBuilder,
+}
+
+impl CityBuilder {
+    fn new(capacity: usize) -> CityBuilder {
+        CityBuilder {
+            present: NullBufferBuilder::new(capacity),
+            wikidata_ids: StringBuilder::with_capacity(capacity, 0),
+            names: ParquetWriter::new_key_value_map_builder(capacity),
+            osm_tag_present: NullBufferBuilder::new(capacity),
+            osm_tag_keys: StringBuilder::with_capacity(capacity, 0),
+            osm_tag_values: StringBuilder::with_capacity(capacity, 0),
+        }
+    }
+
+    fn append(&mut self, city: Option<&City>) -> Result<()> {
+        self.present.append(city.is_some());
+        self.wikidata_ids
+            .append_option(city.and_then(|c| c.wikidata_id).map(|id| format!("Q{id}")));
+        for (lang, name) in city.map(|c| c.names.as_slice()).unwrap_or_default() {
+            self.names.keys().append_value(lang);
+            self.names.values().append_value(name);
+        }
+        // A null city has an empty map, as the field is not nullable.
+        self.names.append(true)?;
+        let tag = city.and_then(|c| c.osm_tag.as_ref());
+        self.osm_tag_present.append(tag.is_some());
+        self.osm_tag_keys
+            .append_value(tag.map(|t| t.key.as_str()).unwrap_or_default());
+        self.osm_tag_values
+            .append_value(tag.map(|t| t.value.as_str()).unwrap_or_default());
+        Ok(())
+    }
+
+    fn finish(&mut self, fields: arrow_schema::Fields) -> Result<StructArray> {
+        let osm_tag = StructArray::try_new(
+            city_osm_tag_fields(),
+            vec![
+                Arc::new(self.osm_tag_keys.finish()) as ArrayRef,
+                Arc::new(self.osm_tag_values.finish()) as ArrayRef,
+            ],
+            self.osm_tag_present.finish(),
+        )?;
+        Ok(StructArray::try_new(
+            fields,
+            vec![
+                Arc::new(self.wikidata_ids.finish()) as ArrayRef,
+                Arc::new(self.names.finish()) as ArrayRef,
+                Arc::new(osm_tag) as ArrayRef,
+            ],
+            self.present.finish(),
+        )?)
+    }
+}
+
+/// The fields of `address.context.city.osm_tag`.
+fn city_osm_tag_fields() -> arrow_schema::Fields {
+    vec![
+        Field::new("key", DataType::Utf8, false),
+        Field::new("value", DataType::Utf8, false),
+    ]
+    .into()
+}
+
 /// Whether ATP's tag `key=value` is the unsplit address line that
 /// `atp.address_line` carries, so that `atp.tags` leaves it out.
 /// `addr:street` is a tag that OSM has too, so it stays, even when it
@@ -649,6 +722,7 @@ impl ParquetWriter {
             context_present: NullBufferBuilder::new(max_rows_per_group),
             context_country: RegionBuilder::new(max_rows_per_group),
             context_state: StateBuilder::new(max_rows_per_group),
+            context_city: CityBuilder::new(max_rows_per_group),
             warnings: crate::pipeline::warning::list_builder(),
         })
     }
@@ -679,13 +753,15 @@ impl ParquetWriter {
     }
 
     /// Appends `address.context`: null without a context, and in it
-    /// `country` and `state` null if unknown.
-    fn append_context(&mut self, context: Option<&AddressContext>) {
+    /// `country`, `state` and `city` null if unknown.
+    fn append_context(&mut self, context: Option<&AddressContext>) -> Result<()> {
         self.context_present.append(context.is_some());
         self.context_country
             .append(context.and_then(|c| c.country.as_ref()));
         self.context_state
             .append(context.and_then(|c| c.state.as_ref()));
+        self.context_city
+            .append(context.and_then(|c| c.city.as_ref()))
     }
 
     fn new_key_value_map_builder(capacity: usize) -> MapBuilder<StringBuilder, StringBuilder> {
@@ -904,7 +980,7 @@ impl ParquetWriter {
                 self.address_tags.append(false)?;
             }
         }
-        self.append_context(row.address_context.as_ref());
+        self.append_context(row.address_context.as_ref())?;
 
         crate::pipeline::warning::append(&mut self.warnings, &row.warnings);
 
@@ -1149,11 +1225,13 @@ impl ParquetWriter {
         };
         let country_struct = self.context_country.finish(child_fields("country"))?;
         let state_struct = self.context_state.finish(child_fields("state"))?;
+        let city_struct = self.context_city.finish(child_fields("city"))?;
         let context_struct = StructArray::try_new(
             context_fields.clone(),
             vec![
                 Arc::new(country_struct) as ArrayRef,
                 Arc::new(state_struct) as ArrayRef,
+                Arc::new(city_struct) as ArrayRef,
             ],
             self.context_present.finish(),
         )?;
@@ -1558,7 +1636,7 @@ mod schema {
         // `conflate::address`.
         // `context` is what a formatter needs besides, looked up at the
         // feature's location: for now, the country and the state, by
-        // ISO 3166 code and Wikidata item. See
+        // ISO 3166 code and Wikidata item, and the city. See
         // `conflate::address_context`.
         // `address` is null if there is neither.
         let country = Field::new_struct(
@@ -1582,7 +1660,19 @@ mod schema {
             ],
             NULLABLE,
         );
-        let context = Field::new_struct("context", vec![country, state], NULLABLE);
+        // The unit that OSM's features name in `addr:city`, with its
+        // names by BCP 47 language tag, and `osm_tag`, how OSM spells
+        // it there, if learned. See `conflate::address_context`.
+        let city = Field::new_struct(
+            "city",
+            vec![
+                Field::new("wikidata_id", DataType::Utf8, NULLABLE),
+                new_key_value_field("names"),
+                Field::new_struct("osm_tag", super::city_osm_tag_fields(), NULLABLE),
+            ],
+            NULLABLE,
+        );
+        let context = Field::new_struct("context", vec![country, state, city], NULLABLE);
         let address = Field::new_struct(
             "address",
             vec![new_key_value_field("tags"), context],
@@ -1768,6 +1858,7 @@ mod tests {
     /// empty tags; a row with neither gets none.
     #[test]
     fn writes_address_context() -> Result<()> {
+        use super::super::address_context::CityTag;
         use super::super::state_table::OsmTag;
         use arrow::array::{Array, AsArray};
         use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
@@ -1789,11 +1880,23 @@ mod tests {
                 near_border: true,
                 osm_tag: None,
             }),
+            city: Some(City {
+                wikidata_id: Some(72),
+                names: vec![
+                    ("de".to_string(), "Zürich".to_string()),
+                    ("fr".to_string(), "Zurich".to_string()),
+                ],
+                osm_tag: Some(CityTag {
+                    key: "addr:city".to_string(),
+                    value: "Zürich".to_string(),
+                }),
+            }),
         });
         let mut gb = conflated_node_687015806(0);
         gb.address_context = Some(AddressContext {
             country: Some(region("GB", None, false)),
             state: None,
+            city: None,
         });
         let mut kr = conflated_node_687015806(0);
         kr.address_context = Some(AddressContext {
@@ -1807,6 +1910,11 @@ mod tests {
                     value: "광주광역시".to_string(),
                     expected: true,
                 }),
+            }),
+            city: Some(City {
+                wikidata_id: None,
+                names: vec![("und".to_string(), "광산구".to_string())],
+                osm_tag: None,
             }),
         });
         for mut cf in [ch, gb, conflated_node_687015806(0), kr] {
@@ -1866,6 +1974,33 @@ mod tests {
         assert_eq!(column("key").as_string::<i32>().value(3), "addr:province");
         assert_eq!(column("value").as_string::<i32>().value(3), "광주광역시");
         assert!(column("expected").as_boolean().value(3));
+        let city = context.column_by_name("city").expect("city").as_struct();
+        assert!(city.is_valid(0) && city.is_null(1) && city.is_null(2) && city.is_valid(3));
+        let column = |name| city.column_by_name(name).expect("column of city");
+        let wikidata = column("wikidata_id");
+        let wikidata = wikidata.as_string::<i32>();
+        assert_eq!(wikidata.value(0), "Q72");
+        assert!(wikidata.is_null(3));
+        let names = column("names");
+        let names = names.as_map();
+        let entries = |row: usize| {
+            let entries = names.value(row);
+            let keys = entries.column(0).as_string::<i32>().clone();
+            let values = entries.column(1).as_string::<i32>().clone();
+            (0..keys.len())
+                .map(|i| (keys.value(i).to_string(), values.value(i).to_string()))
+                .collect::<Vec<_>>()
+        };
+        let pair = |k: &str, v: &str| (k.to_string(), v.to_string());
+        assert_eq!(entries(0), [pair("de", "Zürich"), pair("fr", "Zurich")]);
+        assert_eq!(entries(1), []);
+        assert_eq!(entries(3), [pair("und", "광산구")]);
+        let osm_tag = column("osm_tag");
+        let osm_tag = osm_tag.as_struct();
+        assert!(osm_tag.is_valid(0) && osm_tag.is_null(3));
+        let column = |name| osm_tag.column_by_name(name).expect("column of osm_tag");
+        assert_eq!(column("key").as_string::<i32>().value(0), "addr:city");
+        assert_eq!(column("value").as_string::<i32>().value(0), "Zürich");
         Ok(())
     }
 

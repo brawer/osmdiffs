@@ -1404,8 +1404,8 @@ fn send_row(
         Some(table) => table.units_at(lat, lng, &mut crate::tables::AdminLookupStats::default()),
         None => Vec::new(),
     };
-    // Near a border, the feature's own `addr:country` and `addr:state`
-    // pick among the units found: OSM's, or else ATP's.
+    // Near a border, the feature's own `addr:country`, `addr:state` and
+    // `addr:city` pick among the units found: OSM's, or else ATP's.
     let atp_tags: Vec<(&str, &str)> = atp
         .tags
         .iter()
@@ -1416,7 +1416,8 @@ fn send_row(
         .map(address_context::Hints::from_tags)
         .unwrap_or_default()
         .or(address_context::Hints::from_tags(&atp_tags));
-    let address_context = address_context::AddressContext::at(lat, lng, &units, hints);
+    let address_context =
+        address_context::AddressContext::at(lat, lng, &units, rows.admin_units.city_names(), hints);
     let conflated = ConflatedFeature {
         atp: Some(atp.deep_clone()),
         osm: feature,
