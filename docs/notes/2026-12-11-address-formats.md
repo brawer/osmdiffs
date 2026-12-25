@@ -3426,7 +3426,19 @@ Scripts: `address-france/` in the project files.
   number, a range, or one address each.
 - **Initials**: `Avenue P.V. Couturier`, `R P VAILLANT COUTURIER` and
   `Rue J.Macé` for `Paul Vaillant-Couturier` and `Jean Macé`, as in
-  Slovakia.
+  Slovakia. Handled since
+  [#1310](https://github.com/brawer/osmdiffs/issues/1310), everywhere
+  but in Czechia and Slovakia, which have a rule of their own: if no
+  street fits otherwise and the line has an initial or a word cut
+  short with a dot (`Parv.`), each such word may stand for a word of
+  OSM's name that it starts, word by word. A street type that
+  libpostal's dictionaries abbreviate may be so at the start or end
+  (`R`, `AV`, `BD`), and at least one other word must be the same.
+  In the run on Île-de-France of 22 December with AllThePlaces of 19
+  December, 118 more addresses find their street (`R P VAILLANT
+  COUTURIER` → `Rue Paul Vaillant-Couturier`, `AV F ET IRENE JOLIOT
+  CURIE` → `Avenue Frédéric et Irène Joliot-Curie`, `Parv. de la
+  Défense` → `Parvis de la Défense`), and none loses it.
 - **A dot after the number**: `632. AVENUE DE PROVENCE`.
 - **`B` is not always `bis`**: in `14 B Rue de Macéria`, OSM has `14
   ter`, in `3 A RUE DES MARRONNIERS` `3 B`. The spiders that mean `bis`

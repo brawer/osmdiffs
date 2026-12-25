@@ -13,7 +13,7 @@
 //! [Sk:Adresy](https://wiki.openstreetmap.org/wiki/Sk:Adresy) and
 //! "Czechia and Slovakia" in `docs/notes/2026-12-11-address-formats.md`.
 
-use crate::matchers::street::match_key;
+use crate::matchers::street::{NameWord, name_words, same_shortened_words};
 
 /// The words that mark a *číslo popisné* in a line, folded to
 /// lowercase without spaces and dots: `č.p.`, `č. p.`, `čp.`, `čís.
@@ -156,37 +156,11 @@ const TITLES: &[&str] = &[
     "arm",
 ];
 
-/// A word cut short, as signs do with long names, keeps at least this
-/// many letters: `Osvoboz.` for `Osvobozených`, `Vít.` for
-/// `Vítězslava`.
-const MIN_TRUNCATED_CHARS: usize = 3;
-
-/// A folded word of a street name, and whether the name cut it short:
-/// `pol` of `Osvoboz. pol. vězňů`, written with a dot after at least
-/// [MIN_TRUNCATED_CHARS] letters. A [TITLES] word is no such word.
-struct StreetWord {
-    word: String,
-    truncated: bool,
-}
-
-/// The folded words of a street name without the [STREET_WORDS] at its
-/// start or end and without [TITLES], if something is left.
-fn czech_street_words(name: &str) -> Vec<StreetWord> {
-    let mut words: Vec<StreetWord> = Vec::new();
-    for token in name.split_whitespace() {
-        let folded = match_key(token);
-        let mut parts: Vec<&str> = folded.split(' ').filter(|w| !w.is_empty()).collect();
-        let last = parts.pop();
-        let dot = token.trim_end_matches([',', ';']).ends_with('.');
-        for word in parts.into_iter().chain(last) {
-            let truncated =
-                dot && Some(word) == last && word.chars().count() >= MIN_TRUNCATED_CHARS;
-            words.push(StreetWord {
-                word: word.to_string(),
-                truncated,
-            });
-        }
-    }
+/// The [NameWord]s of a Czech or Slovak street name without the
+/// [STREET_WORDS] at its start or end and without [TITLES], if
+/// something is left.
+fn czech_street_words(name: &str) -> Vec<NameWord> {
+    let mut words = name_words(name);
     words.retain(|w| !TITLES.contains(&w.word.as_str()));
     if words.len() > 1 && STREET_WORDS.contains(&words[0].word.as_str()) {
         words.remove(0);
@@ -201,40 +175,14 @@ fn czech_street_words(name: &str) -> Vec<StreetWord> {
 /// may be the OSM street `osm`, as a fallback when the usual street
 /// matching found none: with or without `ul.` or `ulica` (`Sklárska
 /// ul.` for `Sklárska`), with or without a title (`gen.`, `Dr.`), and
-/// with the first names as initials (`A. Bernoláka` for `Antona
-/// Bernoláka`, `M.R.Štefánika` for `Milana Rastislava Štefánika`). At
-/// least one word that is no initial must be the same, so that `A. B.`
-/// matches nothing. Either name may also cut words short, as OSM's
-/// `Osvoboz. pol. vězňů` for `Osvobozených politických vězňů` and
-/// `Vít. Nezvala` for `Vítězslava Nezvala`, with a dot after at least
-/// three letters; here too, one word that is no initial must be the
-/// same.
+/// with words shortened as [same_shortened_words] allows: first names
+/// as initials (`A. Bernoláka` for `Antona Bernoláka`, `M.R.Štefánika`
+/// for `Milana Rastislava Štefánika`), and words that either name cuts
+/// short, as OSM's `Osvoboz. pol. vězňů` for `Osvobozených politických
+/// vězňů`. At least one word that is no initial must be the same, so
+/// that `A. B.` matches nothing.
 pub(crate) fn same_czech_street(written: &str, osm: &str) -> bool {
-    let (a, b) = (czech_street_words(written), czech_street_words(osm));
-    if a.is_empty() || a.len() != b.len() {
-        return false;
-    }
-    let initial = |w: &str| w.chars().count() == 1 && w.chars().all(char::is_alphabetic);
-    // `short`, cut short, is the start of `long`.
-    let cut = |short: &StreetWord, long: &StreetWord| {
-        short.truncated
-            && long.word.chars().count() > short.word.chars().count()
-            && long.word.starts_with(short.word.as_str())
-    };
-    let mut full_word = false;
-    for (x, y) in a.iter().zip(&b) {
-        if x.word == y.word {
-            full_word |= !initial(&x.word);
-        } else if !(initial(&x.word)
-            && y.word.chars().count() > 1
-            && y.word.starts_with(x.word.as_str()))
-            && !cut(x, y)
-            && !cut(y, x)
-        {
-            return false;
-        }
-    }
-    full_word
+    same_shortened_words(&czech_street_words(written), &czech_street_words(osm), true)
 }
 
 #[cfg(test)]
