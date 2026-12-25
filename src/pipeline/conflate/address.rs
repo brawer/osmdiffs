@@ -354,6 +354,18 @@ pub(super) struct Counts {
     /// Found in Czechia or Slovakia once the first parts of the line,
     /// such as `Praha 10, Záběhlice`, were left out.
     czech_tail: AtomicU64,
+    /// Found in Czechia or Slovakia with a single house number, to which
+    /// an OSM address on that street nearby gave the other number; see
+    /// [Streets::find_house_number].
+    czech_other_number: AtomicU64,
+    /// ... or with a single number that OSM's addresses nearby have
+    /// both as one's `addr:streetnumber` and another's
+    /// `addr:conscriptionnumber`, so it stays alone.
+    czech_number_ambiguous: AtomicU64,
+    /// Found in Czechia or Slovakia with both numbers, in the order
+    /// that OSM's addresses on that street nearby have them, which is
+    /// the other way round: `218/669` for OSM's `669/218`.
+    czech_swapped: AtomicU64,
     /// Found with `addr:place`, and the matched OSM feature has the
     /// same `addr:place`.
     osm_same_place: AtomicU64,
@@ -445,6 +457,10 @@ pub(super) struct Streets<'a> {
     /// for streets that the street-name index doesn't know; see
     /// [Streets::find_street].
     addr_streets: Option<StreetTable<'a>>,
+    /// The house-number index, the addresses of OSM's nodes and ways
+    /// in Czechia and Slovakia with both numbers; see
+    /// [Streets::find_house_number].
+    house_numbers: Option<StreetTable<'a>>,
     counts: Counts,
 }
 
@@ -459,6 +475,7 @@ impl<'a> Streets<'a> {
             admin: None,
             places: None,
             addr_streets: None,
+            house_numbers: None,
             counts: Counts::default(),
         }
     }
@@ -481,6 +498,13 @@ impl<'a> Streets<'a> {
     /// for streets that only OSM's addresses name.
     pub(super) fn with_addr_streets(mut self, addr_streets: Option<StreetTable<'a>>) -> Self {
         self.addr_streets = addr_streets;
+        self
+    }
+
+    /// With `house_numbers`, the house-number index of `import_osm`,
+    /// for the other number of a single number in Czechia and Slovakia.
+    pub(super) fn with_house_numbers(mut self, house_numbers: Option<StreetTable<'a>>) -> Self {
+        self.house_numbers = house_numbers;
         self
     }
 
@@ -1560,7 +1584,14 @@ impl<'a> Streets<'a> {
         village: bool,
         conscription: bool,
     ) -> Vec<(String, String)> {
-        let numbers = czech_numbers(&osm_housenumber(atp, housenumber), village, conscription);
+        let mut housenumber = osm_housenumber(atp, housenumber);
+        if name.0 == "addr:street"
+            && let Some(found) =
+                self.find_house_number(atp, &name.1, &housenumber, village, conscription)
+        {
+            housenumber = found;
+        }
+        let numbers = czech_numbers(&housenumber, village, conscription);
         if numbers.iter().any(|(k, _)| *k == "addr:streetnumber") {
             self.counts.czech_numbers.fetch_add(1, Ordering::Relaxed);
         }
@@ -1571,6 +1602,82 @@ impl<'a> Streets<'a> {
             .collect();
         tags.sort();
         tags
+    }
+
+    /// Both numbers of the house `housenumber` on `street` near `atp`, in
+    /// Czechia or Slovakia, as OSM's addresses there have them (see
+    /// [crate::pipeline::osm::house_numbers_path]), if they differ from
+    /// `housenumber`:
+    ///
+    /// - A single number is OSM's `addr:streetnumber` or its
+    ///   `addr:conscriptionnumber`, if just one address on the street
+    ///   nearby has it so: `5` gives `18/5`, and `18` does too. If one
+    ///   address has it as its street number and another as its
+    ///   conscription number, it stays alone. After a marker such as
+    ///   `č.p.` (`conscription`), only the conscription number counts.
+    /// - Two numbers that OSM only has the other way round, and not as
+    ///   written, are swapped: `218/669` gives `669/218`.
+    fn find_house_number(
+        &self,
+        atp: &Place,
+        street: &str,
+        housenumber: &str,
+        village: bool,
+        conscription: bool,
+    ) -> Option<String> {
+        let table = self.house_numbers.as_ref()?;
+        if village {
+            return None;
+        }
+        let on_street = || {
+            table
+                .near_cell(CellID(atp.s2_cell_id))
+                .filter(move |row| row.name == street)
+                .filter_map(|row| row.match_name.split_once('/'))
+        };
+        if let Some((first, second)) = housenumber.split_once('/') {
+            let mut as_written = false;
+            let mut swapped = false;
+            for (c, s) in on_street() {
+                as_written |= c == first && s.eq_ignore_ascii_case(second);
+                swapped |= c == second && s.eq_ignore_ascii_case(first);
+            }
+            if swapped && !as_written {
+                self.counts.czech_swapped.fetch_add(1, Ordering::Relaxed);
+                return Some(format!("{second}/{first}"));
+            }
+            return None;
+        }
+        let (mut by_street, mut by_conscription) = (None, None);
+        let (mut several_street, mut several_conscription) = (false, false);
+        for (c, s) in on_street() {
+            let numbers = (c, s);
+            if !conscription && s.eq_ignore_ascii_case(housenumber) {
+                several_street |= by_street.is_some_and(|n| n != numbers);
+                by_street = Some(numbers);
+            }
+            if c == housenumber {
+                several_conscription |= by_conscription.is_some_and(|n| n != numbers);
+                by_conscription = Some(numbers);
+            }
+        }
+        let (c, s) = match (by_street, by_conscription) {
+            // `5/5`
+            (Some(a), Some(b)) if a == b && !several_street && !several_conscription => a,
+            (Some(_), Some(_)) => {
+                self.counts
+                    .czech_number_ambiguous
+                    .fetch_add(1, Ordering::Relaxed);
+                return None;
+            }
+            (Some(n), None) if !several_street => n,
+            (None, Some(n)) if !several_conscription => n,
+            _ => return None,
+        };
+        self.counts
+            .czech_other_number
+            .fetch_add(1, Ordering::Relaxed);
+        Some(format!("{c}/{s}"))
     }
 
     /// The `addr:place` that OSM's addresses near `atp` give to the
@@ -2587,6 +2694,9 @@ impl<'a> Streets<'a> {
             czech_numbers = get(&c.czech_numbers),
             czech_street = get(&c.czech_street),
             czech_tail = get(&c.czech_tail),
+            czech_other_number = get(&c.czech_other_number),
+            czech_number_ambiguous = get(&c.czech_number_ambiguous),
+            czech_swapped = get(&c.czech_swapped),
             osm_same_place = get(&c.osm_same_place),
             osm_other_place = get(&c.osm_other_place),
             milestone = get(&c.milestone),
@@ -4470,6 +4580,121 @@ mod tests {
         assert_eq!(c.czech_place.load(Ordering::Relaxed), 4);
         assert_eq!(c.czech_numbers.load(Ordering::Relaxed), 2);
         assert_eq!(c.czech_tail.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn test_czech_house_numbers() {
+        let dir = tempfile::tempdir().unwrap();
+        // Bratislava, with Kláštorná ulica and Hlavná, whose numbers
+        // OSM's addresses there give, and Nepomucká, whose OSM
+        // addresses have only one number.
+        let (lat, lng) = (48.14, 17.11);
+        let streets = Streets::new(
+            Some(table(
+                dir.path(),
+                &[
+                    (lat, lng, "Kláštorná ulica", "Kláštorná ulica"),
+                    (lat, lng, "Hlavná", "Hlavná"),
+                    (lat, lng, "Krnovská", "Krnovská"),
+                    (lat, lng, "Nepomucká", "Nepomucká"),
+                ],
+            )),
+            None,
+        )
+        .with_house_numbers(Some(table_at(
+            dir.path(),
+            "house-numbers.table",
+            &[
+                (lat, lng, "Kláštorná ulica", "18/5"),
+                (lat, lng, "Kláštorná ulica", "20/7a"),
+                (lat, lng, "Kláštorná ulica", "5/9"),
+                (lat, lng, "Hlavná", "695/2"),
+                (lat, lng, "Hlavná", "701/2"),
+                (lat, lng, "Hlavná", "33/33"),
+                (lat, lng, "Krnovská", "669/218"),
+                (lat + 0.1, lng, "Kláštorná ulica", "40/41"),
+            ],
+        )));
+        let lookup = |line: &str| {
+            streets.lookup(&place(
+                lat,
+                lng,
+                &[("addr:country", "SK"), ("addr:street_address", line)],
+            ))
+        };
+        let both = |street: &str, c: &str, s: &str| {
+            Lookup::Found(vec![
+                ("addr:conscriptionnumber".to_string(), c.to_string()),
+                ("addr:housenumber".to_string(), format!("{c}/{s}")),
+                ("addr:street".to_string(), street.to_string()),
+                ("addr:streetnumber".to_string(), s.to_string()),
+            ])
+        };
+        let single =
+            |street: &str, n: &str| tags(&[("addr:housenumber", n), ("addr:street", street)]);
+        // The street number, or the conscription number, of one house.
+        assert_eq!(
+            lookup("Kláštorná ulica 7a"),
+            both("Kláštorná ulica", "20", "7a")
+        );
+        assert_eq!(
+            lookup("Kláštorná ulica 7A"),
+            both("Kláštorná ulica", "20", "7a")
+        );
+        assert_eq!(
+            lookup("Kláštorná ulica 20"),
+            both("Kláštorná ulica", "20", "7a")
+        );
+        assert_eq!(lookup("Hlavná 695"), both("Hlavná", "695", "2"));
+        assert_eq!(lookup("Hlavná 33"), both("Hlavná", "33", "33"));
+        // One house's street number and another's conscription number.
+        assert_eq!(lookup("Kláštorná ulica 5"), single("Kláštorná ulica", "5"));
+        // The street number of two houses.
+        assert_eq!(lookup("Hlavná 2"), single("Hlavná", "2"));
+        // After `č.p.`, only the conscription number.
+        assert_eq!(
+            lookup("Kláštorná ulica č.p. 5"),
+            tags(&[
+                ("addr:conscriptionnumber", "5"),
+                ("addr:housenumber", "5/9"),
+                ("addr:street", "Kláštorná ulica"),
+                ("addr:streetnumber", "9"),
+            ])
+        );
+        // Not on another street, nor far away, nor unknown.
+        assert_eq!(lookup("Nepomucká 5"), single("Nepomucká", "5"));
+        assert_eq!(
+            lookup("Kláštorná ulica 41"),
+            single("Kláštorná ulica", "41")
+        );
+        assert_eq!(
+            lookup("Kláštorná ulica 99"),
+            single("Kláštorná ulica", "99")
+        );
+        // Swapped, but not if OSM has them as written.
+        assert_eq!(lookup("Krnovská 218/669"), both("Krnovská", "669", "218"));
+        assert_eq!(lookup("Krnovská 669/218"), both("Krnovská", "669", "218"));
+        assert_eq!(
+            lookup("Kláštorná ulica 9/5"),
+            both("Kláštorná ulica", "5", "9")
+        );
+        assert_eq!(lookup("Hlavná 2/695"), both("Hlavná", "695", "2"));
+        let c = &streets.counts;
+        assert_eq!(c.czech_other_number.load(Ordering::Relaxed), 6);
+        assert_eq!(c.czech_number_ambiguous.load(Ordering::Relaxed), 1);
+        assert_eq!(c.czech_swapped.load(Ordering::Relaxed), 3);
+        // Not outside Czechia and Slovakia.
+        assert_eq!(
+            streets.lookup(&place(
+                lat,
+                lng,
+                &[
+                    ("addr:country", "AT"),
+                    ("addr:street_address", "Hlavná 695")
+                ],
+            )),
+            single("Hlavná", "695")
+        );
     }
 
     #[test]

@@ -779,7 +779,8 @@ fn prune_nodes<'a>(
     let neighbourhood_nodes_path = streets::neighbourhood_nodes_path(workdir);
     let place_nodes_path = streets::place_nodes_path(workdir);
     let addr_street_nodes_path = streets::addr_street_nodes_path(workdir);
-    let output_paths: [&Path; 8] = [
+    let house_number_nodes_path = streets::house_number_nodes_path(workdir);
+    let output_paths: [&Path; 9] = [
         &keep_nodes_path,
         &coords_path,
         &strings_path,
@@ -788,6 +789,7 @@ fn prune_nodes<'a>(
         &neighbourhood_nodes_path,
         &place_nodes_path,
         &addr_street_nodes_path,
+        &house_number_nodes_path,
     ];
     if output_paths.iter().all(|p| p.exists()) {
         let input_modified = reader
@@ -832,6 +834,7 @@ fn prune_nodes<'a>(
         let (neighbourhood_tx, neighbourhood_rx) = sync_channel::<(u64, String)>(64 * 1024);
         let (place_tx, place_rx) = sync_channel::<(u64, String, String)>(64 * 1024);
         let (addr_street_tx, addr_street_rx) = sync_channel::<(u64, String)>(64 * 1024);
+        let (house_number_tx, house_number_rx) = sync_channel::<(u64, String, String)>(64 * 1024);
         let producer = s.spawn(|| reader.send_node_blobs(blob_tx));
 
         let strings_tx_1 = strings_tx.clone(); // ownership moved into consumer
@@ -862,6 +865,11 @@ fn prune_nodes<'a>(
                         if let Some(street) = streets::addr_street(node.tags.iter().copied()) {
                             let cell = streets::cell(node.lat, node.lon);
                             addr_street_tx.send((cell, street.to_string()))?;
+                            if let Some((street, numbers)) =
+                                streets::house_number(node.tags.iter().copied())
+                            {
+                                house_number_tx.send((cell, street.to_string(), numbers))?;
+                            }
                         }
                         for (cell, name, key) in
                             streets::place_rows(node.lat, node.lon, node.tags.iter().copied())
@@ -964,6 +972,19 @@ fn prune_nodes<'a>(
             std::fs::rename(&tmp, &addr_street_nodes_path)?;
             Ok(())
         });
+        let house_number_writer = s.spawn(|| {
+            use std::io::Write;
+            let mut tmp = house_number_nodes_path.clone();
+            tmp.add_extension("tmp");
+            let mut out = std::io::BufWriter::new(File::create(&tmp)?);
+            for (cell, street, numbers) in house_number_rx {
+                writeln!(out, "{cell}\t{street}\t{numbers}")?;
+            }
+            out.flush()?;
+            drop(out);
+            std::fs::rename(&tmp, &house_number_nodes_path)?;
+            Ok(())
+        });
         let street_coords_writer = s.spawn(|| {
             CoordTable::create(
                 street_coords_rx.into_iter(),
@@ -1013,6 +1034,9 @@ fn prune_nodes<'a>(
         addr_street_writer
             .join()
             .expect("panic in addr_street_writer")?;
+        house_number_writer
+            .join()
+            .expect("panic in house_number_writer")?;
         keep_nodes_writer
             .join()
             .expect("panic in keep_nodes_writer")?;

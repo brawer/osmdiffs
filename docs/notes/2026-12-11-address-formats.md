@@ -3047,6 +3047,8 @@ Slovakia (by `addr:country`, or else by its location):
   it may be either number. After `č.p.`, `čp.`, `CP.` or `s. č.`, it
   is the *číslo popisné*, and gives `addr:conscriptionnumber` too;
   the marker counts as understood.
+- But OSM's addresses on that street nearby may tell which number it
+  is, and the other one; see "House numbers from OSM" below.
 - If no street of the line's name is nearby, but OSM's addresses
   nearby give that name as `addr:place` (from the
   neighbourhood-name index), the address is `addr:place`, as OSM
@@ -3147,25 +3149,70 @@ change. Over all features of the two runs, not just the samples:
 
 ### Not yet handled
 
-- **Single numbers.** `Hlavná 8` where OSM has `2/8`. The building
-  around the matched feature, or OSM's addresses on that street, would
-  say which number it is and give the other; that needs an index of
-  OSM's house numbers, which `import_osm` doesn't build. Until then,
-  such an address shouldn't be suggested where the building already
-  has one.
+- **Single numbers.** `Hlavná 8` where OSM has `2/8`. Handled since
+  [#1307](https://github.com/brawer/osmdiffs/issues/1307) where OSM's
+  addresses nearby have both numbers; see "House numbers from OSM".
+  Where they don't, such an address shouldn't be suggested if the
+  building already has one.
 - **`Praha 12` as a place.** In these runs `Praha` was not a place
   around many features in Prague, so `Praha 12` stays unparsed in
   615 Packeta lines. Other towns (`Brno 2`) work. I haven't found out
   why.
 - **Swapped numbers.** `Krnovská 218/669` and `Branišovská 43/233`
-  where OSM has `669/218` and `233/43`, a handful of lines. They now
-  give swapped `addr:conscriptionnumber` and `addr:streetnumber`.
+  where OSM has `669/218` and `233/43`. Handled since #1307 where
+  OSM's addresses nearby have them; see "House numbers from OSM".
 - **Abbreviations in OSM.** `Osvoboz. pol. vězňů`, `Vít. Nezvala`
   and `Čsl. armády` are OSM's names; ATP writes them out.
 - **Evidence numbers.** `č. ev.` (`addr:provisionalnumber`, 10% of
   OSM's Czech addresses) is rare in ATP and not handled.
 - Shops, malls and hosts in brackets (`(Kaufland)`, `OC Futurum`)
   stay unparsed, as elsewhere.
+
+### House numbers from OSM
+
+Since [#1307](https://github.com/brawer/osmdiffs/issues/1307),
+`import_osm` builds a house-number index (`osm-house-numbers.table`)
+of the OSM nodes and ways that have an `addr:street`, an
+`addr:conscriptionnumber` of digits and an `addr:streetnumber` of
+digits with at most one letter, and no `addr:housenumber` other than
+the two together. Only Czech and Slovak addresses are tagged so. Like
+the address-street index, it files each address in its S2 cell of
+about 1 km, a way at its first node, and `conflate` looks at the cell
+of the feature and the eight around it. For an address on a street in
+Czechia or Slovakia:
+
+- A single number that just one of OSM's addresses on that street
+  nearby has as its `addr:streetnumber`, or just one as its
+  `addr:conscriptionnumber`, gives both: `Kláštorná ulica 5` gives
+  `18/5` and `Kláštorná ulica 18` does too. If one address has it as
+  its street number and another as its conscription number, or two
+  addresses as the same one, it stays alone. After `č.p.` only the
+  conscription number counts.
+- Two numbers that OSM's addresses there only have the other way
+  round are swapped: `Krnovská 218/669` gives `669/218`.
+
+In the openstreetmap.fr extracts of 22 December 2026, the index has
+540,506 rows for Czechia (16.2 MB) and 733,714 for Slovakia (22.5 MB).
+On the planet, it should be about 40 MB, since few addresses
+elsewhere have both numbers.
+
+Run on these extracts with AllThePlaces of 19 December, against the
+run without the index. The reference is OSM's nearest address within
+60 m of the feature, if it is on the same street; it often is a
+neighbouring house, so *neither* is not always wrong. *Was right*
+is mostly a feature whose nearest OSM address has the single number
+alone, inside or beside a building that has both.
+
+| | CZ single | CZ swapped | SK single | SK swapped |
+|---|---:|---:|---:|---:|
+| changed | 1,928 | 100 | 3,830 | 51 |
+| ... now as the reference | 1,205 | 69 | 2,113 | 30 |
+| ... as the reference before | 145 | 2 | 144 | 0 |
+| ... neither | 286 | 17 | 862 | 15 |
+| ... no reference on the street | 292 | 12 | 711 | 6 |
+
+69 Czech and 345 Slovak single numbers stayed alone because OSM's
+addresses nearby have them as both kinds of number.
 
 ## France
 

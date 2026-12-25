@@ -437,8 +437,12 @@ OpenStreetMap tags them there. A village without streets numbers its
 houses by the first alone: if no street nearby has the name of
 `Stankovany 133`, but OpenStreetMap's addresses nearby give it as
 `addr:place`, `address` has `addr:place`, and the number as
-`addr:conscriptionnumber` and `addr:housenumber`. See "Czechia and
-Slovakia" in [the note on address formats](../notes/2026-12-11-address-formats.md).
+`addr:conscriptionnumber` and `addr:housenumber`. A single number on a
+street (`Kláštorná ulica 5`) gets the other number from OpenStreetMap's
+addresses on that street nearby, if just one of them has it as one of
+its two numbers (`18/5`); two numbers that they only have the other
+way round are swapped. See "Czechia and Slovakia" in [the note on
+address formats](../notes/2026-12-11-address-formats.md).
 
 ```text
 {"tags": {"addr:conscriptionnumber": "122", "addr:housenumber": "122/10", "addr:street": "Nepomucká", "addr:streetnumber": "10"}}

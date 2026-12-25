@@ -116,6 +116,61 @@ pub(super) fn addr_street_nodes_path(workdir: &Path) -> PathBuf {
     workdir.join("osm-prune.addr-street-nodes")
 }
 
+/// Path, within `workdir`, of the house-number index, a [StreetTable]
+/// of the addresses of OSM's nodes and ways in Czechia and Slovakia
+/// that have both an `addr:conscriptionnumber` and an
+/// `addr:streetnumber`, by S2 cell: `name` is the `addr:street`, and
+/// `match_name` the two numbers as `1503/9`; see [house_number].
+/// `conflate` asks it which of the two numbers a single number on that
+/// street is, and gives the other one too: `Kláštorná ulica 5` where
+/// OSM has `18/5` nearby
+/// ([brawer/osmdiffs#1307](https://github.com/brawer/osmdiffs/issues/1307)).
+pub(crate) fn house_numbers_path(workdir: &Path) -> PathBuf {
+    workdir.join("osm-house-numbers.table")
+}
+
+/// Path, within `workdir`, of the [house_number]s of nodes, one
+/// `cell\tstreet\tnumbers` line each, which `prune.rs` collects while
+/// it reads the nodes anyway.
+pub(super) fn house_number_nodes_path(workdir: &Path) -> PathBuf {
+    workdir.join("osm-prune.house-number-nodes")
+}
+
+/// The `addr:street` and the two numbers, as `1503/9`, of an OSM
+/// element with `tags`, if it has an `addr:conscriptionnumber` of
+/// digits, an `addr:streetnumber` of digits with at most one letter
+/// after them, and no `addr:housenumber` other than the two together.
+/// Only Czech and Slovak addresses are tagged so, and nothing else
+/// needs checking for the country.
+pub(super) fn house_number<'t>(
+    tags: impl Iterator<Item = (&'t str, &'t str)>,
+) -> Option<(&'t str, String)> {
+    let (mut street, mut conscription, mut number, mut house) = (None, None, None, None);
+    for (key, value) in tags {
+        let value = value.trim();
+        match key {
+            "addr:street" => street = Some(value),
+            "addr:conscriptionnumber" => conscription = Some(value),
+            "addr:streetnumber" => number = Some(value),
+            "addr:housenumber" => house = Some(value),
+            _ => {}
+        }
+    }
+    let (street, conscription, number) = (street?, conscription?, number?);
+    let digits = |s: &str| !s.is_empty() && s.len() <= 6 && s.bytes().all(|b| b.is_ascii_digit());
+    let letter = number.trim_start_matches(|c: char| c.is_ascii_digit());
+    let numbers = format!("{conscription}/{number}");
+    let ok = !street.is_empty()
+        && !street.contains(['\t', '\n', '\r'])
+        && digits(conscription)
+        && !conscription.starts_with('0')
+        && digits(&number[..number.len() - letter.len()])
+        && letter.chars().count() <= 1
+        && letter.chars().all(char::is_alphabetic)
+        && house.is_none_or(|h| h.eq_ignore_ascii_case(&numbers));
+    ok.then_some((street, numbers))
+}
+
 /// How many of OSM's addresses in a cell of the address-street index
 /// need to have an `addr:street` for it to go into the index.
 pub(crate) const MIN_ADDRESSES_PER_STREET: usize = 2;
@@ -626,6 +681,8 @@ pub(super) fn build<'a>(
     let place_nodes = place_nodes_path(workdir);
     let addr_out = addr_streets_path(workdir);
     let addr_nodes = addr_street_nodes_path(workdir);
+    let hn_out = house_numbers_path(workdir);
+    let hn_nodes = house_number_nodes_path(workdir);
     let mut addr_counted = addr_out.clone();
     addr_counted.add_extension("counted");
     let coords = &prunings.street_coords;
@@ -634,7 +691,8 @@ pub(super) fn build<'a>(
         && nb_out.exists()
         && places_out.exists()
         && addr_out.exists()
-        && earliest_modified(&[&out, &nb_out, &places_out, &addr_out])?
+        && hn_out.exists()
+        && earliest_modified(&[&out, &nb_out, &places_out, &addr_out, &hn_out])?
             >= reader
                 .modified()?
                 .max(coords.modified()?)
@@ -642,6 +700,7 @@ pub(super) fn build<'a>(
                 .max(earliest_modified(&[&nb_nodes])?)
                 .max(earliest_modified(&[&place_nodes])?)
                 .max(earliest_modified(&[&addr_nodes])?)
+                .max(earliest_modified(&[&hn_nodes])?)
     {
         return StreetTable::open(&out);
     }
@@ -655,6 +714,7 @@ pub(super) fn build<'a>(
     let mut table: Option<StreetTable> = None;
     let mut nb_table: Option<StreetTable> = None;
     let mut places_table: Option<StreetTable> = None;
+    let mut hn_table: Option<StreetTable> = None;
     thread::scope(|s| {
         let progress_bar = &progress_bar;
         let num_workers = usize::from(thread::available_parallelism()?);
@@ -663,6 +723,7 @@ pub(super) fn build<'a>(
         let (nb_tx, nb_rx) = sync_channel::<(u64, String, String)>(64 * 1024);
         let (places_tx, places_rx) = sync_channel::<(u64, String, String)>(64 * 1024);
         let (addr_tx, addr_rx) = sync_channel::<(u64, String)>(64 * 1024);
+        let (hn_tx, hn_rx) = sync_channel::<(u64, String, String)>(64 * 1024);
         let producer = s.spawn(|| reader.send_way_blobs(blob_tx));
         // The place nodes, from the node pass of prune.
         let place_nodes_reader = s.spawn(move || {
@@ -706,6 +767,21 @@ pub(super) fn build<'a>(
             }
             Ok(())
         });
+        // The house numbers of nodes, from the node pass of prune.
+        let hn_tx_nodes = hn_tx.clone();
+        let hn_nodes_reader = s.spawn(move || {
+            for line in BufReader::new(File::open(&hn_nodes)?).lines() {
+                let line = line?;
+                let mut fields = line.splitn(3, '\t');
+                if let (Some(cell), Some(street), Some(numbers)) =
+                    (fields.next(), fields.next(), fields.next())
+                    && let std::result::Result::Ok(cell) = cell.parse::<u64>()
+                {
+                    hn_tx_nodes.send((cell, street.to_string(), numbers.to_string()))?;
+                }
+            }
+            Ok(())
+        });
         let consumer = s.spawn(move || {
             blob_rx.into_iter().par_bridge().try_for_each(|blob| {
                 let data = blob.into_data(); // decompress
@@ -733,6 +809,9 @@ pub(super) fn build<'a>(
                             .and_then(|id| coords.get(id as u64))
                     {
                         addr_tx.send((cell(c.y, c.x), street.to_string()))?;
+                        if let Some((street, numbers)) = house_number(way.tags()) {
+                            hn_tx.send((cell(c.y, c.x), street.to_string(), numbers))?;
+                        }
                     }
                     let name = street_name(way.tags());
                     let relation_names = relations.names(way.id);
@@ -814,6 +893,15 @@ pub(super) fn build<'a>(
             )?);
             Ok(())
         });
+        let hn_writer = s.spawn(|| {
+            hn_table = Some(StreetTable::create(
+                hn_rx.into_iter(),
+                workdir,
+                &hn_out,
+                EXTERNAL_SORT_CHUNK_BYTES / 8,
+            )?);
+            Ok(())
+        });
         let places_writer = s.spawn(|| {
             places_table = Some(StreetTable::create(
                 places_rx.into_iter(),
@@ -826,6 +914,10 @@ pub(super) fn build<'a>(
         writer.join().expect("panic in writer")?;
         nb_writer.join().expect("panic in neighbourhood writer")?;
         places_writer.join().expect("panic in place writer")?;
+        hn_writer.join().expect("panic in house-number writer")?;
+        hn_nodes_reader
+            .join()
+            .expect("panic in house-number nodes reader")?;
         addr_counter
             .join()
             .expect("panic in address-street counter")?;
@@ -887,6 +979,13 @@ pub(super) fn build<'a>(
         names = addr_table.string_count(),
         bytes = std::fs::metadata(&addr_out)?.len();
         "built address-street index"
+    );
+    let hn_table = hn_table.expect("house-number table");
+    log::info!(
+        rows = hn_table.len(),
+        names = hn_table.string_count(),
+        bytes = std::fs::metadata(&hn_out)?.len();
+        "built house-number index"
     );
     Ok(table)
 }
@@ -1154,6 +1253,54 @@ mod tests {
         assert_eq!(street(&[("addr:street", " ")]), None);
         assert_eq!(street(&[("addr:street", "Main\tSt")]), None);
         assert_eq!(street(&[("addr:place", "Aksai")]), None);
+    }
+
+    #[test]
+    fn test_house_number() {
+        let hn = |tags: &[(&'static str, &'static str)]| house_number(tags.iter().copied());
+        let both = [
+            ("addr:street", "Kláštorná ulica"),
+            ("addr:conscriptionnumber", "18"),
+            ("addr:streetnumber", "5"),
+        ];
+        assert_eq!(hn(&both), Some(("Kláštorná ulica", "18/5".to_string())));
+        let mut with_house = both.to_vec();
+        with_house.push(("addr:housenumber", "18/5"));
+        assert_eq!(
+            hn(&with_house),
+            Some(("Kláštorná ulica", "18/5".to_string()))
+        );
+        assert_eq!(
+            hn(&[
+                ("addr:street", "Nepomucká"),
+                ("addr:conscriptionnumber", "3209"),
+                ("addr:streetnumber", "5f"),
+            ]),
+            Some(("Nepomucká", "3209/5f".to_string()))
+        );
+        // A house number other than the two together.
+        let mut other = both.to_vec();
+        other.push(("addr:housenumber", "7"));
+        assert_eq!(hn(&other), None);
+        // Not both numbers, or not of the Czech kind.
+        assert_eq!(hn(&both[..2]), None);
+        assert_eq!(hn(&[both[1], both[2]]), None);
+        assert_eq!(
+            hn(&[
+                ("addr:street", "Nepomucká"),
+                ("addr:conscriptionnumber", "12a"),
+                ("addr:streetnumber", "5"),
+            ]),
+            None
+        );
+        assert_eq!(
+            hn(&[
+                ("addr:street", "Nepomucká"),
+                ("addr:conscriptionnumber", "12"),
+                ("addr:streetnumber", "5/1"),
+            ]),
+            None
+        );
     }
 
     #[test]
