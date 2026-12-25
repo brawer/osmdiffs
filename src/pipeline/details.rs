@@ -723,8 +723,8 @@ fn address(batch: &RecordBatch, row: usize) -> Result<Option<Address>> {
 /// The value at `row` of `array` as JSON, for the address context,
 /// which will grow
 /// ([brawer/osmdiffs#1324](https://github.com/brawer/osmdiffs/issues/1324)):
-/// a struct as an object without its null fields, `None` if null or of
-/// a type it doesn't know.
+/// a struct as an object without its null fields, a map with string
+/// keys as an object, `None` if null or of a type it doesn't know.
 fn to_json(array: &dyn Array, row: usize) -> Option<Value> {
     if array.is_null(row) {
         return None;
@@ -736,6 +736,17 @@ fn to_json(array: &dyn Array, row: usize) -> Option<Value> {
             for (field, column) in fields.iter().zip(array.columns()) {
                 if let Some(value) = to_json(column.as_ref(), row) {
                     object.insert(field.name().clone(), value);
+                }
+            }
+            Value::Object(object)
+        }
+        DataType::Map(..) => {
+            let entries = array.as_map().value(row);
+            let keys = entries.column(0).as_string_opt::<i32>()?;
+            let mut object = Map::new();
+            for (i, key) in keys.iter().enumerate() {
+                if let (Some(key), Some(value)) = (key, to_json(entries.column(1).as_ref(), i)) {
+                    object.insert(key.to_string(), value);
                 }
             }
             Value::Object(object)
@@ -1464,6 +1475,26 @@ mod tests {
             to_json(&context, 1),
             Some(serde_json::json!({"country": {"wikidata_id": "Q39", "near_border": true}}))
         );
+        // A map, such as a city's names, is an object.
+        let mut names = arrow::array::MapBuilder::new(
+            None,
+            arrow::array::StringBuilder::new(),
+            arrow::array::StringBuilder::new(),
+        );
+        for (lang, name) in [("de", "Biel"), ("fr", "Bienne")] {
+            names.keys().append_value(lang);
+            names.values().append_value(name);
+        }
+        names.append(true)?;
+        names.append(true)?;
+        names.append(false)?;
+        let names = names.finish();
+        assert_eq!(
+            to_json(&names, 0),
+            Some(serde_json::json!({"de": "Biel", "fr": "Bienne"}))
+        );
+        assert_eq!(to_json(&names, 1), Some(serde_json::json!({})));
+        assert_eq!(to_json(&names, 2), None);
         Ok(())
     }
 

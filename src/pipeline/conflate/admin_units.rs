@@ -231,6 +231,12 @@ impl<'a> AdminUnits<'a> {
         self.table.as_ref()
     }
 
+    /// What OSM's own `addr:city` values say, if learned; see
+    /// [Self::set_city_names].
+    pub(super) fn city_names(&self) -> Option<&CityNames> {
+        self.cities.as_ref()
+    }
+
     /// From now on, [Self::observe] compares ATP's `addr:state` and
     /// `addr:province` to `conventions`.
     pub(super) fn set_state_conventions(&mut self, conventions: StateConventions) {

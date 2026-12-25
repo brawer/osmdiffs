@@ -84,6 +84,12 @@ address                                      STRUCT, nullable — null without t
         key   UTF8                           non-null ("addr:state" | "addr:province")
         value UTF8                           non-null, such as "CA" or "東京都"
         expected BOOLEAN                     non-null — whether addresses in OSM usually have the tag
+    city      STRUCT                         nullable — the unit that OSM's addr:city names, see below
+      wikidata_id UTF8                       nullable, such as "Q72"
+      names   MAP<UTF8, UTF8>                non-null map — by BCP 47 language tag, such as {"de": "Zürich"}
+      osm_tag STRUCT                         nullable — how OSM spells it, where we learned it, see below
+        key   UTF8                           non-null ("addr:city")
+        value UTF8                           non-null, such as "Biel/Bienne"
 
 warnings      LIST<STRUCT>                   non-null, mostly empty — what a reviewer should check, see below
   code        UTF8                           non-null, such as "side_nearby"
@@ -627,7 +633,7 @@ besides its tags. It is looked up at the centroid of the OpenStreetMap
 feature, or for rows without one at the centroid of the AllThePlaces
 feature, which is usually less accurate. `deletion_candidate` rows,
 which have no AllThePlaces feature, have none yet. For now, it has the
-country and the state; more fields will follow.
+country, the state and the city; more fields will follow.
 
 ```text
 {"country": {"code": "CH", "wikidata_id": "Q39", "near_border": false},
@@ -635,6 +641,10 @@ country and the state; more fields will follow.
 {"country": {"code": "JP", "wikidata_id": "Q17", "near_border": false},
  "state": {"code": "JP-13", "wikidata_id": "Q1490", "near_border": false,
            "osm_tag": {"key": "addr:province", "value": "東京都", "expected": true}}}
+{"country": {"code": "CH", "wikidata_id": "Q39", "near_border": false},
+ "state": {"code": "CH-BE", "wikidata_id": "Q11911", "near_border": false},
+ "city": {"wikidata_id": "Q1034", "names": {"de": "Biel", "fr": "Bienne"},
+          "osm_tag": {"key": "addr:city", "value": "Biel/Bienne"}}}
 ```
 
 `country.code` comes from the country borders that the pipeline has
@@ -679,6 +689,28 @@ found too. So it means within about 200 m of the border, and false
 further away. A state is also near its border where the country is,
 since a country's border is a state border too. A formatter might
 then prefer the feature's own `addr:*` tags over the context.
+
+`city` is the boundary that OpenStreetMap's own addresses name in
+`addr:city` around the location, which differs by country and even
+within one: the municipality in Germany, but Berlin as a whole, not
+its districts; the city of Zürich, not its canton. We learn it from
+OpenStreetMap's features: a boundary counts if at least 10 features
+with `addr:city` lie in it and at least half of them name it. Of
+those around the location, `city` is the most local one, or a
+`place=*` area if no boundary counts. So boundaries where few features
+have `addr:city`, as in many villages, give no `city`. Where several
+are found, as within about 200 m of the border between two cities,
+the feature's own `addr:city` picks one, the OpenStreetMap feature's
+or else the AllThePlaces feature's; without it, `city` is the most
+local one if it is the only one at its level, and null otherwise.
+Unlike the country and state, `city` has no `near_border`.
+
+`city.names` are the boundary's `name:<lang>` tags, by their language
+tag, such as `fr` for `name:fr`. A boundary that has only a `name`
+gives it under `und`, the BCP 47 tag for an undetermined language.
+`city.osm_tag` is how OpenStreetMap's features there spell it in
+`addr:city`, the spelling that most of them use, if at least three
+do; it may differ from all `names`, as `Biel/Bienne` does.
 
 ## Warnings
 
