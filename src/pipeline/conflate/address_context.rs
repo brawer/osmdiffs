@@ -1,8 +1,8 @@
 //! The spatial context of a feature's address, for `address.context` in
 //! `conflated.parquet`: what a formatter needs to write the address
 //! besides the feature's own `addr:*` tags. For now, that is the
-//! country and the state, each with its code and Wikidata item; more is
-//! to come.
+//! country and the state, each with its code and Wikidata item, and for
+//! the state how OSM tags it; more is to come.
 //!
 //! It is looked up at the centroid of the matched OSM feature, or else
 //! at the location of the AllThePlaces feature, which is usually less
@@ -15,6 +15,10 @@
 //! that country, at the lowest `admin_level` that has one: the canton
 //! in Switzerland (`CH-ZH`), the state in the United States (`US-CA`),
 //! the region in France (`FR-ARA`), not the département (`FR-01`).
+//! Where the [state_table] knows which units addresses name, it is one
+//! of those instead: in the Philippines the province (`PH-CAV`), not the
+//! region (`PH-40`). Such a unit counts even without a code of its
+//! country, such as Puerto Rico, a state of its own in OSM's addresses.
 //!
 //! The admin units' polygons are grown by up to 200 m, so near a border
 //! two units may be found. There, OSM asks mappers to set `addr:country`
@@ -23,6 +27,7 @@
 //! that picks one, the state, or the country's Wikidata item, is left
 //! out rather than guessed.
 
+use super::state_table::{self, OsmTag};
 use crate::matchers::street::match_key;
 use crate::tables::AdminUnit;
 use crate::utils::countries::country;
@@ -70,21 +75,37 @@ pub(super) struct AddressContext {
     /// The country, by its ISO 3166-1 alpha-2 code, such as `CH`.
     pub(super) country: Option<Region>,
     /// The state, by its ISO 3166-2 code, such as `CH-ZH`.
-    pub(super) state: Option<Region>,
+    pub(super) state: Option<State>,
 }
 
-/// A country or state in an [AddressContext].
+/// A country in an [AddressContext].
 #[derive(
     Clone, Debug, Default, PartialEq, Eq, deepsize::DeepSizeOf, serde::Deserialize, serde::Serialize,
 )]
 pub(super) struct Region {
-    /// Its ISO 3166 code.
+    /// Its ISO 3166-1 alpha-2 code.
     pub(super) code: String,
     /// The number of its Wikidata item, such as 39 for `Q39`.
     pub(super) wikidata_id: Option<u64>,
     /// Whether the point lies within about 200 m of its border, where
-    /// another country or state was found too; see [near_border].
+    /// another country was found too; see [near_border].
     pub(super) near_border: bool,
+}
+
+/// A state in an [AddressContext].
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, deepsize::DeepSizeOf, serde::Deserialize, serde::Serialize,
+)]
+pub(super) struct State {
+    /// Its ISO 3166-2 code, if its boundary in OSM has one.
+    pub(super) code: Option<String>,
+    /// The number of its Wikidata item, such as 11943 for `Q11943`.
+    pub(super) wikidata_id: Option<u64>,
+    /// Whether the point lies within about 200 m of its border, where
+    /// another state was found too; see [near_border].
+    pub(super) near_border: bool,
+    /// The tag that names it in OSM, if the [state_table] says.
+    pub(super) osm_tag: Option<OsmTag>,
 }
 
 impl AddressContext {
@@ -152,30 +173,83 @@ fn country_wikidata_id(code: &str, units: &[AdminUnit]) -> Option<u64> {
 
 /// The state among `units` in the country `code`, if need be the one
 /// that `hint` names; see the module documentation.
-fn state(code: &str, units: &[AdminUnit], hint: Option<&str>) -> Option<Region> {
-    let prefix = format!("{code}-");
-    let states: Vec<(u8, &str, &AdminUnit)> = units
-        .iter()
-        .filter_map(|u| {
-            let level = u.admin_level().filter(|l| *l > 2)?;
-            let iso = u.iso3166_2().filter(|c| c.starts_with(&prefix))?;
-            Some((level, iso, u))
-        })
-        .collect();
-    let level = states.iter().map(|(l, ..)| *l).min()?;
-    let mut found: Vec<&(u8, &str, &AdminUnit)> =
-        states.iter().filter(|(l, ..)| *l == level).collect();
-    if unique(found.iter().map(|(_, iso, _)| *iso)).is_none()
+fn state(code: &str, units: &[AdminUnit], hint: Option<&str>) -> Option<State> {
+    let country: Option<[u8; 2]> = code.as_bytes().try_into().ok();
+    let mut found = states(code, country.and_then(state_table::kind), units);
+    // Two units with the same code are the same state.
+    let id = |u: &&AdminUnit| {
+        (
+            u.iso3166_2().map(str::to_string),
+            u.iso3166_2().is_none().then(|| u.feature_id()),
+        )
+    };
+    if unique(found.iter().map(id)).is_none()
         && let Some(hint) = hint
     {
-        found.retain(|(_, iso, unit)| names(hint, iso, unit));
+        found.retain(|unit| names(hint, unit));
     }
-    let iso = unique(found.iter().map(|(_, iso, _)| *iso))?;
-    Some(Region {
-        code: iso.to_string(),
-        wikidata_id: unique(found.iter().filter_map(|(.., u)| u.wikidata_id())),
-        near_border: near_border(units, level),
+    let (iso, _) = unique(found.iter().map(id))?;
+    Some(State {
+        code: iso,
+        wikidata_id: unique(found.iter().filter_map(|u| u.wikidata_id())),
+        near_border: near_border(units, found.first()?.admin_level()?),
+        osm_tag: unique(
+            found
+                .iter()
+                .filter_map(|u| state_table::osm_tag(country?, u)),
+        ),
     })
+}
+
+/// The units among `units` that may be the state in the country `code`:
+/// those of `kind`, the kind that its addresses name, if known. If there
+/// are none, those with an ISO 3166-2 code of the country, at the lowest
+/// `admin_level` that has one.
+fn states<'a, 't>(
+    code: &str,
+    kind: Option<&str>,
+    units: &'a [AdminUnit<'t>],
+) -> Vec<&'a AdminUnit<'t>> {
+    let has_code = |u: &AdminUnit| {
+        u.iso3166_2()
+            .and_then(|iso| iso.split_once('-'))
+            .is_some_and(|(country, _)| country == code)
+    };
+    // Puerto Rico is `US-PR`, in the United States.
+    let is_country = |u: &AdminUnit| {
+        u.iso3166_2()
+            .and_then(|iso| iso.split_once('-'))
+            .is_some_and(|(_, subdivision)| subdivision == code)
+    };
+    if let Some(kind) = kind {
+        let of_kind = |wanted: &dyn Fn(&AdminUnit) -> bool| -> Vec<&'a AdminUnit<'t>> {
+            units
+                .iter()
+                .filter(|u| u.kind() == kind && wanted(u))
+                .collect()
+        };
+        for wanted in [
+            &has_code as &dyn Fn(&AdminUnit) -> bool,
+            &is_country,
+            &|u: &AdminUnit| u.iso3166_2().is_none(),
+        ] {
+            let found = of_kind(wanted);
+            if !found.is_empty() {
+                return found;
+            }
+        }
+    }
+    let coded = || {
+        units
+            .iter()
+            .filter_map(|u| Some((u.admin_level().filter(|l| *l > 2)?, u)))
+            .filter(|(_, u)| has_code(u))
+    };
+    let level = coded().map(|(level, _)| level).min();
+    coded()
+        .filter(|(l, _)| Some(*l) == level)
+        .map(|(_, u)| u)
+        .collect()
 }
 
 /// Whether `units` has several units at `admin_level` that might be the
@@ -198,13 +272,13 @@ fn near_border(units: &[AdminUnit], admin_level: u8) -> bool {
 }
 
 /// Whether `hint`, a value of `addr:state` or `addr:province`, names the
-/// state `unit` with the ISO 3166-2 code `iso`: as that code (`CH-ZH`),
-/// its part after the country (`ZH`), or one of the unit's names.
-fn names(hint: &str, iso: &str, unit: &AdminUnit) -> bool {
-    let subdivision = iso.split_once('-').map_or(iso, |(_, s)| s);
-    hint.eq_ignore_ascii_case(iso)
-        || hint.eq_ignore_ascii_case(subdivision)
-        || unit.match_key(&match_key(hint)).is_some()
+/// state `unit`: as its ISO 3166-2 code (`CH-ZH`), the part after the
+/// country (`ZH`), or one of the unit's names.
+fn names(hint: &str, unit: &AdminUnit) -> bool {
+    unit.iso3166_2().is_some_and(|iso| {
+        let subdivision = iso.split_once('-').map_or(iso, |(_, s)| s);
+        hint.eq_ignore_ascii_case(iso) || hint.eq_ignore_ascii_case(subdivision)
+    }) || unit.match_key(&match_key(hint)).is_some()
 }
 
 /// The one value of `values`, or `None` if there are none or several
@@ -326,10 +400,11 @@ mod tests {
             context(47.37, 8.54),
             AddressContext {
                 country: ch.clone(),
-                state: Some(Region {
-                    code: "CH-ZH".into(),
+                state: Some(State {
+                    code: Some("CH-ZH".into()),
                     wikidata_id: Some(11943),
                     near_border: false,
+                    osm_tag: None,
                 }),
             }
         );
@@ -351,7 +426,7 @@ mod tests {
             let context = AddressContext::new(Some("CH"), &units, hints);
             context.and_then(|c| c.state)
         };
-        let code = |state| hinted(state).map(|s| s.code);
+        let code = |state| hinted(state).and_then(|s| s.code);
         assert_eq!(code("AG").as_deref(), Some("CH-AG"));
         assert_eq!(code("ch-zh").as_deref(), Some("CH-ZH"));
         assert_eq!(code("ZÜRICH").as_deref(), Some("CH-ZH"));
@@ -387,6 +462,94 @@ mod tests {
                 }),
                 state: None,
             })
+        );
+        Ok(())
+    }
+
+    /// Where the state table has the country, the state is the unit that
+    /// its addresses name, with the tag.
+    #[test]
+    fn test_osm_tag() -> anyhow::Result<()> {
+        type Unit = (
+            &'static str,
+            &'static str,
+            Option<&'static str>,
+            Option<&'static str>,
+        );
+        let state = |country: &str, units: &[Unit]| -> anyhow::Result<Option<State>> {
+            let dir = TempDir::new()?;
+            let mut writer = AdminTableWriter::create(&dir.path().join("admin.table"), 1)?;
+            for (i, (kind, name, reference, iso)) in units.iter().enumerate() {
+                writer.add(&NewAdminUnit {
+                    feature_id: i as u64 + 1,
+                    kind,
+                    name,
+                    reference: *reference,
+                    localized: &[],
+                    keys: &[(&match_key(name), NameKind::Current, name)],
+                    wikidata_id: Some(i as u64 + 1),
+                    iso3166_1: None,
+                    iso3166_2: *iso,
+                    geometry: &square(0.0, 0.0, 1.0),
+                    covering: &[(CellID::from_face(0), false)],
+                })?;
+            }
+            let table = writer.finish()?;
+            let units = table.units_at(0.5, 0.5, &mut AdminLookupStats::default());
+            Ok(AddressContext::new(Some(country), &units, Hints::default()).and_then(|c| c.state))
+        };
+        let expect = |code: Option<&str>, wikidata_id, key: &str, value: &str| {
+            Some(State {
+                code: code.map(str::to_string),
+                wikidata_id: Some(wikidata_id),
+                near_border: false,
+                osm_tag: Some(OsmTag {
+                    key: key.to_string(),
+                    value: value.to_string(),
+                    expected: true,
+                }),
+            })
+        };
+        assert_eq!(
+            state("JP", &[("admin_level=4", "東京都", None, Some("JP-13"))])?,
+            expect(Some("JP-13"), 1, "addr:province", "東京都")
+        );
+        // The province, not the region, although both have a code.
+        let region = ("admin_level=3", "Calabarzon", None, Some("PH-40"));
+        assert_eq!(
+            state(
+                "PH",
+                &[region, ("admin_level=4", "Cavite", None, Some("PH-CAV"))]
+            )?,
+            expect(Some("PH-CAV"), 2, "addr:province", "Cavite")
+        );
+        // Without a province, the region, but no tag.
+        let only_region = state("PH", &[region])?.expect("state");
+        assert_eq!(only_region.code.as_deref(), Some("PH-40"));
+        assert_eq!(only_region.osm_tag, None);
+        // Coded as a part of another country, or not at all.
+        assert_eq!(
+            state(
+                "PR",
+                &[("admin_level=4", "Puerto Rico", Some("PR"), Some("US-PR"))]
+            )?,
+            expect(Some("US-PR"), 1, "addr:state", "PR")
+        );
+        assert_eq!(
+            state("KR", &[("admin_level=4", "광주광역시", None, None)])?,
+            expect(None, 1, "addr:province", "광주광역시")
+        );
+        // A state across the border, and one where the table has nothing.
+        assert_eq!(
+            state(
+                "US",
+                &[("admin_level=4", "Ontario", Some("ON"), Some("CA-ON"))]
+            )?,
+            None
+        );
+        assert_eq!(
+            state("FR", &[("admin_level=4", "Bretagne", None, None)])?,
+            None
         );
         Ok(())
     }
