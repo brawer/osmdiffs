@@ -94,7 +94,8 @@ use crate::matchers::address::{
     czech_numbers, number_then_village, same_czech_street, strip_conscription_marker,
 };
 use crate::matchers::street::{
-    StreetWords, match_key, same_but_trailing_direction, same_words, street_key,
+    StreetWords, has_shortened_words, match_key, name_words, same_but_trailing_direction,
+    same_shortened_street, same_words, street_key,
 };
 use crate::pipeline::osm::{PLACE_COARSE_LEVEL, PLACE_FINE_LEVEL};
 use crate::places::Place;
@@ -354,6 +355,9 @@ pub(super) struct Counts {
     /// Found in Czechia or Slovakia once the first parts of the line,
     /// such as `Praha 10, Záběhlice`, were left out.
     czech_tail: AtomicU64,
+    /// Found outside Czechia and Slovakia with initials or words cut
+    /// short; see [Streets::find_shortened_street].
+    shortened: AtomicU64,
     /// Found in Czechia or Slovakia with a single house number, to which
     /// an OSM address on that street nearby gave the other number; see
     /// [Streets::find_house_number].
@@ -1320,6 +1324,8 @@ impl<'a> Streets<'a> {
         let (mut found, mut loose) = find(street);
         if czech && matches!(found, Err(Lookup::NoStreet)) {
             found = self.find_czech_street(atp, street);
+        } else if matches!(found, Err(Lookup::NoStreet)) {
+            found = self.find_shortened_street(atp, street);
         }
         let mut street = street;
         // `Ηρώων Πολυτεχνείου 59 & Γλάδστωνος 2`, `Σοφοκλέους & Βικέλα 1`.
@@ -2078,6 +2084,37 @@ impl<'a> Streets<'a> {
         result
     }
 
+    /// The OSM name of the one street near `atp` that `street` names
+    /// with initials or words cut short, as [same_shortened_street]
+    /// allows: `Avenue P.V. Couturier` for `Avenue Paul
+    /// Vaillant-Couturier`. First among the roads, then among OSM's
+    /// addresses. Only if `street` has such words at all; in Czechia and
+    /// Slovakia, [Self::find_czech_street] does this and more
+    /// ([brawer/osmdiffs#1310](https://github.com/brawer/osmdiffs/issues/1310)).
+    fn find_shortened_street(&self, atp: &Place, street: &str) -> Result<&'a str, Lookup> {
+        let written = name_words(street);
+        if !has_shortened_words(&written) {
+            return Err(Lookup::NoStreet);
+        }
+        let cell = CellID(atp.s2_cell_id);
+        let same = |name: &str| same_shortened_street(&written, name);
+        let mut result = Err(Lookup::NoStreet);
+        for table in [self.table.as_ref(), self.addr_streets.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            match Self::find_in(table, cell, same, None) {
+                Ok(name) => {
+                    self.counts.shortened.fetch_add(1, Ordering::Relaxed);
+                    return Ok(name);
+                }
+                Err(Lookup::Ambiguous) => result = Err(Lookup::Ambiguous),
+                Err(_) => {}
+            }
+        }
+        result
+    }
+
     /// The OSM name of the one street near `atp` in Czechia or Slovakia
     /// that `street` names with or without `ul.`, `ulica` or a title,
     /// or with initials for first names; see [same_czech_street]. First
@@ -2694,6 +2731,7 @@ impl<'a> Streets<'a> {
             czech_numbers = get(&c.czech_numbers),
             czech_street = get(&c.czech_street),
             czech_tail = get(&c.czech_tail),
+            shortened = get(&c.shortened),
             czech_other_number = get(&c.czech_other_number),
             czech_number_ambiguous = get(&c.czech_number_ambiguous),
             czech_swapped = get(&c.czech_swapped),

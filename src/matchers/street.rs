@@ -565,6 +565,121 @@ pub(crate) fn street_key(s: &str) -> StreetWords {
     street_words(s).without_first(&["ul", "ulica"])
 }
 
+/// A word cut short, as signs do with long names, keeps at least this
+/// many letters: `Osvoboz.` for `Osvobozených`, `Vít.` for
+/// `Vítězslava`.
+const MIN_TRUNCATED_CHARS: usize = 3;
+
+/// A [match_key]ed word of a street name, and whether the name cut it
+/// short: `pol` of `Osvoboz. pol. vězňů`, written with a dot after at
+/// least [MIN_TRUNCATED_CHARS] letters; see [name_words].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct NameWord {
+    pub(crate) word: String,
+    pub(crate) truncated: bool,
+}
+
+/// The words of the street name `name`, as [match_key] folds them,
+/// each marked if the name cut it short; see [NameWord]. `J.Macé`
+/// gives `j` and `mace`, `Vaillant-Couturier` gives `vaillant` and
+/// `couturier`.
+pub(crate) fn name_words(name: &str) -> Vec<NameWord> {
+    let mut words = Vec::new();
+    for token in name.split_whitespace() {
+        let folded = match_key(token);
+        let mut parts: Vec<&str> = folded.split(' ').filter(|w| !w.is_empty()).collect();
+        let last = parts.pop();
+        let dot = token.trim_end_matches([',', ';']).ends_with('.');
+        for word in parts.into_iter().chain(last) {
+            let truncated =
+                dot && Some(word) == last && word.chars().count() >= MIN_TRUNCATED_CHARS;
+            words.push(NameWord {
+                word: word.to_string(),
+                truncated,
+            });
+        }
+    }
+    words
+}
+
+/// Whether a [NameWord] is a single letter, as an initial is.
+pub(crate) fn is_initial(word: &NameWord) -> bool {
+    let mut chars = word.word.chars();
+    chars.next().is_some_and(char::is_alphabetic) && chars.next().is_none()
+}
+
+/// Whether `written`, the [name_words] of a street as an address
+/// writes it, may be the words `osm` of a street in OSM, word by word,
+/// where words may be shortened: an initial of `written` stands for a
+/// word that it starts (`J.` for `Jean`, `P.V.` for `Paul Vaillant`),
+/// and a word that either side cut short for a longer word that it
+/// starts (`Vít.` for `Vítězslava`, `Osvoboz.` for `Osvobozených`). At
+/// least one word that is no initial must be the same on both sides,
+/// so that `A. B.` matches nothing; unless `types_count`, a word of
+/// libpostal's dictionaries, such as `rue`, doesn't count for that.
+pub(crate) fn same_shortened_words(
+    written: &[NameWord],
+    osm: &[NameWord],
+    types_count: bool,
+) -> bool {
+    if written.is_empty() || written.len() != osm.len() {
+        return false;
+    }
+    // `short` is the start of the longer `long`.
+    let starts = |short: &NameWord, long: &NameWord| {
+        long.word.chars().count() > short.word.chars().count()
+            && long.word.starts_with(short.word.as_str())
+    };
+    let mut full_word = false;
+    for (x, y) in written.iter().zip(osm) {
+        if x.word == y.word {
+            full_word |=
+                !is_initial(x) && (types_count || !DICTIONARY.phrases.contains_key(&x.word));
+        } else if !((is_initial(x) || x.truncated) && starts(x, y))
+            && !(y.truncated && starts(y, x))
+        {
+            return false;
+        }
+    }
+    full_word
+}
+
+/// Whether `written`, a street as an address writes it, is the OSM
+/// street `osm` with some words shortened, as [same_shortened_words]
+/// allows, as a fallback when the usual matching found none: `Avenue
+/// P.V. Couturier` for `Avenue Paul Vaillant-Couturier`, `Rue J.Macé`
+/// for `Rue Jean Macé`. A street type that libpostal's dictionaries
+/// abbreviate may be so on either side: `R P VAILLANT COUTURIER`,
+/// `Av. J. Jaurès`. Only if `written` has an initial or a word cut
+/// short at all, which [has_shortened_words] tells more cheaply.
+pub(crate) fn same_shortened_street(written: &[NameWord], osm: &str) -> bool {
+    let osm = name_words(osm);
+    if same_shortened_words(written, &osm, false) {
+        return true;
+    }
+    // The street type, at the start or the end, as the dictionaries
+    // spell it out: `r` and `av` for `rue` and `avenue`.
+    if written.len() != osm.len() || written.len() < 2 {
+        return false;
+    }
+    let same_type = |a: &NameWord, b: &NameWord| a.word == b.word || same_street(&a.word, &b.word);
+    let mut alike: Vec<NameWord> = written.to_vec();
+    let mut changed = false;
+    for i in [0, written.len() - 1] {
+        if written[i].word != osm[i].word && same_type(&written[i], &osm[i]) {
+            alike[i] = osm[i].clone();
+            changed = true;
+        }
+    }
+    changed && same_shortened_words(&alike, &osm, false)
+}
+
+/// Whether `written` has a word that [same_shortened_words] may take
+/// as shortened: an initial or a word cut short.
+pub(crate) fn has_shortened_words(written: &[NameWord]) -> bool {
+    written.iter().any(|w| w.truncated || is_initial(w))
+}
+
 /// Whether the [street_words] of `street` occur, in order and next to
 /// each other, in `text`, such as `Hauptstrasse` in `Hauptstr. 4, 8000
 /// Zürich`.
@@ -616,6 +731,36 @@ mod tests {
             assert_eq!(match_key(name), key, "{name}");
         }
         assert_eq!(MATCH_KEY_VERSION, 2);
+    }
+
+    #[test]
+    fn test_same_shortened_street() {
+        let same = |a: &str, b: &str| same_shortened_street(&name_words(a), b);
+        for (a, b) in [
+            ("Avenue P.V. Couturier", "Avenue Paul Vaillant-Couturier"),
+            ("R P VAILLANT COUTURIER", "Rue Paul Vaillant-Couturier"),
+            ("Rue J.Macé", "Rue Jean Macé"),
+            ("Av. J. Jaurès", "Avenue Jean Jaurès"),
+            ("Bd J. Jaurès", "Boulevard Jean Jaurès"),
+            ("A. Bernoláka", "Antona Bernoláka"),
+            ("Vítězslava Nezvala", "Vít. Nezvala"),
+        ] {
+            assert!(same(a, b), "{a} = {b}");
+        }
+        for (a, b) in [
+            // An initial on OSM's side only, or another one.
+            ("Rue Jean Macé", "Rue J. Macé"),
+            ("Rue J. Macé", "Rue Paul Macé"),
+            // No word that is no initial or street type the same.
+            ("Rue J. M.", "Rue Jean Macé"),
+            ("R. J. Macé", "Rue Jean Macé Prolongée"),
+            // Without a dot, `Vít` is no word cut short.
+            ("Vítězslava Nezvala", "Vít Nezvala"),
+        ] {
+            assert!(!same(a, b), "{a} ≠ {b}");
+        }
+        assert!(has_shortened_words(&name_words("Rue J.Macé")));
+        assert!(!has_shortened_words(&name_words("Rue Jean Macé")));
     }
 
     #[test]
