@@ -280,9 +280,15 @@ the company's website. Nothing that we may use can check them.
    `conflated.parquet` with `addr:neighbourhood` in OSM's spelling,
    `addr:block_number` and `addr:housenumber`. The run log counts how often this agrees with the matched OSM
    feature's own address.
-2. **Phase 1b, OSM's own blocks:** also read the short forms, when OSM
-   already has the same district, chōme and block nearby. This needs a
-   small index of OSM's Japanese addresses, built by `import_osm`.
+2. **Phase 1b, OSM's own blocks:** [#1358](https://github.com/brawer/osmdiffs/pull/1358).
+   Also read the short forms, when OSM already has the same district,
+   chōme and block nearby, in a small index of OSM's Japanese
+   addresses that `import_osm` builds. On the Japan extract, this
+   finds 42,415 more addresses, for 59,594 in all. In a sample of
+   1,000, 85% of those that ABR could check were in its 住居表示
+   table, against 92% for the explicit form. Most of the rest are
+   large buildings, such as stations, that ABR's house list leaves
+   out.
 3. **Ask the OSM Japan community** the questions below, and take
    their answers into phases 1 and 1b.
 4. **Turn on address suggestions for Japan,** once the community's
