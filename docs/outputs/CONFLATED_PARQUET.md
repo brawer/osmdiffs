@@ -96,6 +96,11 @@ address                                      STRUCT, nullable — null without t
       osm_tag STRUCT                         nullable — how OSM tags it, where we learned it
         key   UTF8                           non-null, such as "addr:neighbourhood" or "addr:suburb"
         value UTF8                           non-null, such as "Halkapınar Mahallesi"
+    postcode  STRUCT                         nullable — null where too few OSM addresses tell, see below
+      osm_tag STRUCT                         non-null — as for state
+        key   UTF8                           non-null ("addr:postcode")
+        value UTF8                           nullable — as OSM writes it, such as "8001", where found
+        expected BOOLEAN                     non-null — whether addresses in OSM usually have the tag
 
 warnings      LIST<STRUCT>                   non-null, mostly empty — what a reviewer should check, see below
   code        UTF8                           non-null, such as "side_nearby"
@@ -638,9 +643,9 @@ note on address formats.
 besides its tags. It is looked up at the centroid of the OpenStreetMap
 feature, or for rows without one at the centroid of the AllThePlaces
 feature, which is usually less accurate. `deletion_candidate` rows,
-which have no AllThePlaces feature, have none yet. For now, it has the
-country, the state, the city and, where addresses name one, the
-neighbourhood; more fields will follow.
+which have no AllThePlaces feature, have none yet. It has the
+country, the state, the city, where addresses name one the
+neighbourhood, and the postcode.
 
 ```text
 {"country": {"code": "CH", "wikidata_id": "Q39", "near_border": false},
@@ -651,7 +656,10 @@ neighbourhood; more fields will follow.
 {"country": {"code": "CH", "wikidata_id": "Q39", "near_border": false},
  "state": {"code": "CH-BE", "wikidata_id": "Q11911", "near_border": false},
  "city": {"wikidata_id": "Q1034", "names": {"de": "Biel", "fr": "Bienne"},
-          "osm_tag": {"key": "addr:city", "value": "Biel/Bienne"}}}
+          "osm_tag": {"key": "addr:city", "value": "Biel/Bienne"}},
+ "postcode": {"osm_tag": {"key": "addr:postcode", "value": "2502", "expected": true}}}
+{"country": {"code": "GB", "wikidata_id": "Q145", "near_border": false},
+ "postcode": {"osm_tag": {"key": "addr:postcode", "expected": true}}}
 ```
 
 `country.code` comes from the country borders that the pipeline has
@@ -744,6 +752,44 @@ units within the city: a boundary at a higher `admin_level` than the
 city's, or a `place=*` area. Its `names` and `osm_tag.value` are as
 for `city`. Neighbourhoods that OpenStreetMap maps only as place nodes,
 not as areas, give none.
+
+`postcode.osm_tag` has the same fields as `state.osm_tag`.
+`expected` is whether OpenStreetMap's addresses in the country usually
+have `addr:postcode`: whether at least half of its features with
+`addr:housenumber` have one. It is there even where no postcode was
+found, so the app can offer the tag; `postcode` is null only where the
+country has fewer than 100 features with `addr:housenumber`.
+
+`osm_tag.value` is the `addr:postcode` that OpenStreetMap's features around
+the location have, in the canonical form of the country's format, as
+OpenStreetMap writes it: `8001`, `1234 AB`, `20765-000`. Few countries
+map postcode areas as boundaries, so we learn them from the features:
+we look at the S2 cells around the location, of about 150 m, 300 m,
+600 m and 1.2 km, and take the first with at least three features
+that have a postcode. If at least three quarters of them have the same
+one, that is `osm_tag.value`. Otherwise the feature's own `addr:postcode`,
+the OpenStreetMap feature's or else the AllThePlaces feature's, picks
+one of theirs; without it, `value` is null. In the United States
+and Puerto Rico, a ZIP+4 code counts as its five-digit ZIP code.
+
+In some countries a postcode is a street, a block or a building, not
+an area: a British postcode has about 15 addresses, a Dutch one a side
+of a street, an Irish Eircode one address. A neighbour's postcode would
+then often be wrong. So a country gets a `value` only where its
+neighbouring features agree: among the cells of about 600 m with at
+least two features with a postcode, at least 80% of the features must
+have the most common postcode of their cell, over at least 100 such
+features. Elsewhere, and in countries whose postcode formats we don't
+know (see `src/matchers/address/postcode.rs`), `value` is null, but
+`expected` may still be true. The log line
+`admin units: OSM addr:postcode in XX` shows each country's agreement.
+
+A postcode is the same in every language, so unlike `city` it has no
+`names`. What differs by language and country is how an address
+writes it, which is up to the formatter: before or after the city, on
+which line, with a prefix such as `CH-` or `〒`, and what to call it
+(postcode, ZIP code, PIN, Eircode). In China and Japan, the
+local and the Latin address formats put it in different places.
 
 ## Warnings
 

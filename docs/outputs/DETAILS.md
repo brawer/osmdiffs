@@ -125,7 +125,7 @@ Readers must ignore fields they don't know, so that we can add some.
   and relations); fetch those from the OpenStreetMap API.
 * **`address`** is `address` of `conflated.parquet`: `tags`, the
   `addr:*` tags to write, and `context`, what was looked up at the
-  place, such as its country, state, city and neighbourhood, and how
+  place, such as its country, state, city, neighbourhood and postcode, and how
   OpenStreetMap tags them (`osm_tag`), without null fields. The `names`
   of the city and neighbourhood are an object by language tag. See
   [Address](CONFLATED_PARQUET.md#address).
