@@ -7,18 +7,6 @@ built in [#1356](https://github.com/brawer/osmdiffs/pull/1356).
 It replaces the Japan sketch in
 [`2026-12-08-address-splitting.md`](2026-12-08-address-splitting.md).*
 
-This note is for readers who don't know OSMDiffs: the OpenStreetMap
-Japan community, the OSMF Licensing Working Group (LWG), and
-contributors to this project. It explains:
-
-- what we're trying to do;
-- why addresses have to be split into parts;
-- how Japanese addresses are built;
-- how far the data already in OpenStreetMap (OSM) gets us;
-- which other datasets exist, and what their licences allow;
-- what we measured;
-- our plan, and what we would like to ask the community and the LWG.
-
 ## What OSMDiffs does
 
 [AllThePlaces](https://alltheplaces.xyz/) (ATP) is an open-source
@@ -28,8 +16,8 @@ such as their store finders. Each website has a small program, a
 *spider*, that reads it. ATP publishes the result every week under
 CC0. In
 [2023](https://osmfoundation.org/wiki/Licensing_Working_Group/Minutes/2023-08-14#Ticket%232023081110000064_%E2%80%94_First_party_websites_as_sources),
-the LWG confirmed that a company's own website is an acceptable
-source for OSM.
+the OSMF Licensing Working Group (LWG) confirmed that a company's own
+website is an acceptable source for OpenStreetMap (OSM).
 
 OSMDiffs compares ATP with OSM. When an ATP place and an OSM feature
 are the same place (a *match*), OSMDiffs suggests edits that fill in
@@ -290,8 +278,7 @@ the company's website. Nothing that we may use can check them.
    For a line in the explicit form `N番N号`, find the district among
    OSM's district names nearby, and fill the `address` column of
    `conflated.parquet` with `addr:neighbourhood` in OSM's spelling,
-   `addr:block_number` and `addr:housenumber`. No suggestions are made
-   yet. The run log counts how often this agrees with the matched OSM
+   `addr:block_number` and `addr:housenumber`. The run log counts how often this agrees with the matched OSM
    feature's own address.
 2. **Phase 1b, OSM's own blocks:** also read the short forms, when OSM
    already has the same district, chōme and block nearby. This needs a
