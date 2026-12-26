@@ -451,6 +451,20 @@ OpenStreetMap spells it there, with `Mahallesi` written out:
 {"tags": {"addr:housenumber": "12", "addr:neighbourhood": "Kiremitli Mahallesi", "addr:street": "Atatürk Caddesi"}}
 ```
 
+A Japanese address names no street, but a district, a block and a
+house number, as in `静岡県袋井市上山梨４丁目１番１号`. If the address
+writes the numbers as `N番N号`, and the district before them is the
+name of a district that OpenStreetMap knows within about 1.5 km,
+`address` has `addr:neighbourhood`, spelled as OpenStreetMap spells
+the district, and `addr:block_number` and `addr:housenumber` in ASCII
+digits. Short forms such as `4丁目1-1` aren't split yet, because they
+may be land-lot numbers; see [the note on Japanese
+addresses](../notes/2026-12-26-japanese-addresses.md).
+
+```text
+{"tags": {"addr:block_number": "1", "addr:housenumber": "1", "addr:neighbourhood": "上山梨四丁目"}}
+```
+
 In Czechia and Slovakia, a house number such as `122/10` names the
 building's *číslo popisné* and its *číslo orientační*, and `address`
 has them as `addr:conscriptionnumber` and `addr:streetnumber` too, as
