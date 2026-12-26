@@ -302,6 +302,28 @@ const KANJI_VARIANTS: &[(char, char)] = &[
     ('營', '営'),
 ];
 
+/// The simplified forms of traditional Chinese characters, from
+/// `traditional_simplified.tsv`, which is generated from Unicode
+/// CLDR's Traditional-Simplified transform.
+static SIMPLIFIED: LazyLock<HashMap<char, char>> = LazyLock::new(|| {
+    include_str!("traditional_simplified.tsv")
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .filter_map(|line| {
+            let mut chars = line.chars();
+            match (chars.next(), chars.next(), chars.next(), chars.next()) {
+                (Some(trad), Some('\t'), Some(simp), None) => Some((trad, simp)),
+                _ => None,
+            }
+        })
+        .collect()
+});
+
+/// `c` in its simplified Chinese form, or else `c`.
+fn simplified(c: char) -> char {
+    SIMPLIFIED.get(&c).copied().unwrap_or(c)
+}
+
 /// `c` in the form that [KANJI_VARIANTS] gives, or else `c`.
 fn kanji_variant(c: char) -> char {
     KANJI_VARIANTS
@@ -318,7 +340,11 @@ fn kanji_variant(c: char) -> char {
 /// The Japanese `ケ` in place names, also written small as `ヶ` or `ヵ`
 /// or between kanji as `が` or `か`, is always `ケ`: `霞ヶ関`, `霞ケ関`
 /// and `霞が関` give `霞ケ関`, as `一ヶ所` and `一か所` give `一ケ所`. Old and variant forms of kanji are written
-/// as in [KANJI_VARIANTS].
+/// as in [KANJI_VARIANTS], and traditional Chinese characters in
+/// their simplified form: `臺北市` and `台北市` give `台北市`, `新莊區`
+/// gives `新庄区`. Taiwan writes traditional characters, but not
+/// always the same ones (`臺` and `台`), and Japanese shops in Taiwan
+/// write Japanese ones (`区`, `号`).
 fn street_fold(s: &str) -> String {
     let folded: Vec<char> = fold(s).chars().collect();
     let mut out = String::with_capacity(s.len());
@@ -343,7 +369,8 @@ fn street_fold(s: &str) -> String {
             'ſ' => out.push('s'),
             'ƀ' => out.push('b'),
             'ǝ' | 'ə' => out.push('e'),
-            c => out.push(kanji_variant(c)),
+            c if is_han(c) => out.push(simplified(kanji_variant(c))),
+            c => out.push(c),
         }
     }
     out
@@ -352,7 +379,7 @@ fn street_fold(s: &str) -> String {
 /// The version of [match_key]. Bump it whenever [match_key] or
 /// [street_fold] changes, so that the tables that store keys made by
 /// it, such as the admin-unit table, get rebuilt.
-pub(crate) const MATCH_KEY_VERSION: u64 = 3;
+pub(crate) const MATCH_KEY_VERSION: u64 = 4;
 
 /// `s` as a key for matching names regardless of case, accents,
 /// Latin-ASCII spelling and punctuation: its [street_fold]ed words,
@@ -853,7 +880,6 @@ mod tests {
             ("Sarıgazi", "sarigazi"),
             ("Ærøskøbing", "aeroskobing"),
             ("São Paulo", "sao paulo"),
-            ("東京都", "東京都"),
             // Half-width kana, Hangul and full-width Latin.
             ("ｶﾞｰﾃﾞﾝ", "カーテン"),
             ("ガーデン", "カーテン"),
@@ -866,27 +892,34 @@ mod tests {
             ),
             ("Ｔｏｋｙｏ１２", "tokyo12"),
             // No spaces between Chinese or Japanese words.
-            ("東京都 千代田区", "東京都千代田区"),
-            ("東京都　千代田区", "東京都千代田区"),
-            ("東京都千代田区", "東京都千代田区"),
+            ("東京都 千代田区", "东京都千代田区"),
+            ("東京都　千代田区", "东京都千代田区"),
+            ("東京都千代田区", "东京都千代田区"),
             ("イオン 堺北花田店", "イオン堺北花田店"),
             ("AEON 堺北花田店", "aeon 堺北花田店"),
             ("渋谷 Mark City", "渋谷 mark city"),
             // ケ in place names.
-            ("霞ヶ関", "霞ケ関"),
-            ("霞ヵ関", "霞ケ関"),
-            ("霞が関", "霞ケ関"),
-            ("霞ケ関", "霞ケ関"),
+            ("霞ヶ関", "霞ケ关"),
+            ("霞ヵ関", "霞ケ关"),
+            ("霞が関", "霞ケ关"),
+            ("霞ケ関", "霞ケ关"),
             ("ながの", "なかの"),
             ("自由が丘", "自由ケ丘"),
             ("一か所", "一ケ所"),
             // Old and variant kanji.
-            ("飛驒", "飛騨"),
-            ("髙島屋", "高島屋"),
+            ("飛驒", "飞騨"),
+            ("髙島屋", "高岛屋"),
             ("渡邊", "渡辺"),
             ("渡邉", "渡辺"),
-            ("長﨑", "長崎"),
+            ("長﨑", "长崎"),
             ("澤", "沢"),
+            // Traditional Chinese in its simplified form.
+            ("臺北市", "台北市"),
+            ("台北市", "台北市"),
+            ("新莊區", "新庄区"),
+            ("台北市 中正区", "台北市中正区"),
+            ("中山路二段65號", "中山路二段65号"),
+            ("東京都", "东京都"),
             ("  --  ", ""),
             ("ΚΗΦΙΣΙΑΣ", "κηφισιασ"),
             ("Λεωφόρος Κηφισίας", "λεωφοροσ κηφισιασ"),
@@ -894,7 +927,7 @@ mod tests {
         for (name, key) in cases {
             assert_eq!(match_key(name), key, "{name}");
         }
-        assert_eq!(MATCH_KEY_VERSION, 3);
+        assert_eq!(MATCH_KEY_VERSION, 4);
     }
 
     #[test]
