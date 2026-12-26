@@ -27,6 +27,7 @@ use std::{
 use super::ConflatedFeature;
 use super::address::{Address, address_line};
 use super::address_context::{AddressContext, Locality, Region, State};
+use super::postcodes::Postcode;
 use super::similar::Similar;
 use super::warning::Warning;
 use crate::{
@@ -100,7 +101,7 @@ pub struct ParquetWriter {
     context_state: StateBuilder,
     context_city: LocalityBuilder,
     context_neighbourhood: LocalityBuilder,
-    context_postcode: StringBuilder,
+    context_postcode: PostcodeBuilder,
 
     warnings: ListBuilder<StructBuilder>,
 }
@@ -454,6 +455,67 @@ impl LocalityBuilder {
     }
 }
 
+/// The fields of `address.context.postcode.osm_tag`: those of the
+/// state's, but `value` is null where no postcode was found.
+fn postcode_osm_tag_fields() -> arrow_schema::Fields {
+    vec![
+        Field::new("key", DataType::Utf8, false),
+        Field::new("value", DataType::Utf8, true),
+        Field::new("expected", DataType::Boolean, false),
+    ]
+    .into()
+}
+
+/// Builds `address.context.postcode`.
+struct PostcodeBuilder {
+    present: NullBufferBuilder,
+    keys: StringBuilder,
+    values: StringBuilder,
+    expected: BooleanBuilder,
+}
+
+impl PostcodeBuilder {
+    fn new(capacity: usize) -> PostcodeBuilder {
+        PostcodeBuilder {
+            present: NullBufferBuilder::new(capacity),
+            keys: StringBuilder::with_capacity(capacity, 0),
+            values: StringBuilder::with_capacity(capacity, 0),
+            expected: BooleanBuilder::with_capacity(capacity),
+        }
+    }
+
+    fn append(&mut self, postcode: Option<&Postcode>) {
+        self.present.append(postcode.is_some());
+        self.keys.append_value(if postcode.is_some() {
+            "addr:postcode"
+        } else {
+            ""
+        });
+        self.values
+            .append_option(postcode.and_then(|p| p.value.as_deref()));
+        self.expected
+            .append_value(postcode.is_some_and(|p| p.expected));
+    }
+
+    fn finish(&mut self, fields: arrow_schema::Fields) -> Result<StructArray> {
+        let presence = self.present.finish();
+        let osm_tag = StructArray::try_new(
+            postcode_osm_tag_fields(),
+            vec![
+                Arc::new(self.keys.finish()) as ArrayRef,
+                Arc::new(self.values.finish()) as ArrayRef,
+                Arc::new(self.expected.finish()) as ArrayRef,
+            ],
+            None,
+        )?;
+        Ok(StructArray::try_new(
+            fields,
+            vec![Arc::new(osm_tag) as ArrayRef],
+            presence,
+        )?)
+    }
+}
+
 /// The fields of `address.context.city.osm_tag`.
 fn locality_osm_tag_fields() -> arrow_schema::Fields {
     vec![
@@ -726,7 +788,7 @@ impl ParquetWriter {
             context_state: StateBuilder::new(max_rows_per_group),
             context_city: LocalityBuilder::new(max_rows_per_group),
             context_neighbourhood: LocalityBuilder::new(max_rows_per_group),
-            context_postcode: StringBuilder::with_capacity(max_rows_per_group, 0),
+            context_postcode: PostcodeBuilder::new(max_rows_per_group),
             warnings: crate::pipeline::warning::list_builder(),
         })
     }
@@ -770,7 +832,7 @@ impl ParquetWriter {
         self.context_neighbourhood
             .append(context.and_then(|c| c.neighbourhood.as_ref()))?;
         self.context_postcode
-            .append_option(context.and_then(|c| c.postcode.as_deref()));
+            .append(context.and_then(|c| c.postcode.as_ref()));
         Ok(())
     }
 
@@ -1246,7 +1308,7 @@ impl ParquetWriter {
                 Arc::new(state_struct) as ArrayRef,
                 Arc::new(city_struct) as ArrayRef,
                 Arc::new(neighbourhood_struct) as ArrayRef,
-                Arc::new(self.context_postcode.finish()) as ArrayRef,
+                Arc::new(self.context_postcode.finish(child_fields("postcode"))?) as ArrayRef,
             ],
             self.context_present.finish(),
         )?;
@@ -1698,9 +1760,19 @@ mod schema {
                 state,
                 locality("city"),
                 locality("neighbourhood"),
-                // As OSM writes it in `addr:postcode`, where OSM's
-                // features around agree on it. See `conflate::postcodes`.
-                Field::new("postcode", DataType::Utf8, NULLABLE),
+                // `osm_tag` as for the state: `value` as OSM writes it in
+                // `addr:postcode`, where OSM's features around agree on
+                // it, and whether OSM's addresses in the country usually
+                // have the tag. See `conflate::postcodes`.
+                Field::new_struct(
+                    "postcode",
+                    vec![Field::new_struct(
+                        "osm_tag",
+                        super::postcode_osm_tag_fields(),
+                        NOT_NULLABLE,
+                    )],
+                    NULLABLE,
+                ),
             ],
             NULLABLE,
         );
@@ -1923,7 +1995,10 @@ mod tests {
                 }),
             }),
             neighbourhood: None,
-            postcode: Some("8001".to_string()),
+            postcode: Some(Postcode {
+                value: Some("8001".to_string()),
+                expected: true,
+            }),
         });
         let mut gb = conflated_node_687015806(0);
         gb.address_context = Some(AddressContext {
@@ -1959,7 +2034,10 @@ mod tests {
                     value: "신가동".to_string(),
                 }),
             }),
-            postcode: Some("62250".to_string()),
+            postcode: Some(Postcode {
+                value: None,
+                expected: true,
+            }),
         });
         for mut cf in [ch, gb, conflated_node_687015806(0), kr] {
             cf.osm = None; // an ATP-only row
@@ -2054,10 +2132,22 @@ mod tests {
         let key = osm_tag.as_struct().column_by_name("key").expect("key");
         assert_eq!(key.as_string::<i32>().value(3), "addr:district");
         let postcode = context.column_by_name("postcode").expect("postcode");
-        let postcode = postcode.as_string::<i32>();
-        assert_eq!(postcode.value(0), "8001");
-        assert!(postcode.is_null(1) && postcode.is_null(2));
-        assert_eq!(postcode.value(3), "62250");
+        let postcode = postcode.as_struct();
+        assert!(postcode.is_valid(0) && postcode.is_null(1) && postcode.is_valid(3));
+        let osm_tag = postcode.column_by_name("osm_tag").expect("osm_tag");
+        let column = |name| {
+            osm_tag
+                .as_struct()
+                .column_by_name(name)
+                .expect("column")
+                .clone()
+        };
+        assert_eq!(column("key").as_string::<i32>().value(0), "addr:postcode");
+        let value = column("value");
+        let value = value.as_string::<i32>();
+        assert_eq!(value.value(0), "8001");
+        assert!(value.is_null(3));
+        assert!(column("expected").as_boolean().value(3));
         Ok(())
     }
 

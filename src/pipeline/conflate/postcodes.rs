@@ -25,6 +25,12 @@
 //! agreement is at least [MIN_AGREEMENT], over at least
 //! [MIN_COUNTRY_FEATURES] features.
 //!
+//! Whether OSM's addresses in a country usually have `addr:postcode`
+//! at all is learned too: it is *expected* if at least
+//! [EXPECTED_SHARE] of the OSM features with `addr:housenumber` there
+//! have one, over at least [MIN_COUNTRY_FEATURES]. So the web app can
+//! offer a postcode field where no postcode was found, as in Britain.
+//!
 //! A postcode is the same in every language, so unlike the city it has
 //! no names. Its value is the canonical form of [osm_postcode], as OSM
 //! writes it: `8001`, `1234 AB`, `20765-000`. In the United States and
@@ -60,6 +66,10 @@ const MIN_AGREEMENT: f64 = 0.8;
 /// ... over at least this many features, in cells with two or more.
 const MIN_COUNTRY_FEATURES: u64 = 100;
 
+/// OSM expects `addr:postcode` in a country if at least this share of
+/// its features with `addr:housenumber` have one.
+const EXPECTED_SHARE: f64 = 0.5;
+
 /// The longest postcode that is learned, in bytes. The longest of
 /// [osm_postcode]'s formats has ten, `12345-6789`, which is learned as
 /// `12345`.
@@ -87,6 +97,10 @@ pub(super) struct Postcodes {
 /// What [Postcodes] measured in a country.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Country {
+    /// OSM features with `addr:housenumber`.
+    addresses: u64,
+    /// ... of which have `addr:postcode`.
+    addresses_with_postcode: u64,
     /// OSM features with a postcode.
     features: u64,
     /// ... of which lie in a cell at [AGREEMENT_LEVEL] with another one.
@@ -106,6 +120,26 @@ impl Country {
     fn has_postcodes(&self) -> bool {
         self.agreement().is_some_and(|a| a >= MIN_AGREEMENT)
     }
+
+    /// Whether OSM's addresses in the country usually have
+    /// `addr:postcode`; `None` if there are too few to tell.
+    fn expected(&self) -> Option<bool> {
+        (self.addresses >= MIN_COUNTRY_FEATURES).then_some(
+            self.addresses_with_postcode as f64 >= EXPECTED_SHARE * self.addresses as f64,
+        )
+    }
+}
+
+/// The postcode of a place, for `address.context.postcode`.
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, deepsize::DeepSizeOf, serde::Deserialize, serde::Serialize,
+)]
+pub(super) struct Postcode {
+    /// As OSM writes it in `addr:postcode`, such as `8001`, if found.
+    pub(super) value: Option<String>,
+    /// Whether OSM's addresses in the country usually have
+    /// `addr:postcode`.
+    pub(super) expected: bool,
 }
 
 /// `value` as the postcode of an area in the country `country`: its
@@ -140,6 +174,14 @@ fn leaf(lat: f64, lng: f64) -> CellID {
 }
 
 impl Postcodes {
+    /// Counts an OSM feature with `addr:housenumber` in `country`, and
+    /// whether it has `addr:postcode`.
+    pub(super) fn add_address(&mut self, country: [u8; 2], has_postcode: bool) {
+        let c = self.countries.entry(country).or_default();
+        c.addresses += 1;
+        c.addresses_with_postcode += u64::from(has_postcode);
+    }
+
     /// Counts `value`, the `addr:postcode` of an OSM feature at `lat`,
     /// `lng` in `country`.
     pub(super) fn add(&mut self, country: [u8; 2], value: &str, lat: f64, lng: f64) {
@@ -161,6 +203,11 @@ impl Postcodes {
         for (key, n) in other.counts {
             *self.counts.entry(key).or_default() += n;
         }
+        for (country, c) in other.countries {
+            let mine = self.countries.entry(country).or_default();
+            mine.addresses += c.addresses;
+            mine.addresses_with_postcode += c.addresses_with_postcode;
+        }
         self.unparsed += other.unparsed;
         self
     }
@@ -173,7 +220,7 @@ impl Postcodes {
             .map(|((cell, country, code), n)| (cell, country, code, n))
             .collect();
         cells.sort_unstable();
-        let mut countries: HashMap<[u8; 2], Country> = HashMap::new();
+        let mut countries = std::mem::take(&mut self.countries);
         // The cells at the agreement level, by country.
         let mut groups: HashMap<(u64, [u8; 2]), HashMap<Code, u64>> = HashMap::new();
         for (cell, country, code, n) in &cells {
@@ -203,19 +250,36 @@ impl Postcodes {
     }
 
     /// The postcode at `lat`, `lng` in the country with the ISO 3166-1
-    /// code `country`, if need be the one that `hint`, the feature's
-    /// own `addr:postcode`, names; see the module documentation.
+    /// code `country`: whether OSM expects one there, and its value, if
+    /// need be the one that `hint`, the feature's own `addr:postcode`,
+    /// names; see the module documentation. `None` if too few OSM
+    /// addresses there tell whether one is expected.
     pub(super) fn at(
         &self,
         lat: f64,
         lng: f64,
         country: &str,
         hint: Option<&str>,
-    ) -> Option<String> {
+    ) -> Option<Postcode> {
         let country_bytes: [u8; 2] = country.as_bytes().try_into().ok()?;
-        if !self.countries.get(&country_bytes)?.has_postcodes() {
-            return None;
-        }
+        let c = self.countries.get(&country_bytes)?;
+        let expected = c.expected()?;
+        let value = c
+            .has_postcodes()
+            .then(|| self.value(lat, lng, country, country_bytes, hint))
+            .flatten();
+        Some(Postcode { value, expected })
+    }
+
+    /// The postcode at `lat`, `lng`; see [Postcodes::at].
+    fn value(
+        &self,
+        lat: f64,
+        lng: f64,
+        country: &str,
+        country_bytes: [u8; 2],
+        hint: Option<&str>,
+    ) -> Option<String> {
         let leaf = leaf(lat, lng);
         for level in LEVELS {
             let cell = leaf.parent(level);
@@ -265,15 +329,23 @@ impl Postcodes {
             cells = self.cells.len(),
             countries = self.countries.len(),
             countries_with_postcodes = with,
+            countries_expected = self
+                .countries
+                .values()
+                .filter(|c| c.expected() == Some(true))
+                .count(),
             min_agreement = MIN_AGREEMENT;
             "admin units: learned addr:postcode from OSM"
         );
         let mut countries: Vec<(&[u8; 2], &Country)> = self.countries.iter().collect();
-        countries.sort_by(|a, b| b.1.features.cmp(&a.1.features).then(a.0.cmp(b.0)));
+        countries.sort_by(|a, b| b.1.addresses.cmp(&a.1.addresses).then(a.0.cmp(b.0)));
         for (country, c) in countries.into_iter().take(top) {
             let code = String::from_utf8_lossy(country).into_owned();
             log::info!(
                 country = code.as_str(),
+                addresses = c.addresses,
+                addresses_with_postcode = c.addresses_with_postcode,
+                expected = c.expected().map_or("unknown", |e| if e { "yes" } else { "no" }),
                 features = c.features,
                 shared = c.shared,
                 agreeing = c.agreeing,
@@ -299,7 +371,19 @@ mod tests {
     fn agreeing(postcodes: &mut Postcodes, country: [u8; 2]) {
         for i in 0..MIN_COUNTRY_FEATURES {
             postcodes.add(country, "3000", 46.0 + (i / 10) as f64 * 0.1, 7.0);
+            postcodes.add_address(country, true);
         }
+    }
+
+    /// The value of [Postcodes::at].
+    fn value_at(
+        p: &Postcodes,
+        lat: f64,
+        lng: f64,
+        country: &str,
+        hint: Option<&str>,
+    ) -> Option<String> {
+        p.at(lat, lng, country, hint).and_then(|p| p.value)
     }
 
     #[test]
@@ -328,18 +412,18 @@ mod tests {
         }
         let p = p.finish();
         assert_eq!(p.unparsed, 1);
-        assert_eq!(p.at(lat, lng, "CH", None).as_deref(), Some("8001"));
+        assert_eq!(value_at(&p, lat, lng, "CH", None).as_deref(), Some("8001"));
         // Not in another country.
-        assert_eq!(p.at(lat, lng, "LI", None), None);
+        assert_eq!(value_at(&p, lat, lng, "LI", None), None);
         // Half and half: the feature's own postcode picks one of them.
-        assert_eq!(p.at(lat2, lng2, "CH", None), None);
+        assert_eq!(value_at(&p, lat2, lng2, "CH", None), None);
         assert_eq!(
-            p.at(lat2, lng2, "CH", Some(" 8004 ")).as_deref(),
+            value_at(&p, lat2, lng2, "CH", Some(" 8004 ")).as_deref(),
             Some("8004")
         );
-        assert_eq!(p.at(lat2, lng2, "CH", Some("8005")), None);
+        assert_eq!(value_at(&p, lat2, lng2, "CH", Some("8005")), None);
         // Far from any feature, none.
-        assert_eq!(p.at(-30.0, 20.0, "CH", None), None);
+        assert_eq!(value_at(&p, -30.0, 20.0, "CH", None), None);
     }
 
     /// A cell with too few features gives way to the larger one around.
@@ -363,7 +447,7 @@ mod tests {
         let p = p.finish();
         let (lat, lng) = points[0];
         assert_eq!(leaf(lat, lng).parent(14), parent);
-        assert_eq!(p.at(lat, lng, "CH", None).as_deref(), Some("8001"));
+        assert_eq!(value_at(&p, lat, lng, "CH", None).as_deref(), Some("8001"));
     }
 
     /// A country whose neighbouring features rarely agree gets none.
@@ -382,12 +466,36 @@ mod tests {
         let p = p.finish();
         let nl = p.countries[b"NL"];
         assert!(nl.agreement().expect("agreement") < MIN_AGREEMENT, "{nl:?}");
-        assert_eq!(p.at(lat, lng, "NL", None), None);
+        assert_eq!(value_at(&p, lat, lng, "NL", None), None);
         // Too few features to tell: none either.
         let mut few = Postcodes::default();
         for _ in 0..3 {
             few.add(*b"CH", "8001", lat, lng);
         }
         assert_eq!(few.finish().at(lat, lng, "CH", None), None);
+    }
+
+    /// Whether OSM expects `addr:postcode`, even where none is found.
+    #[test]
+    fn test_expected() {
+        let mut p = Postcodes::default();
+        for i in 0..MIN_COUNTRY_FEATURES {
+            p.add_address(*b"GB", i % 4 != 0);
+            p.add_address(*b"IN", i % 4 == 0);
+        }
+        for _ in 0..MIN_COUNTRY_FEATURES - 1 {
+            p.add_address(*b"LI", true);
+        }
+        let p = p.finish();
+        let at = |country| p.at(51.5, -0.12, country, None);
+        let expect = |expected| {
+            Some(Postcode {
+                value: None,
+                expected,
+            })
+        };
+        assert_eq!(at("GB"), expect(true));
+        assert_eq!(at("IN"), expect(false));
+        assert_eq!(at("LI"), None);
     }
 }

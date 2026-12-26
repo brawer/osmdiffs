@@ -51,11 +51,13 @@
 //! The postcode is the one that OSM's features around the point have
 //! in `addr:postcode`, as [Postcodes] learned it, in the countries
 //! where neighbouring features agree on it. Where they don't agree,
-//! the feature's own `addr:postcode` picks one of theirs.
+//! the feature's own `addr:postcode` picks one of theirs. Whether OSM's
+//! addresses in the country usually have `addr:postcode` is learned
+//! too, so the app can offer the tag where no postcode was found.
 
 use super::city_names::{self, CityNames, CityUnit, named_unit};
 use super::neighbourhoods::{self, Neighbourhoods};
-use super::postcodes::Postcodes;
+use super::postcodes::{Postcode, Postcodes};
 use super::state_table::{self, OsmTag};
 use crate::matchers::street::match_key;
 use crate::tables::AdminUnit;
@@ -125,8 +127,9 @@ pub(super) struct AddressContext {
     pub(super) city: Option<Locality>,
     /// The neighbourhood, in countries whose addresses name one.
     pub(super) neighbourhood: Option<Locality>,
-    /// The postcode, as OSM writes it, such as `8001` or `1234 AB`.
-    pub(super) postcode: Option<String>,
+    /// The postcode, as OSM writes it, such as `8001` or `1234 AB`, if
+    /// found, and whether OSM expects `addr:postcode` there.
+    pub(super) postcode: Option<Postcode>,
 }
 
 /// A country in an [AddressContext].
@@ -1067,6 +1070,7 @@ mod tests {
         let mut postcodes = Postcodes::default();
         for i in 0..100 {
             postcodes.add(*b"CH", "3000", 46.0 + f64::from(i / 10) * 0.1, 7.0);
+            postcodes.add_address(*b"CH", true);
         }
         for code in ["8001", "8001", "8001", "8001", "8002"] {
             postcodes.add(*b"CH", code, 47.37, 8.54);
@@ -1082,6 +1086,7 @@ mod tests {
         let postcode = |lat, lng, tags: &[(&str, &str)]| {
             AddressContext::at(lat, lng, &[], learned, Hints::from_tags(tags))
                 .and_then(|c| c.postcode)
+                .and_then(|p| p.expected.then_some(p.value?))
         };
         assert_eq!(postcode(47.37, 8.54, &[]).as_deref(), Some("8001"));
         let tags = [("addr:postcode", "8002")];

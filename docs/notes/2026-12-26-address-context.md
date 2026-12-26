@@ -100,7 +100,7 @@ counts how its `addr:*` tags name the units around it
 | `state` | the unit with an `ISO3166-2` code of the country at the lowest `admin_level`, or the kind that the state table names | `addr:state` or `addr:province`, code or name | hand-written state table (`state_table.rs`) |
 | `city` | the most local unit that OSM's `addr:city` values name | `addr:city`, OSM's most common spelling | learned (`city_names.rs`) |
 | `neighbourhood` | the same, within the city, from the country's key | the country's key and spelling | learned (`neighbourhoods.rs`), countries and two keys by hand |
-| `postcode` | no unit: the `addr:postcode` that most OSM features around have | none, the key is always `addr:postcode` | learned (`postcodes.rs`), formats by hand (`postcode.rs`) |
+| `postcode` | no unit: the `addr:postcode` that most OSM features around have | `addr:postcode`, the value if found, and `expected` | learned (`postcodes.rs`), formats by hand (`postcode.rs`) |
 
 ### Country
 
@@ -211,13 +211,23 @@ A country gets postcodes only if that is at least 80%, over at least
 and Singapore to fall below, and Switzerland, Germany, France and the
 United States to stay well above; the next planet run will tell.
 
+Where no postcode is found, the app should still offer an
+`addr:postcode` field if OSM's addresses there usually have one, as in
+Britain. So the postcode has an `osm_tag` with the same fields as the
+state's, `key`, `value` and `expected`, but `value` is null where none
+was found. `expected` is learned: it is true if at least half of the
+country's OSM features with `addr:housenumber` have `addr:postcode`,
+over at least 100 of them. Without enough features to tell, the
+postcode is null.
+
 #### Does it need localization?
 
 No. A postcode is the same in every language. Google's libaddressinput
 has data by country and language (`data/CH--fr`, `data/CA--fr`), and
 in none of them does the postcode pattern (`zip`) change with the
 language; OSM's `addr:postcode` has no `:<lang>` variants either. So
-unlike the city, the postcode has no `names`, just the value.
+unlike the city, the postcode has no `names`, just the value and
+whether OSM expects it.
 
 What does differ, and is up to the formatter in the app
 ([osmdiffs-app#159](https://github.com/brawer/osmdiffs-app/issues/159)),

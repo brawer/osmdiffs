@@ -70,12 +70,15 @@ pub(super) fn learn(
             let mut city: Option<&str> = None;
             let mut neighbourhoods: Vec<(usize, &str)> = Vec::new();
             let mut postcode: Option<&str> = None;
+            let mut house_number = false;
             for (k, v) in candidate.tags() {
                 let v = v.trim();
                 if v.is_empty() {
                     continue;
                 }
-                if k == "addr:postcode" {
+                if k == "addr:housenumber" {
+                    house_number = true;
+                } else if k == "addr:postcode" {
                     postcode = Some(v);
                 } else if k == "addr:city" {
                     city = Some(v);
@@ -89,6 +92,7 @@ pub(super) fn learn(
                 && city.is_none()
                 && neighbourhoods.is_empty()
                 && postcode.is_none()
+                && !house_number
             {
                 return Ok(acc);
             }
@@ -106,6 +110,9 @@ pub(super) fn learn(
                 .country(r)
                 .map(|c| c.code_bytes())
                 .unwrap_or(*b"--");
+            if house_number {
+                acc.postcodes.add_address(country, postcode.is_some());
+            }
             if let Some(postcode) = postcode {
                 acc.postcodes
                     .add(country, postcode, centroid.y(), centroid.x());
