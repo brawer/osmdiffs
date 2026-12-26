@@ -263,6 +263,25 @@ Checking each number against the table, and its point against ATP's,
 leaves about 89,000 places. That is three times as many as from OSM
 alone.
 
+**Phase 1 on the Japan extract.** The pipeline with
+[#1356](https://github.com/brawer/osmdiffs/pull/1356) found a
+district, block and house number for 17,179 ATP places, street
+furniture included. Of the lines in the explicit form, 95% got a
+district. Where the matched OSM feature already has
+`addr:block_number` and `addr:housenumber`, ours agree in 1,360 of
+1,451 cases (94%). In 19 of the 91 others, OSM has a land-lot number.
+How the district is tagged agrees less often. Of the 1,489 matched
+features with `addr:neighbourhood`:
+
+| OSM's tagging | features |
+|---|---:|
+| the same single tag, `addr:neighbourhood=上山梨四丁目` | 706 |
+| ... with the chōme written another way, such as `上山梨4丁目` | 27 |
+| split, `addr:quarter=上山梨` and `addr:neighbourhood=四丁目` or `=4` | 664 |
+| something else | 92 |
+
+So the community's answer to the first question below matters.
+
 **Land lots.** For the 138,230 places in 地番 districts, ABR can only
 say that the numbers are land lots. The numbers themselves come from
 the company's website. Nothing that we may use can check them.
@@ -306,7 +325,9 @@ outside this note.
 
 ### Questions for the OSM Japan community
 
-1. **Tagging the district.** Should a suggested address write the
+1. **Tagging the district.** Of the shops that OSMDiffs matched and that
+   already have an address, about half write the district in one tag and
+   half split it ([Measurements](#measurements)). Should a suggested address write the
    district with its chōme as one `addr:neighbourhood`, as in
    `addr:neighbourhood=上山梨四丁目`, following the 2022 proposal? Or
    should it follow the nearby addresses where these use
