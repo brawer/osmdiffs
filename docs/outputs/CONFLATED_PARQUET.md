@@ -457,8 +457,10 @@ writes the numbers as `N番N号`, and the district before them is the
 name of a district that OpenStreetMap knows within about 1.5 km,
 `address` has `addr:neighbourhood`, spelled as OpenStreetMap spells
 the district, and `addr:block_number` and `addr:housenumber` in ASCII
-digits. Short forms such as `4丁目1-1` aren't split yet, because they
-may be land-lot numbers; see [the note on Japanese
+digits. A short form, such as `4-1-1` or `4丁目1-1`, may be land-lot
+numbers instead, so it is split only if OpenStreetMap has an address
+nearby with the same district and block number, which shows that the
+district numbers its blocks. See [the note on Japanese
 addresses](../notes/2026-12-26-japanese-addresses.md).
 
 ```text

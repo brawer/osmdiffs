@@ -125,6 +125,8 @@ pub(super) fn addr_street_nodes_path(workdir: &Path) -> PathBuf {
 /// street is, and gives the other one too: `Kláštorná ulica 5` where
 /// OSM has `18/5` nearby
 /// ([brawer/osmdiffs#1307](https://github.com/brawer/osmdiffs/issues/1307)).
+/// It also holds the blocks of Japanese addresses: `name` is the
+/// district and `match_name` the block number; see [block_address].
 pub(crate) fn house_numbers_path(workdir: &Path) -> PathBuf {
     workdir.join("osm-house-numbers.table")
 }
@@ -169,6 +171,43 @@ pub(super) fn house_number<'t>(
         && letter.chars().all(char::is_alphabetic)
         && house.is_none_or(|h| h.eq_ignore_ascii_case(&numbers));
     ok.then_some((street, numbers))
+}
+
+/// The district and block of a Japanese address of an OSM element with
+/// `tags`, for the house-number index: the `addr:quarter` and
+/// `addr:neighbourhood` together, as in `上山梨` and `四丁目` or just
+/// `上山梨四丁目`, and the `addr:block_number` in ASCII digits without
+/// leading zeros, from `１２` or `12番`. `None` unless both are there,
+/// the district has no tab or line break, and the block is a number of
+/// at most four digits. `conflate` asks for these to confirm that a
+/// short form such as `4-1-1` is a block that OSM knows in that
+/// district; see `Streets::lookup_japanese` in `conflate/address.rs`.
+pub(super) fn block_address<'t>(
+    tags: impl Iterator<Item = (&'t str, &'t str)>,
+) -> Option<(String, String)> {
+    let (mut quarter, mut neighbourhood, mut block) = (None, None, None);
+    for (key, value) in tags {
+        let value = value.trim();
+        match key {
+            "addr:quarter" => quarter = Some(value),
+            "addr:neighbourhood" => neighbourhood = Some(value),
+            "addr:block_number" => block = Some(value),
+            _ => {}
+        }
+    }
+    let district = format!(
+        "{}{}",
+        quarter.unwrap_or_default(),
+        neighbourhood.unwrap_or_default()
+    );
+    let block = crate::matchers::address::japanese_key(block?);
+    let block = block.strip_suffix('番').unwrap_or(&block);
+    let block = block.trim_start_matches('0');
+    let ok = !district.is_empty()
+        && !district.contains(['\t', '\n', '\r'])
+        && (1..=4).contains(&block.len())
+        && block.bytes().all(|b| b.is_ascii_digit());
+    ok.then(|| (district, block.to_string()))
 }
 
 /// How many of OSM's addresses in a cell of the address-street index
@@ -813,6 +852,15 @@ pub(super) fn build<'a>(
                             hn_tx.send((cell(c.y, c.x), street.to_string(), numbers))?;
                         }
                     }
+                    // A Japanese address, which has no street.
+                    if let Some((district, block)) = block_address(way.tags())
+                        && let Some(c) = way
+                            .refs()
+                            .find(|id| *id > 0)
+                            .and_then(|id| coords.get(id as u64))
+                    {
+                        hn_tx.send((cell(c.y, c.x), district, block))?;
+                    }
                     let name = street_name(way.tags());
                     let relation_names = relations.names(way.id);
                     if name.is_none() && relation_names.is_empty() {
@@ -1253,6 +1301,45 @@ mod tests {
         assert_eq!(street(&[("addr:street", " ")]), None);
         assert_eq!(street(&[("addr:street", "Main\tSt")]), None);
         assert_eq!(street(&[("addr:place", "Aksai")]), None);
+    }
+
+    #[test]
+    fn test_block_address() {
+        let block = |tags: &[(&'static str, &'static str)]| block_address(tags.iter().copied());
+        let found = |d: &str, b: &str| Some((d.to_string(), b.to_string()));
+        assert_eq!(
+            block(&[
+                ("addr:neighbourhood", "上山梨四丁目"),
+                ("addr:block_number", "1"),
+                ("addr:housenumber", "1"),
+            ]),
+            found("上山梨四丁目", "1")
+        );
+        assert_eq!(
+            block(&[
+                ("addr:quarter", "上山梨"),
+                ("addr:neighbourhood", "4丁目"),
+                ("addr:block_number", "１２番"),
+            ]),
+            found("上山梨4丁目", "12")
+        );
+        assert_eq!(
+            block(&[("addr:quarter", "平賀"), ("addr:block_number", "02386")]),
+            found("平賀", "2386")
+        );
+        assert_eq!(
+            block(&[
+                ("addr:neighbourhood", "平賀"),
+                ("addr:block_number", "23861")
+            ]),
+            None
+        );
+        assert_eq!(
+            block(&[("addr:neighbourhood", "本町"), ("addr:block_number", "1-2")]),
+            None
+        );
+        assert_eq!(block(&[("addr:block_number", "1")]), None);
+        assert_eq!(block(&[("addr:neighbourhood", "本町")]), None);
     }
 
     #[test]

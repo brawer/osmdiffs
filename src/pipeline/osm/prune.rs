@@ -622,10 +622,12 @@ fn prune_ways<'a>(
                                 }
                             }
                         }
-                        // The neighbourhood-name and address-street
-                        // indices place a way at its first node.
+                        // The neighbourhood-name, address-street and
+                        // house-number indices place a way at its first
+                        // node.
                         if (!streets::neighbourhood_names(way.tags()).is_empty()
-                            || streets::addr_street(way.tags()).is_some())
+                            || streets::addr_street(way.tags()).is_some()
+                            || streets::block_address(way.tags()).is_some())
                             && let Some(node_id) = way.refs().find(|id| *id > 0)
                         {
                             street_nodes_tx.send(node_id as u64)?;
@@ -870,6 +872,12 @@ fn prune_nodes<'a>(
                             {
                                 house_number_tx.send((cell, street.to_string(), numbers))?;
                             }
+                        }
+                        if let Some((district, block)) =
+                            streets::block_address(node.tags.iter().copied())
+                        {
+                            let cell = streets::cell(node.lat, node.lon);
+                            house_number_tx.send((cell, district, block))?;
                         }
                         for (cell, name, key) in
                             streets::place_rows(node.lat, node.lon, node.tags.iter().copied())
