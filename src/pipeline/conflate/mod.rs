@@ -73,6 +73,7 @@ mod local_coverage;
 mod located_in;
 mod neighbourhoods;
 mod osm_addresses;
+mod postcodes;
 mod s2_util;
 mod similar;
 mod state_conventions;
@@ -230,6 +231,7 @@ pub fn conflate(
         admin_units.set_state_conventions(learned.states);
         admin_units.set_city_names(learned.cities);
         admin_units.set_neighbourhoods(learned.neighbourhoods);
+        admin_units.set_postcodes(learned.postcodes);
     }
     let atp_reader = PlaceReader::open(atp)?;
     let num_atp_features = atp_reader.total_rows() as u64;
@@ -1407,8 +1409,8 @@ fn send_row(
         None => Vec::new(),
     };
     // Near a border, the feature's own `addr:country`, `addr:state`,
-    // `addr:city` and neighbourhood pick among the units found: OSM's,
-    // or else ATP's.
+    // `addr:city`, neighbourhood and `addr:postcode` pick among the
+    // units found: OSM's, or else ATP's.
     let atp_tags: Vec<(&str, &str)> = atp
         .tags
         .iter()
@@ -1426,6 +1428,7 @@ fn send_row(
         address_context::Learned {
             cities: rows.admin_units.city_names(),
             neighbourhoods: rows.admin_units.neighbourhoods(),
+            postcodes: rows.admin_units.postcodes(),
         },
         hints,
     );

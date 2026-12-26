@@ -100,6 +100,7 @@ pub struct ParquetWriter {
     context_state: StateBuilder,
     context_city: LocalityBuilder,
     context_neighbourhood: LocalityBuilder,
+    context_postcode: StringBuilder,
 
     warnings: ListBuilder<StructBuilder>,
 }
@@ -725,6 +726,7 @@ impl ParquetWriter {
             context_state: StateBuilder::new(max_rows_per_group),
             context_city: LocalityBuilder::new(max_rows_per_group),
             context_neighbourhood: LocalityBuilder::new(max_rows_per_group),
+            context_postcode: StringBuilder::with_capacity(max_rows_per_group, 0),
             warnings: crate::pipeline::warning::list_builder(),
         })
     }
@@ -755,7 +757,8 @@ impl ParquetWriter {
     }
 
     /// Appends `address.context`: null without a context, and in it
-    /// `country`, `state`, `city` and `neighbourhood` null if unknown.
+    /// `country`, `state`, `city`, `neighbourhood` and `postcode` null
+    /// if unknown.
     fn append_context(&mut self, context: Option<&AddressContext>) -> Result<()> {
         self.context_present.append(context.is_some());
         self.context_country
@@ -765,7 +768,10 @@ impl ParquetWriter {
         self.context_city
             .append(context.and_then(|c| c.city.as_ref()))?;
         self.context_neighbourhood
-            .append(context.and_then(|c| c.neighbourhood.as_ref()))
+            .append(context.and_then(|c| c.neighbourhood.as_ref()))?;
+        self.context_postcode
+            .append_option(context.and_then(|c| c.postcode.as_deref()));
+        Ok(())
     }
 
     fn new_key_value_map_builder(capacity: usize) -> MapBuilder<StringBuilder, StringBuilder> {
@@ -1240,6 +1246,7 @@ impl ParquetWriter {
                 Arc::new(state_struct) as ArrayRef,
                 Arc::new(city_struct) as ArrayRef,
                 Arc::new(neighbourhood_struct) as ArrayRef,
+                Arc::new(self.context_postcode.finish()) as ArrayRef,
             ],
             self.context_present.finish(),
         )?;
@@ -1643,9 +1650,9 @@ mod schema {
         // address they came from is in `atp.address_line`. See
         // `conflate::address`.
         // `context` is what a formatter needs besides, looked up at the
-        // feature's location: for now, the country and the state, by
-        // ISO 3166 code and Wikidata item, and the city. See
-        // `conflate::address_context`.
+        // feature's location: the country and the state, by ISO 3166
+        // code and Wikidata item, the city, the neighbourhood and the
+        // postcode. See `conflate::address_context`.
         // `address` is null if there is neither.
         let country = Field::new_struct(
             "country",
@@ -1686,7 +1693,15 @@ mod schema {
         };
         let context = Field::new_struct(
             "context",
-            vec![country, state, locality("city"), locality("neighbourhood")],
+            vec![
+                country,
+                state,
+                locality("city"),
+                locality("neighbourhood"),
+                // As OSM writes it in `addr:postcode`, where OSM's
+                // features around agree on it. See `conflate::postcodes`.
+                Field::new("postcode", DataType::Utf8, NULLABLE),
+            ],
             NULLABLE,
         );
         let address = Field::new_struct(
@@ -1908,6 +1923,7 @@ mod tests {
                 }),
             }),
             neighbourhood: None,
+            postcode: Some("8001".to_string()),
         });
         let mut gb = conflated_node_687015806(0);
         gb.address_context = Some(AddressContext {
@@ -1915,6 +1931,7 @@ mod tests {
             state: None,
             city: None,
             neighbourhood: None,
+            postcode: None,
         });
         let mut kr = conflated_node_687015806(0);
         kr.address_context = Some(AddressContext {
@@ -1942,6 +1959,7 @@ mod tests {
                     value: "신가동".to_string(),
                 }),
             }),
+            postcode: Some("62250".to_string()),
         });
         for mut cf in [ch, gb, conflated_node_687015806(0), kr] {
             cf.osm = None; // an ATP-only row
@@ -2035,6 +2053,11 @@ mod tests {
         let osm_tag = column("osm_tag");
         let key = osm_tag.as_struct().column_by_name("key").expect("key");
         assert_eq!(key.as_string::<i32>().value(3), "addr:district");
+        let postcode = context.column_by_name("postcode").expect("postcode");
+        let postcode = postcode.as_string::<i32>();
+        assert_eq!(postcode.value(0), "8001");
+        assert!(postcode.is_null(1) && postcode.is_null(2));
+        assert_eq!(postcode.value(3), "62250");
         Ok(())
     }
 

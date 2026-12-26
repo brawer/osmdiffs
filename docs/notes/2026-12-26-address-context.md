@@ -4,14 +4,15 @@
 [#1319](https://github.com/brawer/osmdiffs/issues/1319); built in
 [#1351](https://github.com/brawer/osmdiffs/pull/1351) (state),
 [#1352](https://github.com/brawer/osmdiffs/pull/1352) (city) and
-[#1353](https://github.com/brawer/osmdiffs/pull/1353) (neighbourhood);
+[#1353](https://github.com/brawer/osmdiffs/pull/1353) (neighbourhood)
+and the postcode;
 builds on the admin-unit table
 ([`2026-12-12-admin-units.md`](2026-12-12-admin-units.md)) and the state
 conventions ([`2026-12-13-state-conventions.md`](2026-12-13-state-conventions.md)).*
 
 `address.context` in `conflated.parquet` and `details.zip` says where a
-place lies: its country, state, city and, in some countries, its
-neighbourhood. It is looked up at the place's location in OpenStreetMap
+place lies: its country, state, city, in some countries its
+neighbourhood, and its postcode. It is looked up at the place's location in OpenStreetMap
 (OSM)'s boundaries, not taken from the place's own tags. This note says
 what the context is for, why it can't be a simple lookup, and how each
 field is computed. The fields themselves are documented in
@@ -99,6 +100,7 @@ counts how its `addr:*` tags name the units around it
 | `state` | the unit with an `ISO3166-2` code of the country at the lowest `admin_level`, or the kind that the state table names | `addr:state` or `addr:province`, code or name | hand-written state table (`state_table.rs`) |
 | `city` | the most local unit that OSM's `addr:city` values name | `addr:city`, OSM's most common spelling | learned (`city_names.rs`) |
 | `neighbourhood` | the same, within the city, from the country's key | the country's key and spelling | learned (`neighbourhoods.rs`), countries and two keys by hand |
+| `postcode` | no unit: the `addr:postcode` that most OSM features around have | none, the key is always `addr:postcode` | learned (`postcodes.rs`), formats by hand (`postcode.rs`) |
 
 ### Country
 
@@ -173,6 +175,71 @@ The unit is then found as for the city, from the values of that key,
 but only among units within the city: a boundary at a higher
 `admin_level` than the city's, or a `place=*` area.
 
+### Postcode
+
+OSM maps postcode areas as boundaries in only a few places: taginfo
+counts about 60,000 `boundary=postal_code` ways and relations, against
+124 million features with `addr:postcode`. So the postcode isn't a
+unit of the admin-unit table, but is learned from the features. In the
+same pass as the city, `Postcodes` counts each OSM feature's
+`addr:postcode` in the S2 cell of about 150 m around its centroid, in
+the canonical form of its country's formats (`osm_postcode`, the one
+that also splits postcodes out of ATP's one-line addresses). A value
+in none of the formats, such as `8001;8002`, or of a country whose
+formats we don't know, is not counted. A ZIP+4 code counts as its
+five-digit ZIP code, the area that addresses name.
+
+At a place, it looks at the cells around it, of about 150 m, 300 m,
+600 m and 1.2 km, and takes the first with at least 3 counted
+features. The postcode is the one that at least three quarters of
+them have. If none has, as on the border of two postcode areas, the
+place's own `addr:postcode`, OSM's or else ATP's, picks one of theirs.
+Otherwise there is none. The feature index has the features that
+might match ATP's, not every address point, so a postcode area
+without shops or amenities in OSM has no postcode in the context.
+
+In most countries a postcode is an area of a few kilometres, but in
+some it is a street, a block or a building. A British postcode has
+about 15 addresses, a Dutch one a side of a street, an Irish Eircode a
+single address, a Singaporean one a building; in Brazil, cities have
+one CEP per street. There, a neighbour's postcode is often wrong.
+Rather than a table of such countries, `Postcodes` measures each
+country's agreement: of the features in cells of about 600 m with at
+least two, the share whose postcode is the most common of their cell.
+A country gets postcodes only if that is at least 80%, over at least
+100 features. We expect the United Kingdom, the Netherlands, Ireland
+and Singapore to fall below, and Switzerland, Germany, France and the
+United States to stay well above; the next planet run will tell.
+
+#### Does it need localization?
+
+No. A postcode is the same in every language. Google's libaddressinput
+has data by country and language (`data/CH--fr`, `data/CA--fr`), and
+in none of them does the postcode pattern (`zip`) change with the
+language; OSM's `addr:postcode` has no `:<lang>` variants either. So
+unlike the city, the postcode has no `names`, just the value.
+
+What does differ, and is up to the formatter in the app
+([osmdiffs-app#159](https://github.com/brawer/osmdiffs-app/issues/159)),
+is how an address writes it:
+
+- **Where.** Before the city in most of Europe (`8001 Zürich`), after
+  the state in the United States (`CA 94043`), on a line of its own in
+  Britain. For 14 countries, libaddressinput has a Latin format
+  (`lfmt`) besides the local one (`fmt`), and in China and Japan they
+  put it in different places: first in an address written in Chinese
+  or Japanese, last in one written in Latin letters.
+- **Prefix.** libaddressinput's `postprefix` adds `CH-`, `FL-`, `FI-`,
+  `SE-` and others in 15 countries for international mail, and Japan's
+  format writes `〒` before it. Neither belongs in `addr:postcode`.
+- **Label.** A form asks for a "postal code" in 240 countries, a "ZIP
+  code" in 10 (the United States and its territories), a "PIN code" in
+  India and an "Eircode" in Ireland (`zip_name_type`).
+- **No postcode.** 70 countries and territories have none in
+  libaddressinput, such as the United Arab Emirates, Hong Kong and
+  most of Africa. There, `postcode` is null, since `osm_postcode`
+  knows no format for them.
+
 ### Near a border
 
 Where the grown polygons overlap, two countries, states, cities or
@@ -188,8 +255,9 @@ null already covers it.
 
 ## What we don't do yet
 
-- **Postcode.** OSM has `boundary=postal_code` in some countries and
-  only `addr:postcode` on features in most. That needs its own note.
+- **Postcode boundaries.** Where OSM has `boundary=postal_code`, as in
+  parts of Germany and Russia, they could fill the gaps of the learned
+  postcodes, where no feature around has one.
 - **Localized names of the country and state.** For now, only their
   Wikidata items.
 - **Neighbourhoods as place nodes.** Neighbourhoods that OSM maps only
@@ -209,6 +277,7 @@ null already covers it.
 | Which kind of unit `addr:city` names, by country | `admin units: OSM addr:city in XX`: `kinds` |
 | Which key each country uses for the neighbourhood, and how many values name a unit | `admin units: OSM neighbourhoods in XX`: `key`, `kind`, `values_matched` |
 | Whether the state table agrees with OSM | `admin units: addr:state table against OSM in XX`, as in the state-conventions note |
+| Which countries' neighbouring features agree on the postcode | `admin units: OSM addr:postcode in XX`: `agreement`, `has_postcodes` |
 
 If a country's neighbourhood key or kind looks wrong, as `addr:district`
 did for Turkey, it can get a fixed key like Turkey and Thailand.

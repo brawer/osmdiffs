@@ -3,7 +3,8 @@
 //! besides the feature's own `addr:*` tags. For now, that is the
 //! country and the state, each with its code and Wikidata item, and for
 //! the state how OSM tags it; and the city, with its Wikidata item, its
-//! names and how OSM spells it in `addr:city`. More is to come.
+//! names and how OSM spells it in `addr:city`; the neighbourhood, where
+//! addresses name one; and the postcode.
 //!
 //! It is looked up at the centroid of the matched OSM feature, or else
 //! at the location of the AllThePlaces feature, which is usually less
@@ -46,9 +47,15 @@
 //! learned about the values of its key in the country, among the
 //! units within the city, and only in the countries whose addresses
 //! name one, such as Turkey.
+//!
+//! The postcode is the one that OSM's features around the point have
+//! in `addr:postcode`, as [Postcodes] learned it, in the countries
+//! where neighbouring features agree on it. Where they don't agree,
+//! the feature's own `addr:postcode` picks one of theirs.
 
 use super::city_names::{self, CityNames, CityUnit, named_unit};
 use super::neighbourhoods::{self, Neighbourhoods};
+use super::postcodes::Postcodes;
 use super::state_table::{self, OsmTag};
 use crate::matchers::street::match_key;
 use crate::tables::AdminUnit;
@@ -69,6 +76,8 @@ pub(super) struct Hints<'a> {
     /// The value of each of [neighbourhoods::KEYS], such as
     /// `addr:neighbourhood=Kızılay Mahallesi`.
     pub(super) neighbourhoods: [Option<&'a str>; neighbourhoods::KEYS.len()],
+    /// `addr:postcode`, such as `8001`.
+    pub(super) postcode: Option<&'a str>,
 }
 
 impl<'a> Hints<'a> {
@@ -85,6 +94,7 @@ impl<'a> Hints<'a> {
             state: tag("addr:state").or_else(|| tag("addr:province")),
             city: tag("addr:city"),
             neighbourhoods: neighbourhoods::KEYS.map(tag),
+            postcode: tag("addr:postcode"),
         }
     }
 
@@ -97,6 +107,7 @@ impl<'a> Hints<'a> {
             neighbourhoods: std::array::from_fn(|i| {
                 self.neighbourhoods[i].or(other.neighbourhoods[i])
             }),
+            postcode: self.postcode.or(other.postcode),
         }
     }
 }
@@ -114,6 +125,8 @@ pub(super) struct AddressContext {
     pub(super) city: Option<Locality>,
     /// The neighbourhood, in countries whose addresses name one.
     pub(super) neighbourhood: Option<Locality>,
+    /// The postcode, as OSM writes it, such as `8001` or `1234 AB`.
+    pub(super) postcode: Option<String>,
 }
 
 /// A country in an [AddressContext].
@@ -178,8 +191,8 @@ pub(super) struct LocalityTag {
 impl AddressContext {
     /// The context of a feature at `lat`, `lng`, where the admin-unit
     /// table found `units`, or `None` if nothing is known there, such
-    /// as out at sea. Without what was `learned`, there is no city nor
-    /// neighbourhood.
+    /// as out at sea. Without what was `learned`, there is no city,
+    /// neighbourhood nor postcode.
     pub(super) fn at(
         lat: f64,
         lng: f64,
@@ -188,7 +201,12 @@ impl AddressContext {
         hints: Hints,
     ) -> Option<AddressContext> {
         let code = country(lng, lat);
-        AddressContext::new(code.as_ref().map(|c| c.code()), units, learned, hints)
+        let mut context =
+            AddressContext::new(code.as_ref().map(|c| c.code()), units, learned, hints)?;
+        if let (Some(postcodes), Some(country)) = (learned.postcodes, &context.country) {
+            context.postcode = postcodes.at(lat, lng, &country.code, hints.postcode);
+        }
+        Some(context)
     }
 
     /// The context in the country with the ISO 3166-1 code `code`, if
@@ -235,6 +253,7 @@ impl AddressContext {
             state,
             city: city.map(|(city, _)| city),
             neighbourhood,
+            postcode: None,
         })
     }
 }
@@ -244,6 +263,7 @@ impl AddressContext {
 pub(super) struct Learned<'l> {
     pub(super) cities: Option<&'l CityNames>,
     pub(super) neighbourhoods: Option<&'l Neighbourhoods>,
+    pub(super) postcodes: Option<&'l Postcodes>,
 }
 
 /// The city or neighbourhood among `units` in the country `code`, by
@@ -588,6 +608,7 @@ mod tests {
                 }),
                 city: None,
                 neighbourhood: None,
+                postcode: None,
             }
         );
         // Where two cantons overlap, no state.
@@ -598,6 +619,7 @@ mod tests {
                 state: None,
                 city: None,
                 neighbourhood: None,
+                postcode: None,
             }
         );
         // ... unless the feature's tags say which.
@@ -659,6 +681,7 @@ mod tests {
                 state: None,
                 city: None,
                 neighbourhood: None,
+                postcode: None,
             })
         );
         Ok(())
@@ -988,6 +1011,7 @@ mod tests {
         let learned = Learned {
             cities: Some(&cities),
             neighbourhoods: Some(&neighbourhoods),
+            ..Learned::default()
         };
         let context = |country, lat, lng, hints| {
             AddressContext::new(Some(country), &at(lat, lng), learned, hints).expect("context")
@@ -1034,5 +1058,38 @@ mod tests {
             AddressContext::at(40.0, -30.0, &[], Learned::default(), Hints::default()),
             None
         ); // Atlantic
+    }
+
+    /// The postcode that OSM's features around have, or else the one of
+    /// theirs that the feature's own `addr:postcode` names.
+    #[test]
+    fn test_postcode() {
+        let mut postcodes = Postcodes::default();
+        for i in 0..100 {
+            postcodes.add(*b"CH", "3000", 46.0 + f64::from(i / 10) * 0.1, 7.0);
+        }
+        for code in ["8001", "8001", "8001", "8001", "8002"] {
+            postcodes.add(*b"CH", code, 47.37, 8.54);
+        }
+        for code in ["8003", "8003", "8004", "8004"] {
+            postcodes.add(*b"CH", code, 47.37, 8.6);
+        }
+        let postcodes = postcodes.finish();
+        let learned = Learned {
+            postcodes: Some(&postcodes),
+            ..Learned::default()
+        };
+        let postcode = |lat, lng, tags: &[(&str, &str)]| {
+            AddressContext::at(lat, lng, &[], learned, Hints::from_tags(tags))
+                .and_then(|c| c.postcode)
+        };
+        assert_eq!(postcode(47.37, 8.54, &[]).as_deref(), Some("8001"));
+        let tags = [("addr:postcode", "8002")];
+        assert_eq!(postcode(47.37, 8.54, &tags).as_deref(), Some("8001"));
+        assert_eq!(postcode(47.37, 8.6, &[]), None);
+        let tags = [("addr:postcode", "8004")];
+        assert_eq!(postcode(47.37, 8.6, &tags).as_deref(), Some("8004"));
+        let at = AddressContext::at(47.37, 8.54, &[], Learned::default(), Hints::default());
+        assert_eq!(at.and_then(|c| c.postcode), None);
     }
 }
