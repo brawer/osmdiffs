@@ -325,7 +325,7 @@ outside this note.
 
 ### Questions for the OSM Japan community
 
-1. **Tagging the district.** Of the shops that OSMDiffs matched and that
+1. **Tagging the district.** Of the places that OSMDiffs matched and that
    already have an address, about half write the district in one tag and
    half split it ([Measurements](#measurements)). Should a suggested address write the
    district with its chōme as one `addr:neighbourhood`, as in
