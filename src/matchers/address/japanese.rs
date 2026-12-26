@@ -5,10 +5,11 @@
 //! ([JA:Key:addr:*](https://wiki.openstreetmap.org/wiki/JA:Key:addr:*)).
 //! See `docs/notes/2026-12-26-japanese-addresses.md`.
 //!
-//! Only the explicit form `N番N号` is read here. It is always written
+//! The explicit form `N番N号` ([explicit_numbers]) is always written
 //! in towns that number their houses by 住居表示 (residence
-//! indication). A short form such as `1-9-1` may be that, or a land-lot
-//! number (地番), which can't be told apart without outside data.
+//! indication). A short form such as `1-9-1` ([short_numbers]) may be
+//! that, or a land-lot number (地番), which can't be told apart from
+//! the text alone.
 
 use unicode_normalization::UnicodeNormalization;
 
@@ -91,6 +92,97 @@ pub(crate) fn explicit_numbers(line: &str) -> Option<JapaneseNumbers<'_>> {
             text: &line[at..end],
             block,
             house,
+        });
+    }
+    found
+}
+
+/// Whether `c` is a dash between numbers, as Japanese addresses write
+/// it: `-`, `－`, `‐`, `−`, `ー`, `―`, `–` or `—`.
+fn is_dash(c: char) -> bool {
+    matches!(
+        c,
+        '-' | '－' | '‐' | '‑' | '‒' | '–' | '—' | '―' | '−' | 'ー' | 'ｰ'
+    )
+}
+
+/// The numbers of a Japanese address in a short form, which
+/// [short_numbers] reads.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct ShortNumbers<'a> {
+    /// The line before the numbers, which ends with the district, as in
+    /// `静岡県袋井市上山梨４丁目` or `静岡県袋井市上山梨`.
+    pub(crate) head: &'a str,
+    /// The numbers as written, as in `１－１` or `４－１－１`.
+    pub(crate) text: &'a str,
+    /// The chōme, in ASCII digits, if the numbers give it as their
+    /// first part (`4` in `上山梨4-1-1`); `None` if `head` ends with it
+    /// (`上山梨4丁目1-1`).
+    pub(crate) chome: Option<String>,
+    /// The block number in ASCII digits.
+    pub(crate) block: String,
+    /// The house number in ASCII digits.
+    pub(crate) house: String,
+}
+
+/// The numbers of the Japanese address `line` in a short form: a
+/// chōme, block and house as `4-1-1`, or a block and house after the
+/// chōme as `4丁目1-1` or `4丁目1番1`. These are residence indication
+/// (住居表示) only if the district uses it; otherwise they may be
+/// land-lot numbers, so a caller must confirm them, as against OSM's
+/// own addresses. `None` for other forms, for `番地`, for more than
+/// three numbers (`1-2-3-101`), or if the line has more than one such
+/// group of numbers.
+pub(crate) fn short_numbers(line: &str) -> Option<ShortNumbers<'_>> {
+    if line.contains("番地") {
+        return None;
+    }
+    let mut found = None;
+    // The end of the last group of numbers, whose parts don't start
+    // groups of their own.
+    let mut seen = 0;
+    for (at, c) in line.char_indices() {
+        if at < seen
+            || digit(c).is_none()
+            || line[..at].chars().next_back().and_then(digit).is_some()
+        {
+            continue;
+        }
+        // The numbers, each followed by a dash or `番` before the next.
+        let mut numbers = Vec::new();
+        let mut end = at;
+        let mut rest = &line[at..];
+        while let Some((n, len)) = number(rest) {
+            numbers.push(n);
+            end = line.len() - rest.len() + len;
+            rest = &rest[len..];
+            let Some(sep) = rest.chars().next() else {
+                break;
+            };
+            let after = &rest[sep.len_utf8()..];
+            if (is_dash(sep) || sep == '番') && after.chars().next().and_then(digit).is_some() {
+                rest = after;
+            } else {
+                break;
+            }
+        }
+        seen = end;
+        let after_chome = line[..at].trim_end().ends_with("丁目");
+        let (chome, block, house) = match (after_chome, numbers.as_slice()) {
+            (true, [block, house]) => (None, block, house),
+            (false, [chome, block, house]) => (Some(chome.clone()), block, house),
+            // A postcode such as `780-0056`, or `1-2-3-101`.
+            _ => continue,
+        };
+        if found.is_some() {
+            return None;
+        }
+        found = Some(ShortNumbers {
+            head: &line[..at],
+            text: &line[at..end],
+            chome,
+            block: block.clone(),
+            house: house.clone(),
         });
     }
     found
@@ -228,6 +320,47 @@ mod tests {
         assert_eq!(explicit_numbers("宮城県仙台市青葉区一番町1番"), None);
         // Two addresses in one line.
         assert_eq!(explicit_numbers("本町1丁目2番3号・本町1丁目2番4号"), None);
+    }
+
+    #[test]
+    fn test_short_numbers() {
+        let n = short_numbers("静岡県袋井市上山梨４丁目１－１").unwrap();
+        assert_eq!(n.head, "静岡県袋井市上山梨４丁目");
+        assert_eq!(n.text, "１－１");
+        assert_eq!(n.chome, None);
+        assert_eq!((n.block.as_str(), n.house.as_str()), ("1", "1"));
+
+        let n = short_numbers("東京都台東区松が谷1-12-10").unwrap();
+        assert_eq!(n.head, "東京都台東区松が谷");
+        assert_eq!(n.text, "1-12-10");
+        assert_eq!(n.chome.as_deref(), Some("1"));
+        assert_eq!((n.block.as_str(), n.house.as_str()), ("12", "10"));
+
+        let n = short_numbers("高知県高知市北本町３－８－１５　市川ビル１Ｆ").unwrap();
+        assert_eq!(n.text, "３－８－１５");
+        assert_eq!(n.chome.as_deref(), Some("3"));
+
+        let n = short_numbers("大阪府池田市城南3丁目1‐15 ザ・ライオンズ池田Ｉ棟 101").unwrap();
+        assert_eq!(n.head, "大阪府池田市城南3丁目");
+        assert_eq!((n.block.as_str(), n.house.as_str()), ("1", "15"));
+
+        let n = short_numbers("埼玉県川口市芝西１丁目２７番２７").unwrap();
+        assert_eq!((n.block.as_str(), n.house.as_str()), ("27", "27"));
+
+        // Not a short form of three parts, or of two after the chōme.
+        assert_eq!(short_numbers("愛知県豊田市志賀町荒田５－１"), None);
+        assert_eq!(short_numbers("山梨県南巨摩郡身延町釜額４９４"), None);
+        assert_eq!(short_numbers("福岡県久留米市旭町６７番地"), None);
+        assert_eq!(
+            short_numbers("東京都品川区西五反田３丁目６－２３－１Ａ"),
+            None
+        );
+        assert_eq!(short_numbers("東京都練馬区高野台1-7-3-101"), None);
+        // A postcode before the address.
+        let n = short_numbers("〒780-0056 高知県高知市北本町３－８－１５").unwrap();
+        assert_eq!(n.chome.as_deref(), Some("3"));
+        // Two addresses.
+        assert_eq!(short_numbers("本町1-2-3・本町1-2-4"), None);
     }
 
     #[test]
