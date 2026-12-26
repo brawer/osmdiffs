@@ -41,8 +41,14 @@
 //! ATP's; without it, the most local one if there is just one at that
 //! level, else none. Unlike the country and state, the city has no
 //! `near_border`.
+//!
+//! The neighbourhood is found the same way, from what [Neighbourhoods]
+//! learned about the values of its key in the country, among the
+//! units within the city, and only in the countries whose addresses
+//! name one, such as Turkey.
 
 use super::city_names::{self, CityNames, CityUnit, named_unit};
+use super::neighbourhoods::{self, Neighbourhoods};
 use super::state_table::{self, OsmTag};
 use crate::matchers::street::match_key;
 use crate::tables::AdminUnit;
@@ -60,6 +66,9 @@ pub(super) struct Hints<'a> {
     pub(super) state: Option<&'a str>,
     /// `addr:city`, such as `Zürich`.
     pub(super) city: Option<&'a str>,
+    /// The value of each of [neighbourhoods::KEYS], such as
+    /// `addr:neighbourhood=Kızılay Mahallesi`.
+    pub(super) neighbourhoods: [Option<&'a str>; neighbourhoods::KEYS.len()],
 }
 
 impl<'a> Hints<'a> {
@@ -75,6 +84,7 @@ impl<'a> Hints<'a> {
             country: tag("addr:country"),
             state: tag("addr:state").or_else(|| tag("addr:province")),
             city: tag("addr:city"),
+            neighbourhoods: neighbourhoods::KEYS.map(tag),
         }
     }
 
@@ -84,6 +94,9 @@ impl<'a> Hints<'a> {
             country: self.country.or(other.country),
             state: self.state.or(other.state),
             city: self.city.or(other.city),
+            neighbourhoods: std::array::from_fn(|i| {
+                self.neighbourhoods[i].or(other.neighbourhoods[i])
+            }),
         }
     }
 }
@@ -98,7 +111,9 @@ pub(super) struct AddressContext {
     /// The state, by its ISO 3166-2 code, such as `CH-ZH`.
     pub(super) state: Option<State>,
     /// The city, which OSM's addresses name in `addr:city`.
-    pub(super) city: Option<City>,
+    pub(super) city: Option<Locality>,
+    /// The neighbourhood, in countries whose addresses name one.
+    pub(super) neighbourhood: Option<Locality>,
 }
 
 /// A country in an [AddressContext].
@@ -131,11 +146,11 @@ pub(super) struct State {
     pub(super) osm_tag: Option<OsmTag>,
 }
 
-/// A city in an [AddressContext].
+/// A city or neighbourhood in an [AddressContext].
 #[derive(
     Clone, Debug, Default, PartialEq, Eq, deepsize::DeepSizeOf, serde::Deserialize, serde::Serialize,
 )]
-pub(super) struct City {
+pub(super) struct Locality {
     /// The number of its Wikidata item, such as 72 for `Q72`.
     pub(super) wikidata_id: Option<u64>,
     /// Its names by BCP 47 language tag, sorted by tag: from OSM's
@@ -143,16 +158,18 @@ pub(super) struct City {
     /// none, its `name` as `und`, the tag for an undetermined language.
     pub(super) names: Vec<(String, String)>,
     /// How OSM's features spell it in `addr:city`, such as
-    /// `Biel/Bienne`, if [CityNames] learned a spelling.
-    pub(super) osm_tag: Option<CityTag>,
+    /// `Biel/Bienne`, or in the key for a neighbourhood, if a spelling
+    /// was learned.
+    pub(super) osm_tag: Option<LocalityTag>,
 }
 
-/// How OSM tags a [City].
+/// How OSM tags a [Locality].
 #[derive(
     Clone, Debug, Default, PartialEq, Eq, deepsize::DeepSizeOf, serde::Deserialize, serde::Serialize,
 )]
-pub(super) struct CityTag {
-    /// `addr:city`.
+pub(super) struct LocalityTag {
+    /// `addr:city`, or for a neighbourhood the key of its country, such
+    /// as `addr:neighbourhood` or `addr:suburb`.
     pub(super) key: String,
     /// Such as `Biel/Bienne`.
     pub(super) value: String,
@@ -161,16 +178,17 @@ pub(super) struct CityTag {
 impl AddressContext {
     /// The context of a feature at `lat`, `lng`, where the admin-unit
     /// table found `units`, or `None` if nothing is known there, such
-    /// as out at sea. Without `cities`, there is no city.
+    /// as out at sea. Without what was `learned`, there is no city nor
+    /// neighbourhood.
     pub(super) fn at(
         lat: f64,
         lng: f64,
         units: &[AdminUnit],
-        cities: Option<&CityNames>,
+        learned: Learned,
         hints: Hints,
     ) -> Option<AddressContext> {
         let code = country(lng, lat);
-        AddressContext::new(code.as_ref().map(|c| c.code()), units, cities, hints)
+        AddressContext::new(code.as_ref().map(|c| c.code()), units, learned, hints)
     }
 
     /// The context in the country with the ISO 3166-1 code `code`, if
@@ -180,7 +198,7 @@ impl AddressContext {
     fn new(
         code: Option<&str>,
         units: &[AdminUnit],
-        cities: Option<&CityNames>,
+        learned: Learned,
         hints: Hints,
     ) -> Option<AddressContext> {
         let hinted = hints.country.filter(|hint| {
@@ -195,6 +213,19 @@ impl AddressContext {
             wikidata_id: country_wikidata_id(code, units),
             near_border: country_near_border,
         };
+        let city = learned
+            .cities
+            .and_then(|cities| locality(code, units, cities, "addr:city", hints.city, None));
+        let neighbourhood = learned
+            .neighbourhoods
+            .zip(code.as_bytes().try_into().ok())
+            .and_then(|(learned, country)| learned.key(country))
+            .and_then(|(key, names)| {
+                let hint = hints.neighbourhoods[key];
+                let city = city.as_ref().map(|(_, unit)| unit);
+                locality(code, units, names, neighbourhoods::KEYS[key], hint, city)
+            })
+            .map(|(neighbourhood, _)| neighbourhood);
         let mut state = state(code, units, hints.state);
         if let Some(state) = &mut state {
             state.near_border |= country_near_border;
@@ -202,15 +233,32 @@ impl AddressContext {
         Some(AddressContext {
             country: Some(country),
             state,
-            city: cities.and_then(|cities| city(code, units, cities, hints.city)),
+            city: city.map(|(city, _)| city),
+            neighbourhood,
         })
     }
 }
 
-/// The city among `units` in the country `code`, by what `cities`
-/// learned, if need be the one that `hint`, a value of `addr:city`,
-/// names; see the module documentation.
-fn city(code: &str, units: &[AdminUnit], cities: &CityNames, hint: Option<&str>) -> Option<City> {
+/// What was learned from OSM's features, for [AddressContext::at].
+#[derive(Clone, Copy, Default)]
+pub(super) struct Learned<'l> {
+    pub(super) cities: Option<&'l CityNames>,
+    pub(super) neighbourhoods: Option<&'l Neighbourhoods>,
+}
+
+/// The city or neighbourhood among `units` in the country `code`, by
+/// what `cities` learned about the values of `key`, if need be the one
+/// that `hint`, a value of `key`, names; see the module documentation.
+/// A neighbourhood must lie within `city`, the city's unit: be more
+/// local than it.
+fn locality<'t>(
+    code: &str,
+    units: &[AdminUnit<'t>],
+    cities: &CityNames,
+    key: &str,
+    hint: Option<&str>,
+    city: Option<&AdminUnit>,
+) -> Option<(Locality, AdminUnit<'t>)> {
     let country: Option<[u8; 2]> = code.as_bytes().try_into().ok();
     let kind = country.and_then(|c| cities.city_kind(c));
     let learned = |u: &AdminUnit| cities.unit(u.feature_id());
@@ -219,12 +267,29 @@ fn city(code: &str, units: &[AdminUnit], cities: &CityNames, hint: Option<&str>)
         // Too few features to tell.
         _ => Some(u.kind()) == kind,
     };
-    let found: Vec<AdminUnit> = units.iter().copied().filter(is_city).collect();
     // Boundaries before place areas, then the most local boundary.
     let rank = |u: &AdminUnit| {
         let level = city_names::admin_level(u.kind());
         (level.is_none(), Reverse(level.unwrap_or(0)))
     };
+    // A place area counts as within any other unit, a boundary only
+    // within a boundary at a lower level.
+    let within = |u: &AdminUnit| {
+        city.is_none_or(|c| {
+            let level = |u: &AdminUnit| city_names::admin_level(u.kind());
+            u.feature_id() != c.feature_id()
+                && match (level(u), level(c)) {
+                    (None, _) => true,
+                    (Some(l), Some(city_level)) => l > city_level,
+                    (Some(_), None) => false,
+                }
+        })
+    };
+    let found: Vec<AdminUnit> = units
+        .iter()
+        .copied()
+        .filter(|u| is_city(u) && within(u))
+        .collect();
     let hinted = match found.as_slice() {
         [_, _, ..] => hint.and_then(|hint| named_unit(hint, &found)),
         _ => None,
@@ -250,16 +315,17 @@ fn city(code: &str, units: &[AdminUnit], cities: &CityNames, hint: Option<&str>)
     if names.is_empty() && !unit.name().is_empty() {
         names.push(("und".to_string(), unit.name().to_string()));
     }
-    Some(City {
+    let locality = Locality {
         wikidata_id: unit.wikidata_id(),
         names,
         osm_tag: learned(&unit)
             .and_then(CityUnit::spelling)
-            .map(|spelling| CityTag {
-                key: "addr:city".to_string(),
+            .map(|spelling| LocalityTag {
+                key: key.to_string(),
                 value: spelling.to_string(),
             }),
-    })
+    };
+    Some((locality, unit))
 }
 
 /// The Wikidata item of the country `code`: that of its unit among
@@ -501,7 +567,8 @@ mod tests {
         let table = table(&dir)?;
         let context = |lat, lng| {
             let units = table.units_at(lat, lng, &mut AdminLookupStats::default());
-            AddressContext::new(Some("CH"), &units, None, Hints::default()).expect("context")
+            AddressContext::new(Some("CH"), &units, Learned::default(), Hints::default())
+                .expect("context")
         };
         let ch = Some(Region {
             code: "CH".into(),
@@ -520,6 +587,7 @@ mod tests {
                     osm_tag: None,
                 }),
                 city: None,
+                neighbourhood: None,
             }
         );
         // Where two cantons overlap, no state.
@@ -529,6 +597,7 @@ mod tests {
                 country: ch.clone(),
                 state: None,
                 city: None,
+                neighbourhood: None,
             }
         );
         // ... unless the feature's tags say which.
@@ -537,9 +606,9 @@ mod tests {
             let hints = Hints {
                 country: None,
                 state: Some(state),
-                city: None,
+                ..Hints::default()
             };
-            let context = AddressContext::new(Some("CH"), &units, None, hints);
+            let context = AddressContext::new(Some("CH"), &units, Learned::default(), hints);
             context.and_then(|c| c.state)
         };
         let code = |state| hinted(state).and_then(|s| s.code);
@@ -554,22 +623,33 @@ mod tests {
         // Where two countries overlap, the hinted one, if it is there.
         let units = table.units_at(47.1, 8.02, &mut AdminLookupStats::default());
         let tags = [("addr:country", "LI")];
-        let li = AddressContext::new(Some("CH"), &units, None, Hints::from_tags(&tags));
+        let li = AddressContext::new(
+            Some("CH"),
+            &units,
+            Learned::default(),
+            Hints::from_tags(&tags),
+        );
         let li = li.and_then(|c| c.country).expect("country");
         assert_eq!((li.code.as_str(), li.wikidata_id), ("LI", Some(347)));
         assert!(li.near_border);
         let tags = [("addr:country", "AT")];
-        let ch = AddressContext::new(Some("CH"), &units, None, Hints::from_tags(&tags));
+        let ch = AddressContext::new(
+            Some("CH"),
+            &units,
+            Learned::default(),
+            Hints::from_tags(&tags),
+        );
         let ch = ch.and_then(|c| c.country).expect("country");
         assert_eq!((ch.code.as_str(), ch.wikidata_id), ("CH", Some(39)));
         // A code of another country is no state here.
         let units = table.units_at(47.37, 8.54, &mut AdminLookupStats::default());
-        let li = AddressContext::new(Some("LI"), &units, None, Hints::default()).expect("context");
+        let li = AddressContext::new(Some("LI"), &units, Learned::default(), Hints::default())
+            .expect("context");
         assert_eq!(li.state, None);
         assert_eq!(li.country.and_then(|c| c.wikidata_id), None);
         // Without units, just the code.
         assert_eq!(
-            AddressContext::new(Some("CH"), &[], None, Hints::default()),
+            AddressContext::new(Some("CH"), &[], Learned::default(), Hints::default()),
             Some(AddressContext {
                 country: Some(Region {
                     code: "CH".into(),
@@ -578,6 +658,7 @@ mod tests {
                 }),
                 state: None,
                 city: None,
+                neighbourhood: None,
             })
         );
         Ok(())
@@ -614,7 +695,7 @@ mod tests {
             let table = writer.finish()?;
             let units = table.units_at(0.5, 0.5, &mut AdminLookupStats::default());
             Ok(
-                AddressContext::new(Some(country), &units, None, Hints::default())
+                AddressContext::new(Some(country), &units, Learned::default(), Hints::default())
                     .and_then(|c| c.state),
             )
         };
@@ -765,7 +846,7 @@ mod tests {
         cities.countries.insert(*b"CH", ch);
         let city_in = |country, lat, lng, hint: Option<&'static str>| {
             let units = table.units_at(lat, lng, &mut AdminLookupStats::default());
-            city(country, &units, &cities, hint)
+            locality(country, &units, &cities, "addr:city", hint, None).map(|(l, _)| l)
         };
         let city = |lat, lng, hint| city_in("CH", lat, lng, hint);
         let pair = |k: &str, v: &str| (k.to_string(), v.to_string());
@@ -773,10 +854,10 @@ mod tests {
         // place area, which is no boundary.
         assert_eq!(
             city(0.25, 0.25, None),
-            Some(City {
+            Some(Locality {
                 wikidata_id: Some(72),
                 names: vec![pair("de", "Zürich"), pair("fr", "Zurich")],
-                osm_tag: Some(CityTag {
+                osm_tag: Some(LocalityTag {
                     key: "addr:city".to_string(),
                     value: "Zürich".to_string(),
                 }),
@@ -786,7 +867,7 @@ mod tests {
         // spelling, no tag.
         assert_eq!(
             city(0.25, 0.75, None),
-            Some(City {
+            Some(Locality {
                 wikidata_id: None,
                 names: vec![pair("und", "Kilchberg (ZH)")],
                 osm_tag: None,
@@ -813,10 +894,10 @@ mod tests {
         // A village with too few features, if of the country's kind.
         assert_eq!(
             city(0.8, 0.1, None),
-            Some(City {
+            Some(Locality {
                 wikidata_id: None,
                 names: vec![pair("und", "Hirzel")],
-                osm_tag: Some(CityTag {
+                osm_tag: Some(LocalityTag {
                     key: "addr:city".to_string(),
                     value: "Hirzel".to_string(),
                 }),
@@ -826,9 +907,17 @@ mod tests {
         // Outside any city, and without what OSM's features say, none.
         assert_eq!(city(0.75, 0.25, Some("Zürich")), None);
         let units = table.units_at(0.25, 0.25, &mut AdminLookupStats::default());
-        let context = AddressContext::new(Some("CH"), &units, None, Hints::default());
+        let context = AddressContext::new(Some("CH"), &units, Learned::default(), Hints::default());
         assert_eq!(context.and_then(|c| c.city), None);
-        let context = AddressContext::new(Some("CH"), &units, Some(&cities), Hints::default());
+        let context = AddressContext::new(
+            Some("CH"),
+            &units,
+            Learned {
+                cities: Some(&cities),
+                ..Learned::default()
+            },
+            Hints::default(),
+        );
         assert_eq!(
             context.and_then(|c| c.city).and_then(|c| c.wikidata_id),
             Some(72)
@@ -836,17 +925,113 @@ mod tests {
         Ok(())
     }
 
+    /// In countries whose addresses name one, the neighbourhood is the
+    /// most local unit within the city that OSM's features name in the
+    /// country's key.
+    #[test]
+    fn test_neighbourhood() -> anyhow::Result<()> {
+        let dir = TempDir::new()?;
+        let mut writer = AdminTableWriter::create(&dir.path().join("admin.table"), 1)?;
+        let covering = [(CellID::from_face(0), false)];
+        // The district of Konak in İzmir, and two of its neighbourhoods,
+        // which overlap at their border.
+        let units = [
+            ("admin_level=6", "Konak", square(0.0, 0.0, 1.0)),
+            (
+                "admin_level=8",
+                "Halkapınar Mahallesi",
+                square(0.0, 0.0, 0.51),
+            ),
+            ("admin_level=8", "Alsancak Mahallesi", square(0.5, 0.0, 0.5)),
+        ];
+        for (i, (kind, name, geometry)) in units.iter().enumerate() {
+            writer.add(&NewAdminUnit {
+                feature_id: i as u64 + 1,
+                kind,
+                name,
+                reference: None,
+                localized: &[],
+                keys: &[(&match_key(name), NameKind::Current, name)],
+                wikidata_id: None,
+                iso3166_1: None,
+                iso3166_2: None,
+                geometry,
+                covering: &covering,
+            })?;
+        }
+        let table = writer.finish()?;
+        let at = |lat, lng| table.units_at(lat, lng, &mut AdminLookupStats::default());
+        let mut cities = CityNames::default();
+        let mut neighbourhoods = Neighbourhoods::default();
+        let key = |name| {
+            neighbourhoods::KEYS
+                .iter()
+                .position(|k| *k == name)
+                .expect("key")
+        };
+        for _ in 0..20 {
+            for (country, lat, lng) in [(*b"TR", 0.25, 0.25), (*b"CH", 0.25, 0.25)] {
+                cities.add(country, "Konak", &at(lat, lng));
+                let value = "Halkapınar Mahallesi";
+                neighbourhoods.add(country, key("addr:neighbourhood"), value, &at(lat, lng));
+            }
+            let units = at(0.25, 0.75);
+            cities.add(*b"TR", "Konak", &units);
+            neighbourhoods.add(
+                *b"TR",
+                key("addr:neighbourhood"),
+                "Alsancak Mahallesi",
+                &units,
+            );
+        }
+        neighbourhoods.add(*b"TR", key("addr:suburb"), "Alsancak", &at(0.25, 0.75));
+        let learned = Learned {
+            cities: Some(&cities),
+            neighbourhoods: Some(&neighbourhoods),
+        };
+        let context = |country, lat, lng, hints| {
+            AddressContext::new(Some(country), &at(lat, lng), learned, hints).expect("context")
+        };
+        let name = |l: Option<Locality>| l.and_then(|l| l.names.first().map(|(_, n)| n.clone()));
+        let tr = context("TR", 0.25, 0.25, Hints::default());
+        assert_eq!(name(tr.city).as_deref(), Some("Konak"));
+        assert_eq!(
+            tr.neighbourhood,
+            Some(Locality {
+                wikidata_id: None,
+                names: vec![("und".to_string(), "Halkapınar Mahallesi".to_string())],
+                osm_tag: Some(LocalityTag {
+                    key: "addr:neighbourhood".to_string(),
+                    value: "Halkapınar Mahallesi".to_string(),
+                }),
+            })
+        );
+        // Where two neighbourhoods overlap, the hinted one.
+        assert_eq!(
+            context("TR", 0.25, 0.505, Hints::default()).neighbourhood,
+            None
+        );
+        let tags = [("addr:neighbourhood", "ALSANCAK MAHALLESI")];
+        let hinted = context("TR", 0.25, 0.505, Hints::from_tags(&tags)).neighbourhood;
+        assert_eq!(name(hinted).as_deref(), Some("Alsancak Mahallesi"));
+        // Swiss addresses name no neighbourhood.
+        let ch = context("CH", 0.25, 0.25, Hints::default());
+        assert_eq!(name(ch.city).as_deref(), Some("Konak"));
+        assert_eq!(ch.neighbourhood, None);
+        Ok(())
+    }
+
     #[test]
     fn test_at() {
         let code = |lat, lng| {
-            AddressContext::at(lat, lng, &[], None, Hints::default())
+            AddressContext::at(lat, lng, &[], Learned::default(), Hints::default())
                 .and_then(|c| c.country)
                 .map(|c| c.code)
         };
         assert_eq!(code(47.37, 8.54).as_deref(), Some("CH"));
         assert_eq!(code(35.68, 139.69).as_deref(), Some("JP"));
         assert_eq!(
-            AddressContext::at(40.0, -30.0, &[], None, Hints::default()),
+            AddressContext::at(40.0, -30.0, &[], Learned::default(), Hints::default()),
             None
         ); // Atlantic
     }
