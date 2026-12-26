@@ -344,7 +344,11 @@ may list several names, separated by `;` (`alt_name=Bienne;Biel`).
 A match key is the name folded by `matchers::street::match_key`:
 lowercased, without accents, with Latin letters such as `ł` or `ø`
 written in ASCII, and with its words joined by single spaces.
-`ZÜRICH`, `Zürich` and `Zurich` all give `zurich`. A Turkish
+`ZÜRICH`, `Zürich` and `Zurich` all give `zurich`. Chinese and
+Japanese words are joined without spaces, so `東京都 千代田区` and
+`東京都千代田区` give the same key. In Japanese, `ヶ`, `ヵ`, and `が`
+or `か` between kanji give `ケ` (`霞ヶ関`, `霞が関`), and old kanji give
+their new forms (`飛驒` and `飛騨`, `澤` and `沢`). A Turkish
 neighbourhood whose name ends in `Mahallesi`, `Mah.` or `Mh.` also gets
 a key without that word, since addresses often leave it out.
 
