@@ -222,8 +222,9 @@ ATP has 955,582 places in Japan. We counted these separately:
 
 - **street furniture,** such as vending machines, public telephones,
   AEDs, bike-share stations, photo booths, parcel lockers, parking
-  and standalone ATMs (498,791). OSMDiffs suggests no `addr:*` for
-  these;
+  and standalone ATMs (498,791). ATP gives these the address of a
+  nearby building. So OSMDiffs suggests no `addr:*` for them, only
+  possibly `object:*` (see [question 4](#questions-for-the-osm-japan-community));
 - **the MHLW medical facilities** (114,577), a government dataset
   under PDL 1.0 that OSMDiffs drops today, because it doesn't yet
   recognise that licence.
@@ -340,13 +341,30 @@ outside this note.
 3. **Land lots.** Should OSMDiffs suggest land-lot numbers from the
    companies' websites at all, and if so, as `addr:block_number=123`
    and `addr:housenumber=4` for `123番地4`?
-4. **Review.** Would Japanese mappers be willing to review address
+4. **Street furniture.** ATP gives vending machines, public telephones,
+   post boxes, AEDs, bike-share stations and lockers the address of a
+   nearby building, not an address of their own. In other countries,
+   OSMDiffs suggests such an address as
+   [`object:*`](https://wiki.openstreetmap.org/wiki/Key:object:*)
+   instead of `addr:*`, as in `object:street` and `object:housenumber`.
+   It pre-approves these only in Germany, where mappers use `object:*`
+   most. In Japan this would be `object:neighbourhood`,
+   `object:block_number` and `object:housenumber`. In Japan's OSM
+   data, `object:*` is used on a single object. Street furniture there
+   mostly has no address at all: 215 of 53,494 vending machines, 118 of
+   11,981 telephones and 1,227 of 19,745 post boxes have some `addr:*`.
+   The exception is bike-share stations, where 14,050 of 20,394 do. ATP
+   has 349,621 such objects with a one-line address in Japan. Should
+   OSMDiffs suggest `object:*` tags for them, or leave their addresses
+   out, even though they could help someone find a machine or a post
+   box?
+5. **Review.** Would Japanese mappers be willing to review address
    suggestions for shops whose OSM feature has no address yet, and in
    which tool?
-5. **ABR and the LWG.** Could someone help us prepare the LWG request
+6. **ABR and the LWG.** Could someone help us prepare the LWG request
    for ABR: check the machine translation of ABR's important notes,
    and share what the medical-facilities import learnt?
-6. **ATP.** ATP puts some districts into `addr:street`
+7. **ATP.** ATP puts some districts into `addr:street`
    ([#1248](https://github.com/brawer/osmdiffs/issues/1248)). Should
    this be reported to ATP as a bug, or is it wanted?
 
