@@ -14,6 +14,7 @@ mod floor;
 mod french;
 mod greek;
 mod highway;
+mod japanese;
 mod loose;
 mod microdistrict;
 mod milestone;
@@ -39,6 +40,7 @@ pub(crate) use french::{
 };
 pub(crate) use greek::{greek_key, greek_street_within, same_greek_street};
 pub(crate) use highway::highway;
+pub(crate) use japanese::{district_start, explicit_numbers, japanese_key};
 pub(crate) use loose::loose_key;
 pub(crate) use microdistrict::{microdistrict_key, same_microdistrict};
 pub(crate) use milestone::{ref_key, ref_keys, road_names, tidy_milestone};

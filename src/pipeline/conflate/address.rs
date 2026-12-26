@@ -74,6 +74,16 @@
 //! ([Streets::places_around]); see
 //! [brawer/osmdiffs#1198](https://github.com/brawer/osmdiffs/issues/1198).
 //!
+//! A Japanese address, as in `静岡県袋井市上山梨４丁目１番１号`, has no
+//! street but a district (町字), a block and a house number. If the
+//! line writes the numbers in the explicit form `N番N号`, and ends
+//! before them with the name of a district that OSM knows nearby
+//! (the neighbourhood-name index), the column holds
+//! `addr:neighbourhood` as OSM spells the district (`上山梨四丁目`),
+//! `addr:block_number` and `addr:housenumber`; see
+//! [Streets::lookup_japanese] and
+//! `docs/notes/2026-12-26-japanese-addresses.md`.
+//!
 //! `conflate` adds `addr:city` to a found address, spelled as OSM's own
 //! addresses spell the city around the feature; see `city_names`.
 
@@ -81,14 +91,14 @@ use super::evidence::house_number;
 use super::warning::{Warning, osm_element};
 use crate::matchers::address::{
     Crossing, NoNumber, Parcel, SplitAddress, TailKind, bare_units, block_number, buildings,
-    canadian_unit_civic, directions, estate_key, floors, greek_key, greek_street_within,
-    hash_units, highway, letter_before_street, loose_key, mend_turkish_street, microdistrict_key,
-    named_floors, neighbourhood_base, neighbourhood_key, number_and_street, only_directions,
-    osm_house_number, osm_postcode, osm_unit, postcodes, ref_key, ref_keys, road_names,
-    same_french_street, same_greek_street, same_microdistrict, split_street_address, street_base,
-    street_before_tail, street_side, tail_units, tidy_milestone, turkish_neighbourhood,
-    turkish_title_case, unit_labels, unit_tail, units, unparsed, village_key, with_letter,
-    without_city, without_lieu_dit, without_particles,
+    canadian_unit_civic, directions, district_start, estate_key, explicit_numbers, floors,
+    greek_key, greek_street_within, hash_units, highway, japanese_key, letter_before_street,
+    loose_key, mend_turkish_street, microdistrict_key, named_floors, neighbourhood_base,
+    neighbourhood_key, number_and_street, only_directions, osm_house_number, osm_postcode,
+    osm_unit, postcodes, ref_key, ref_keys, road_names, same_french_street, same_greek_street,
+    same_microdistrict, split_street_address, street_base, street_before_tail, street_side,
+    tail_units, tidy_milestone, turkish_neighbourhood, turkish_title_case, unit_labels, unit_tail,
+    units, unparsed, village_key, with_letter, without_city, without_lieu_dit, without_particles,
 };
 use crate::matchers::address::{
     czech_numbers, number_then_village, same_czech_street, strip_conscription_marker,
@@ -439,6 +449,19 @@ pub(super) struct Counts {
     /// Found, and the address names a Turkish neighbourhood that OSM
     /// doesn't know nearby.
     neighbourhood_unknown: AtomicU64,
+    /// Found in Japan, with `addr:neighbourhood`, `addr:block_number`
+    /// and `addr:housenumber`; see [Streets::lookup_japanese].
+    japan_found: AtomicU64,
+    /// A Japanese address that doesn't write its numbers in the
+    /// explicit form `N番N号`, such as `1-9-1` or `123番地`.
+    japan_no_numbers: AtomicU64,
+    /// ... or that does, but whose district OSM doesn't know nearby.
+    japan_no_district: AtomicU64,
+    /// Found in Japan, and the matched OSM feature has the same
+    /// `addr:block_number` and `addr:housenumber`.
+    osm_same_block: AtomicU64,
+    /// ... or another `addr:block_number` or `addr:housenumber`.
+    osm_other_block: AtomicU64,
     /// A neighbourhood was found, and the matched OSM feature has the
     /// same `addr:neighbourhood`.
     osm_same_neighbourhood: AtomicU64,
@@ -853,6 +876,28 @@ impl<'a> Streets<'a> {
                 };
                 counter.fetch_add(1, Ordering::Relaxed);
             }
+            let osm_get = |key: &str| osm_tags.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
+            let get = |key: &str| tags.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
+            if let Some(block) = get("addr:block_number")
+                && let (Some(osm_block), Some(osm_house)) =
+                    (osm_get("addr:block_number"), osm_get("addr:housenumber"))
+            {
+                // OSM sometimes writes `6番` and `1号`, or `-20`.
+                let number = |v: &str| {
+                    japanese_key(v)
+                        .trim_start_matches('-')
+                        .trim_end_matches(['番', '号'])
+                        .to_string()
+                };
+                let same = number(osm_block) == block
+                    && get("addr:housenumber").is_some_and(|h| number(osm_house) == h);
+                let counter = if same {
+                    &c.osm_same_block
+                } else {
+                    &c.osm_other_block
+                };
+                counter.fetch_add(1, Ordering::Relaxed);
+            }
             if let Some(Some(name)) = &neighbourhood
                 && let Some((_, osm)) = osm_tags.iter().find(|(k, _)| *k == "addr:neighbourhood")
             {
@@ -1101,6 +1146,10 @@ impl<'a> Streets<'a> {
         atp: &'p Place,
         used: &mut Vec<&'p str>,
     ) -> (Lookup, Option<&'p str>, Vec<&'static str>) {
+        if in_country(atp, "JP") {
+            let line = one_line(atp);
+            return (self.lookup_japanese(line, atp, used), line, Vec::new());
+        }
         let (parts, line) = match split(atp) {
             Ok(split) => split,
             Err(lookup) => {
@@ -2598,6 +2647,72 @@ impl<'a> Streets<'a> {
         }
     }
 
+    /// The address of `atp` in Japan from its one-line address `line`,
+    /// as in `静岡県袋井市上山梨４丁目１番１号`: `addr:neighbourhood` as
+    /// OSM spells the district (`上山梨四丁目`), and `addr:block_number`
+    /// and `addr:housenumber` in ASCII digits (`1`, `1`).
+    ///
+    /// Only for the explicit form `N番N号`, which is always residence
+    /// indication (住居表示); other forms are [Lookup::Unsplit]. The
+    /// line must end, before the numbers, with the name of a district
+    /// in the neighbourhood-name index nearby, as [district_start]
+    /// compares them: the `name` of a `place=neighbourhood`, `quarter`
+    /// or `suburb`, or the `addr:neighbourhood` of an address. If several
+    /// names match, the longest wins (`上山梨四丁目` over `上山梨`), and of
+    /// its spellings, the one in the most cells, then the first. If none
+    /// match, [Lookup::NoStreet]. If ATP gives `addr:street` and
+    /// `addr:housenumber` apart, which is rare in Japan,
+    /// [Lookup::NoAddress].
+    fn lookup_japanese<'p>(
+        &self,
+        line: Option<&'p str>,
+        atp: &Place,
+        used: &mut Vec<&'p str>,
+    ) -> Lookup {
+        let c = &self.counts;
+        let Some(line) = line else {
+            return Lookup::NoAddress;
+        };
+        let Some(numbers) = explicit_numbers(line) else {
+            c.japan_no_numbers.fetch_add(1, Ordering::Relaxed);
+            return Lookup::Unsplit;
+        };
+        let head = numbers.head.trim_end();
+        // By key: the district's start in `head`, and its spellings.
+        let mut best: Option<(usize, HashMap<&str, usize>)> = None;
+        if let Some(table) = &self.neighbourhoods {
+            for candidate in table.near_cell(CellID(atp.s2_cell_id)) {
+                let Some(start) = district_start(head, candidate.match_name) else {
+                    continue;
+                };
+                match &mut best {
+                    Some((at, spellings)) if *at == start => {
+                        *spellings.entry(candidate.name).or_default() += 1;
+                    }
+                    Some((at, _)) if *at < start => {}
+                    _ => best = Some((start, HashMap::from([(candidate.name, 1)]))),
+                }
+            }
+        }
+        let Some((start, spellings)) = best else {
+            c.japan_no_district.fetch_add(1, Ordering::Relaxed);
+            return Lookup::NoStreet;
+        };
+        let (name, _) = spellings
+            .into_iter()
+            .max_by(|(a, m), (b, n)| (m, b).cmp(&(n, a)))
+            .expect("a spelling");
+        c.japan_found.fetch_add(1, Ordering::Relaxed);
+        used.extend([&head[start..], numbers.text]);
+        let mut tags = vec![
+            ("addr:block_number".to_string(), numbers.block),
+            ("addr:housenumber".to_string(), numbers.house),
+            ("addr:neighbourhood".to_string(), name.to_string()),
+        ];
+        tags.sort();
+        Lookup::Found(tags)
+    }
+
     /// The neighbourhood that the Turkish address `line` of `atp` names,
     /// spelled as OSM spells it around `atp`, or `None` if OSM doesn't
     /// know it there. OSM spells one neighbourhood in several ways,
@@ -2762,6 +2877,11 @@ impl<'a> Streets<'a> {
             neighbourhood_found = get(&c.neighbourhood_found),
             neighbourhood_from_admin = get(&c.neighbourhood_from_admin),
             neighbourhood_unknown = get(&c.neighbourhood_unknown),
+            japan_found = get(&c.japan_found),
+            japan_no_numbers = get(&c.japan_no_numbers),
+            japan_no_district = get(&c.japan_no_district),
+            osm_same_block = get(&c.osm_same_block),
+            osm_other_block = get(&c.osm_other_block),
             osm_same_neighbourhood = get(&c.osm_same_neighbourhood),
             osm_other_neighbourhood = get(&c.osm_other_neighbourhood),
             street_index = self.table.is_some(),
@@ -4410,6 +4530,81 @@ mod tests {
         assert_eq!(get(&c.neighbourhood_unknown), 1);
         assert_eq!(get(&c.osm_same_neighbourhood), 1);
         assert_eq!(get(&c.osm_other_neighbourhood), 1);
+    }
+
+    #[test]
+    fn test_japanese() {
+        let dir = tempfile::tempdir().unwrap();
+        // Fukuroi, Shizuoka.
+        let (lat, lng) = (34.785, 137.903);
+        let streets = Streets::new(
+            None,
+            Some(table_at(
+                dir.path(),
+                "neighbourhoods.table",
+                &[
+                    (lat, lng, "上山梨", "上山梨"),
+                    (lat, lng, "上山梨四丁目", "上山梨四丁目"),
+                    (lat + 0.01, lng, "上山梨四丁目", "上山梨四丁目"),
+                    (lat, lng, "上山梨4丁目", "上山梨4丁目"),
+                    (lat, lng, "山梨四丁目", "山梨四丁目"),
+                    (lat, lng, "1丁目", "1丁目"),
+                    (lat, lng, "大山町", "大山町"),
+                    // Too far away.
+                    (lat + 0.1, lng, "高尾町", "高尾町"),
+                ],
+            )),
+        );
+        let address = |line: &str, osm: &'static [(&'static str, &'static str)]| {
+            let p = place(lat, lng, &[("addr:country", "JP"), ("addr:full", line)]);
+            streets.address(&p, Some(osm.iter().copied())).map(|a| {
+                (
+                    a.tags,
+                    a.unparsed.into_iter().map(|u| u.text).collect::<Vec<_>>(),
+                )
+            })
+        };
+        let found = |n: &str, block: &str, house: &str| {
+            vec![
+                ("addr:block_number".to_string(), block.to_string()),
+                ("addr:housenumber".to_string(), house.to_string()),
+                ("addr:neighbourhood".to_string(), n.to_string()),
+            ]
+        };
+        let (tags, unparsed) = address(
+            "静岡県袋井市上山梨４丁目１番１号",
+            &[("addr:block_number", "1"), ("addr:housenumber", "1")],
+        )
+        .unwrap();
+        assert_eq!(tags, found("上山梨四丁目", "1", "1"));
+        assert_eq!(unparsed, ["静岡県袋井市"]);
+        let (tags, _) = address(
+            "静岡県袋井市上山梨4丁目12番3号　ABCビル",
+            &[("addr:block_number", "１２"), ("addr:housenumber", "4")],
+        )
+        .unwrap();
+        assert_eq!(tags, found("上山梨四丁目", "12", "3"));
+        let (tags, _) = address(
+            "静岡県袋井市上山梨4丁目12番3号",
+            &[("addr:block_number", "12番"), ("addr:housenumber", "３号")],
+        )
+        .unwrap();
+        assert_eq!(tags, found("上山梨四丁目", "12", "3"));
+        let (tags, _) = address("袋井市大山町5番6号", &[]).unwrap();
+        assert_eq!(tags, found("大山町", "5", "6"));
+        // Not the explicit form.
+        assert_eq!(address("静岡県袋井市上山梨４丁目１－１", &[]), None);
+        assert_eq!(address("静岡県袋井市上山梨２８２６番地", &[]), None);
+        // A district that OSM doesn't know nearby, nor its chōme.
+        assert_eq!(address("静岡県袋井市高尾町1番2号", &[]), None);
+        assert_eq!(address("静岡県袋井市本町1丁目2番3号", &[]), None);
+        let c = &streets.counts;
+        let get = |a: &AtomicU64| a.load(Ordering::Relaxed);
+        assert_eq!(get(&c.japan_found), 4);
+        assert_eq!(get(&c.japan_no_numbers), 2);
+        assert_eq!(get(&c.japan_no_district), 2);
+        assert_eq!(get(&c.osm_same_block), 2);
+        assert_eq!(get(&c.osm_other_block), 1);
     }
 
     #[test]
