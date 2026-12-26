@@ -36,10 +36,7 @@ are the same place (a *match*), OSMDiffs suggests edits that fill in
 what OSM lacks, such as opening hours, a phone number, or an
 address. **OSMDiffs never edits OSM by itself.** Its suggestions go to
 review tools, where a person checks each one before it is saved to
-OSM ([`TECHNICAL_DESIGN.md`](../TECHNICAL_DESIGN.md)). For now,
-address suggestions are switched off in every country. They are
-switched on one country at a time, once a labelled sample shows that
-they are right often enough.
+OSM ([`TECHNICAL_DESIGN.md`](../TECHNICAL_DESIGN.md)).
 
 ## Why addresses must be split
 
@@ -301,9 +298,8 @@ the company's website. Nothing that we may use can check them.
    small index of OSM's Japanese addresses, built by `import_osm`.
 3. **Ask the OSM Japan community** the questions below, and take
    their answers into phases 1 and 1b.
-4. **Labelled sample, then switch on Japan** for address suggestions,
-   if a labelled sample shows they are right often enough. A person
-   still reviews each one.
+4. **Turn on address suggestions for Japan,** once the community's
+   answers are in. A person reviews each one.
 5. **Ask the LWG** about ABR's 町字 and 住居表示 tables, as their page
    asks: name the dataset, give a machine translation of ABR's
    important notes, and say how accurate we think it is. We would
