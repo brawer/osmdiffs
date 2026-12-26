@@ -43,6 +43,12 @@
 //! its own, the address-street index ([addr_streets_path]), which
 //! `conflate` asks when no street nearby has the name
 //! ([brawer/osmdiffs#1268](https://github.com/brawer/osmdiffs/issues/1268)).
+//! OSM France keeps many addresses as the houses of `associatedStreet`
+//! relations instead, without `addr:street`; for these, the street is
+//! the relation's name. The relation pass of pruning writes the houses
+//! ([AssociatedStreets]), the node pass of pruning and the way pass
+//! here look up the addresses without `addr:street` in them
+//! ([brawer/osmdiffs#1310](https://github.com/brawer/osmdiffs/issues/1310)).
 //!
 //! `conflate` looks streets up in the index for the `address` column of
 //! `conflated.parquet`; see `pipeline::conflate::address`.
@@ -53,7 +59,7 @@ use super::{RelationMemberType, encode_feature_id};
 use crate::make_progress_bar;
 use crate::matchers::street::match_key;
 use crate::pipeline::{EXTERNAL_SORT_CHUNK_BYTES, earliest_modified};
-use crate::tables::{STREET_CELL_LEVEL, StreetTable};
+use crate::tables::{Edge, GraphTable, STREET_CELL_LEVEL, StreetTable};
 use anyhow::{Ok, Result};
 use ext_sort::{ExternalSorter, ExternalSorterBuilder, buffer::mem::MemoryLimitedBufferBuilder};
 use indicatif::MultiProgress;
@@ -99,7 +105,9 @@ pub(super) fn neighbourhood_nodes_path(workdir: &Path) -> PathBuf {
 
 /// Path, within `workdir`, of the address-street index, a
 /// [StreetTable] of the `addr:street` values of OSM's nodes and ways,
-/// by S2 cell, each with itself as `match_name`. A name goes into a
+/// or the name of the `associatedStreet` relation that a node or way
+/// without `addr:street` is a house of ([AssociatedStreets]), by S2
+/// cell, each with itself as `match_name`. A name goes into a
 /// cell only if at least [MIN_ADDRESSES_PER_STREET] addresses there
 /// have it, so that a single typo doesn't become a street. `conflate`
 /// asks it for a street that the street-name index doesn't know, as
@@ -552,6 +560,151 @@ impl StreetRelations {
     }
 }
 
+/// Path, within `workdir`, of the houses of the [AssociatedStreets],
+/// which the relation pass of `prune.rs` writes.
+pub(super) fn associated_houses_path(workdir: &Path) -> PathBuf {
+    workdir.join("osm-prune.associated-street-houses")
+}
+
+/// Path, within `workdir`, of the names of the [AssociatedStreets],
+/// which the relation pass of `prune.rs` writes.
+pub(super) fn associated_names_path(workdir: &Path) -> PathBuf {
+    workdir.join("osm-prune.associated-street-names")
+}
+
+/// The `name` of a relation if it is a `type=associatedStreet`, the
+/// way OSM France keeps many of its addresses: the houses are members
+/// with no `addr:street` of their own, and the street is the
+/// relation's `name`
+/// ([brawer/osmdiffs#1310](https://github.com/brawer/osmdiffs/issues/1310)).
+/// A relation without a `name` may have the street as `addr:street`,
+/// as 364 of Brittany's 23,431 do (December 2026). `None` if the name
+/// is empty or has a tab or line break.
+pub(super) fn associated_street_name<'t>(tags: &[(&'t str, &'t str)]) -> Option<&'t str> {
+    if !tags.contains(&("type", "associatedStreet")) {
+        return None;
+    }
+    let value = |wanted: &str| {
+        tags.iter()
+            .find(|(key, _)| *key == wanted)
+            .map(|(_, value)| value.trim())
+            .filter(|value| !value.is_empty())
+    };
+    let name = value("name").or_else(|| value("addr:street"))?;
+    (!name.contains(['\t', '\n', '\r'])).then_some(name)
+}
+
+/// Whether a member of an `associatedStreet` relation with `role` is a
+/// house on the street. Mappers use `house`, and a few `address`.
+pub(super) fn is_associated_house(role: &str) -> bool {
+    matches!(role, "house" | "address")
+}
+
+/// Whether an OSM element with `tags` is an address that may get its
+/// street from an `associatedStreet` relation: it has an
+/// `addr:housenumber` but no `addr:street`. Looking up only these keeps
+/// the lookups in [AssociatedStreets] few.
+pub(super) fn lacks_addr_street<'t>(tags: impl Iterator<Item = (&'t str, &'t str)>) -> bool {
+    let (mut number, mut street) = (false, false);
+    for (key, _) in tags {
+        match key {
+            "addr:housenumber" => number = true,
+            "addr:street" => street = true,
+            _ => {}
+        }
+    }
+    number && !street
+}
+
+/// The houses of OSM's `associatedStreet` relations
+/// ([associated_street_name]), for the address-street index: which
+/// relations each house is in, as a [GraphTable] from the house's
+/// feature ID ([encode_feature_id]) to the relation ID, and the
+/// relations' names. The planet has some 580,000 such relations with
+/// 8.5 million houses (December 2026), mostly in France, so the houses
+/// stay on disk and only the names are held in memory.
+pub struct AssociatedStreets<'a> {
+    houses: GraphTable<'a>,
+    names: HashMap<u64, String>,
+    names_path: PathBuf,
+}
+
+impl<'a> AssociatedStreets<'a> {
+    /// Writes `houses`, of `(feature_id, relation_id)`, and `names`, of
+    /// `(relation_id, name)`, to `houses_path` and `names_path`, and
+    /// opens the result.
+    pub(super) fn create(
+        houses: impl Iterator<Item = (u64, u64)>,
+        names: impl Iterator<Item = (u64, String)>,
+        workdir: &Path,
+        houses_path: &Path,
+        names_path: &Path,
+        chunk_bytes: usize,
+    ) -> Result<AssociatedStreets<'a>> {
+        // The houses first: in `prune.rs`, `names` only ends once the
+        // relations have all been read.
+        let edges = houses.map(|(child, parent)| Edge { child, parent });
+        GraphTable::create(edges, workdir, houses_path, chunk_bytes)?;
+        let mut tmp = names_path.to_path_buf();
+        tmp.add_extension("tmp");
+        let mut writer = BufWriter::new(File::create(&tmp)?);
+        for (relation, name) in names {
+            writeln!(writer, "{relation}\t{name}")?;
+        }
+        writer.into_inner()?.sync_all()?;
+        std::fs::rename(&tmp, names_path)?;
+        Self::open(houses_path, names_path)
+    }
+
+    /// Opens the files written by [AssociatedStreets::create].
+    pub(super) fn open(houses_path: &Path, names_path: &Path) -> Result<AssociatedStreets<'a>> {
+        let mut names = HashMap::new();
+        for line in BufReader::new(File::open(names_path)?).lines() {
+            let line = line?;
+            if let Some((relation, name)) = line.split_once('\t') {
+                names.insert(relation.parse()?, name.to_string());
+            }
+        }
+        Ok(AssociatedStreets {
+            houses: GraphTable::open(houses_path)?,
+            names,
+            names_path: names_path.to_path_buf(),
+        })
+    }
+
+    /// How many `associatedStreet` relations there are.
+    pub fn relations(&self) -> usize {
+        self.names.len()
+    }
+
+    /// How many house memberships there are; a house in two relations
+    /// counts twice.
+    pub fn house_count(&self) -> usize {
+        self.houses.edge_count()
+    }
+
+    /// The names of the `associatedStreet` relations that the element
+    /// with `feature_id` ([encode_feature_id]) is a house of, each once.
+    pub(super) fn names(&self, feature_id: u64) -> Vec<&str> {
+        let mut names: Vec<&str> = Vec::new();
+        for relation in self.houses.parents(feature_id) {
+            if let Some(name) = self.names.get(&relation)
+                && !names.contains(&name.as_str())
+            {
+                names.push(name);
+            }
+        }
+        names
+    }
+
+    /// When the files were last written.
+    pub(super) fn modified(&self) -> Result<SystemTime> {
+        let houses = self.houses.modified()?;
+        let names = std::fs::metadata(&self.names_path)?.modified()?;
+        Ok(houses.max(names))
+    }
+}
+
 /// The road numbers in a `ref` value: `SS16` and `E55` for `SS16;E55`.
 pub(super) fn road_refs(value: &str) -> Vec<&str> {
     value
@@ -726,6 +879,7 @@ pub(super) fn build<'a>(
     addr_counted.add_extension("counted");
     let coords = &prunings.street_coords;
     let relations = &prunings.street_relations;
+    let associated = &prunings.associated_streets;
     if out.exists()
         && nb_out.exists()
         && places_out.exists()
@@ -736,6 +890,7 @@ pub(super) fn build<'a>(
                 .modified()?
                 .max(coords.modified()?)
                 .max(relations.modified()?)
+                .max(associated.modified()?)
                 .max(earliest_modified(&[&nb_nodes])?)
                 .max(earliest_modified(&[&place_nodes])?)
                 .max(earliest_modified(&[&addr_nodes])?)
@@ -850,6 +1005,20 @@ pub(super) fn build<'a>(
                         addr_tx.send((cell(c.y, c.x), street.to_string()))?;
                         if let Some((street, numbers)) = house_number(way.tags()) {
                             hn_tx.send((cell(c.y, c.x), street.to_string(), numbers))?;
+                        }
+                    } else if lacks_addr_street(way.tags()) {
+                        // A house of an `associatedStreet` relation.
+                        let way_id = encode_feature_id(RelationMemberType::Way, way.id);
+                        let streets = associated.names(way_id);
+                        if !streets.is_empty()
+                            && let Some(c) = way
+                                .refs()
+                                .find(|id| *id > 0)
+                                .and_then(|id| coords.get(id as u64))
+                        {
+                            for street in streets {
+                                addr_tx.send((cell(c.y, c.x), street.to_string()))?;
+                            }
                         }
                     }
                     // A Japanese address, which has no street.
@@ -1159,6 +1328,120 @@ mod tests {
             [("Marktplatz".to_string(), "Marktplatz".to_string())]
         );
         assert!(near(46.101, 8.006).is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn test_build_associated_streets() -> Result<()> {
+        // Made-up houses of `associatedStreet` relations, written by
+        // `tests/test_data/associated-streets.py`.
+        let workdir = TempDir::new()?;
+        let pbf = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/test_data/associated-streets.osm.pbf");
+        let mut file = File::open(&pbf)?;
+        let mut reader = BlobReader::open(&mut file)?;
+        let progress = MultiProgress::new();
+        let prunings = Prunings::create(&mut reader, &progress, workdir.path())?;
+        // The two named relations, with the houses of both: Rue de la
+        // Paix has nodes 1, 2, 4 and 9 and way 101, but not its street.
+        let associated = &prunings.associated_streets;
+        assert_eq!(associated.relations(), 2);
+        assert_eq!(associated.house_count(), 6);
+        let node = |id| encode_feature_id(RelationMemberType::Node, id);
+        assert_eq!(associated.names(node(1)), ["Rue de la Paix"]);
+        assert_eq!(associated.names(node(6)), ["Impasse Seule"]);
+        assert!(associated.names(node(7)).is_empty());
+        let way = |id| encode_feature_id(RelationMemberType::Way, id);
+        assert_eq!(associated.names(way(101)), ["Rue de la Paix"]);
+        assert!(associated.names(way(102)).is_empty());
+
+        build(&mut reader, &prunings, &progress, workdir.path())?;
+        // Rue de la Paix by its two house nodes and its house way, and
+        // Rue Autre by the two nodes that have it as `addr:street`,
+        // one of them a house of Rue de la Paix. Impasse Seule has
+        // too few houses.
+        let addr_streets = StreetTable::open(&addr_streets_path(workdir.path()))?;
+        let mut names: Vec<_> = addr_streets.near(48.85, 2.3505).map(|s| s.name).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names, ["Rue Autre", "Rue de la Paix"]);
+        Ok(())
+    }
+
+    #[test]
+    fn test_associated_street_name() {
+        let name = |tags: &[(&'static str, &'static str)]| associated_street_name(tags);
+        assert_eq!(
+            name(&[("type", "associatedStreet"), ("name", " Rue Jean Macé ")]),
+            Some("Rue Jean Macé")
+        );
+        assert_eq!(
+            name(&[("type", "associatedStreet"), ("addr:street", "Rue Basse")]),
+            Some("Rue Basse")
+        );
+        assert_eq!(
+            name(&[
+                ("type", "associatedStreet"),
+                ("name", "Rue Haute"),
+                ("addr:street", "Rue Basse")
+            ]),
+            Some("Rue Haute")
+        );
+        assert_eq!(name(&[("type", "associatedStreet")]), None);
+        assert_eq!(name(&[("type", "associatedStreet"), ("name", " ")]), None);
+        assert_eq!(
+            name(&[("type", "associatedStreet"), ("name", "A\tB")]),
+            None
+        );
+        assert_eq!(name(&[("type", "street"), ("name", "Rue Haute")]), None);
+    }
+
+    #[test]
+    fn test_is_associated_house() {
+        assert!(is_associated_house("house"));
+        assert!(is_associated_house("address"));
+        assert!(!is_associated_house("street"));
+        assert!(!is_associated_house(""));
+    }
+
+    #[test]
+    fn test_lacks_addr_street() {
+        let lacks = |tags: &[(&'static str, &'static str)]| lacks_addr_street(tags.iter().copied());
+        assert!(lacks(&[("addr:housenumber", "3"), ("building", "yes")]));
+        assert!(!lacks(&[
+            ("addr:housenumber", "3"),
+            ("addr:street", "Rue Haute")
+        ]));
+        assert!(!lacks(&[("building", "yes")]));
+    }
+
+    #[test]
+    fn test_associated_streets_file() -> Result<()> {
+        let workdir = TempDir::new()?;
+        let houses_path = associated_houses_path(workdir.path());
+        let names_path = associated_names_path(workdir.path());
+        // House 7 is in two relations, and twice in one of them.
+        let houses = [(7, 70), (8, 70), (7, 71), (7, 70), (9, 72)].into_iter();
+        let names = [
+            (70, "Rue Haute".to_string()),
+            (71, "Place du Marché".to_string()),
+            (72, "Rue Haute".to_string()),
+        ]
+        .into_iter();
+        let created = AssociatedStreets::create(
+            houses,
+            names,
+            workdir.path(),
+            &houses_path,
+            &names_path,
+            1 << 20,
+        )?;
+        assert_eq!(created.relations(), 3);
+        assert_eq!(created.house_count(), 5);
+        let again = AssociatedStreets::open(&houses_path, &names_path)?;
+        assert_eq!(again.names(7), ["Rue Haute", "Place du Marché"]);
+        assert_eq!(again.names(9), ["Rue Haute"]);
+        assert!(again.names(6).is_empty());
         Ok(())
     }
 
