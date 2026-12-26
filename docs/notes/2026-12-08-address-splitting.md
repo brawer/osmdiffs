@@ -54,7 +54,7 @@ into street and house number, and spell the street the way OSM does.
   address parser. On ATP's addresses it was no better than the simple
   rules, and it would need about 2 GB of memory, a 1.9 GB model, and
   a C library. Its abbreviation lists are useful, though, and small.
-- **Leave Japan for later.** Japanese addresses work differently, and
+- **Japan has its own plan.** Japanese addresses work differently, and
   a correct split needs either a government address register or
   confirmation from OSM. See [Japan](#japan).
 
@@ -612,73 +612,10 @@ streets near the feature; see "Street corners" in
 
 ## Japan
 
-Japanese addresses mostly name blocks, not streets. OSM tags them
-with `addr:province`, `addr:city`, `addr:quarter` and
-`addr:neighbourhood` for the area, and `addr:block_number` and
-`addr:housenumber` for the numbers
-([JA:Key:addr:*](https://wiki.openstreetmap.org/wiki/JA:Key:addr:*),
-[JA:住所](https://wiki.openstreetmap.org/wiki/JA:%E4%BD%8F%E6%89%80)).
-ATP's brand spiders have 891,000 places in Japan, 83% of them with only a one-line address.
-
-Neither the rules nor libpostal can split these. libpostal cuts
-`神奈川県相模原市` (Sagamihara, Kanagawa) into `神奈川県相模` and
-`原市`.
-
-There are two numbering systems. In towns with 住居表示 (residence
-numbering), `一丁目5番3号` means district 1, block 5, house 3. In
-other towns, numbers are 地番 (land-lot numbers): `123番地4` means
-lot 123, sub-lot 4. A short form like `2-24-3` can be either. Telling
-them apart needs to know which system each town uses.
-
-### How jp-address2osm does it
-
-[jp-address2osm](https://github.com/nyampire/jp-address2osm) is a
-web service around
-[nja-osm-tags](https://github.com/nyampire/nja-osm-tags), which uses
-Geolonia's
-[normalize-japanese-addresses](https://github.com/geolonia/normalize-japanese-addresses).
-It looks the address up in the government's Address Base Registry
-(ABR): first the prefecture and city, then the district, then the
-numbers. If the numbers are in the registry's 住居表示 table, it
-outputs the block and house number. If they're in the 地番 table, it
-outputs only the district, because of the 地番 data's licence (see
-the table below). That was 43% of its test sample.
-
-| dataset | publisher | licence |
-|---|---|---|
-| [ABR](https://www.digital.go.jp/policies/base_registry_address): districts and 住居表示 tables | Digital Agency | [公共データ利用規約 1.0](https://www.digital.go.jp/resources/open_data/public_data_license_v1.0) (PDL 1.0), an attribution licence |
-| [位置参照情報](https://nlftp.mlit.go.jp/isj/), for districts missing from ABR | Ministry of Land (MLIT) | PDL 1.0 |
-| ABR 地番 tables | Digital Agency, from Ministry of Justice land maps | [separate terms](https://www.digital.go.jp/policies/base_registry_address_tos) with a public-order clause, which nja-osm-tags considers incompatible with OSM |
-
-The built data is about 5.2 GB and takes about 4.5 hours to build.
-PDL 1.0 is meant to be compatible with CC BY 4.0. We found no ruling
-by the OSMF Licensing Working Group on PDL 1.0 or the ABR, and OSM
-usually needs an explicit permission for CC BY 4.0 sources.
-
-### Plan for Japan
-
-1. **Phase 1, without outside data.** Split the text in Rust. Confirm
-   the district name against nearby OSM `place=neighbourhood` and
-   `place=quarter` names and `addr:neighbourhood`/`addr:quarter`
-   values, as we do for streets. Emit numbers only for the explicit
-   `N丁目N番N号` form, which is always 住居表示. Short forms like
-   `1-9-1` get no numbers. Before building it, measure how many
-   Japanese ATP addresses use the explicit form, and how often a
-   nearby OSM district name matches.
-2. **Ask the OSMF Licensing Working Group.** This can start now, in
-   parallel with phase 1. Ask whether data under PDL 1.0 (ABR and
-   位置参照情報) may be used for OSM edits, and if not, what kind of
-   permission would be needed. Ask the same about the 地番 tables'
-   terms of use, to confirm they are out of bounds. A search of the
-   talk-ja mailing list found the question raised for 位置参照情報 in
-   2012, but no answer.
-3. **Seek a waiver from the Digital Agency**, if the Working Group
-   says one is needed. This would need someone in Japan to make the
-   request and follow it up, ideally with the OSM Japan community. It
-   may well not succeed, but it's worth trying.
-4. **Phase 2, once the licence is cleared.** Use ABR's tables to tell
-   住居表示 from 地番 towns, so that short forms can be split too.
-   Use the 地番 tables only if they are cleared as well.
+Japanese addresses mostly name districts and blocks, not streets, and
+need a model of their own. The plan for them, with what OSM already
+gives us, the datasets and their licences, and our measurements, is
+in [`2026-12-26-japanese-addresses.md`](2026-12-26-japanese-addresses.md).
 
 ## Monitoring
 
@@ -902,15 +839,13 @@ The stages, tracked in
    [Other scripts](#other-scripts). Serbia comes with stage 4.
 6. **Looser matching** for Italy and Brazil: accept a street when
    every ATP word appears in exactly one nearby OSM street name.
-7. **Japan, phase 1**, as above.
-8. **Japan, licence:** ask the Licensing Working Group, and if
-   needed, seek a waiver from the Digital Agency.
-9. **Japan, phase 2**, once the licence is cleared.
-10. **Postponed countries:** look again at the countries left out so
-    far, such as Thailand, the UAE, India, Turkey, Russia, China and
-    Korea, whose addresses are mostly free text or don't name a
-    street. Each needs its own look at how its addresses work, and
-    possibly a different model, as Japan does.
+7. **Japan:** see the stepwise plan in
+   [`2026-12-26-japanese-addresses.md`](2026-12-26-japanese-addresses.md#plan).
+8. **Postponed countries:** look again at the countries left out so
+   far, such as Thailand, the UAE, India, Turkey, Russia, China and
+   Korea, whose addresses are mostly free text or don't name a
+   street. Each needs its own look at how its addresses work, and
+   possibly a different model, as Japan does.
 
 ## Data and scripts
 
