@@ -1,5 +1,39 @@
 # Changelog
 
+## [0.10.1](https://github.com/brawer/osmdiffs/compare/v0.10.0...v0.10.1) (2026-12-26)
+
+
+### 🆕 Enhancements
+
+* **address:** add the city to the address context ([#1352](https://github.com/brawer/osmdiffs/issues/1352)) ([2581cf7](https://github.com/brawer/osmdiffs/commit/2581cf7340ef12b8a8b922a97d73f19b048f866e))
+* **address:** add the neighbourhood to the address context ([#1353](https://github.com/brawer/osmdiffs/issues/1353)) ([09d240e](https://github.com/brawer/osmdiffs/commit/09d240ecad46c5be15679d7319855b46ac64a8ec))
+* **address:** add the postcode to the address context ([#1354](https://github.com/brawer/osmdiffs/issues/1354)) ([89f30c8](https://github.com/brawer/osmdiffs/commit/89f30c8fc20cca813aa12e7987809d93bfc5714c))
+* **address:** fill in the other Czech and Slovak house number from OSM ([#1348](https://github.com/brawer/osmdiffs/issues/1348)) ([ca0a946](https://github.com/brawer/osmdiffs/commit/ca0a94637e3a493715857ae59424101b96bd719c))
+* **address:** match Czech street names that OSM cuts short ([#1349](https://github.com/brawer/osmdiffs/issues/1349)) ([fb0dbf0](https://github.com/brawer/osmdiffs/commit/fb0dbf0c7a21f2c77daa9a80ca5b1da4321af84b))
+* **address:** match streets written with initials, everywhere ([#1350](https://github.com/brawer/osmdiffs/issues/1350)) ([275010a](https://github.com/brawer/osmdiffs/commit/275010a7820038deb9d9181c54aae4fb23032b8b))
+* **address:** say how OSM tags the state of a place ([#1351](https://github.com/brawer/osmdiffs/issues/1351)) ([ef1f2ea](https://github.com/brawer/osmdiffs/commit/ef1f2ea7cea5e970a32fc364f450fa299edea6ee))
+* **conflate:** warn about positions that are likely off ([#1345](https://github.com/brawer/osmdiffs/issues/1345)) ([7e42d27](https://github.com/brawer/osmdiffs/commit/7e42d27c52c987f8b5ff12e1db56c6a6f5b158d5))
+* put display names of spiders into details.zip ([#1338](https://github.com/brawer/osmdiffs/issues/1338)) ([3363e8a](https://github.com/brawer/osmdiffs/commit/3363e8a6c89ae80c3a5e811254bb5cadfc252d41))
+* say in details.zip why a place led to no edit ([#1340](https://github.com/brawer/osmdiffs/issues/1340)) ([e499ca0](https://github.com/brawer/osmdiffs/commit/e499ca014da8e5533813826ef7a1d9948ea8ce47))
+* slim the map tiles and stop publishing conflated.pmtiles ([#1339](https://github.com/brawer/osmdiffs/issues/1339)) ([71cea85](https://github.com/brawer/osmdiffs/commit/71cea8584d05dba202a5a88804e96bb6909cdba1))
+
+
+### 🐞 Bug Fixes
+
+* **address:** count `Praha 12` as understood when addr:state is Praha ([#1347](https://github.com/brawer/osmdiffs/issues/1347)) ([3dcf75f](https://github.com/brawer/osmdiffs/commit/3dcf75fb542e51debbaaad83ad58064219819c95))
+* give ref-less creates of one spider at one point distinct ids ([#1337](https://github.com/brawer/osmdiffs/issues/1337)) ([8352e74](https://github.com/brawer/osmdiffs/commit/8352e747b7fbac93e5251c473c9d38cae5c07046)), refs [#1333](https://github.com/brawer/osmdiffs/issues/1333)
+
+
+### ⚡ Performance
+
+* **edits:** check phone numbers per thread, in spatial order ([#1342](https://github.com/brawer/osmdiffs/issues/1342)) ([04cdd73](https://github.com/brawer/osmdiffs/commit/04cdd73291e6b4c92c025ba5b740120043b3a8cf))
+
+
+### 📚 Documentation
+
+* measurements from the v0.10.0 planet run ([#1331](https://github.com/brawer/osmdiffs/issues/1331)) ([106d146](https://github.com/brawer/osmdiffs/commit/106d146c8baea568e4b7ca8732a9dd9d689162b6))
+* **outputs:** give an example wording for each warning code ([#1344](https://github.com/brawer/osmdiffs/issues/1344)) ([f89e595](https://github.com/brawer/osmdiffs/commit/f89e5958569959e1d08f99aa7c0ed81f6a630a6b))
+
 ## [0.10.0](https://github.com/brawer/osmdiffs/compare/v0.9.10...v0.10.0) (2026-12-23)
 
 
