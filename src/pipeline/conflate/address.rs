@@ -882,8 +882,15 @@ impl<'a> Streets<'a> {
                 && let (Some(osm_block), Some(osm_house)) =
                     (osm_get("addr:block_number"), osm_get("addr:housenumber"))
             {
-                let same = japanese_key(osm_block) == block
-                    && get("addr:housenumber").is_some_and(|h| japanese_key(osm_house) == h);
+                // OSM sometimes writes `6番` and `1号`, or `-20`.
+                let number = |v: &str| {
+                    japanese_key(v)
+                        .trim_start_matches('-')
+                        .trim_end_matches(['番', '号'])
+                        .to_string()
+                };
+                let same = number(osm_block) == block
+                    && get("addr:housenumber").is_some_and(|h| number(osm_house) == h);
                 let counter = if same {
                     &c.osm_same_block
                 } else {
@@ -4577,6 +4584,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(tags, found("上山梨四丁目", "12", "3"));
+        let (tags, _) = address(
+            "静岡県袋井市上山梨4丁目12番3号",
+            &[("addr:block_number", "12番"), ("addr:housenumber", "３号")],
+        )
+        .unwrap();
+        assert_eq!(tags, found("上山梨四丁目", "12", "3"));
         let (tags, _) = address("袋井市大山町5番6号", &[]).unwrap();
         assert_eq!(tags, found("大山町", "5", "6"));
         // Not the explicit form.
@@ -4587,10 +4600,10 @@ mod tests {
         assert_eq!(address("静岡県袋井市本町1丁目2番3号", &[]), None);
         let c = &streets.counts;
         let get = |a: &AtomicU64| a.load(Ordering::Relaxed);
-        assert_eq!(get(&c.japan_found), 3);
+        assert_eq!(get(&c.japan_found), 4);
         assert_eq!(get(&c.japan_no_numbers), 2);
         assert_eq!(get(&c.japan_no_district), 2);
-        assert_eq!(get(&c.osm_same_block), 1);
+        assert_eq!(get(&c.osm_same_block), 2);
         assert_eq!(get(&c.osm_other_block), 1);
     }
 
