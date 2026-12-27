@@ -213,7 +213,7 @@ fn fold(s: &str) -> String {
 /// and Japanese are: a Han character, a kana, the iteration mark `々`
 /// or the prolonged sound mark `ー`. Korean puts spaces between words,
 /// so Hangul is not.
-fn is_unspaced(c: char) -> bool {
+pub(crate) fn is_unspaced(c: char) -> bool {
     matches!(c,
         '\u{3005}'..='\u{3007}'
         | '\u{3041}'..='\u{30FF}'
