@@ -107,8 +107,8 @@ use crate::matchers::address::{
     czech_numbers, number_then_village, same_czech_street, strip_conscription_marker,
 };
 use crate::matchers::street::{
-    StreetWords, has_shortened_words, match_key, name_words, same_but_trailing_direction,
-    same_shortened_street, same_words, street_key,
+    StreetWords, has_shortened_words, is_unspaced, match_key, name_words,
+    same_but_trailing_direction, same_shortened_street, same_words, street_key,
 };
 use crate::pipeline::osm::{PLACE_COARSE_LEVEL, PLACE_FINE_LEVEL};
 use crate::places::Place;
@@ -3022,19 +3022,23 @@ enum Parts<'a> {
 /// `addr:street`, `addr:street_address` or `addr:full`, the first of
 /// these that it has. Or a road and kilometre, as in `SS 16 KM
 /// 309+314`. `Err` says why there are none.
-/// The one-line address of `atp`, if it has one: its `addr:street`
-/// without `addr:housenumber`, else `addr:street_address`, else
-/// `addr:full`, as [split] reads them.
+/// The one-line address of `atp`, if it has one, as [address_line]
+/// picks it.
 fn one_line(atp: &Place) -> Option<&str> {
     address_line(&atp.tags)
 }
 
-/// The one-line address in the ATP `tags`: `addr:street`,
+/// The one-line address in the ATP `tags`, trimmed: `addr:street`,
 /// `addr:street_address` or `addr:full`, the first of these that is
-/// given, trimmed; `None` if the tags give `addr:street` and
-/// `addr:housenumber` apart, or none of them. It is the line that an
-/// [Address] is split from, and goes into `atp.address_line` of
-/// `conflated.parquet`.
+/// given; `None` if the tags give `addr:street` and `addr:housenumber`
+/// apart, or none of them. It is the line that an [Address] is split
+/// from, and goes into `atp.address_line` of `conflated.parquet`.
+///
+/// Many spiders give only the street in `addr:street`, without its
+/// number, and the whole address in `addr:full`: `六股路` and
+/// `台中市霧峰區六股路２９２號`, `Rue de Lyon` and `12 Rue de Lyon,
+/// 75012 Paris`. Then `addr:street_address` or `addr:full` is the
+/// line, if it holds the street with a number, by [is_line_of].
 pub(super) fn address_line(tags: &[(String, String)]) -> Option<&str> {
     let tag = |key: &str| {
         tags.iter()
@@ -3045,9 +3049,67 @@ pub(super) fn address_line(tags: &[(String, String)]) -> Option<&str> {
     if tag("addr:housenumber").is_some() && tag("addr:street").is_some() {
         return None;
     }
-    tag("addr:street")
-        .or_else(|| tag("addr:street_address"))
-        .or_else(|| tag("addr:full"))
+    let longer = || tag("addr:street_address").or_else(|| tag("addr:full"));
+    match tag("addr:street") {
+        Some(street) if !has_number(street) => Some(
+            ["addr:street_address", "addr:full"]
+                .into_iter()
+                .filter_map(tag)
+                .find(|line| is_line_of(line, street))
+                .unwrap_or(street),
+        ),
+        Some(street) => Some(street),
+        None => longer(),
+    }
+}
+
+/// Whether `street` gives a house number or what stands for one, by
+/// [split_street_address]: `Hauptstr. 5` does, `5th Avenue` doesn't.
+fn has_number(street: &str) -> bool {
+    !matches!(
+        split_street_address(street),
+        SplitAddress::Unsplit | SplitAddress::StreetOnly { .. }
+    )
+}
+
+/// Whether `line` is the address line of `street`: it has a digit and
+/// holds `street`, by [contains_words], and [split_street_address]
+/// splits it into that street and a number, so that the digit isn't
+/// only the postcode, as in `Rue de Lyon, Paris 75012`. Lines in
+/// Chinese or Japanese, which don't split that way, need only hold
+/// `street` and a digit.
+fn is_line_of(line: &str, street: &str) -> bool {
+    line.chars().any(|c| c.is_numeric())
+        && contains_words(line, street)
+        && match split_street_address(line) {
+            SplitAddress::Street { street: split, .. } => {
+                contains_words(street, split) || contains_words(split, street)
+            }
+            SplitAddress::Unsplit => line.chars().any(is_unspaced),
+            _ => false,
+        }
+}
+
+/// Whether `text` holds `words` as whole words, compared by
+/// [match_key]: `12 Rue de Lyon, 75012 Paris` holds `Rue de Lyon`, but
+/// `12 Rue de Lyonnais` doesn't. Chinese and Japanese write no spaces
+/// between words, so there `words` may begin or end anywhere:
+/// `台中市霧峰區六股路２９２號` holds `六股路`. Nothing holds words
+/// without a letter or digit.
+fn contains_words(text: &str, words: &str) -> bool {
+    let words = match_key(words);
+    let text = match_key(text);
+    let (Some(first), Some(last)) = (words.chars().next(), words.chars().next_back()) else {
+        return false;
+    };
+    let boundary = |c: Option<char>, edge: char| match c {
+        None | Some(' ') => true,
+        Some(c) => is_unspaced(c) || is_unspaced(edge),
+    };
+    text.match_indices(&words).any(|(at, _)| {
+        boundary(text[..at].chars().next_back(), first)
+            && boundary(text[at + words.len()..].chars().next(), last)
+    })
 }
 
 fn split(atp: &Place) -> Result<(Parts<'_>, Option<&str>), Lookup> {
@@ -3071,10 +3133,7 @@ fn split(atp: &Place) -> Result<(Parts<'_>, Option<&str>), Lookup> {
         }
         return Ok((Parts::Street(street, housenumber), None));
     }
-    let line = tag("addr:street")
-        .or_else(|| tag("addr:street_address"))
-        .or_else(|| tag("addr:full"))
-        .ok_or(Lookup::NoAddress)?;
+    let line = one_line(atp).ok_or(Lookup::NoAddress)?;
     // `85, 04417 Slanská Huta`, which would otherwise split as the
     // postcode and the village.
     if in_czechia_or_slovakia(atp)
@@ -3508,6 +3567,72 @@ fn compare<'t>(
 mod tests {
     use super::*;
     use crate::matchers::street::MATCH_KEY_VERSION;
+
+    #[test]
+    fn test_address_line() {
+        let line = |tags: &[(&str, &str)]| {
+            let tags: Vec<(String, String)> = tags
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            address_line(&tags).map(str::to_string)
+        };
+        let full = "台中市霧峰區六股路２９２號";
+        // The street without its number, and the whole address.
+        assert_eq!(
+            line(&[("addr:street", "六股路"), ("addr:full", full)]).as_deref(),
+            Some(full)
+        );
+        assert_eq!(
+            line(&[
+                ("addr:street", "Rue de Lyon"),
+                ("addr:full", "12 Rue de Lyon, 75012 Paris"),
+            ])
+            .as_deref(),
+            Some("12 Rue de Lyon, 75012 Paris")
+        );
+        assert_eq!(
+            line(&[
+                ("addr:street", "5th Avenue"),
+                ("addr:street_address", "350 5th Avenue"),
+                ("addr:full", "350 5th Avenue, New York, NY 10118"),
+            ])
+            .as_deref(),
+            Some("350 5th Avenue")
+        );
+        // A line that doesn't hold the street, or no number but the
+        // postcode.
+        for other in [
+            "12 Rue de Lyonnais, 75012 Paris",
+            "Rue de Lyon, Paris",
+            "12 Rue Bercy",
+            "Rue de Lyon, Paris 75012",
+        ] {
+            assert_eq!(
+                line(&[("addr:street", "Rue de Lyon"), ("addr:full", other)]).as_deref(),
+                Some("Rue de Lyon"),
+                "{other}"
+            );
+        }
+        // A street with its number stays the line.
+        assert_eq!(
+            line(&[
+                ("addr:street", "Hauptstr. 5"),
+                ("addr:full", "Hauptstr. 5, 8001 Zürich"),
+            ])
+            .as_deref(),
+            Some("Hauptstr. 5")
+        );
+        assert_eq!(
+            line(&[("addr:full", "Hauptstr. 5, 8001 Zürich")]).as_deref(),
+            Some("Hauptstr. 5, 8001 Zürich")
+        );
+        assert_eq!(
+            line(&[("addr:street", "Hauptstr."), ("addr:housenumber", "5")]),
+            None
+        );
+        assert_eq!(line(&[("addr:city", "Zürich")]), None);
+    }
 
     fn place(lat: f64, lng: f64, tags: &[(&str, &str)]) -> Place {
         let coord = geo::Coord { x: lng, y: lat };
