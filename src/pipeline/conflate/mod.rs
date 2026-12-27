@@ -73,6 +73,7 @@ mod local_coverage;
 mod located_in;
 mod neighbourhoods;
 mod osm_addresses;
+mod post_boxes;
 mod postcodes;
 mod s2_util;
 mod similar;

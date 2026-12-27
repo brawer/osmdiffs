@@ -2189,6 +2189,39 @@ about 2 GB of data, a large addition to the container for that.
   place goes into which tag, which #1188 and #1185 work out from the
   logs of the admin-unit table.
 
+## Post office boxes
+
+Many lines carry a post office box: `P.O. Box 26`, `BP 82`, `CS
+60169`, `Postfach 115`, `Private Bag X5890`, `Apartado 366`, `Caixa
+Postal 15`, `Postboks 118`
+([#1365](https://github.com/brawer/osmdiffs/issues/1365)). OSM tags
+the box of a feature as
+[`contact:pobox`](https://wiki.openstreetmap.org/wiki/Key:contact:pobox),
+with the bare number; on taginfo of 2026-12-27 it has 830 uses,
+against 932 for the deprecated `addr:postbox` and 191 for
+`addr:pobox`.
+
+For now, `conflate` only counts the boxes, in the `conflate.address:
+post office boxes` log line: lines with a box (`lines`), of which
+none has a number (`without_number`), boxes by kind (`kinds`), lines
+by the outcome of their lookup (`outcomes`), and the top countries
+and spiders. Words that only look like a box are counted apart
+(`look_alikes`): `CP 41500` is the postcode in Mexico and Spain and
+`č.p.` the house number in Czechia (`cp_postcode`), `BOX 09` a shop
+stall in Brazil, Portugal, Italy and Poland (`box_stall`), and
+`Puthoor P.O` the post office of an Indian locality (`post_office`).
+`BP` needs a number that starts with a digit, unlike the brand's `BP
+A15`, and `CS` five digits. `Pob.` alone is *Población* in the
+Philippines, and `PO` without dots the Italian province of Prato.
+
+On the 1.55 million unsplit lines of release v0.9.8, the recognizer
+finds boxes in 1,846 lines: 961 `po_box`, 184 `box`, 160 `bp`, 68
+`private_bag`, 53 `postfach`, 18 `postboks`, 12 `cs`, and a few
+`apartado`, `case_postale` and `caixa_postal`. It also counts 296
+`cp_postcode`, 58 `post_office` and 16 `box_stall`. Lines that split
+and keep a box in `address.unparsed` aren't in these numbers; the
+weekly run will count them too.
+
 ## United States
 
 ### The format
