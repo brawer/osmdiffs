@@ -28,6 +28,10 @@ pub(crate) enum SplitAddress<'a> {
         /// The house number after the kilometre, as Russian lines
         /// give it: `1` in `МКАД, 106-й километр, 1`.
         housenumber: Option<&'a str>,
+        /// The cross street, as written: `ACCESO A DERQUI` in `RUTA 8
+        /// KM 50 ESQ. ACCESO A DERQUI`; see
+        /// [super::milestone::milestone_corner].
+        cross: Option<&'a str>,
     },
     /// The line names a street corner, with or without a house number:
     /// `Cnr Logan & Charles De Gaulle Crescent`, `NIEVES RAVELO 15 ESQ
@@ -148,6 +152,7 @@ pub(crate) fn split_street_address(line: &str) -> SplitAddress<'_> {
             km,
             no_number: super::nonumber::says_no_number(line),
             housenumber: super::milestone::milestone_house_number(line, road, km),
+            cross: super::milestone::milestone_corner(line, road),
         };
     }
     // `Rákóczi út hrsz 483.`; see [super::parcel]. A house number
@@ -438,16 +443,20 @@ fn is_unsupported_script(c: char) -> bool {
 /// Gaulle Crescent` (South Africa, Australia), `BELGRANO ESQ.
 /// SARMIENTO`, `PSI esquina Miguel Angel de Quevedo 5` (Latin America,
 /// Spain), `45 Polaris cor. Badajos St.`, `Shaw Boulevard corner Torres
-/// Street` (Philippines), `99 Smithe Street @ Beatty` (Canada).
+/// Street` (Philippines), `99 Smithe Street @ Beatty` (Canada). A
+/// word is followed only by the words of its own part, so `Corner` at
+/// the end of a part names a place, as in `Shop 53, Kyalami Corner,
+/// Chestnut Road`.
 fn is_corner(line: &str) -> bool {
-    let words: Vec<&str> = line
-        .split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '(' | ')'))
-        .filter(|w| !w.is_empty())
-        .collect();
-    words
-        .iter()
-        .enumerate()
-        .any(|(i, word)| super::corner::is_corner_word(word, words.get(i + 1).copied(), i == 0))
+    let mut first = true;
+    line.split([',', ';', '(', ')']).any(|part| {
+        let words: Vec<&str> = part.split_whitespace().collect();
+        let found = words.iter().enumerate().any(|(i, word)| {
+            super::corner::is_corner_word(word, words.get(i + 1).copied(), first && i == 0)
+        });
+        first &= words.is_empty();
+        found
+    })
 }
 
 /// The words of `s`, split at whitespace, with their byte offsets.
@@ -1609,6 +1618,16 @@ mod tests {
         assert!(!is_corner("1 Bailey's Corner Rd"));
         assert!(!is_corner("12 High St, Westfield Corner"));
         assert_eq!(split("Cor Ruysstraat 5"), Some(("Cor Ruysstraat", "5")));
+        // A place named `… Corner`, from the planet lines of release
+        // 2026-12-21.
+        assert!(!is_corner(
+            "Shop 53, Kyalami Corner, Chestnut Road, Witpoort, Midrand"
+        ));
+        assert_eq!(
+            split("Shop 1, Arcon Corner, 4 Johannesburg East Road, Arcon Park"),
+            Some(("Johannesburg East Road", "4"))
+        );
+        assert!(!is_corner("Clemson Corner; 7820 Wormans Mill Road"));
     }
 
     #[test]
