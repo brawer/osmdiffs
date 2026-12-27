@@ -621,7 +621,11 @@ is usually that of a nearby building. See
 found. `atp.address_line.text` is the AllThePlaces tag that
 `address.tags` are split from: `addr:street`, `addr:street_address`
 or `addr:full`, the first of these that the feature has, trimmed.
-`atp.address_line` is null if AllThePlaces gave `addr:street` and
+If `addr:street` gives only the street, without its number, and
+`addr:street_address` or `addr:full` holds that street with a number,
+as `Rue de Lyon` and `12 Rue de Lyon, 75012 Paris` do, the longer line
+is taken. A digit that is only the postcode, as in `Rue de Lyon, Paris
+75012`, doesn't count. `atp.address_line` is null if AllThePlaces gave `addr:street` and
 `addr:housenumber` apart, or no address at all. Before version 0.10,
 the line was `address.line`, and the runs `address.unparsed`.
 
