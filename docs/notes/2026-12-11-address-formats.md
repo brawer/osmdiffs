@@ -1311,9 +1311,8 @@ finds the corner word:
   `&`, `and`, `y`, `/`, `+` or `et`. If nothing follows the join
   word, the cross street is the next part, as in `Cnr Thomas Rd &,
   Kardan Blvd`. If the join word is in the next part, the line names
-  three streets, and the first and the last are taken, so that they
-  share a plural type: `Cnr Bloed, Boom And Vd Walt Streets` gives
-  `Bloed` and `Vd Walt Streets`. A road number with one letter, such
+  three streets, which share a plural type: `Cnr Bloed, Boom And Vd
+  Walt Streets` gives `Bloed`, `Boom` and `Vd Walt Streets`. A road number with one letter, such
   as `R37` or `N2`, counts as a street: `Cnr R37 & R555`.
 - **At the start of a part**, with no join word after it: the first
   street is the part before, as in `Rizal St., cor. Lacson St.` or
@@ -1343,6 +1342,12 @@ feature:
 
 With both streets found, the address has `addr:street`,
 `addr:street:corner` and, if the line has one, `addr:housenumber`.
+At a corner of three streets, `addr:street:corner` lists both cross
+streets that OSM has nearby, separated by a semicolon, as OSM lists
+several values: `Cnr Arum, Lee and Ring Roads` gives `Arum Street`
+and `Lee Avenue;Ring Road`. On 2026-12-27, taginfo counted 3 such
+values of `addr:street:corner`, all in Manila (`Tomas Pinpin
+Street;Burke Street`).
 If OSM lacks the cross street, a line with a house number still
 gives `addr:street` and `addr:housenumber`, and a line without one
 gives nothing.
@@ -1446,7 +1451,10 @@ named `… Corner`. The road numbers are found by their `ref`, so `Cnr
 R55 & Marais Ave` gives `Voortrekker Road` and `Marais Avenue`. 2
 lines lost their address: `Corner Allandale Rd & M9, Kyalami` took
 `Kyalami` for the cross street before, and OSM has no road `M9`
-nearby. In the run of Buenos Aires, nothing changed. In Paraguay, 2
+nearby. 17 corners of three streets found their middle street, and
+13 of these have both cross streets, such as `Cnr Pitts Avenue, Main
+And Begonia Roads`, which gives `Pitts Avenue` and `Main Road;Begonia
+Road`. In the run of Buenos Aires, nothing changed. In Paraguay, 2
 lines on a road at a kilometre found their cross street, both
 right: `LAS RESIDENTAS ESQ. TTE. HERRERO KM 467` gives
 `Las Residentas` and `Teniente Herrero`.
@@ -1469,8 +1477,6 @@ say which street the number goes with.
 - Lines with a corner and a house number on the cross street
   (`PABLO SIDAR NORTE ESQ BENITO JUAREZ 7`), where the number goes
   with neither street. See the measurement above.
-- Corners of three streets keep only the first and the last street:
-  `addr:street:corner` holds one street.
 - A cross street whose type disagrees with OSM (`Cnr Voortrekker St &
   Merriman St` gives `Merriman Avenue`), which we haven't counted.
 
