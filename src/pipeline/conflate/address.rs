@@ -443,6 +443,10 @@ pub(super) struct Counts {
     cross_street_osm_same_street: AtomicU64,
     /// ... or another `addr:street`.
     cross_street_osm_other_street: AtomicU64,
+    /// Corners of three streets whose middle street was found, as in
+    /// `Cnr Bloed, Boom And Vd Walt Streets`; see
+    /// [Streets::lookup_crossing].
+    three_streets: AtomicU64,
     /// Roads at a kilometre whose cross street was found, as in `RUTA 8
     /// KM 50 ESQ. ACCESO A DERQUI`; see [Streets::find_cross_street].
     milestone_cross: AtomicU64,
@@ -2520,10 +2524,31 @@ impl<'a> Streets<'a> {
             // `High Streets`.
             used.extend(word_prefix(crossing.cross, n));
         }
-        let cross = found.map(|(_, name)| name);
+        // `Cnr Bloed, Boom And Vd Walt Streets`: the street between,
+        // typed as the others if it has no type of its own.
+        let middle = crossing.middle.and_then(|middle| {
+            let typed = shared_type.map(|t| format!("{middle} {t}"));
+            let name = self
+                .find_street(atp, middle)
+                .ok()
+                .or_else(|| self.find_street(atp, typed.as_deref()?).ok())
+                .or_else(|| self.find_untyped_street(atp, middle))
+                .filter(|name| *name != street && Some(*name) != found.map(|(_, n)| n))?;
+            used.push(middle);
+            Some(name)
+        });
+        // Both cross streets go into `addr:street:corner`, as OSM lists
+        // several values: `Boom Street;Van der Walt Street`.
+        let cross = match (middle, found.map(|(_, name)| name)) {
+            (Some(middle), Some(last)) => Some(format!("{middle};{last}")),
+            (one, other) => one.or(other).map(str::to_string),
+        };
+        if middle.is_some() {
+            self.counts.three_streets.fetch_add(1, Ordering::Relaxed);
+        }
         let mut tags = vec![("addr:street".to_string(), street.to_string())];
         match (cross, housenumber) {
-            (Some(cross), _) => tags.push(("addr:street:corner".to_string(), cross.to_string())),
+            (Some(cross), _) => tags.push(("addr:street:corner".to_string(), cross)),
             (None, Some(_)) => {}
             (None, None) => return Lookup::NoStreet,
         }
@@ -2973,6 +2998,7 @@ impl<'a> Streets<'a> {
             cross_street_osm_same_street = get(&c.cross_street_osm_same_street),
             cross_street_osm_other_street = get(&c.cross_street_osm_other_street),
             milestone_cross = get(&c.milestone_cross),
+            three_streets = get(&c.three_streets),
             unit = get(&c.unit),
             unit_atp_other = get(&c.unit_atp_other),
             unit_guessed = get(&c.unit_guessed),
@@ -5995,6 +6021,9 @@ mod tests {
                     (lat, lng, "Matamoros", "Matamoros"),
                     (lat, lng, "Calle 16", "Calle 16"),
                     (lat, lng, "Bloed Street", "Bloed Street"),
+                    (lat, lng, "Boom Street", "Boom Street"),
+                    (lat, lng, "Kerk Street", "Kerk Street"),
+                    (lat, lng, "Rahima Moosa Street", "Rahima Moosa Street"),
                     (lat, lng, "Van der Walt Street", "Vd Walt Street"),
                 ],
             )),
@@ -6010,12 +6039,21 @@ mod tests {
                 ("addr:street:corner", "Calle 16"),
             ])
         );
-        // Three streets: the first and the last.
+        // Three streets: both cross streets.
         assert_eq!(
             lookup("Cnr Bloed, Boom And Vd Walt Streets"),
             tags(&[
                 ("addr:street", "Bloed Street"),
-                ("addr:street:corner", "Van der Walt Street"),
+                ("addr:street:corner", "Boom Street;Van der Walt Street"),
+            ])
+        );
+        assert_eq!(streets.counts.three_streets.load(Ordering::Relaxed), 1);
+        // Only the cross streets that OSM has.
+        assert_eq!(
+            lookup("Corner Kerk, Ellof & Rahima Moosa Streets"),
+            tags(&[
+                ("addr:street", "Kerk Street"),
+                ("addr:street:corner", "Rahima Moosa Street"),
             ])
         );
         assert_eq!(

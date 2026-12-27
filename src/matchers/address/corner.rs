@@ -14,6 +14,9 @@
 pub(crate) struct Crossing<'a> {
     pub side: &'a str,
     pub cross: &'a str,
+    /// The street between `side` and `cross` at a corner of three
+    /// streets: `Boom` in `Cnr Bloed, Boom And Vd Walt Streets`.
+    pub middle: Option<&'a str>,
     /// Whether the line says it has no house number, as in `DECIMA
     /// AVENIDA NTE. S/N ESQUINA CALLE 8 S/N`.
     pub no_number: bool,
@@ -180,15 +183,19 @@ pub(super) fn split_corner(line: &str) -> Option<Crossing<'_>> {
                     return crossing(side, cross);
                 }
                 // Three streets, or a comma before the join word: `Cnr
-                // Bloed, Boom And Vd Walt Streets` gives `Bloed` and
-                // `Vd Walt Streets`, so that they share the type, and
-                // `Cnr New England Highway, And Dwyer Street` gives
-                // `New England Highway` and `Dwyer Street`.
+                // Bloed, Boom And Vd Walt Streets` gives `Bloed`, `Boom`
+                // and `Vd Walt Streets`, and `Cnr New England Highway,
+                // And Dwyer Street` gives `New England Highway` and
+                // `Dwyer Street`.
                 if leading
                     && is_name(rest)
-                    && let Some(cross) = next_part.and_then(after_join)
+                    && let Some((middle, cross)) = next_part.and_then(after_join)
                 {
-                    return crossing(rest, cross);
+                    let middle = middle.map(|m| tidy(strip_no_number(tidy(m))));
+                    return crossing(rest, cross).map(|c| Crossing {
+                        middle: middle.filter(|m| is_name(m)),
+                        ..c
+                    });
                 }
                 // `Rizal St., cor. Lacson St.`, `623-631 FERNTREE GULLY
                 // RD (CNR SPRINGVALE RD)`
@@ -247,23 +254,24 @@ fn split_join(s: &str) -> Option<(&str, &str)> {
     })
 }
 
-/// What follows the join word in `s`, which may start with it: `Vd
-/// Walt Streets` for `Boom And Vd Walt Streets`, `Dwyer Street` for
-/// `And Dwyer Street`. `None` if `s` has no join word, or nothing that
-/// may name a street follows it.
-fn after_join(s: &str) -> Option<&str> {
-    let cross = match split_join(s) {
-        Some((_, cross)) => cross,
+/// What comes before and after the join word in `s`, which may start
+/// with it: `Boom` and `Vd Walt Streets` for `Boom And Vd Walt
+/// Streets`, nothing and `Dwyer Street` for `And Dwyer Street`. `None`
+/// if `s` has no join word, or nothing that may name a street follows
+/// it.
+fn after_join(s: &str) -> Option<(Option<&str>, &str)> {
+    let (before, cross) = match split_join(s) {
+        Some((before, cross)) => (Some(before), cross),
         None => {
             let (first, rest) = s.split_once(char::is_whitespace)?;
             let first = first.to_lowercase();
             if !JOIN_WORDS.contains(&first.trim_end_matches('.')) {
                 return None;
             }
-            rest
+            (None, rest)
         }
     };
-    is_name(cross).then_some(cross)
+    is_name(cross).then_some((before, cross))
 }
 
 /// `s` cut at a slash between two names: `Hauptstr. 199` and
@@ -291,6 +299,7 @@ fn crossing<'a>(side: &'a str, cross: &'a str) -> Option<Crossing<'a>> {
     (is_name(side) && is_name(cross) && !side.eq_ignore_ascii_case(cross)).then_some(Crossing {
         side,
         cross,
+        middle: None,
         no_number: false,
     })
 }
@@ -301,6 +310,10 @@ mod tests {
 
     fn c(line: &str) -> Option<(&str, &str)> {
         split_corner(line).map(|c| (c.side, c.cross))
+    }
+
+    fn middle(line: &str) -> Option<&str> {
+        split_corner(line).and_then(|c| c.middle)
     }
 
     fn t(line: &str) -> Option<(&str, &str)> {
@@ -414,6 +427,13 @@ mod tests {
             c("Cnr New England Highway, And Dwyer Street, 2320 MAITLAND"),
             Some(("New England Highway", "Dwyer Street"))
         );
+        assert_eq!(middle("Cnr Bloed, Boom And Vd Walt Streets"), Some("Boom"));
+        assert_eq!(
+            middle("SHOP 5, CORNER KERK, ELLOF & RAHIMA MOOSA STREETS, JOHANNESBURG CBD"),
+            Some("ELLOF")
+        );
+        assert_eq!(middle("Cnr New England Highway, And Dwyer Street"), None);
+        assert_eq!(middle("Cnr Logan & Charles De Gaulle Crescent"), None);
         assert_eq!(c("Cnr of De Beers Avenue, Somerset West"), None);
         assert_eq!(
             c("Cnr R37 & R555, Shop L36-37, Tubatse Crossing Mall"),
