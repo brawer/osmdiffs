@@ -962,7 +962,9 @@ the line is left to the general rules. With nothing before the
 kilometre, the road is the text after its number. The road loses a
 leading corner word and the street it meets (`Esq. Carr. #2`,
 `Autopista Orizaba-Córdoba Esq. Av. 21`), and a house number before
-a dash (`R. Lagoa Nº 25 - E.N. 8`).
+a dash (`R. Lagoa Nº 25 - E.N. 8`). The street it meets becomes
+`addr:street:corner` if OSM has it nearby, as for other corners (see
+"Street corners" below): `RUTA 8 KM 50 ESQ. ACCESO A DERQUI`.
 
 `addr:milestone` gets the kilometre as the proposal writes it:
 `309+314` gives `309.314`, `5, 5` gives `5.5`, `63.500` gives `63.5`.
@@ -1306,9 +1308,12 @@ finds the corner word:
 
 - **Before both streets** (`Cnr`, `Corner of`, `Angle`,
   `Intersection of`): the streets are on either side of the first
-  `&`, `and`, `y`, `/` or `et`. If nothing follows the join word, the
-  cross street is the next part, as in `Cnr Thomas Rd &, Kardan
-  Blvd`.
+  `&`, `and`, `y`, `/`, `+` or `et`. If nothing follows the join
+  word, the cross street is the next part, as in `Cnr Thomas Rd &,
+  Kardan Blvd`. If the join word is in the next part, the line names
+  three streets, which share a plural type: `Cnr Bloed, Boom And Vd
+  Walt Streets` gives `Bloed`, `Boom` and `Vd Walt Streets`. A road number with one letter, such
+  as `R37` or `N2`, counts as a street: `Cnr R37 & R555`.
 - **At the start of a part**, with no join word after it: the first
   street is the part before, as in `Rizal St., cor. Lacson St.` or
   `623-631 FERNTREE GULLY RD (CNR SPRINGVALE RD)`.
@@ -1318,7 +1323,8 @@ finds the corner word:
 Lines that split no other way, and join two streets in their first
 part (`A and B`, `A y B`, `A / B`), are tried as corners too. A slash
 next to a short word is an abbreviation, not a corner: `S/N`, `C/`
-(calle), `C/O`.
+(calle), `C/O`. `Corner` at the end of a part names a place, not a
+corner: `Shop 53, Kyalami Corner, Chestnut Road`.
 
 The lookup in `conflate` then needs OSM to have both streets near the
 feature:
@@ -1336,6 +1342,12 @@ feature:
 
 With both streets found, the address has `addr:street`,
 `addr:street:corner` and, if the line has one, `addr:housenumber`.
+At a corner of three streets, `addr:street:corner` lists both cross
+streets that OSM has nearby, separated by a semicolon, as OSM lists
+several values: `Cnr Arum, Lee and Ring Roads` gives `Arum Street`
+and `Lee Avenue;Ring Road`. On 2026-12-27, taginfo counted 3 such
+values of `addr:street:corner`, all in Manila (`Tomas Pinpin
+Street;Burke Street`).
 If OSM lacks the cross street, a line with a house number still
 gives `addr:street` and `addr:housenumber`, and a line without one
 gives nothing.
@@ -1407,16 +1419,66 @@ libpostal has no label for a cross street. Of the 53,335 lines, it
 puts both streets into one road for 59% (`av saquarema 320 esq av
 oceanica`), the first street alone for 11%, and no road for 14%.
 
+### Three streets, road numbers and place names (#1200)
+
+The rules for three streets, road numbers, `+` and place names named
+`… Corner`, and the cross street of roads at a kilometre, came later
+([#1200](https://github.com/brawer/osmdiffs/issues/1200)). We measured
+them as before, on the lines of the published `conflated.parquet` of
+release 2026-12-21, and in regional runs of Gauteng, the province of
+Buenos Aires and Paraguay (OSM extracts of openstreetmap.fr of
+2026-12-27, ATP run `2026-12-12-13-32-53`), each once with the rules
+of `main` (commit `39e41d0`) and once with the new ones.
+
+On the planet, the lines that count as corners without two streets
+went from 1,867 to 971, and the lines that split into two streets from
+44,520 to 45,376. Of the lines that counted as corners before, 514 now
+split into two streets, most of them in South Africa (`Cnr R21 &
+Nellmapius Drive`, `Cnr. Ascot + Lincoln Ave`, `Cnr Bultfontein,
+Longholand and Lawson Street`), and 383 are no corner any more, but
+a place named `… Corner`, such as `Thorns Corner` or `Shop 13,
+Garsfontein Corner, 649 Vercueil Street`. 343 lines that split into
+nothing before now name two streets, such as `R40 & Wille Street`,
+and 561 corners split into other streets, mostly because a road
+number is now the street, not a mall before it: `Diepsloot Mall Cnr R511 & 1st Avenue` gives `R511`
+and `1st Avenue`, no longer `Diepsloot Mall` and `R511 & 1st Avenue`.
+71 lines on a road at a kilometre now have a cross street, most in
+Paraguay, Mexico, Brazil and the Dominican Republic.
+
+In the Gauteng run, 151 more features got `addr:street:corner`, and
+6 got `addr:street` and `addr:housenumber` from a line with a place
+named `… Corner`. The road numbers are found by their `ref`, so `Cnr
+R55 & Marais Ave` gives `Voortrekker Road` and `Marais Avenue`. 2
+lines lost their address: `Corner Allandale Rd & M9, Kyalami` took
+`Kyalami` for the cross street before, and OSM has no road `M9`
+nearby. 17 corners of three streets found their middle street, and
+13 of these have both cross streets, such as `Cnr Pitts Avenue, Main
+And Begonia Roads`, which gives `Pitts Avenue` and `Main Road;Begonia
+Road`. In the run of Buenos Aires, nothing changed. In Paraguay, 2
+lines on a road at a kilometre found their cross street, both
+right: `LAS RESIDENTAS ESQ. TTE. HERRERO KM 467` gives
+`Las Residentas` and `Teniente Herrero`.
+
+Lines with a house number on the cross street (`XICOTENCATL ESQUINA
+MATAMOROS 114`) still give the first street and the cross street,
+without the number, which stays in `address.unparsed`. Of the 539
+planet lines like this, 108 were matched to an OSM feature with
+`addr:street`. It names the first street for 22, the cross street
+for 10, as in `Av. Ana de Viya esq. C/ Brasil 2`, and neither for 76.
+Where the OSM feature has the number of the line, it is on the first
+street 3 times, and on the cross street twice. That is too little to
+say which street the number goes with.
+
 ### Not yet handled
 
-- Corners of three streets (`Cnr Bloed, Boom And Vd Walt Streets`),
-  which we don't split right.
 - Streets that ATP misspells (`Osborn` for `Osborne Road`).
-- Corners in Germany, the United States and Argentina were measured
-  on the planet only, without a regional run.
+- Corners in Germany and the United States were measured on the
+  planet only, without a regional run.
 - Lines with a corner and a house number on the cross street
   (`PABLO SIDAR NORTE ESQ BENITO JUAREZ 7`), where the number goes
-  with neither street.
+  with neither street. See the measurement above.
+- A cross street whose type disagrees with OSM (`Cnr Voortrekker St &
+  Merriman St` gives `Merriman Avenue`), which we haven't counted.
 
 ## No house number
 

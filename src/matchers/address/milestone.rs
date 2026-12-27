@@ -99,6 +99,47 @@ fn trim(s: &str) -> &str {
     s.trim()
 }
 
+/// The cross street of a line on a road and kilometre, as written in
+/// `line`: `ACCESO A DERQUI` in `RUTA 8 KM 50 ESQ. ACCESO A DERQUI`,
+/// `Av. 21` in `Km. 1 Autopista Orizaba-Córdoba Esq. Av. 21 S/N`,
+/// `CARRETERA #956` in `CARRETERA #3 ESQUINA CARRETERA #956 KM. 28.0`.
+/// The cross street ends at a comma or a kilometre, and loses words at
+/// its end that say there is no house number. `None` if the line has
+/// no corner word, or the road itself follows it, as in `Calle Rossy,
+/// Esq. Carr. #2, Km 14.5`.
+pub(super) fn milestone_corner<'a>(line: &'a str, road: &str) -> Option<&'a str> {
+    let offset = |s: &str| s.as_ptr() as usize - line.as_ptr() as usize;
+    let road_at = offset(road);
+    let words: Vec<(usize, &str)> = line.split_whitespace().map(|w| (offset(w), w)).collect();
+    let (i, &(at, word)) = words
+        .iter()
+        .enumerate()
+        .find(|(_, (_, w))| is_corner(w.trim_end_matches([',', ';'])))?;
+    let mut start = at + word.len();
+    for &(nat, nword) in &words[i + 1..] {
+        let bare = nword.trim_end_matches([',', ';']).to_lowercase();
+        if !super::corner::CORNER_TAIL_WORDS.contains(&bare.as_str()) {
+            break;
+        }
+        start = nat + nword.len();
+    }
+    let rest = &line[start..];
+    let rest = &rest[..rest.find([',', ';', '(']).unwrap_or(rest.len())];
+    let end = rest
+        .split_whitespace()
+        .find(|w| {
+            let w = w.trim_end_matches('.').to_lowercase();
+            KM_WORDS.contains(&w.as_str())
+                || w.strip_prefix("km")
+                    .is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit()))
+        })
+        .map_or(rest.len(), |w| offset(w) - start);
+    let cross = trim(super::nonumber::strip_no_number(trim(&rest[..end])));
+    let letters = cross.chars().filter(|c| c.is_alphabetic()).count();
+    let road_follows = (at..start + rest.len()).contains(&road_at);
+    (letters >= 2 && !road_follows && !cross.eq_ignore_ascii_case(road)).then_some(cross)
+}
+
 fn is_corner(word: &str) -> bool {
     CORNER_WORDS.contains(&word.trim_end_matches('.').to_lowercase().as_str())
 }
@@ -1094,6 +1135,33 @@ mod tests {
             Some(("RUTA 8", "50"))
         );
         assert_eq!(s("3 KM. 141. CARR"), Some(("CARR", "141")));
+        let corner =
+            |line| split_milestone(line).and_then(|(road, _)| milestone_corner(line, road));
+        assert_eq!(
+            corner("RUTA 8 KM 50 ESQ. ACCESO A DERQUI"),
+            Some("ACCESO A DERQUI")
+        );
+        assert_eq!(
+            corner("Km. 1 Autopista Orizaba-Córdoba Esq. Av. 21 S/N"),
+            Some("Av. 21")
+        );
+        assert_eq!(
+            corner("Bo. Hato Tejas, Calle Rossy, Esq. Carr. #2, Km 14.5"),
+            None
+        );
+        assert_eq!(corner("Carr 462 Esquina Carr 122 Km 0.5"), Some("Carr 122"));
+        assert_eq!(
+            corner("RN 38 Km 582 esq. Av. Padre José Segura"),
+            Some("Av. Padre José Segura")
+        );
+        assert_eq!(
+            corner(
+                "Carretera Transpeninsular a Todos Santos (Blvd Miguel Hidalgo) km 1.5, Esquina con Blvd Puerto Chileno S/N, Col. Arcos del Sol"
+            ),
+            Some("Blvd Puerto Chileno")
+        );
+        assert_eq!(corner("ROD GO 330, SN MARGEM ESQ KM82"), None);
+        assert_eq!(corner("SS 16 KM 309+314 SNC"), None);
         assert_eq!(s("862 - E.N. 201, Km 3"), Some(("E.N. 201", "3")));
         assert_eq!(s("R. Lagoa Nº 25 - E.N. 8 Km 2"), Some(("E.N. 8", "2")));
         assert_eq!(
