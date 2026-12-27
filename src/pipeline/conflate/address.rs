@@ -90,6 +90,7 @@
 //! addresses spell the city around the feature; see `city_names`.
 
 use super::evidence::house_number;
+use super::post_boxes::PostBoxCounts;
 use super::warning::{Warning, osm_element};
 use crate::matchers::address::{
     Crossing, NoNumber, Parcel, SplitAddress, TailKind, bare_name, bare_units, block_number,
@@ -517,6 +518,8 @@ pub(super) struct Streets<'a> {
     /// [Streets::find_house_number].
     house_numbers: Option<StreetTable<'a>>,
     counts: Counts,
+    /// The post office boxes in one-line addresses, for the run log.
+    post_boxes: PostBoxCounts,
 }
 
 impl<'a> Streets<'a> {
@@ -532,6 +535,7 @@ impl<'a> Streets<'a> {
             addr_streets: None,
             house_numbers: None,
             counts: Counts::default(),
+            post_boxes: PostBoxCounts::default(),
         }
     }
 
@@ -583,6 +587,18 @@ impl<'a> Streets<'a> {
             Lookup::Found(_) => &c.found,
         };
         counter.fetch_add(1, Ordering::Relaxed);
+        if let Some(line) = one_line(atp) {
+            let outcome = match &lookup {
+                Lookup::NoAddress => "no_address",
+                Lookup::Corner => "corner",
+                Lookup::Unsplit => "unsplit",
+                Lookup::NoStreet => "no_street",
+                Lookup::Ambiguous => "ambiguous",
+                Lookup::Found(_) => "found",
+            };
+            self.post_boxes
+                .observe(line, &atp.spider, || country_code(atp), outcome);
+        }
         let Lookup::Found(mut tags) = lookup else {
             return None;
         };
@@ -3185,6 +3201,7 @@ impl<'a> Streets<'a> {
             neighbourhood_index = self.neighbourhoods.is_some();
             "conflate.address: street lookups"
         );
+        self.post_boxes.log_counts();
     }
 }
 
@@ -3419,6 +3436,25 @@ fn is_hungary(atp: &Place) -> bool {
 /// where it lies.
 fn is_bulgaria(atp: &Place) -> bool {
     in_country(atp, "BG")
+}
+
+/// The ISO 3166-1 code of the country of `atp`, in capitals: by its
+/// `addr:country` if that is a code, or else by where it lies; empty
+/// if neither tells.
+fn country_code(atp: &Place) -> String {
+    let given = atp
+        .tags
+        .iter()
+        .find(|(k, _)| k == "addr:country")
+        .map(|(_, v)| v.trim())
+        .filter(|v| v.len() == 2 && v.bytes().all(|b| b.is_ascii_alphabetic()));
+    match given {
+        Some(code) => code.to_ascii_uppercase(),
+        None => {
+            let ll = s2::latlng::LatLng::from(CellID(atp.s2_cell_id));
+            country(ll.lng.deg(), ll.lat.deg()).map_or(String::new(), |c| c.code().to_string())
+        }
+    }
 }
 
 /// Whether `atp` is in the country of the ISO code `code`: by its
