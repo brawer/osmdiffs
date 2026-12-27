@@ -35,8 +35,9 @@ pub(crate) use czech::{
 };
 pub(crate) use floor::{floors, named_floors};
 pub(crate) use french::{
-    letter_before_street, number_and_street, street_before_tail, with_letter, without_city,
-    without_lieu_dit, without_particles,
+    bare_name, letter_before_street, number_and_street, several_numbers, street_before_tail,
+    street_without_number, untyped_street, with_letter, without_city, without_lieu_dit,
+    without_particles, without_street_type,
 };
 pub(crate) use greek::{greek_key, greek_street_within, same_greek_street};
 pub(crate) use highway::highway;
