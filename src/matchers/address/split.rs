@@ -245,13 +245,24 @@ pub(crate) fn split_street_address(line: &str) -> SplitAddress<'_> {
 /// A house number with a dot, then a street with an English street type
 /// and no digits: `96. LAVRIOU Ave.` gives `LAVRIOU Ave.` and `96`. The
 /// type must be there, so that `1. Mai Str.` is the only kind of
-/// date that could pass, and it has no house number anyway.
+/// date that could pass, and it has no house number anyway. A French
+/// street type in front does too, as Caisse d'Epargne writes `27.
+/// AVENUE DU MARECHAL FOCH` and `98. AVENUE DU 18 JUIN 1940`; then the
+/// street may have digits, and ends at a comma.
 fn split_dotted_number_first(line: &str) -> Option<(&str, &str)> {
     let n = house_number_len(line, false);
     if n == 0 || line.as_bytes().get(n) != Some(&b'.') {
         return None;
     }
     let street = line[n + 1..].trim();
+    if street
+        .split_whitespace()
+        .next()
+        .is_some_and(|w| w.len() > 2 && super::french::is_street_type(w))
+    {
+        let street = street.split(',').next().unwrap_or(street).trim_end();
+        return (street.split_whitespace().count() >= 2).then_some((street, &line[..n]));
+    }
     let last = street.split_whitespace().last()?.trim_end_matches('.');
     let typed = ["ave", "avenue", "rd", "road", "st", "str", "street"]
         .iter()
@@ -1666,6 +1677,18 @@ mod glued_tests {
             Some(("MAIANDROU STR.", "107-109"))
         );
         assert_eq!(split("38A. PATRON Str."), Some(("PATRON Str.", "38A")));
+        assert_eq!(
+            split("632. AVENUE DE PROVENCE"),
+            Some(("AVENUE DE PROVENCE", "632"))
+        );
+        assert_eq!(
+            split("98. AVENUE DU 18 JUIN 1940"),
+            Some(("AVENUE DU 18 JUIN 1940", "98"))
+        );
+        assert_eq!(
+            split("2. RUE DE L'ARCADE, 75008 PARIS"),
+            Some(("RUE DE L'ARCADE", "2"))
+        );
         assert_eq!(split("Πειραιώς 76Α"), Some(("Πειραιώς", "76Α")));
         assert_eq!(split("KÖNIGSTRASSE46"), Some(("KÖNIGSTRASSE", "46")));
         assert_eq!(split("Schäferweg73"), Some(("Schäferweg", "73")));

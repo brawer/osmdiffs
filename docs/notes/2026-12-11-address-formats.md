@@ -3447,16 +3447,76 @@ Couturier` some houses have the hyphen and others don't. Two lines
 on `Place des Prés Hauts`, which OSM knows only from three addresses
 and no road, aren't found any more; we haven't found out why.
 
+### The rest of #1310
+
+The other cases of
+[#1310](https://github.com/brawer/osmdiffs/issues/1310), measured as
+in [`associatedStreet` relations](#associatedstreet-relations), on
+Île-de-France and Brittany, `main` (commit `c3504ea`) against the
+change:
+
+| region | found before | found after | ambiguous before | ambiguous after |
+|---|---:|---:|---:|---:|
+| Île-de-France | 35,196 | 38,669 | 104 | 48 |
+| Brittany | 11,033 | 13,341 | 16 | 11 |
+
+- **Lines without a house number** now give the street alone, as
+  `addr:street` without `addr:housenumber`, if the line starts with a
+  street type and has no digit before its first comma (`PLACE DE LA
+  MAIRIE`, `RUE DU CHATEAU, CS 21037`): 2,275 in Île-de-France and
+  1,767 in Brittany, mostly La Poste's post boxes and offices,
+  libraries and schools. A line of one to five words without a type,
+  digit or comma (`de la resistance`, `jean moulin`, as Renault's
+  dealers write them) gives the one street nearby whose name is the
+  same once its type and the articles and prepositions on both sides
+  are left out: 1,056 and 528. Where the feature was matched to an
+  OSM feature with an `addr:street`, the two agreed for 383 of the
+  467 other lines and 159 of the 173 Renault lines. Many of the
+  others name a shopping centre's own street, or the street of the
+  centre's entrance (`Centre Commercial Créteil Soleil`, `Parvis de
+  la Défense` and `Le Parvis`).
+  We also tried lieux-dits without a number (`Le Bourg`, `LOCHRIST`)
+  as `addr:place`: 101 lines, but only 3 of the 18 matched to an OSM
+  feature with an address agreed with it, mostly because a shopping
+  centre or a business park is taken for the place (`Centre
+  Commercial Arcades`, `PARC LANN`). So these are left alone.
+- **Two house numbers** joined with `et`, `à`, `au`, `&`, a comma or
+  a space (`19 et 21 rue du Mont Valérien`, `7 à 9 Rue Amélie
+  Evrard`, `20 22 avenue Roger Salengro`) give a range, `19-21`, as
+  `19-21 rue …` already did: 76 lines in Île-de-France and 8 in
+  Brittany. The second number must be larger, by at most 20, and
+  neither may have `bis` or `ter`. Of the nearest OSM addresses
+  within 60 m, 51 of the 63 in Île-de-France are on the same street.
+  Where `19-21` was already split, OSM's addresses nearby mostly have
+  `19` and `21` apart, and a few `19-21`; we kept the range, as
+  before.
+- **A dot after the number** (`632. AVENUE DE PROVENCE`, `98. AVENUE
+  DU 18 JUIN 1940`, as Caisse d'Épargne writes them) splits as the
+  Greek `96. LAVRIOU Ave.` did, with a French street type after the
+  dot. Six lines in Île-de-France.
+- **`B` is not always `bis`**, but mostly: of the lines with a
+  letter before the street (`17 B RUE DES TOURNEBALLETS`) whose
+  number OSM has nearby with a letter or `bis`, OSM has `bis` for
+  55 and `B` for 10 from banks, insurers and La Poste, and `bis` for
+  17 and `B` for 8 from other spiders. So `B` stays `bis` for all.
+- **Several streets with the same name nearby** were the ambiguous
+  lines, we thought. But in a run, nearly all of Île-de-France's 104
+  are spellings of one street that differ only in case, accents or
+  punctuation (`Rue du Plat d'Etain` and `rue du plat d'etain`, `Rue
+  Kléber` and `Rue Kleber`, `Rue des Lys` and `rue des Lys`), in as
+  many cells around the feature. When such spellings tie, the only
+  one with a capital letter wins, or else the only one with the most
+  letters outside ASCII. This applies everywhere, not only in
+  France. Of the 104, 48 stay ambiguous, as `Rue de l'Arc en Ciel`
+  and `Rue de l'arc-en-ciel`, or `Avenue des Noës` and `Avenue des
+  Noés`, and a few streets in two communes (`Avenue Gallieni` and
+  `Avenue du Général Gallieni`), for which ATP's postcode or city
+  could still decide.
+
+Scripts: `address-france-1310/` in the project files.
+
 ### Not yet handled
 
-- **Lines without a house number**, most of what is unsplit: La
-  Poste's post boxes, schools, libraries and defibrillators (`Le
-  Bourg`, `PLACE DE LA MAIRIE`), and Renault's street names without a
-  type (`de la resistance`, `jean moulin`), which could be found with
-  the type left out, but give no house number either.
-- **Several house numbers**: `19 et 21 rue du Mont Valérien`, `20 22
-  avenue Roger Salengro`, `7 à 9 Rue Amélie Evrard`. OSM has either
-  number, a range, or one address each.
 - **Initials**: `Avenue P.V. Couturier`, `R P VAILLANT COUTURIER` and
   `Rue J.Macé` for `Paul Vaillant-Couturier` and `Jean Macé`, as in
   Slovakia. Handled since
@@ -3472,10 +3532,10 @@ and no road, aren't found any more; we haven't found out why.
   COUTURIER` → `Rue Paul Vaillant-Couturier`, `AV F ET IRENE JOLIOT
   CURIE` → `Avenue Frédéric et Irène Joliot-Curie`, `Parv. de la
   Défense` → `Parvis de la Défense`), and none loses it.
-- **A dot after the number**: `632. AVENUE DE PROVENCE`.
-- **`B` is not always `bis`**: in `14 B Rue de Macéria`, OSM has `14
-  ter`, in `3 A RUE DES MARRONNIERS` `3 B`. The spiders that mean `bis`
-  (banks, La Poste) could be told apart from those that mean a letter.
+- **Lieux-dits without a number** (`Le Bourg`), see above.
+- **A street with two spellings that tie** otherwise than by case or
+  accents, and streets of one name in neighbouring communes.
+
 ## Greece
 
 ### The format
