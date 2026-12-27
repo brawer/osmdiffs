@@ -155,13 +155,19 @@ impl<'a> GraphTable<'a> {
     }
 
     /// Returns the modification time of the backing file.
-    pub fn modified(&'a self) -> Result<SystemTime> {
+    pub fn modified(&self) -> Result<SystemTime> {
         Ok(self.file.metadata()?.modified()?)
     }
 
     /// Returns the number of `(child, parent)` edges in the graph.
     pub fn edge_count(&self) -> usize {
         self.children.len()
+    }
+
+    /// Returns the direct parents of `child`, in ascending order; none
+    /// if `child` has no outgoing edge.
+    pub fn parents(&self, child: u64) -> impl Iterator<Item = u64> + '_ {
+        self.parent_range(child).map(|idx| self.parent_at(idx))
     }
 
     /// Returns the number of distinct nodes in the graph, i.e. every id
