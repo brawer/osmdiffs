@@ -3464,14 +3464,47 @@ spelling is the road's; or a floor after the number (`17 rue Rastègue
 
 Scripts: `address-france/` in the project files.
 
+### `associatedStreet` relations
+
+OSM France keeps many of its addresses as the houses of
+`type=associatedStreet` relations, without `addr:street`; the street
+is the relation's `name`, or, in a few hundred relations in
+Brittany, its `addr:street`. `import_osm` now gives such a house the
+relation's name in the address-street index
+([brawer/osmdiffs#1310](https://github.com/brawer/osmdiffs/issues/1310)).
+With the openstreetmap.fr extracts of 22 December 2026 and the ATP
+run `2026-12-19-13-33-01`, the addresses that go into the index grow
+from 437,167 to 1,083,921 in Île-de-France and from 412,506 to
+685,525 in Brittany. The planet has some 580,000 such relations with
+8.5 million houses.
+
+The effect on the lookups is small, because the index only holds the
+names that no street nearby has, and most relations are named as
+their street is. In Île-de-France, 48 of 51,798 features got another
+address (35,178 found, then 35,196), and in Brittany 15 of 23,706
+(11,021, then 11,032). We compared each changed street with the
+nearest OSM address within 60 m whose house number is in the line,
+taking the relation's name for a house without `addr:street`:
+
+| region | better | worse | neither | no reference |
+|---|---:|---:|---:|---:|
+| Île-de-France | 31 | 4 | 5 | 8 |
+| Brittany | 8 | 0 | 1 | 6 |
+
+The better ones are streets now found (`Rue d'Égreville`, `Rue
+Verollot`, `Rue Colbert`, `Route d'Illien Ar Gwenn`), and streets now
+spelled as the houses there are where the road's name differs (`Rue
+du 8 Mai 1945` for the road's `Rue du Huit Mai 1945`, `Rue
+Saint-Denis` for `Rue de Saint-Denis`, `Rue Paul Vaillant-Couturier`
+for `Rue Paul Vaillant Couturier`). The worse ones are where OSM
+disagrees with itself: a relation `Place Stalingrad` points at the
+road `Place de Stalingrad`, and along one `Rue Paul Vaillant
+Couturier` some houses have the hyphen and others don't. Two lines
+on `Place des Prés Hauts`, which OSM knows only from three addresses
+and no road, aren't found any more; we haven't found out why.
+
 ### Not yet handled
 
-- **`associatedStreet` relations.** `import_osm` reads `addr:street`
-  only, so OSM's addresses in relations count neither for the
-  address-street index nor for the spelling of OSM's addresses nearby
-  ([Germany, Austria and
-  Switzerland](#germany-austria-and-switzerland)). In France that is
-  more than half of them.
 - **Lines without a house number**, most of what is unsplit: La
   Poste's post boxes, schools, libraries and defibrillators (`Le
   Bourg`, `PLACE DE LA MAIRIE`), and Renault's street names without a
