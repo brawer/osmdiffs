@@ -70,7 +70,7 @@ fn is_separator(c: char) -> bool {
 /// `22`, `L48`, `22D`, `100-B`, `L47-L47A`, `0.13A`, `217/219`, `5&6`,
 /// `B29+30+31`, or a
 /// single capital letter (`Unit B`). Ordinals (`2nd`) are floors.
-fn is_unit_number(word: &str) -> bool {
+pub(super) fn is_unit_number(word: &str) -> bool {
     let word = word.trim_end_matches(['.', ':', '/', '-']);
     let Some(first) = word.chars().next() else {
         return false;

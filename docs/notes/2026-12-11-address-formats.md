@@ -3115,9 +3115,20 @@ all only in Germany, Austria, Switzerland and Liechtenstein:
   `Wiener Straße 3 Top 16A`, `Schadowstrasse` and `84` for
   `Schadowstrasse 84 40212 Duesseldorf`. A street with a digit is
   left alone, so that `Straße des 17. Juni` and numbered roads stay
-  whole. Austria's `Top 16A` stays unparsed for now; whether OSM
-  Austria puts it into `addr:door` or `addr:unit` still needs
-  checking. Counted as `german_head`.
+  whole. Counted as `german_head`.
+- **Doors in Austria.** `Top 16A`, `(TOP 12)`, `3/Top 4` and `Top4`
+  give `addr:door` with the number only (`austrian_doors`), and so
+  does ATP's own `addr:unit` if it is nothing but such a door (`Top
+  3`). OSM Austria keeps `addr:unit` for the *Stiege* or *Haus* and
+  `addr:door` for the *Top*, as
+  [DE:Adressen in Österreich](https://wiki.openstreetmap.org/wiki/DE:Adressen_in_%C3%96sterreich)
+  says (`17a/5/3` is `addr:housenumber=17a`, `addr:unit=5`,
+  `addr:door=3`); the Austria extract of 2026-12-27 had 140,590
+  `addr:unit`, mostly bare numbers on buildings, and 2,050
+  `addr:door`, mostly bare numbers too, and only 68 values of either
+  with the word `Top`. Of ATP's features in Austria
+  (`2026-12-19-13-33-01`), 246 name a `Top` with a number; none names
+  a *Stiege*. Counted as `door`.
 - **Compound names.** Once nothing else fits, a street is compared
   with the names nearby without spaces, hyphens and dots, after the
   usual folding, with a final `str` read as `strasse`

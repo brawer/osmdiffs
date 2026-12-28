@@ -42,7 +42,7 @@ pub(crate) use french::{
     street_without_number, untyped_street, with_letter, without_city, without_lieu_dit,
     without_particles, without_street_type,
 };
-pub(crate) use german::{compound_key, street_number_head};
+pub(crate) use german::{austrian_door, austrian_doors, compound_key, street_number_head};
 pub(crate) use greek::{greek_key, greek_street_within, same_greek_street};
 pub(crate) use highway::highway;
 pub(crate) use japanese::{district_start, explicit_numbers, japanese_key, short_numbers};

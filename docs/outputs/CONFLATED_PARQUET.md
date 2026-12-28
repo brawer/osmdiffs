@@ -545,6 +545,12 @@ own, right after the street or before the house number, as `105` in
 other unit, with the warning `unit_guessed` (see
 [Warnings](#warnings)).
 
+In Austria, a door (*Top*) in the line, such as `Top 16A` in `Wiener
+Straße 3 Top 16A`, or an `addr:unit` of AllThePlaces that is nothing
+but one, such as `Top 3`, goes into `addr:door` instead, with only its
+number (`16A`, `3`), as OSM tags Austrian addresses. If AllThePlaces
+gives `addr:door` itself, `address` has that one.
+
 For a one-line address that names a building of a site, such as
 `Bldg B`, `Building #3` or `Tower U`, `address` also has
 `addr:building`, without the word: `B`, `3`, `U`. A suite in the same
