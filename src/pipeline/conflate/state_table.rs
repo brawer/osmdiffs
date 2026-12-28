@@ -30,9 +30,11 @@ use crate::tables::AdminUnit;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Convention {
     pub(super) key: StateKey,
-    /// [Form::Ref] or [Form::Name]; never a form whose value we can't
-    /// know for sure.
+    /// [Form::Ref] or [Form::Name]; or, only with a `value`, another
+    /// form, whose value we can't know for sure from the unit.
     pub(super) form: Form,
+    /// What to write, if the unit's `ref` or `name` won't do.
+    pub(super) value: Option<&'static str>,
     /// The kind of unit that the key names, such as `admin_level=4`.
     pub(super) kind: &'static str,
     /// Whether an address in OSM usually has the tag. A country can
@@ -44,6 +46,7 @@ const fn convention(key: StateKey, form: Form) -> Convention {
     Convention {
         key,
         form,
+        value: None,
         kind: "admin_level=4",
         expected: true,
     }
@@ -107,8 +110,17 @@ pub(super) const UNITS: &[([u8; 2], &str, Convention)] = &[
     // `Nova Scotia` on 221,696 of 221,709 features in all of OSM (100%).
     (*b"CA", "NS", PROVINCE_NAME),
     // `New Brunswick` on 188 of 197 matched features in the release of
-    // 2026-12-21.
-    (*b"CA", "NB", PROVINCE_NAME),
+    // 2026-12-21. The boundary's `name` has both languages: `New Brunswick
+    // / Nouveau-Brunswick`.
+    (
+        *b"CA",
+        "NB",
+        Convention {
+            form: Form::Localized,
+            value: Some("New Brunswick"),
+            ..PROVINCE_NAME
+        },
+    ),
     // `Prince Edward Island` on 79 of 100.
     (*b"CA", "PE", PROVINCE_NAME),
 ];
@@ -145,6 +157,9 @@ pub(super) fn kind(country: [u8; 2]) -> Option<&'static str> {
 
 /// How `conv` writes `unit`; `None` if that is a `ref` and it has none.
 fn value_of<'t>(conv: &Convention, unit: &AdminUnit<'t>) -> Option<&'t str> {
+    if conv.value.is_some() {
+        return conv.value;
+    }
     match conv.form {
         Form::Ref => unit.reference(),
         _ => Some(unit.name()),
@@ -448,6 +463,12 @@ mod tests {
                     &["nova scotia", "ns"],
                 ),
                 ("admin_level=4", "Québec", Some("QC"), &["quebec", "qc"]),
+                (
+                    "admin_level=4",
+                    "New Brunswick / Nouveau-Brunswick",
+                    Some("NB"),
+                    &["new brunswick", "nb"],
+                ),
             ],
         )?;
         let ca = b"CA";
@@ -462,6 +483,16 @@ mod tests {
                 Outcome::Rewritten
             )
         );
+        // Not the boundary's bilingual name.
+        for value in ["NB", "New Brunswick"] {
+            let (normalized, _) = run(&table, ca, StateKey::State, value);
+            let expected = ("addr:province", "New Brunswick".into());
+            assert_eq!(normalized, Some(expected));
+        }
+        let units = table.units_at(0.5, 0.5, &mut AdminLookupStats::default());
+        let nb = units.iter().find(|u| u.reference() == Some("NB"));
+        let tag = osm_tag(*b"CA", nb.expect("New Brunswick")).expect("tag");
+        assert_eq!(tag.value, "New Brunswick");
         // Mixed in OSM, so the code, as the wiki says.
         assert_eq!(
             run(&table, ca, StateKey::State, "Quebec"),
@@ -529,7 +560,8 @@ mod tests {
             );
         }
         for (country, unit, conv) in UNITS {
-            assert!(matches!(conv.form, Form::Ref | Form::Name), "{unit}");
+            let known = matches!(conv.form, Form::Ref | Form::Name);
+            assert_eq!(known, conv.value.is_none(), "{unit}");
             assert!(
                 !COUNTRIES.iter().any(|(c, v)| c == country && v == conv),
                 "{unit}: same as for {country:?}"
