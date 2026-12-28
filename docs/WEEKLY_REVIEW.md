@@ -8,6 +8,42 @@ wrong. Most of it reads `pipeline.log`, which every run uploads to
 [`spider-stats.parquet`](outputs/SPIDER_STATS.md) and
 [`edits.parquet`](outputs/EDITS_PARQUET.md).
 
+## Getting the log and the outputs
+
+The internal bucket of the production runs, `osmdiffs-internal` at
+Infomaniak, can be read without credentials over its Swift URL. The
+S3 API with access keys doesn't work for reading it here; use `curl`:
+
+```sh
+U=https://s3.pub1.infomaniak.cloud/object/v1/AUTH_94641c761a454e58b221b309701db850/osmdiffs-internal
+curl -s "$U?prefix=logs/osmdiffs-weekly-1"    # list the weekly logs, oldest first
+curl -s -o pipeline.log "$U/logs/osmdiffs-weekly-1798414200.log"
+head -1 pipeline.log | jq -r .fields.version  # v0.10.1
+```
+
+A weekly run's id is `osmdiffs-weekly-<Unix time of the schedule>`, so
+the last entry of the list is the latest run, and the one before it
+last week's. Manual reruns are named `osmdiffs-weekly-rerun-<date>`, and
+the prefix above leaves them out. The first record of each log names the pipeline version.
+For example, v0.10.0 is `osmdiffs-weekly-1798043400` and v0.10.1 is
+`osmdiffs-weekly-1798414200`.
+
+The published files are on the CDN. `datapackage.json` names the
+current ones:
+
+```sh
+curl -s https://osmdiffs.brawer.ch/data/datapackage.json | jq -r '.resources[].path'
+curl -s -O https://osmdiffs.brawer.ch/data/spider-stats-20261221-7989b8cb.parquet
+```
+
+The files of the releases that garbage collection keeps stay there
+too, under their own names. The `upload_file: done` records of a run's
+log give the names that run published:
+
+```sh
+jq -r 'select(.message == "upload_file: done") | .fields.s3_url' pipeline.log
+```
+
 The commands below assume the log as `pipeline.log` and the files of
 this week and last week as `spider-stats.parquet` and
 `spider-stats.last.parquet`, with [jq](https://jqlang.org/) and
