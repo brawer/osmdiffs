@@ -232,7 +232,7 @@ pub(super) fn split_corner(line: &str) -> Option<Crossing<'_>> {
 /// lines read like this but aren't, such as `Av. de Ramón y Cajal` or
 /// `Piazza Trieste E Trento`, so the caller tries this only for lines
 /// that split no other way, and needs OSM to have both streets nearby.
-pub(super) fn split_two_streets(line: &str) -> Option<Crossing<'_>> {
+pub(crate) fn split_two_streets(line: &str) -> Option<Crossing<'_>> {
     let &(_, part) = parts(line).first()?;
     let (side, cross) = split_join(part).or_else(|| split_slash(part))?;
     crossing(side, cross)
