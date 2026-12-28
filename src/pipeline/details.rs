@@ -74,7 +74,7 @@ const BLOCK_ROWS: usize = 32;
 /// The most bytes of JSON in a block, unless one group alone is larger.
 /// Bounds what one click can cost: about 11 KB deflated. See "One
 /// request per click" in `docs/notes/2026-12-23-feature-details.md`.
-const BLOCK_MAX_BYTES: usize = 64 * 1024;
+const BLOCK_MAX_BYTES: usize = 128 * 1024;
 
 /// A shape longer than this, in bytes of JSON, is left out; the app
 /// then fetches it from the OSM API. About 1.3% of the shapes of ways
@@ -1315,9 +1315,9 @@ mod tests {
 
     #[test]
     fn closes_blocks_at_the_byte_cap() -> Result<()> {
-        // Rows of 10 KB: six fit under 64 KB, a seventh doesn't. Row
+        // Rows of 20 KB: six fit under 128 KB, a seventh doesn't. Row
         // 20 alone is over the cap and gets a block of its own.
-        let (zip, blocks) = pack(30, &[], |fid| if fid == 20 { 70_000 } else { 10_000 })?;
+        let (zip, blocks) = pack(30, &[], |fid| if fid == 20 { 140_000 } else { 20_000 })?;
         let (fids, _) = block(&zip, blocks.of_row(0).unwrap())?;
         assert_eq!(fids, (0..6).collect::<Vec<_>>());
         let (fids, _) = block(&zip, blocks.of_row(20).unwrap())?;

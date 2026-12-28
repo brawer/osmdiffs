@@ -40,12 +40,12 @@ field is computed. The fields themselves are documented in
    addresses there usually have the tag at all, so the app doesn't
    suggest `addr:state` in India, where few addresses have it.
 3. **Localization.** The app shows the address in the reader's
-   language where it can. The city and neighbourhood have `names` by
-   BCP 47 language tag, from OSM's `name:<lang>` tags, so a French
-   reader sees `Bienne` and a German one `Biel`. A unit with only a
-   `name` gives it under `und`, the tag for an undetermined language.
-   The country and state have Wikidata items, whose labels the app can
-   look up in any language; their localized names will follow.
+   language where it can. The state, city and neighbourhood have
+   `names` by BCP 47 language tag, from OSM's `name:<lang>` tags, so a
+   French reader sees `Bienne` and a German one `Biel`. A unit with only
+   a `name` gives it under `und`, the tag for an undetermined language.
+   In Japan, OSM has readings too, as `ja-Hira` and `ja-Latn`. The app
+   gets the names of countries from the browser.
 
 `address.tags` is different. It holds the `addr:*` tags to write, and
 needs a street that OSM confirmed. The context follows from the
@@ -124,6 +124,13 @@ from OSM, as the state-conventions note describes. The planet run
 showed that a rule by unit predicts 97.5% of OSM's values, but OSM
 itself is inconsistent in Canada, Mexico and Argentina. A short table,
 seeded from those logs and taginfo, is predictable and easy to fix.
+
+`names` come from the boundary, like the city's. We also looked at
+CLDR, whose Japanese subdivision names have no readings, and at
+Wikidata, where all 47 prefectures have a reading in kana, but only 4
+the property for the one in Latin letters. In OSM, all 47 have
+`name:ja-Hira` and `name:ja-Latn`. Its names in other languages have
+more gaps in some countries, such as Czechia.
 
 ### City
 
@@ -268,17 +275,15 @@ null already covers it.
 - **Postcode boundaries.** Where OSM has `boundary=postal_code`, as in
   parts of Germany and Russia, they could fill the gaps of the learned
   postcodes, where no feature around has one.
-- **Localized names of the country and state.** For now, only their
-  Wikidata items.
 - **Neighbourhoods as place nodes.** Neighbourhoods that OSM maps only
   as nodes, not as areas, give no `neighbourhood`. Turkey's *mahalle*
   are boundaries, but Brazil and Mexico may lose some. The street
   matcher's neighbourhood-name index, which has nodes, could fill this.
 - **Deletion candidates** have no context yet, since they have no ATP
   feature.
-- **Size.** Some cities have `name:<lang>` in 100 or more languages.
-  How much that adds to `details.zip` is to be measured
-  ([#1324](https://github.com/brawer/osmdiffs/issues/1324)).
+- **Size.** Some states and cities have `name:<lang>` in 100 or more
+  languages. What that adds to `details.zip` is in
+  [the note on feature details](2026-12-23-feature-details.md).
 
 ## What the next planet run should tell us
 

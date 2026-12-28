@@ -2,7 +2,7 @@
 //! `conflated.parquet`: what a formatter needs to write the address
 //! besides the feature's own `addr:*` tags. For now, that is the
 //! country and the state, each with its code and Wikidata item, and for
-//! the state how OSM tags it; and the city, with its Wikidata item, its
+//! the state its names and how OSM tags it; and the city, with its Wikidata item, its
 //! names and how OSM spells it in `addr:city`; the neighbourhood, where
 //! addresses name one; and the postcode.
 //!
@@ -158,6 +158,9 @@ pub(super) struct State {
     /// Whether the point lies within about 200 m of its border, where
     /// another state was found too; see [near_border].
     pub(super) near_border: bool,
+    /// Its names by language, as for a [Locality]; in Japan also their
+    /// readings, such as `("ja-Hira", "しずおかけん")`.
+    pub(super) names: Vec<(String, String)>,
     /// The tag that names it in OSM, if the [state_table] says.
     pub(super) osm_tag: Option<OsmTag>,
 }
@@ -329,6 +332,22 @@ fn locality<'t>(
             first
         }
     };
+    let locality = Locality {
+        wikidata_id: unit.wikidata_id(),
+        names: localized_names(&unit),
+        osm_tag: learned(&unit)
+            .and_then(CityUnit::spelling)
+            .map(|spelling| LocalityTag {
+                key: key.to_string(),
+                value: spelling.to_string(),
+            }),
+    };
+    Some((locality, unit))
+}
+
+/// The names of `unit` by BCP 47 language tag, sorted by tag: from its
+/// `name:<lang>` tags, or if it has none, its `name` as `und`.
+fn localized_names(unit: &AdminUnit) -> Vec<(String, String)> {
     let mut names: Vec<(String, String)> = unit
         .localized_names()
         .map(|(lang, name)| (lang.to_string(), name.to_string()))
@@ -338,17 +357,7 @@ fn locality<'t>(
     if names.is_empty() && !unit.name().is_empty() {
         names.push(("und".to_string(), unit.name().to_string()));
     }
-    let locality = Locality {
-        wikidata_id: unit.wikidata_id(),
-        names,
-        osm_tag: learned(&unit)
-            .and_then(CityUnit::spelling)
-            .map(|spelling| LocalityTag {
-                key: key.to_string(),
-                value: spelling.to_string(),
-            }),
-    };
-    Some((locality, unit))
+    names
 }
 
 /// The Wikidata item of the country `code`: that of its unit among
@@ -390,10 +399,12 @@ fn state(code: &str, units: &[AdminUnit], hint: Option<&str>) -> Option<State> {
         found.retain(|unit| names(hint, unit));
     }
     let (iso, _) = unique(found.iter().map(id))?;
+    let first = found.first()?;
     Some(State {
         code: iso,
         wikidata_id: unique(found.iter().filter_map(|u| u.wikidata_id())),
-        near_border: near_border(units, found.first()?.admin_level()?),
+        near_border: near_border(units, first.admin_level()?),
+        names: localized_names(first),
         osm_tag: unique(
             found
                 .iter()
@@ -607,6 +618,7 @@ mod tests {
                     code: Some("CH-ZH".into()),
                     wikidata_id: Some(11943),
                     near_border: false,
+                    names: vec![("und".into(), "Zürich".into())],
                     osm_tag: None,
                 }),
                 city: None,
@@ -725,11 +737,12 @@ mod tests {
                     .and_then(|c| c.state),
             )
         };
-        let expect = |code: Option<&str>, wikidata_id, key: &str, value: &str| {
+        let expect = |code: Option<&str>, wikidata_id, name: &str, key: &str, value: &str| {
             Some(State {
                 code: code.map(str::to_string),
                 wikidata_id: Some(wikidata_id),
                 near_border: false,
+                names: vec![("und".to_string(), name.to_string())],
                 osm_tag: Some(OsmTag {
                     key: key.to_string(),
                     value: value.to_string(),
@@ -739,7 +752,7 @@ mod tests {
         };
         assert_eq!(
             state("JP", &[("admin_level=4", "東京都", None, Some("JP-13"))])?,
-            expect(Some("JP-13"), 1, "addr:province", "東京都")
+            expect(Some("JP-13"), 1, "東京都", "addr:province", "東京都")
         );
         // The province, not the region, although both have a code.
         let region = ("admin_level=3", "Calabarzon", None, Some("PH-40"));
@@ -748,7 +761,7 @@ mod tests {
                 "PH",
                 &[region, ("admin_level=4", "Cavite", None, Some("PH-CAV"))]
             )?,
-            expect(Some("PH-CAV"), 2, "addr:province", "Cavite")
+            expect(Some("PH-CAV"), 2, "Cavite", "addr:province", "Cavite")
         );
         // Without a province, the region, but no tag.
         let only_region = state("PH", &[region])?.expect("state");
@@ -760,11 +773,11 @@ mod tests {
                 "PR",
                 &[("admin_level=4", "Puerto Rico", Some("PR"), Some("US-PR"))]
             )?,
-            expect(Some("US-PR"), 1, "addr:state", "PR")
+            expect(Some("US-PR"), 1, "Puerto Rico", "addr:state", "PR")
         );
         assert_eq!(
             state("KR", &[("admin_level=4", "광주광역시", None, None)])?,
-            expect(None, 1, "addr:province", "광주광역시")
+            expect(None, 1, "광주광역시", "addr:province", "광주광역시")
         );
         // A state across the border, and one where the table has nothing.
         assert_eq!(
@@ -777,6 +790,43 @@ mod tests {
         assert_eq!(
             state("FR", &[("admin_level=4", "Bretagne", None, None)])?,
             None
+        );
+        Ok(())
+    }
+
+    /// A Japanese prefecture has its names and their readings.
+    #[test]
+    fn test_state_names() -> anyhow::Result<()> {
+        let dir = TempDir::new()?;
+        let mut writer = AdminTableWriter::create(&dir.path().join("admin.table"), 1)?;
+        writer.add(&NewAdminUnit {
+            feature_id: 1,
+            kind: "admin_level=4",
+            name: "静岡県",
+            reference: None,
+            localized: &[
+                ("ja-Latn", "Shizuoka-ken"),
+                ("ja-Hira", "しずおかけん"),
+                ("en", "Shizuoka Prefecture"),
+            ],
+            keys: &[(&match_key("静岡県"), NameKind::Current, "静岡県")],
+            wikidata_id: Some(131320),
+            iso3166_1: None,
+            iso3166_2: Some("JP-22"),
+            geometry: &square(0.0, 0.0, 1.0),
+            covering: &[(CellID::from_face(0), false)],
+        })?;
+        let table = writer.finish()?;
+        let units = table.units_at(0.5, 0.5, &mut AdminLookupStats::default());
+        let state = state("JP", &units, None).expect("state");
+        let pair = |k: &str, v: &str| (k.to_string(), v.to_string());
+        assert_eq!(
+            state.names,
+            [
+                pair("en", "Shizuoka Prefecture"),
+                pair("ja-Hira", "しずおかけん"),
+                pair("ja-Latn", "Shizuoka-ken"),
+            ]
         );
         Ok(())
     }
