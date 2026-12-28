@@ -74,27 +74,43 @@
 //! ([Streets::places_around]); see
 //! [brawer/osmdiffs#1198](https://github.com/brawer/osmdiffs/issues/1198).
 //!
+//! A Japanese address, as in `静岡県袋井市上山梨４丁目１番１号`, has no
+//! street but a district (町字), a block and a house number. If the
+//! line writes the numbers in the explicit form `N番N号`, and ends
+//! before them with the name of a district that OSM knows nearby
+//! (the neighbourhood-name index), the column holds
+//! `addr:neighbourhood` as OSM spells the district (`上山梨四丁目`),
+//! `addr:block_number` and `addr:housenumber`. A short form, such as
+//! `上山梨4-1-1` or `上山梨4丁目1-1`, may be land-lot numbers instead,
+//! so it counts only if OSM has an address with that district and block
+//! nearby (the house-number index); see [Streets::lookup_japanese] and
+//! `docs/notes/2026-12-26-japanese-addresses.md`.
+//!
 //! `conflate` adds `addr:city` to a found address, spelled as OSM's own
 //! addresses spell the city around the feature; see `city_names`.
 
 use super::evidence::house_number;
+use super::post_boxes::PostBoxCounts;
 use super::warning::{Warning, osm_element};
 use crate::matchers::address::{
-    Crossing, NoNumber, Parcel, SplitAddress, TailKind, bare_units, block_number, buildings,
-    canadian_unit_civic, directions, estate_key, floors, greek_key, greek_street_within,
-    hash_units, highway, letter_before_street, loose_key, mend_turkish_street, microdistrict_key,
-    named_floors, neighbourhood_base, neighbourhood_key, number_and_street, only_directions,
-    osm_house_number, osm_postcode, osm_unit, postcodes, ref_key, ref_keys, road_names,
-    same_french_street, same_greek_street, same_microdistrict, split_street_address, street_base,
-    street_before_tail, street_side, tail_units, tidy_milestone, turkish_neighbourhood,
-    turkish_title_case, unit_labels, unit_tail, units, unparsed, village_key, with_letter,
-    without_city, without_lieu_dit, without_particles,
+    Crossing, NoNumber, Parcel, SplitAddress, TailKind, bare_name, bare_units, block_number,
+    buildings, canadian_unit_civic, directions, district_start, estate_key, explicit_numbers,
+    floors, greek_key, greek_street_within, hash_units, highway, japanese_key,
+    letter_before_street, loose_key, mend_turkish_street, microdistrict_key, named_floors,
+    neighbourhood_base, neighbourhood_key, number_and_street, only_directions, osm_house_number,
+    osm_postcode, osm_unit, postcodes, ref_key, ref_keys, road_names, same_french_street,
+    same_greek_street, same_microdistrict, several_numbers, short_numbers, split_street_address,
+    street_base, street_before_tail, street_side, street_without_number, tail_units,
+    tidy_milestone, turkish_neighbourhood, turkish_title_case, unit_labels, unit_tail, units,
+    unparsed, untyped_street, village_key, with_letter, without_city, without_lieu_dit,
+    without_particles, without_street_type,
 };
 use crate::matchers::address::{
     czech_numbers, number_then_village, same_czech_street, strip_conscription_marker,
 };
 use crate::matchers::street::{
-    StreetWords, match_key, same_but_trailing_direction, same_words, street_key,
+    StreetWords, has_shortened_words, is_unspaced, match_key, name_words,
+    same_but_trailing_direction, same_shortened_street, same_words, street_key,
 };
 use crate::pipeline::osm::{PLACE_COARSE_LEVEL, PLACE_FINE_LEVEL};
 use crate::places::Place;
@@ -285,6 +301,15 @@ pub(super) struct Counts {
     /// (`McDonald's 116 Boulevard Victor Bordier`); see
     /// [number_and_street].
     french_inside: AtomicU64,
+    /// Found in France with two house numbers (`19 et 21 rue du Mont
+    /// Valérien`), given as a range; see [several_numbers].
+    french_several: AtomicU64,
+    /// Found in France as a street without a house number (`PLACE DE
+    /// LA MAIRIE`); see [street_without_number].
+    french_no_number: AtomicU64,
+    /// Found in France as a street without its type (`de la
+    /// resistance`), and without a house number; see [untyped_street].
+    french_untyped: AtomicU64,
     /// Street lookups in Greece that found a street with or without
     /// its type, in another case, with an initial for a first name, or
     /// in Latin letters; see [Streets::find_greek].
@@ -354,6 +379,21 @@ pub(super) struct Counts {
     /// Found in Czechia or Slovakia once the first parts of the line,
     /// such as `Praha 10, Záběhlice`, were left out.
     czech_tail: AtomicU64,
+    /// Found outside Czechia and Slovakia with initials or words cut
+    /// short; see [Streets::find_shortened_street].
+    shortened: AtomicU64,
+    /// Found in Czechia or Slovakia with a single house number, to which
+    /// an OSM address on that street nearby gave the other number; see
+    /// [Streets::find_house_number].
+    czech_other_number: AtomicU64,
+    /// ... or with a single number that OSM's addresses nearby have
+    /// both as one's `addr:streetnumber` and another's
+    /// `addr:conscriptionnumber`, so it stays alone.
+    czech_number_ambiguous: AtomicU64,
+    /// Found in Czechia or Slovakia with both numbers, in the order
+    /// that OSM's addresses on that street nearby have them, which is
+    /// the other way round: `218/669` for OSM's `669/218`.
+    czech_swapped: AtomicU64,
     /// Found with `addr:place`, and the matched OSM feature has the
     /// same `addr:place`.
     osm_same_place: AtomicU64,
@@ -414,6 +454,13 @@ pub(super) struct Counts {
     cross_street_osm_same_street: AtomicU64,
     /// ... or another `addr:street`.
     cross_street_osm_other_street: AtomicU64,
+    /// Corners of three streets whose middle street was found, as in
+    /// `Cnr Bloed, Boom And Vd Walt Streets`; see
+    /// [Streets::lookup_crossing].
+    three_streets: AtomicU64,
+    /// Roads at a kilometre whose cross street was found, as in `RUTA 8
+    /// KM 50 ESQ. ACCESO A DERQUI`; see [Streets::find_cross_street].
+    milestone_cross: AtomicU64,
     /// Found, and the address names a Turkish neighbourhood that OSM
     /// knows nearby.
     neighbourhood_found: AtomicU64,
@@ -423,6 +470,27 @@ pub(super) struct Counts {
     /// Found, and the address names a Turkish neighbourhood that OSM
     /// doesn't know nearby.
     neighbourhood_unknown: AtomicU64,
+    /// Found in Japan, with `addr:neighbourhood`, `addr:block_number`
+    /// and `addr:housenumber`; see [Streets::lookup_japanese].
+    japan_found: AtomicU64,
+    /// A Japanese address that writes its numbers neither in the
+    /// explicit form `N番N号` nor in a short form such as `4-1-1`, as
+    /// in `123番地` or `5-1`.
+    japan_no_numbers: AtomicU64,
+    /// ... or that does, but whose district OSM doesn't know nearby.
+    japan_no_district: AtomicU64,
+    /// Found in Japan from a short form, such as `4-1-1`, as OSM has an
+    /// address with that district and block nearby.
+    japan_found_short: AtomicU64,
+    /// A short form whose district OSM doesn't know nearby.
+    japan_short_no_district: AtomicU64,
+    /// ... or does, but without an address on that block.
+    japan_short_unconfirmed: AtomicU64,
+    /// Found in Japan, and the matched OSM feature has the same
+    /// `addr:block_number` and `addr:housenumber`.
+    osm_same_block: AtomicU64,
+    /// ... or another `addr:block_number` or `addr:housenumber`.
+    osm_other_block: AtomicU64,
     /// A neighbourhood was found, and the matched OSM feature has the
     /// same `addr:neighbourhood`.
     osm_same_neighbourhood: AtomicU64,
@@ -445,7 +513,13 @@ pub(super) struct Streets<'a> {
     /// for streets that the street-name index doesn't know; see
     /// [Streets::find_street].
     addr_streets: Option<StreetTable<'a>>,
+    /// The house-number index, the addresses of OSM's nodes and ways
+    /// in Czechia and Slovakia with both numbers; see
+    /// [Streets::find_house_number].
+    house_numbers: Option<StreetTable<'a>>,
     counts: Counts,
+    /// The post office boxes in one-line addresses, for the run log.
+    post_boxes: PostBoxCounts,
 }
 
 impl<'a> Streets<'a> {
@@ -459,7 +533,9 @@ impl<'a> Streets<'a> {
             admin: None,
             places: None,
             addr_streets: None,
+            house_numbers: None,
             counts: Counts::default(),
+            post_boxes: PostBoxCounts::default(),
         }
     }
 
@@ -484,6 +560,13 @@ impl<'a> Streets<'a> {
         self
     }
 
+    /// With `house_numbers`, the house-number index of `import_osm`,
+    /// for the other number of a single number in Czechia and Slovakia.
+    pub(super) fn with_house_numbers(mut self, house_numbers: Option<StreetTable<'a>>) -> Self {
+        self.house_numbers = house_numbers;
+        self
+    }
+
     /// The address of `atp`, spelled as OSM spells the street, and
     /// counts the outcome. `osm_tags` are the tags of the matched OSM
     /// feature, if any, to count whether it agrees.
@@ -504,6 +587,18 @@ impl<'a> Streets<'a> {
             Lookup::Found(_) => &c.found,
         };
         counter.fetch_add(1, Ordering::Relaxed);
+        if let Some(line) = one_line(atp) {
+            let outcome = match &lookup {
+                Lookup::NoAddress => "no_address",
+                Lookup::Corner => "corner",
+                Lookup::Unsplit => "unsplit",
+                Lookup::NoStreet => "no_street",
+                Lookup::Ambiguous => "ambiguous",
+                Lookup::Found(_) => "found",
+            };
+            self.post_boxes
+                .observe(line, &atp.spider, || country_code(atp), outcome);
+        }
         let Lookup::Found(mut tags) = lookup else {
             return None;
         };
@@ -825,6 +920,28 @@ impl<'a> Streets<'a> {
                 };
                 counter.fetch_add(1, Ordering::Relaxed);
             }
+            let osm_get = |key: &str| osm_tags.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
+            let get = |key: &str| tags.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
+            if let Some(block) = get("addr:block_number")
+                && let (Some(osm_block), Some(osm_house)) =
+                    (osm_get("addr:block_number"), osm_get("addr:housenumber"))
+            {
+                // OSM sometimes writes `6番` and `1号`, or `-20`.
+                let number = |v: &str| {
+                    japanese_key(v)
+                        .trim_start_matches('-')
+                        .trim_end_matches(['番', '号'])
+                        .to_string()
+                };
+                let same = number(osm_block) == block
+                    && get("addr:housenumber").is_some_and(|h| number(osm_house) == h);
+                let counter = if same {
+                    &c.osm_same_block
+                } else {
+                    &c.osm_other_block
+                };
+                counter.fetch_add(1, Ordering::Relaxed);
+            }
             if let Some(Some(name)) = &neighbourhood
                 && let Some((_, osm)) = osm_tags.iter().find(|(k, _)| *k == "addr:neighbourhood")
             {
@@ -1073,11 +1190,15 @@ impl<'a> Streets<'a> {
         atp: &'p Place,
         used: &mut Vec<&'p str>,
     ) -> (Lookup, Option<&'p str>, Vec<&'static str>) {
+        if in_country(atp, "JP") {
+            let line = one_line(atp);
+            return (self.lookup_japanese(line, atp, used), line, Vec::new());
+        }
         let (parts, line) = match split(atp) {
             Ok(split) => split,
             Err(lookup) => {
                 // `McDonald's 116 Boulevard Victor Bordier`
-                if let Some(found) = self.lookup_french_inside(atp, one_line(atp), used) {
+                if let Some(found) = self.lookup_french_rest(atp, one_line(atp), used) {
                     return (found, one_line(atp), Vec::new());
                 }
                 return (lookup, None, Vec::new());
@@ -1112,12 +1233,110 @@ impl<'a> Streets<'a> {
         }
         if !matches!(lookup, Lookup::Found(_)) {
             used.clear();
-            if let Some(found) = self.lookup_french_inside(atp, line, used) {
+            if let Some(found) = self.lookup_french_rest(atp, line, used) {
                 lookup = found;
             }
         }
         let codes = Self::take_warnings(&mut lookup);
         (lookup, line, codes)
+    }
+
+    /// The address of `atp` in France from what the general rules
+    /// don't split, or split into no street that OSM has: a house
+    /// number and street after other text ([Self::lookup_french_inside]),
+    /// two house numbers ([several_numbers]), or no house number at
+    /// all ([Self::lookup_french_no_number]). `None` if none of these
+    /// is found, with `used` left empty.
+    fn lookup_french_rest<'p>(
+        &self,
+        atp: &Place,
+        line: Option<&'p str>,
+        used: &mut Vec<&'p str>,
+    ) -> Option<Lookup> {
+        let line = line?;
+        if !is_france(atp) {
+            return None;
+        }
+        if let Some(found) = self.lookup_french_inside(atp, Some(line), used) {
+            return Some(found);
+        }
+        // `19 et 21 rue du Mont Valérien`
+        if let Some((street, first, numbers, range)) = several_numbers(line) {
+            let lookup = self.lookup_parts(atp, Parts::Street(street, first), used);
+            if let Lookup::Found(mut tags) = lookup {
+                for (key, value) in tags.iter_mut() {
+                    if key == "addr:housenumber" {
+                        *value = range.clone();
+                    }
+                }
+                used.push(numbers);
+                self.counts.french_several.fetch_add(1, Ordering::Relaxed);
+                return Some(Lookup::Found(tags));
+            }
+            used.clear();
+        }
+        self.lookup_french_no_number(atp, line, used)
+    }
+
+    /// The street of a French `line` without a house number: a street
+    /// with its type (`PLACE DE LA MAIRIE`), or without it (`de la
+    /// resistance`, as Renault's dealers write them). The tags have no
+    /// `addr:housenumber`. Lieux-dits without a number (`Le Bourg`)
+    /// are left alone: as `addr:place`, they agreed with the matched
+    /// OSM feature too rarely; see "France" in
+    /// `docs/notes/2026-12-11-address-formats.md`.
+    fn lookup_french_no_number<'p>(
+        &self,
+        atp: &Place,
+        line: &'p str,
+        used: &mut Vec<&'p str>,
+    ) -> Option<Lookup> {
+        if let Some(street) = street_without_number(line) {
+            let name = self.find_street(atp, street).ok()?;
+            used.push(street);
+            self.counts.french_no_number.fetch_add(1, Ordering::Relaxed);
+            return Some(Lookup::Found(vec![(
+                "addr:street".to_string(),
+                name.to_string(),
+            )]));
+        }
+        let name = untyped_street(line)?;
+        let street = self.find_untyped_french(atp, name).ok()?;
+        used.push(name);
+        self.counts.french_untyped.fetch_add(1, Ordering::Relaxed);
+        Some(Lookup::Found(vec![(
+            "addr:street".to_string(),
+            street.to_string(),
+        )]))
+    }
+
+    /// The one street near `atp` whose name, without its French street
+    /// type, is `name`, both without articles and prepositions: `Rue de
+    /// la Résistance` for `de la resistance`. [Lookup::Ambiguous] if
+    /// `Rue de Verdun` and `Avenue de Verdun` both fit.
+    fn find_untyped_french(&self, atp: &Place, name: &str) -> Result<&'a str, Lookup> {
+        let bare = bare_name(name);
+        if bare.is_empty() {
+            return Err(Lookup::NoStreet);
+        }
+        let wanted = street_key(&bare);
+        let same = |candidate: &str| {
+            without_street_type(candidate)
+                .is_some_and(|rest| same_words(&wanted, &street_key(&bare_name(rest))))
+        };
+        let cell = CellID(atp.s2_cell_id);
+        let mut result = Err(Lookup::NoStreet);
+        for table in [self.table.as_ref(), self.addr_streets.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            match Self::find_in(table, cell, same, None) {
+                Ok(name) => return Ok(name),
+                Err(Lookup::Ambiguous) => result = Err(Lookup::Ambiguous),
+                Err(_) => {}
+            }
+        }
+        result
     }
 
     /// The address of `atp` in France from a house number and street
@@ -1147,10 +1366,21 @@ impl<'a> Streets<'a> {
     fn lookup_parts<'p>(&self, atp: &Place, parts: Parts<'p>, used: &mut Vec<&'p str>) -> Lookup {
         let (street, housenumber) = match parts {
             Parts::Street(street, housenumber) => (street, housenumber),
-            Parts::Milestone(road, km, no_number, housenumber) => {
+            Parts::Milestone(road, km, no_number, housenumber, cross) => {
                 used.extend([road, km]);
                 used.extend(housenumber);
-                return self.lookup_milestone(atp, road, km, no_number, housenumber);
+                let mut lookup = self.lookup_milestone(atp, road, km, no_number, housenumber);
+                // `RUTA 8 KM 50 ESQ. ACCESO A DERQUI`
+                if let Lookup::Found(tags) = &mut lookup
+                    && let Some(cross) = cross
+                    && let Some((_, street)) = tags.iter().find(|(k, _)| k == "addr:street")
+                    && let Some((written, name)) = self.find_cross_street(atp, cross, street)
+                {
+                    used.push(written);
+                    tags.push(("addr:street:corner".to_string(), name.to_string()));
+                    tags.sort();
+                }
+                return lookup;
             }
             Parts::Crossing(crossing) => return self.lookup_crossing(atp, crossing, used),
             // `ж.к. Люлин 4, бл. 417`
@@ -1296,6 +1526,8 @@ impl<'a> Streets<'a> {
         let (mut found, mut loose) = find(street);
         if czech && matches!(found, Err(Lookup::NoStreet)) {
             found = self.find_czech_street(atp, street);
+        } else if matches!(found, Err(Lookup::NoStreet)) {
+            found = self.find_shortened_street(atp, street);
         }
         let mut street = street;
         // `Ηρώων Πολυτεχνείου 59 & Γλάδστωνος 2`, `Σοφοκλέους & Βικέλα 1`.
@@ -1560,7 +1792,14 @@ impl<'a> Streets<'a> {
         village: bool,
         conscription: bool,
     ) -> Vec<(String, String)> {
-        let numbers = czech_numbers(&osm_housenumber(atp, housenumber), village, conscription);
+        let mut housenumber = osm_housenumber(atp, housenumber);
+        if name.0 == "addr:street"
+            && let Some(found) =
+                self.find_house_number(atp, &name.1, &housenumber, village, conscription)
+        {
+            housenumber = found;
+        }
+        let numbers = czech_numbers(&housenumber, village, conscription);
         if numbers.iter().any(|(k, _)| *k == "addr:streetnumber") {
             self.counts.czech_numbers.fetch_add(1, Ordering::Relaxed);
         }
@@ -1571,6 +1810,82 @@ impl<'a> Streets<'a> {
             .collect();
         tags.sort();
         tags
+    }
+
+    /// Both numbers of the house `housenumber` on `street` near `atp`, in
+    /// Czechia or Slovakia, as OSM's addresses there have them (see
+    /// [crate::pipeline::osm::house_numbers_path]), if they differ from
+    /// `housenumber`:
+    ///
+    /// - A single number is OSM's `addr:streetnumber` or its
+    ///   `addr:conscriptionnumber`, if just one address on the street
+    ///   nearby has it so: `5` gives `18/5`, and `18` does too. If one
+    ///   address has it as its street number and another as its
+    ///   conscription number, it stays alone. After a marker such as
+    ///   `č.p.` (`conscription`), only the conscription number counts.
+    /// - Two numbers that OSM only has the other way round, and not as
+    ///   written, are swapped: `218/669` gives `669/218`.
+    fn find_house_number(
+        &self,
+        atp: &Place,
+        street: &str,
+        housenumber: &str,
+        village: bool,
+        conscription: bool,
+    ) -> Option<String> {
+        let table = self.house_numbers.as_ref()?;
+        if village {
+            return None;
+        }
+        let on_street = || {
+            table
+                .near_cell(CellID(atp.s2_cell_id))
+                .filter(move |row| row.name == street)
+                .filter_map(|row| row.match_name.split_once('/'))
+        };
+        if let Some((first, second)) = housenumber.split_once('/') {
+            let mut as_written = false;
+            let mut swapped = false;
+            for (c, s) in on_street() {
+                as_written |= c == first && s.eq_ignore_ascii_case(second);
+                swapped |= c == second && s.eq_ignore_ascii_case(first);
+            }
+            if swapped && !as_written {
+                self.counts.czech_swapped.fetch_add(1, Ordering::Relaxed);
+                return Some(format!("{second}/{first}"));
+            }
+            return None;
+        }
+        let (mut by_street, mut by_conscription) = (None, None);
+        let (mut several_street, mut several_conscription) = (false, false);
+        for (c, s) in on_street() {
+            let numbers = (c, s);
+            if !conscription && s.eq_ignore_ascii_case(housenumber) {
+                several_street |= by_street.is_some_and(|n| n != numbers);
+                by_street = Some(numbers);
+            }
+            if c == housenumber {
+                several_conscription |= by_conscription.is_some_and(|n| n != numbers);
+                by_conscription = Some(numbers);
+            }
+        }
+        let (c, s) = match (by_street, by_conscription) {
+            // `5/5`
+            (Some(a), Some(b)) if a == b && !several_street && !several_conscription => a,
+            (Some(_), Some(_)) => {
+                self.counts
+                    .czech_number_ambiguous
+                    .fetch_add(1, Ordering::Relaxed);
+                return None;
+            }
+            (Some(n), None) if !several_street => n,
+            (None, Some(n)) if !several_conscription => n,
+            _ => return None,
+        };
+        self.counts
+            .czech_other_number
+            .fetch_add(1, Ordering::Relaxed);
+        Some(format!("{c}/{s}"))
     }
 
     /// The `addr:place` that OSM's addresses near `atp` give to the
@@ -1971,6 +2286,37 @@ impl<'a> Streets<'a> {
         result
     }
 
+    /// The OSM name of the one street near `atp` that `street` names
+    /// with initials or words cut short, as [same_shortened_street]
+    /// allows: `Avenue P.V. Couturier` for `Avenue Paul
+    /// Vaillant-Couturier`. First among the roads, then among OSM's
+    /// addresses. Only if `street` has such words at all; in Czechia and
+    /// Slovakia, [Self::find_czech_street] does this and more
+    /// ([brawer/osmdiffs#1310](https://github.com/brawer/osmdiffs/issues/1310)).
+    fn find_shortened_street(&self, atp: &Place, street: &str) -> Result<&'a str, Lookup> {
+        let written = name_words(street);
+        if !has_shortened_words(&written) {
+            return Err(Lookup::NoStreet);
+        }
+        let cell = CellID(atp.s2_cell_id);
+        let same = |name: &str| same_shortened_street(&written, name);
+        let mut result = Err(Lookup::NoStreet);
+        for table in [self.table.as_ref(), self.addr_streets.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            match Self::find_in(table, cell, same, None) {
+                Ok(name) => {
+                    self.counts.shortened.fetch_add(1, Ordering::Relaxed);
+                    return Ok(name);
+                }
+                Err(Lookup::Ambiguous) => result = Err(Lookup::Ambiguous),
+                Err(_) => {}
+            }
+        }
+        result
+    }
+
     /// The OSM name of the one street near `atp` in Czechia or Slovakia
     /// that `street` names with or without `ul.`, `ulica` or a title,
     /// or with initials for first names; see [same_czech_street]. First
@@ -2214,11 +2560,56 @@ impl<'a> Streets<'a> {
                 }
                 found.sort_by_key(|f| std::cmp::Reverse(f.2));
                 if found[0].2 == found[1].2 {
-                    return Err(Lookup::Ambiguous);
+                    let most = found[0].2;
+                    let tied: Vec<&'a str> =
+                        found.iter().filter(|f| f.2 == most).map(|f| f.0).collect();
+                    return Self::better_spelling(&tied).ok_or(Lookup::Ambiguous);
                 }
                 Ok(found[0].0)
             }
         }
+    }
+
+    /// Of `names`, spellings of one street that differ only in case,
+    /// accents or punctuation, the one that OSM's mappers most likely
+    /// meant: the only one that starts with a capital letter (`Rue du
+    /// Plat d'Etain`, not `rue du plat d'etain`), or else the only one
+    /// with the most letters outside ASCII (`Rue Kléber`, not `Rue
+    /// Kleber`). `None` if `names` differ otherwise, or none stands out.
+    fn better_spelling(names: &[&'a str]) -> Option<&'a str> {
+        let first = match_key(names.first()?);
+        if names.iter().any(|n| match_key(n) != first) {
+            return None;
+        }
+        let only = |pick: Vec<&'a str>| match pick.as_slice() {
+            [one] => Some(*one),
+            _ => None,
+        };
+        let capital: Vec<&'a str> = names
+            .iter()
+            .copied()
+            .filter(|n| n.chars().next().is_some_and(char::is_uppercase))
+            .collect();
+        if let Some(name) = only(capital.clone()) {
+            return Some(name);
+        }
+        let candidates = if capital.is_empty() {
+            names.to_vec()
+        } else {
+            capital
+        };
+        let accents = |n: &str| {
+            n.chars()
+                .filter(|c| c.is_alphabetic() && !c.is_ascii())
+                .count()
+        };
+        let most = candidates.iter().map(|n| accents(n)).max()?;
+        only(
+            candidates
+                .into_iter()
+                .filter(|n| accents(n) == most)
+                .collect(),
+        )
     }
 
     /// The street near `atp` that `name` names without its type, as
@@ -2292,40 +2683,41 @@ impl<'a> Streets<'a> {
             },
             Err(lookup) => return lookup,
         };
-        let words: Vec<(usize, &str)> = cross
-            .split_whitespace()
-            .map(|w| (w.as_ptr() as usize - cross.as_ptr() as usize, w))
-            .collect();
-        let prefixes = || {
-            (1..=words.len()).rev().map(|n| {
-                let (at, last) = words[n - 1];
-                (n, &cross[..at + last.len()])
-            })
-        };
-        let found = prefixes()
-            .find_map(|(n, wanted)| Some((n, self.find_street(atp, wanted).ok()?)))
-            .or_else(|| {
-                prefixes().find_map(|(n, wanted)| Some((n, self.find_untyped_street(atp, wanted)?)))
-            })
+        let found = self
+            .find_street_prefix(atp, cross)
             .filter(|(_, name)| *name != street);
         used.push(crossing.side);
         if let Some((n, _)) = found {
             // The same words of the cross street as written, since
             // `cross` may have a singular type: `High Street` for
             // `High Streets`.
-            let written = crossing.cross;
-            if let Some((at, last)) = written
-                .split_whitespace()
-                .map(|w| (w.as_ptr() as usize - written.as_ptr() as usize, w))
-                .nth(n - 1)
-            {
-                used.push(&written[..at + last.len()]);
-            }
+            used.extend(word_prefix(crossing.cross, n));
         }
-        let cross = found.map(|(_, name)| name);
+        // `Cnr Bloed, Boom And Vd Walt Streets`: the street between,
+        // typed as the others if it has no type of its own.
+        let middle = crossing.middle.and_then(|middle| {
+            let typed = shared_type.map(|t| format!("{middle} {t}"));
+            let name = self
+                .find_street(atp, middle)
+                .ok()
+                .or_else(|| self.find_street(atp, typed.as_deref()?).ok())
+                .or_else(|| self.find_untyped_street(atp, middle))
+                .filter(|name| *name != street && Some(*name) != found.map(|(_, n)| n))?;
+            used.push(middle);
+            Some(name)
+        });
+        // Both cross streets go into `addr:street:corner`, as OSM lists
+        // several values: `Boom Street;Van der Walt Street`.
+        let cross = match (middle, found.map(|(_, name)| name)) {
+            (Some(middle), Some(last)) => Some(format!("{middle};{last}")),
+            (one, other) => one.or(other).map(str::to_string),
+        };
+        if middle.is_some() {
+            self.counts.three_streets.fetch_add(1, Ordering::Relaxed);
+        }
         let mut tags = vec![("addr:street".to_string(), street.to_string())];
         match (cross, housenumber) {
-            (Some(cross), _) => tags.push(("addr:street:corner".to_string(), cross.to_string())),
+            (Some(cross), _) => tags.push(("addr:street:corner".to_string(), cross)),
             (None, Some(_)) => {}
             (None, None) => return Lookup::NoStreet,
         }
@@ -2341,6 +2733,42 @@ impl<'a> Streets<'a> {
         }
         tags.sort();
         Lookup::Found(tags)
+    }
+
+    /// The longest start of `cross` that names a street near `atp`, as
+    /// the number of its words and the street's OSM name. The cross
+    /// street of a corner may go on with a district or city, as in
+    /// `General Luna Ermita Manila`, so words are dropped from its end
+    /// until it names a street, first as written and then without a
+    /// type ([Self::find_untyped_street]).
+    fn find_street_prefix(&self, atp: &Place, cross: &str) -> Option<(usize, &'a str)> {
+        let n = cross.split_whitespace().count();
+        let prefixes = || {
+            (1..=n)
+                .rev()
+                .filter_map(|k| Some((k, word_prefix(cross, k)?)))
+        };
+        prefixes()
+            .find_map(|(k, wanted)| Some((k, self.find_street(atp, wanted).ok()?)))
+            .or_else(|| {
+                prefixes().find_map(|(k, wanted)| Some((k, self.find_untyped_street(atp, wanted)?)))
+            })
+    }
+
+    /// The cross street `cross` of a road at a kilometre, as written
+    /// and as OSM names it, if OSM has it near `atp` and it isn't
+    /// `street`, the road itself.
+    fn find_cross_street<'p>(
+        &self,
+        atp: &Place,
+        cross: &'p str,
+        street: &str,
+    ) -> Option<(&'p str, &'a str)> {
+        let (n, name) = self
+            .find_street_prefix(atp, cross)
+            .filter(|(_, name)| *name != street)?;
+        self.counts.milestone_cross.fetch_add(1, Ordering::Relaxed);
+        Some((word_prefix(cross, n)?, name))
     }
 
     /// Looks up `road` near `atp`, for an address on a road and
@@ -2454,6 +2882,140 @@ impl<'a> Streets<'a> {
         }
     }
 
+    /// The address of `atp` in Japan from its one-line address `line`,
+    /// as in `静岡県袋井市上山梨４丁目１番１号`: `addr:neighbourhood` as
+    /// OSM spells the district (`上山梨四丁目`), and `addr:block_number`
+    /// and `addr:housenumber` in ASCII digits (`1`, `1`).
+    ///
+    /// The explicit form `N番N号` is always residence indication
+    /// (住居表示), so it needs only the district ([Streets::japanese_district]);
+    /// if that isn't found, [Lookup::NoStreet]. A short form, as in
+    /// `上山梨4-1-1` or `上山梨4丁目1-1`, may be land-lot numbers (地番)
+    /// instead, so it is taken only if OSM already has an address with
+    /// that district and block nearby, in the house-number index; this
+    /// shows that the district numbers its blocks. Other forms, and
+    /// short forms that OSM doesn't confirm, are [Lookup::Unsplit]. If
+    /// ATP gives `addr:street` and `addr:housenumber` apart, which is
+    /// rare in Japan, [Lookup::NoAddress].
+    fn lookup_japanese<'p>(
+        &self,
+        line: Option<&'p str>,
+        atp: &Place,
+        used: &mut Vec<&'p str>,
+    ) -> Lookup {
+        let c = &self.counts;
+        let Some(line) = line else {
+            return Lookup::NoAddress;
+        };
+        let (head, text, block, house, name) = if let Some(numbers) = explicit_numbers(line) {
+            let head = numbers.head.trim_end();
+            let Some((start, name)) = self.japanese_district(atp, head, None) else {
+                c.japan_no_district.fetch_add(1, Ordering::Relaxed);
+                return Lookup::NoStreet;
+            };
+            c.japan_found.fetch_add(1, Ordering::Relaxed);
+            (
+                &head[start..],
+                numbers.text,
+                numbers.block,
+                numbers.house,
+                name,
+            )
+        } else if let Some(numbers) = short_numbers(line) {
+            let head = numbers.head.trim_end();
+            let Some((start, name)) = self.japanese_district(atp, head, numbers.chome.as_deref())
+            else {
+                c.japan_short_no_district.fetch_add(1, Ordering::Relaxed);
+                return Lookup::Unsplit;
+            };
+            if !self.osm_has_block(atp, name, &numbers.block) {
+                c.japan_short_unconfirmed.fetch_add(1, Ordering::Relaxed);
+                return Lookup::Unsplit;
+            }
+            c.japan_found_short.fetch_add(1, Ordering::Relaxed);
+            (
+                &head[start..],
+                numbers.text,
+                numbers.block,
+                numbers.house,
+                name,
+            )
+        } else {
+            c.japan_no_numbers.fetch_add(1, Ordering::Relaxed);
+            return Lookup::Unsplit;
+        };
+        used.extend([head, text]);
+        let mut tags = vec![
+            ("addr:block_number".to_string(), block),
+            ("addr:housenumber".to_string(), house),
+            ("addr:neighbourhood".to_string(), name.to_string()),
+        ];
+        tags.sort();
+        Lookup::Found(tags)
+    }
+
+    /// The district of a Japanese address whose line before the numbers
+    /// is `head`, as OSM spells it near `atp`, and where it starts in
+    /// `head`: the name of a district in the neighbourhood-name index
+    /// nearby with which `head` ends, as [district_start] compares them,
+    /// such as the `name` of a `place=neighbourhood`, `quarter` or
+    /// `suburb`, or the `addr:neighbourhood` of an address. With
+    /// `chome`, the chōme that the numbers give (`4` in `上山梨4-1-1`),
+    /// the name must have that chōme, and `head` must end with the rest
+    /// of it. If several names match, the longest wins (`上山梨四丁目`
+    /// over `上山梨`), and of its spellings, the one in the most cells,
+    /// then the first.
+    fn japanese_district(
+        &self,
+        atp: &Place,
+        head: &str,
+        chome: Option<&str>,
+    ) -> Option<(usize, &'a str)> {
+        let table = self.neighbourhoods.as_ref()?;
+        let suffix = chome.map(|chome| format!("{chome}丁目"));
+        // The district's start in `head`, and its spellings.
+        let mut best: Option<(usize, HashMap<&'a str, usize>)> = None;
+        for candidate in table.near_cell(CellID(atp.s2_cell_id)) {
+            let start = match &suffix {
+                None => district_start(head, candidate.match_name),
+                Some(suffix) => {
+                    let key = japanese_key(candidate.match_name);
+                    key.strip_suffix(suffix.as_str())
+                        .filter(|base| !base.is_empty())
+                        .and_then(|base| district_start(head, base))
+                }
+            };
+            let Some(start) = start else {
+                continue;
+            };
+            match &mut best {
+                Some((at, spellings)) if *at == start => {
+                    *spellings.entry(candidate.name).or_default() += 1;
+                }
+                Some((at, _)) if *at < start => {}
+                _ => best = Some((start, HashMap::from([(candidate.name, 1)]))),
+            }
+        }
+        let (start, spellings) = best?;
+        let (name, _) = spellings
+            .into_iter()
+            .max_by(|(a, m), (b, n)| (m, b).cmp(&(n, a)))?;
+        Some((start, name))
+    }
+
+    /// Whether OSM has an address near `atp` in the Japanese district
+    /// `district`, as [japanese_key] compares them, with the block
+    /// number `block`, in the house-number index.
+    fn osm_has_block(&self, atp: &Place, district: &str, block: &str) -> bool {
+        let Some(table) = &self.house_numbers else {
+            return false;
+        };
+        let wanted = japanese_key(district);
+        table
+            .near_cell(CellID(atp.s2_cell_id))
+            .any(|row| row.match_name == block && japanese_key(row.name) == wanted)
+    }
+
     /// The neighbourhood that the Turkish address `line` of `atp` names,
     /// spelled as OSM spells it around `atp`, or `None` if OSM doesn't
     /// know it there. OSM spells one neighbourhood in several ways,
@@ -2561,6 +3123,9 @@ impl<'a> Streets<'a> {
             french_tail = get(&c.french_tail),
             french_letter = get(&c.french_letter),
             french_inside = get(&c.french_inside),
+            french_several = get(&c.french_several),
+            french_no_number = get(&c.french_no_number),
+            french_untyped = get(&c.french_untyped),
             greek = get(&c.greek),
             greek_corner = get(&c.greek_corner),
             loose = get(&c.loose),
@@ -2587,6 +3152,10 @@ impl<'a> Streets<'a> {
             czech_numbers = get(&c.czech_numbers),
             czech_street = get(&c.czech_street),
             czech_tail = get(&c.czech_tail),
+            shortened = get(&c.shortened),
+            czech_other_number = get(&c.czech_other_number),
+            czech_number_ambiguous = get(&c.czech_number_ambiguous),
+            czech_swapped = get(&c.czech_swapped),
             osm_same_place = get(&c.osm_same_place),
             osm_other_place = get(&c.osm_other_place),
             milestone = get(&c.milestone),
@@ -2600,6 +3169,8 @@ impl<'a> Streets<'a> {
             cross_street = get(&c.cross_street),
             cross_street_osm_same_street = get(&c.cross_street_osm_same_street),
             cross_street_osm_other_street = get(&c.cross_street_osm_other_street),
+            milestone_cross = get(&c.milestone_cross),
+            three_streets = get(&c.three_streets),
             unit = get(&c.unit),
             unit_atp_other = get(&c.unit_atp_other),
             unit_guessed = get(&c.unit_guessed),
@@ -2614,6 +3185,14 @@ impl<'a> Streets<'a> {
             neighbourhood_found = get(&c.neighbourhood_found),
             neighbourhood_from_admin = get(&c.neighbourhood_from_admin),
             neighbourhood_unknown = get(&c.neighbourhood_unknown),
+            japan_found = get(&c.japan_found),
+            japan_no_numbers = get(&c.japan_no_numbers),
+            japan_no_district = get(&c.japan_no_district),
+            japan_found_short = get(&c.japan_found_short),
+            japan_short_no_district = get(&c.japan_short_no_district),
+            japan_short_unconfirmed = get(&c.japan_short_unconfirmed),
+            osm_same_block = get(&c.osm_same_block),
+            osm_other_block = get(&c.osm_other_block),
             osm_same_neighbourhood = get(&c.osm_same_neighbourhood),
             osm_other_neighbourhood = get(&c.osm_other_neighbourhood),
             street_index = self.table.is_some(),
@@ -2622,6 +3201,7 @@ impl<'a> Streets<'a> {
             neighbourhood_index = self.neighbourhoods.is_some();
             "conflate.address: street lookups"
         );
+        self.post_boxes.log_counts();
     }
 }
 
@@ -2645,7 +3225,7 @@ enum Parts<'a> {
     /// A street and house number.
     Street(&'a str, &'a str),
     /// A road and a kilometre along it.
-    Milestone(&'a str, &'a str, bool, Option<&'a str>),
+    Milestone(&'a str, &'a str, bool, Option<&'a str>, Option<&'a str>),
     /// A street corner.
     Crossing(Crossing<'a>),
     /// A street, and a line that says it has no house number.
@@ -2672,19 +3252,23 @@ enum Parts<'a> {
 /// `addr:street`, `addr:street_address` or `addr:full`, the first of
 /// these that it has. Or a road and kilometre, as in `SS 16 KM
 /// 309+314`. `Err` says why there are none.
-/// The one-line address of `atp`, if it has one: its `addr:street`
-/// without `addr:housenumber`, else `addr:street_address`, else
-/// `addr:full`, as [split] reads them.
+/// The one-line address of `atp`, if it has one, as [address_line]
+/// picks it.
 fn one_line(atp: &Place) -> Option<&str> {
     address_line(&atp.tags)
 }
 
-/// The one-line address in the ATP `tags`: `addr:street`,
+/// The one-line address in the ATP `tags`, trimmed: `addr:street`,
 /// `addr:street_address` or `addr:full`, the first of these that is
-/// given, trimmed; `None` if the tags give `addr:street` and
-/// `addr:housenumber` apart, or none of them. It is the line that an
-/// [Address] is split from, and goes into `atp.address_line` of
-/// `conflated.parquet`.
+/// given; `None` if the tags give `addr:street` and `addr:housenumber`
+/// apart, or none of them. It is the line that an [Address] is split
+/// from, and goes into `atp.address_line` of `conflated.parquet`.
+///
+/// Many spiders give only the street in `addr:street`, without its
+/// number, and the whole address in `addr:full`: `六股路` and
+/// `台中市霧峰區六股路２９２號`, `Rue de Lyon` and `12 Rue de Lyon,
+/// 75012 Paris`. Then `addr:street_address` or `addr:full` is the
+/// line, if it holds the street with a number, by [is_line_of].
 pub(super) fn address_line(tags: &[(String, String)]) -> Option<&str> {
     let tag = |key: &str| {
         tags.iter()
@@ -2695,9 +3279,67 @@ pub(super) fn address_line(tags: &[(String, String)]) -> Option<&str> {
     if tag("addr:housenumber").is_some() && tag("addr:street").is_some() {
         return None;
     }
-    tag("addr:street")
-        .or_else(|| tag("addr:street_address"))
-        .or_else(|| tag("addr:full"))
+    let longer = || tag("addr:street_address").or_else(|| tag("addr:full"));
+    match tag("addr:street") {
+        Some(street) if !has_number(street) => Some(
+            ["addr:street_address", "addr:full"]
+                .into_iter()
+                .filter_map(tag)
+                .find(|line| is_line_of(line, street))
+                .unwrap_or(street),
+        ),
+        Some(street) => Some(street),
+        None => longer(),
+    }
+}
+
+/// Whether `street` gives a house number or what stands for one, by
+/// [split_street_address]: `Hauptstr. 5` does, `5th Avenue` doesn't.
+fn has_number(street: &str) -> bool {
+    !matches!(
+        split_street_address(street),
+        SplitAddress::Unsplit | SplitAddress::StreetOnly { .. }
+    )
+}
+
+/// Whether `line` is the address line of `street`: it has a digit and
+/// holds `street`, by [contains_words], and [split_street_address]
+/// splits it into that street and a number, so that the digit isn't
+/// only the postcode, as in `Rue de Lyon, Paris 75012`. Lines in
+/// Chinese or Japanese, which don't split that way, need only hold
+/// `street` and a digit.
+fn is_line_of(line: &str, street: &str) -> bool {
+    line.chars().any(|c| c.is_numeric())
+        && contains_words(line, street)
+        && match split_street_address(line) {
+            SplitAddress::Street { street: split, .. } => {
+                contains_words(street, split) || contains_words(split, street)
+            }
+            SplitAddress::Unsplit => line.chars().any(is_unspaced),
+            _ => false,
+        }
+}
+
+/// Whether `text` holds `words` as whole words, compared by
+/// [match_key]: `12 Rue de Lyon, 75012 Paris` holds `Rue de Lyon`, but
+/// `12 Rue de Lyonnais` doesn't. Chinese and Japanese write no spaces
+/// between words, so there `words` may begin or end anywhere:
+/// `台中市霧峰區六股路２９２號` holds `六股路`. Nothing holds words
+/// without a letter or digit.
+fn contains_words(text: &str, words: &str) -> bool {
+    let words = match_key(words);
+    let text = match_key(text);
+    let (Some(first), Some(last)) = (words.chars().next(), words.chars().next_back()) else {
+        return false;
+    };
+    let boundary = |c: Option<char>, edge: char| match c {
+        None | Some(' ') => true,
+        Some(c) => is_unspaced(c) || is_unspaced(edge),
+    };
+    text.match_indices(&words).any(|(at, _)| {
+        boundary(text[..at].chars().next_back(), first)
+            && boundary(text[at + words.len()..].chars().next(), last)
+    })
 }
 
 fn split(atp: &Place) -> Result<(Parts<'_>, Option<&str>), Lookup> {
@@ -2721,10 +3363,7 @@ fn split(atp: &Place) -> Result<(Parts<'_>, Option<&str>), Lookup> {
         }
         return Ok((Parts::Street(street, housenumber), None));
     }
-    let line = tag("addr:street")
-        .or_else(|| tag("addr:street_address"))
-        .or_else(|| tag("addr:full"))
-        .ok_or(Lookup::NoAddress)?;
+    let line = one_line(atp).ok_or(Lookup::NoAddress)?;
     // `85, 04417 Slanská Huta`, which would otherwise split as the
     // postcode and the village.
     if in_czechia_or_slovakia(atp)
@@ -2748,7 +3387,8 @@ fn split_line(line: &str) -> Result<Parts<'_>, Lookup> {
             km,
             no_number,
             housenumber,
-        } => Parts::Milestone(road, km, no_number, housenumber),
+            cross,
+        } => Parts::Milestone(road, km, no_number, housenumber, cross),
         SplitAddress::Crossing(crossing) => Parts::Crossing(crossing),
         SplitAddress::NoNumber(parts) => Parts::NoNumber(parts),
         SplitAddress::StreetOnly { street } => Parts::StreetOnly(street),
@@ -2796,6 +3436,25 @@ fn is_hungary(atp: &Place) -> bool {
 /// where it lies.
 fn is_bulgaria(atp: &Place) -> bool {
     in_country(atp, "BG")
+}
+
+/// The ISO 3166-1 code of the country of `atp`, in capitals: by its
+/// `addr:country` if that is a code, or else by where it lies; empty
+/// if neither tells.
+fn country_code(atp: &Place) -> String {
+    let given = atp
+        .tags
+        .iter()
+        .find(|(k, _)| k == "addr:country")
+        .map(|(_, v)| v.trim())
+        .filter(|v| v.len() == 2 && v.bytes().all(|b| b.is_ascii_alphabetic()));
+    match given {
+        Some(code) => code.to_ascii_uppercase(),
+        None => {
+            let ll = s2::latlng::LatLng::from(CellID(atp.s2_cell_id));
+            country(ll.lng.deg(), ll.lat.deg()).map_or(String::new(), |c| c.code().to_string())
+        }
+    }
 }
 
 /// Whether `atp` is in the country of the ISO code `code`: by its
@@ -2969,6 +3628,15 @@ fn floor_values(value: &str) -> Vec<i32> {
     } else {
         found.into_iter().flat_map(|f| f.values).collect()
     }
+}
+
+/// The first `n` words of `s`, with what is between them: `General
+/// Luna` for 2 in `General Luna Ermita Manila`. `None` if `s` has fewer
+/// words, or `n` is 0.
+fn word_prefix(s: &str, n: usize) -> Option<&str> {
+    let last = s.split_whitespace().nth(n.checked_sub(1)?)?;
+    let end = last.as_ptr() as usize - s.as_ptr() as usize + last.len();
+    Some(&s[..end])
 }
 
 /// `cross` with a plural street type made singular, and that type, if
@@ -3158,6 +3826,72 @@ fn compare<'t>(
 mod tests {
     use super::*;
     use crate::matchers::street::MATCH_KEY_VERSION;
+
+    #[test]
+    fn test_address_line() {
+        let line = |tags: &[(&str, &str)]| {
+            let tags: Vec<(String, String)> = tags
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            address_line(&tags).map(str::to_string)
+        };
+        let full = "台中市霧峰區六股路２９２號";
+        // The street without its number, and the whole address.
+        assert_eq!(
+            line(&[("addr:street", "六股路"), ("addr:full", full)]).as_deref(),
+            Some(full)
+        );
+        assert_eq!(
+            line(&[
+                ("addr:street", "Rue de Lyon"),
+                ("addr:full", "12 Rue de Lyon, 75012 Paris"),
+            ])
+            .as_deref(),
+            Some("12 Rue de Lyon, 75012 Paris")
+        );
+        assert_eq!(
+            line(&[
+                ("addr:street", "5th Avenue"),
+                ("addr:street_address", "350 5th Avenue"),
+                ("addr:full", "350 5th Avenue, New York, NY 10118"),
+            ])
+            .as_deref(),
+            Some("350 5th Avenue")
+        );
+        // A line that doesn't hold the street, or no number but the
+        // postcode.
+        for other in [
+            "12 Rue de Lyonnais, 75012 Paris",
+            "Rue de Lyon, Paris",
+            "12 Rue Bercy",
+            "Rue de Lyon, Paris 75012",
+        ] {
+            assert_eq!(
+                line(&[("addr:street", "Rue de Lyon"), ("addr:full", other)]).as_deref(),
+                Some("Rue de Lyon"),
+                "{other}"
+            );
+        }
+        // A street with its number stays the line.
+        assert_eq!(
+            line(&[
+                ("addr:street", "Hauptstr. 5"),
+                ("addr:full", "Hauptstr. 5, 8001 Zürich"),
+            ])
+            .as_deref(),
+            Some("Hauptstr. 5")
+        );
+        assert_eq!(
+            line(&[("addr:full", "Hauptstr. 5, 8001 Zürich")]).as_deref(),
+            Some("Hauptstr. 5, 8001 Zürich")
+        );
+        assert_eq!(
+            line(&[("addr:street", "Hauptstr."), ("addr:housenumber", "5")]),
+            None
+        );
+        assert_eq!(line(&[("addr:city", "Zürich")]), None);
+    }
 
     fn place(lat: f64, lng: f64, tags: &[(&str, &str)]) -> Place {
         let coord = geo::Coord { x: lng, y: lat };
@@ -4265,6 +4999,107 @@ mod tests {
     }
 
     #[test]
+    fn test_japanese() {
+        let dir = tempfile::tempdir().unwrap();
+        // Fukuroi, Shizuoka.
+        let (lat, lng) = (34.785, 137.903);
+        let streets = Streets::new(
+            None,
+            Some(table_at(
+                dir.path(),
+                "neighbourhoods.table",
+                &[
+                    (lat, lng, "上山梨", "上山梨"),
+                    (lat, lng, "上山梨四丁目", "上山梨四丁目"),
+                    (lat + 0.01, lng, "上山梨四丁目", "上山梨四丁目"),
+                    (lat, lng, "上山梨4丁目", "上山梨4丁目"),
+                    (lat, lng, "山梨四丁目", "山梨四丁目"),
+                    (lat, lng, "1丁目", "1丁目"),
+                    (lat, lng, "大山町", "大山町"),
+                    // Too far away.
+                    (lat + 0.1, lng, "高尾町", "高尾町"),
+                ],
+            )),
+        )
+        // OSM's addresses on block 1 of 上山梨四丁目, with the chōme
+        // written apart, and on block 7 of 大山町.
+        .with_house_numbers(Some(table_at(
+            dir.path(),
+            "house-numbers.table",
+            &[
+                (lat, lng, "上山梨4丁目", "1"),
+                (lat, lng, "大山町", "7"),
+                (lat + 0.1, lng, "上山梨四丁目", "2"),
+            ],
+        )));
+        let address = |line: &str, osm: &'static [(&'static str, &'static str)]| {
+            let p = place(lat, lng, &[("addr:country", "JP"), ("addr:full", line)]);
+            streets.address(&p, Some(osm.iter().copied())).map(|a| {
+                (
+                    a.tags,
+                    a.unparsed.into_iter().map(|u| u.text).collect::<Vec<_>>(),
+                )
+            })
+        };
+        let found = |n: &str, block: &str, house: &str| {
+            vec![
+                ("addr:block_number".to_string(), block.to_string()),
+                ("addr:housenumber".to_string(), house.to_string()),
+                ("addr:neighbourhood".to_string(), n.to_string()),
+            ]
+        };
+        let (tags, unparsed) = address(
+            "静岡県袋井市上山梨４丁目１番１号",
+            &[("addr:block_number", "1"), ("addr:housenumber", "1")],
+        )
+        .unwrap();
+        assert_eq!(tags, found("上山梨四丁目", "1", "1"));
+        assert_eq!(unparsed, ["静岡県袋井市"]);
+        let (tags, _) = address(
+            "静岡県袋井市上山梨4丁目12番3号　ABCビル",
+            &[("addr:block_number", "１２"), ("addr:housenumber", "4")],
+        )
+        .unwrap();
+        assert_eq!(tags, found("上山梨四丁目", "12", "3"));
+        let (tags, _) = address(
+            "静岡県袋井市上山梨4丁目12番3号",
+            &[("addr:block_number", "12番"), ("addr:housenumber", "３号")],
+        )
+        .unwrap();
+        assert_eq!(tags, found("上山梨四丁目", "12", "3"));
+        let (tags, _) = address("袋井市大山町5番6号", &[]).unwrap();
+        assert_eq!(tags, found("大山町", "5", "6"));
+        // Short forms, on a block that OSM has an address on.
+        let (tags, unparsed) = address("静岡県袋井市上山梨４丁目１－１", &[]).unwrap();
+        assert_eq!(tags, found("上山梨四丁目", "1", "1"));
+        assert_eq!(unparsed, ["静岡県袋井市"]);
+        let (tags, _) = address("袋井市上山梨4-1-23 2F", &[]).unwrap();
+        let mut with_floor = found("上山梨四丁目", "1", "23");
+        with_floor.push(("addr:floor".to_string(), "2".to_string()));
+        with_floor.sort();
+        assert_eq!(tags, with_floor);
+        // ... but not on another block, nor in another chōme, nor
+        // without a chōme, where they may be land lots.
+        assert_eq!(address("袋井市上山梨4-2-1", &[]), None);
+        assert_eq!(address("袋井市上山梨3-1-1", &[]), None);
+        assert_eq!(address("袋井市大山町7-1", &[]), None);
+        assert_eq!(address("静岡県袋井市上山梨２８２６番地", &[]), None);
+        // A district that OSM doesn't know nearby, nor its chōme.
+        assert_eq!(address("静岡県袋井市高尾町1番2号", &[]), None);
+        assert_eq!(address("静岡県袋井市本町1丁目2番3号", &[]), None);
+        let c = &streets.counts;
+        let get = |a: &AtomicU64| a.load(Ordering::Relaxed);
+        assert_eq!(get(&c.japan_found), 4);
+        assert_eq!(get(&c.japan_found_short), 2);
+        assert_eq!(get(&c.japan_short_unconfirmed), 1);
+        assert_eq!(get(&c.japan_short_no_district), 1);
+        assert_eq!(get(&c.japan_no_numbers), 2);
+        assert_eq!(get(&c.japan_no_district), 2);
+        assert_eq!(get(&c.osm_same_block), 2);
+        assert_eq!(get(&c.osm_other_block), 1);
+    }
+
+    #[test]
     fn test_turkish_street_only() -> anyhow::Result<()> {
         use crate::tables::{AdminTableWriter, NameKind, NewAdminUnit};
         let dir = tempfile::tempdir()?;
@@ -4473,6 +5308,121 @@ mod tests {
     }
 
     #[test]
+    fn test_czech_house_numbers() {
+        let dir = tempfile::tempdir().unwrap();
+        // Bratislava, with Kláštorná ulica and Hlavná, whose numbers
+        // OSM's addresses there give, and Nepomucká, whose OSM
+        // addresses have only one number.
+        let (lat, lng) = (48.14, 17.11);
+        let streets = Streets::new(
+            Some(table(
+                dir.path(),
+                &[
+                    (lat, lng, "Kláštorná ulica", "Kláštorná ulica"),
+                    (lat, lng, "Hlavná", "Hlavná"),
+                    (lat, lng, "Krnovská", "Krnovská"),
+                    (lat, lng, "Nepomucká", "Nepomucká"),
+                ],
+            )),
+            None,
+        )
+        .with_house_numbers(Some(table_at(
+            dir.path(),
+            "house-numbers.table",
+            &[
+                (lat, lng, "Kláštorná ulica", "18/5"),
+                (lat, lng, "Kláštorná ulica", "20/7a"),
+                (lat, lng, "Kláštorná ulica", "5/9"),
+                (lat, lng, "Hlavná", "695/2"),
+                (lat, lng, "Hlavná", "701/2"),
+                (lat, lng, "Hlavná", "33/33"),
+                (lat, lng, "Krnovská", "669/218"),
+                (lat + 0.1, lng, "Kláštorná ulica", "40/41"),
+            ],
+        )));
+        let lookup = |line: &str| {
+            streets.lookup(&place(
+                lat,
+                lng,
+                &[("addr:country", "SK"), ("addr:street_address", line)],
+            ))
+        };
+        let both = |street: &str, c: &str, s: &str| {
+            Lookup::Found(vec![
+                ("addr:conscriptionnumber".to_string(), c.to_string()),
+                ("addr:housenumber".to_string(), format!("{c}/{s}")),
+                ("addr:street".to_string(), street.to_string()),
+                ("addr:streetnumber".to_string(), s.to_string()),
+            ])
+        };
+        let single =
+            |street: &str, n: &str| tags(&[("addr:housenumber", n), ("addr:street", street)]);
+        // The street number, or the conscription number, of one house.
+        assert_eq!(
+            lookup("Kláštorná ulica 7a"),
+            both("Kláštorná ulica", "20", "7a")
+        );
+        assert_eq!(
+            lookup("Kláštorná ulica 7A"),
+            both("Kláštorná ulica", "20", "7a")
+        );
+        assert_eq!(
+            lookup("Kláštorná ulica 20"),
+            both("Kláštorná ulica", "20", "7a")
+        );
+        assert_eq!(lookup("Hlavná 695"), both("Hlavná", "695", "2"));
+        assert_eq!(lookup("Hlavná 33"), both("Hlavná", "33", "33"));
+        // One house's street number and another's conscription number.
+        assert_eq!(lookup("Kláštorná ulica 5"), single("Kláštorná ulica", "5"));
+        // The street number of two houses.
+        assert_eq!(lookup("Hlavná 2"), single("Hlavná", "2"));
+        // After `č.p.`, only the conscription number.
+        assert_eq!(
+            lookup("Kláštorná ulica č.p. 5"),
+            tags(&[
+                ("addr:conscriptionnumber", "5"),
+                ("addr:housenumber", "5/9"),
+                ("addr:street", "Kláštorná ulica"),
+                ("addr:streetnumber", "9"),
+            ])
+        );
+        // Not on another street, nor far away, nor unknown.
+        assert_eq!(lookup("Nepomucká 5"), single("Nepomucká", "5"));
+        assert_eq!(
+            lookup("Kláštorná ulica 41"),
+            single("Kláštorná ulica", "41")
+        );
+        assert_eq!(
+            lookup("Kláštorná ulica 99"),
+            single("Kláštorná ulica", "99")
+        );
+        // Swapped, but not if OSM has them as written.
+        assert_eq!(lookup("Krnovská 218/669"), both("Krnovská", "669", "218"));
+        assert_eq!(lookup("Krnovská 669/218"), both("Krnovská", "669", "218"));
+        assert_eq!(
+            lookup("Kláštorná ulica 9/5"),
+            both("Kláštorná ulica", "5", "9")
+        );
+        assert_eq!(lookup("Hlavná 2/695"), both("Hlavná", "695", "2"));
+        let c = &streets.counts;
+        assert_eq!(c.czech_other_number.load(Ordering::Relaxed), 6);
+        assert_eq!(c.czech_number_ambiguous.load(Ordering::Relaxed), 1);
+        assert_eq!(c.czech_swapped.load(Ordering::Relaxed), 3);
+        // Not outside Czechia and Slovakia.
+        assert_eq!(
+            streets.lookup(&place(
+                lat,
+                lng,
+                &[
+                    ("addr:country", "AT"),
+                    ("addr:street_address", "Hlavná 695")
+                ],
+            )),
+            single("Hlavná", "695")
+        );
+    }
+
+    #[test]
     fn test_parcel() {
         let dir = tempfile::tempdir().unwrap();
         let (lat, lng) = (47.4979, 19.0402);
@@ -4640,6 +5590,8 @@ mod tests {
                     (lat, lng, "Calle de Toledo", "Calle de Toledo"),
                     (lat, lng, "Calle de Segovia", "Calle de Segovia"),
                     (lat, lng, "Autovía del Sur", "A-4"),
+                    (lat, lng, "Ruta Provincial 8", "RP8"),
+                    (lat, lng, "Acceso a Derqui", "Acceso a Derqui"),
                 ],
             )),
             None,
@@ -5258,12 +6210,44 @@ mod tests {
                     (lat, lng, "Lawes Street", "Lawes Street"),
                     (lat, lng, "High Street", "High Street"),
                     (lat, lng, "Hospital Street", "Hospital Street"),
+                    (lat, lng, "Matamoros", "Matamoros"),
+                    (lat, lng, "Calle 16", "Calle 16"),
+                    (lat, lng, "Bloed Street", "Bloed Street"),
+                    (lat, lng, "Boom Street", "Boom Street"),
+                    (lat, lng, "Kerk Street", "Kerk Street"),
+                    (lat, lng, "Rahima Moosa Street", "Rahima Moosa Street"),
+                    (lat, lng, "Van der Walt Street", "Vd Walt Street"),
                 ],
             )),
             None,
         );
         let lookup =
             |line: &str| streets.lookup(&place(lat, lng, &[("addr:street_address", line)]));
+        // A cross street that ends in a number.
+        assert_eq!(
+            lookup("Matamoros esq. Calle 16"),
+            tags(&[
+                ("addr:street", "Matamoros"),
+                ("addr:street:corner", "Calle 16"),
+            ])
+        );
+        // Three streets: both cross streets.
+        assert_eq!(
+            lookup("Cnr Bloed, Boom And Vd Walt Streets"),
+            tags(&[
+                ("addr:street", "Bloed Street"),
+                ("addr:street:corner", "Boom Street;Van der Walt Street"),
+            ])
+        );
+        assert_eq!(streets.counts.three_streets.load(Ordering::Relaxed), 1);
+        // Only the cross streets that OSM has.
+        assert_eq!(
+            lookup("Corner Kerk, Ellof & Rahima Moosa Streets"),
+            tags(&[
+                ("addr:street", "Kerk Street"),
+                ("addr:street:corner", "Rahima Moosa Street"),
+            ])
+        );
         assert_eq!(
             lookup("910 Gonzales Street corner General Luna Street Ermita Manila"),
             tags(&[
@@ -5335,6 +6319,8 @@ mod tests {
                     (lat, lng, "Avenida de Andalucía", "Avenida de Andalucía"),
                     (lat, lng, "Avenida de Andalucía", "N-340"),
                     (lat, lng, "Autovía del Sur", "A-4"),
+                    (lat, lng, "Ruta Provincial 8", "RP8"),
+                    (lat, lng, "Acceso a Derqui", "Acceso a Derqui"),
                 ],
             )),
             None,
@@ -5360,6 +6346,20 @@ mod tests {
             ])
         );
         assert_eq!(lookup("N-630, Km 177"), found("N-630", "177"));
+        // The cross street of a road at a kilometre (#1200).
+        assert_eq!(
+            lookup("N-630 KM 50 ESQ. ACCESO A DERQUI"),
+            tags(&[
+                ("addr:milestone", "50"),
+                ("addr:street", "N-630"),
+                ("addr:street:corner", "Acceso a Derqui"),
+            ])
+        );
+        assert_eq!(streets.counts.milestone_cross.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            lookup("N-630 KM 50 ESQ. Calle Inexistente"),
+            found("N-630", "50")
+        );
         assert_eq!(
             lookup("CARRETERA DE MIJAS, KM 5, 5"),
             found("Carretera de Mijas", "5.5")
@@ -5747,6 +6747,26 @@ mod tests {
             lookup(lat, lng, "3 LE HAUT BOIS"),
             village("Le Haut Bois", "3")
         );
+        assert_eq!(
+            lookup(lat, lng, "632. AVENUE DU MARECHAL FOCH"),
+            found("Avenue du Maréchal Foch", "632")
+        );
+        assert_eq!(
+            lookup(lat, lng, "7 et 9 Rue Jean Mermoz"),
+            found("Rue Jean Mermoz", "7-9")
+        );
+        let street_only = |street: &str| tags(&[("addr:street", street)]);
+        assert_eq!(
+            lookup(lat, lng, "RUE JEAN MERMOZ, CS 21037"),
+            street_only("Rue Jean Mermoz")
+        );
+        assert_eq!(
+            lookup(lat, lng, "victor bordier"),
+            street_only("Boulevard Victor Bordier")
+        );
+        // `Rue de Lyon` and `Rue Lyon`, and a lieu-dit without a number.
+        assert_eq!(lookup(lat, lng, "lyon"), Lookup::Unsplit);
+        assert_eq!(lookup(lat, lng, "Le Haut Bois"), Lookup::Unsplit);
         // Two streets fit.
         assert_eq!(lookup(lat, lng, "5 Rue de la Lyon"), Lookup::Ambiguous);
         // A postcode before a lieu-dit.
@@ -5758,7 +6778,28 @@ mod tests {
         assert_eq!(c.french_tail.load(Ordering::Relaxed), 1);
         assert_eq!(c.french_letter.load(Ordering::Relaxed), 1);
         assert_eq!(c.french_inside.load(Ordering::Relaxed), 1);
+        assert_eq!(c.french_several.load(Ordering::Relaxed), 1);
+        assert_eq!(c.french_no_number.load(Ordering::Relaxed), 1);
+        assert_eq!(c.french_untyped.load(Ordering::Relaxed), 1);
         assert_eq!(c.village.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn test_better_spelling() {
+        let better = |names: &[&'static str]| Streets::better_spelling(names);
+        assert_eq!(
+            better(&["rue du plat d'etain", "Rue du Plat d'Etain"]),
+            Some("Rue du Plat d'Etain")
+        );
+        assert_eq!(better(&["Rue Kleber", "Rue Kléber"]), Some("Rue Kléber"));
+        assert_eq!(
+            better(&["Rue de l'Arc en Ciel", "Rue de l'arc-en-ciel"]),
+            None
+        );
+        // Both have a capital letter and one accent.
+        assert_eq!(better(&["Avenue des Noës", "Avenue des Noés"]), None);
+        // Not spellings of one street.
+        assert_eq!(better(&["Rue Haute", "rue Basse"]), None);
     }
 
     #[test]

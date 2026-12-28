@@ -11,10 +11,15 @@
 //! ([StateConventions](super::state_conventions::StateConventions)),
 //! and taginfo. A country is listed only if OSM is consistent there:
 //! a rule by country predicts at least 95% of the OSM values that name
-//! a unit, and almost all of those name units of one admin level. A unit of a mixed country is listed
-//! only if OSM is consistent for that unit. Everywhere else, ATP's
-//! value stays as it is. The learning pass still runs, and logs where
-//! OSM's features disagree with the table, so that drift shows.
+//! a unit, and almost all of those name units of one admin level.
+//! Canada is the exception: OSM agrees on the key there, but not on
+//! the form, so we picked one. Everywhere else, ATP's value stays as it
+//! is. The learning pass still runs, and logs where OSM's features
+//! disagree with the table, so that drift shows.
+//!
+//! The table also says whether OSM's addresses usually have the tag at
+//! all ([Convention::expected]), for `address.context.state.osm_tag` in
+//! `conflated.parquet`; see [osm_tag].
 
 use super::state_conventions::{
     Form, StateConventions, StateKey, classify, names_country, slot, slots_string,
@@ -30,6 +35,9 @@ pub(super) struct Convention {
     pub(super) form: Form,
     /// The kind of unit that the key names, such as `admin_level=4`.
     pub(super) kind: &'static str,
+    /// Whether an address in OSM usually has the tag. A country can
+    /// spell its states consistently and still rarely tag them.
+    pub(super) expected: bool,
 }
 
 const fn convention(key: StateKey, form: Form) -> Convention {
@@ -37,6 +45,15 @@ const fn convention(key: StateKey, form: Form) -> Convention {
         key,
         form,
         kind: "admin_level=4",
+        expected: true,
+    }
+}
+
+/// `convention` where OSM's addresses rarely have the tag.
+const fn rarely(convention: Convention) -> Convention {
+    Convention {
+        expected: false,
+        ..convention
     }
 }
 
@@ -47,7 +64,13 @@ const PROVINCE_NAME: Convention = convention(StateKey::Province, Form::Name);
 
 /// Countries where OSM is consistent, with the share of the OSM values
 /// that name a unit and follow the convention, in the v0.9.10 run
-/// (`country_rule_share`).
+/// (`country_rule_share`). Whether the tag is [rarely] there is from the
+/// release of 2026-12-21: the share of the matched OSM features with
+/// `addr:city` that have `addr:state` or `addr:province` too was 96% in
+/// the United States and Japan, 94% in Puerto Rico, 56% in Canada, 44%
+/// in South Africa, 39% in Korea and 33% in the Philippines, but 2% in
+/// India and 0% in Uruguay. Australia rarely has `addr:city`; there, it
+/// was 36% of those with `addr:street`.
 pub(super) const COUNTRIES: &[([u8; 2], Convention)] = &[
     // 0.999: USPS codes such as `NY`.
     (*b"US", STATE_REF),
@@ -57,9 +80,9 @@ pub(super) const COUNTRIES: &[([u8; 2], Convention)] = &[
     (*b"PR", STATE_REF),
     // 0.956; most others are `name:en` or other spellings of the same
     // name. ATP often writes it in capitals (`GUJARAT`).
-    (*b"IN", STATE_NAME),
+    (*b"IN", rarely(STATE_NAME)),
     // 1.0.
-    (*b"UY", STATE_NAME),
+    (*b"UY", rarely(STATE_NAME)),
     // 0.998: prefectures such as `東京都`.
     (*b"JP", PROVINCE_NAME),
     // 1.0: such as `서울특별시`.
@@ -69,20 +92,25 @@ pub(super) const COUNTRIES: &[([u8; 2], Convention)] = &[
     // 0.965, and 0.997 by unit; most others are alternative or
     // historic names of the province.
     (*b"PH", PROVINCE_NAME),
+    // OSM uses `addr:province` throughout, but is split between code and
+    // name in many provinces, such as Ontario (1,044 `ON`, 1,569
+    // `Ontario` in the release of 2026-12-21) and Québec (757 `QC`, 725
+    // `Québec`). We follow the OSM wiki, which asks for Canada Post's
+    // codes, except in the provinces in [UNITS].
+    (*b"CA", PROVINCE_REF),
 ];
 
-/// Units of mixed countries where OSM is consistent, by country and
-/// the unit's `ref` (or `ISO3166-2` code). In Canada, OSM uses
-/// `addr:province` throughout, but the form differs by province, and is
-/// mixed in Québec (`QC` 94% in all of OSM, but only 48% among the
-/// features that ATP can match), Ontario, Alberta, Manitoba,
-/// Saskatchewan, New Brunswick and Newfoundland and Labrador.
+/// Units that differ from their country's convention in [COUNTRIES], or
+/// whose country has none, by country and the unit's `ref` (or
+/// `ISO3166-2` code).
 pub(super) const UNITS: &[([u8; 2], &str, Convention)] = &[
-    // `BC` on 96,757 of 102,991 features in all of OSM (94%); not mixed
-    // among the features of the v0.9.10 run.
-    (*b"CA", "BC", PROVINCE_REF),
-    // `Nova Scotia` on 221,696 of 221,709 (100%).
+    // `Nova Scotia` on 221,696 of 221,709 features in all of OSM (100%).
     (*b"CA", "NS", PROVINCE_NAME),
+    // `New Brunswick` on 188 of 197 matched features in the release of
+    // 2026-12-21.
+    (*b"CA", "NB", PROVINCE_NAME),
+    // `Prince Edward Island` on 79 of 100.
+    (*b"CA", "PE", PROVINCE_NAME),
 ];
 
 /// The convention for `unit` in `country`, if the table has one: the
@@ -104,6 +132,47 @@ pub(super) fn lookup(country: [u8; 2], unit: &AdminUnit) -> Option<Convention> {
 /// Whether the table has anything for `country`.
 pub(super) fn covers(country: [u8; 2]) -> bool {
     COUNTRIES.iter().any(|(c, _)| *c == country) || UNITS.iter().any(|(c, _, _)| *c == country)
+}
+
+/// The kind of unit that addresses in `country` name as their state or
+/// province, such as `admin_level=4`, if the table has the country.
+pub(super) fn kind(country: [u8; 2]) -> Option<&'static str> {
+    COUNTRIES
+        .iter()
+        .find(|(c, _)| *c == country)
+        .map(|(_, conv)| conv.kind)
+}
+
+/// How `conv` writes `unit`; `None` if that is a `ref` and it has none.
+fn value_of<'t>(conv: &Convention, unit: &AdminUnit<'t>) -> Option<&'t str> {
+    match conv.form {
+        Form::Ref => unit.reference(),
+        _ => Some(unit.name()),
+    }
+}
+
+/// The tag that names a place's state or province in OSM, for
+/// `address.context.state.osm_tag`.
+#[derive(
+    Clone, Debug, PartialEq, Eq, deepsize::DeepSizeOf, serde::Deserialize, serde::Serialize,
+)]
+pub(super) struct OsmTag {
+    /// `addr:state` or `addr:province`.
+    pub(super) key: String,
+    pub(super) value: String,
+    /// See [Convention::expected].
+    pub(super) expected: bool,
+}
+
+/// How OSM's addresses name `unit`, a state or province of `country`,
+/// if the table says.
+pub(super) fn osm_tag(country: [u8; 2], unit: &AdminUnit) -> Option<OsmTag> {
+    let conv = lookup(country, unit).filter(|conv| conv.kind == unit.kind())?;
+    Some(OsmTag {
+        key: conv.key.tag().to_string(),
+        value: value_of(&conv, unit)?.to_string(),
+        expected: conv.expected,
+    })
 }
 
 /// What [normalize] did with a value.
@@ -176,11 +245,7 @@ pub(super) fn normalize(
     if unit.kind() != conv.kind {
         return (None, Outcome::OtherLevel);
     }
-    let to_value = match conv.form {
-        Form::Ref => unit.reference(),
-        _ => Some(unit.name()),
-    };
-    let Some(to_value) = to_value else {
+    let Some(to_value) = value_of(&conv, unit) else {
         return (None, Outcome::NoRef);
     };
     let outcome = if conv.key == key && to_value == value {
@@ -397,11 +462,46 @@ mod tests {
                 Outcome::Rewritten
             )
         );
-        // Mixed in OSM, so ATP's value stays.
+        // Mixed in OSM, so the code, as the wiki says.
         assert_eq!(
-            run(&table, ca, StateKey::State, "QC"),
-            (None, Outcome::NoConvention)
+            run(&table, ca, StateKey::State, "Quebec"),
+            (Some(("addr:province", "QC".into())), Outcome::Rewritten)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn test_osm_tag() -> anyhow::Result<()> {
+        let dir = TempDir::new()?;
+        let table = table(
+            &dir,
+            &[
+                ("admin_level=4", "Ontario", Some("ON"), &["ontario"]),
+                ("admin_level=8", "Toronto", None, &["toronto"]),
+            ],
+        )?;
+        let units = table.units_at(0.5, 0.5, &mut AdminLookupStats::default());
+        let find = |name| units.iter().find(|u| u.name() == name).expect("unit");
+        let tag = |key: &str, value: &str, expected| {
+            Some(OsmTag {
+                key: key.into(),
+                value: value.into(),
+                expected,
+            })
+        };
+        let ontario = find("Ontario");
+        assert_eq!(osm_tag(*b"CA", ontario), tag("addr:province", "ON", true));
+        assert_eq!(
+            osm_tag(*b"JP", ontario),
+            tag("addr:province", "Ontario", true)
+        );
+        assert_eq!(
+            osm_tag(*b"IN", ontario),
+            tag("addr:state", "Ontario", false)
+        );
+        // Not in the table; and of another kind than the table's.
+        assert_eq!(osm_tag(*b"FR", ontario), None);
+        assert_eq!(osm_tag(*b"CA", find("Toronto")), None);
         Ok(())
     }
 
@@ -413,6 +513,8 @@ mod tests {
             run(&table, b"AU", StateKey::State, "Victoria"),
             (None, Outcome::NoRef)
         );
+        let units = table.units_at(0.5, 0.5, &mut AdminLookupStats::default());
+        assert_eq!(osm_tag(*b"AU", &units[0]), None);
         Ok(())
     }
 
@@ -429,8 +531,8 @@ mod tests {
         for (country, unit, conv) in UNITS {
             assert!(matches!(conv.form, Form::Ref | Form::Name), "{unit}");
             assert!(
-                !COUNTRIES.iter().any(|(c, _)| c == country),
-                "{unit}: {country:?} already has a country entry"
+                !COUNTRIES.iter().any(|(c, v)| c == country && v == conv),
+                "{unit}: same as for {country:?}"
             );
         }
     }

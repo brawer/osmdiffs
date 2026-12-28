@@ -5,7 +5,10 @@
 //! B AVENUE DU MARECHAL FOCH`), the article or preposition left out
 //! (`Boulevard Magenta` for `Boulevard de Magenta`), text before the
 //! house number (`C Cial My Place Auchan 200 avenue de la Division
-//! Leclerc`) and lieux-dits (`50 Lieu-dit Trélidan`). See "France" in
+//! Leclerc`), lieux-dits (`50 Lieu-dit Trélidan`), two house numbers
+//! (`19 et 21 rue du Mont Valérien`), and streets without a house
+//! number (`PLACE DE LA MAIRIE`) or without their type (`de la
+//! resistance`). See "France" in
 //! `docs/notes/2026-12-11-address-formats.md`.
 
 /// French street types, which start a street's name: `rue`, `avenue`,
@@ -106,7 +109,7 @@ fn plain(word: &str) -> String {
 }
 
 /// Whether `word` is a French street type of [STREET_TYPES].
-fn is_street_type(word: &str) -> bool {
+pub(super) fn is_street_type(word: &str) -> bool {
     STREET_TYPES.contains(&plain(word).as_str())
 }
 
@@ -328,6 +331,129 @@ pub(crate) fn number_and_street(line: &str) -> Option<(&str, &str)> {
     None
 }
 
+/// Words between two house numbers that give both, other than a dash
+/// or slash, which the general rules already take as a range: `19 et
+/// 21`, `7 à 9`, `4 au 8`, `12 & 14`. Lowercase, without accents.
+const BOTH_WORDS: &[&str] = &["a", "au", "et", "&"];
+
+/// Two house numbers before a French street, joined in a way that the
+/// general rules don't split: `19 et 21 rue du Mont Valérien`, `7 à 9
+/// Rue Amélie Evrard`, `20 22 avenue Roger Salengro`, `33, 35 Rue Jean
+/// Jaurès`. Gives the street, the first number as written, the part of
+/// the line with both numbers, and the numbers as a range, as the
+/// general rules give `45-47`: `19-21`. Only for numbers of up to
+/// four digits without `bis` or `ter`, the second one larger than the
+/// first, by at most 20; and the street ends at the next comma or
+/// [street_before_tail].
+pub(crate) fn several_numbers(line: &str) -> Option<(&str, &str, &str, String)> {
+    let line = line.trim_start();
+    let digits = |s: &str| s.bytes().take_while(u8::is_ascii_digit).count();
+    let n = digits(line);
+    if n == 0 || n > 4 {
+        return None;
+    }
+    let first = &line[..n];
+    let mut rest = line[n..].trim_start_matches(' ');
+    let mut joined = false;
+    if let Some(after) = rest.strip_prefix(',') {
+        rest = after.trim_start();
+        joined = true;
+    } else if let Some((word, after)) = rest.split_once(' ')
+        && BOTH_WORDS.contains(&plain(word).as_str())
+    {
+        rest = after.trim_start();
+        joined = true;
+    }
+    // `20 22 avenue`: a space alone joins them too.
+    if !joined && line[n..].starts_with(' ') {
+        joined = true;
+    }
+    let m = digits(rest);
+    if !joined || m == 0 || m > 4 {
+        return None;
+    }
+    let second = &rest[..m];
+    let after = &rest[m..];
+    if !after.starts_with([' ', ',']) {
+        return None;
+    }
+    let (a, b): (u32, u32) = (first.parse().ok()?, second.parse().ok()?);
+    if b <= a || b - a > 20 {
+        return None;
+    }
+    let street = after.trim_start_matches([' ', ',']);
+    if !street.split_whitespace().next().is_some_and(is_street_type) {
+        return None;
+    }
+    let street = street.split(',').next().unwrap_or(street).trim_end();
+    let street = street_before_tail(street).unwrap_or(street);
+    if street.split_whitespace().count() < 2 {
+        return None;
+    }
+    let span_end = line.len() - after.len();
+    Some((street, first, &line[..span_end], format!("{a}-{b}")))
+}
+
+/// A French street without a house number, as La Poste, schools and
+/// libraries give many: `PLACE DE LA MAIRIE`, `Rue Eugène Mesquite`,
+/// `RUE DU CHATEAU, CS 21037`. The line has no digit before its first
+/// comma, starts with a street type of [STREET_TYPES], and has at least
+/// two words up to that comma or [street_before_tail].
+pub(crate) fn street_without_number(line: &str) -> Option<&str> {
+    let head = line.split(',').next()?.trim();
+    let head = street_before_tail(head).unwrap_or(head);
+    let typed = head.split_whitespace().next().is_some_and(is_street_type);
+    (typed && head.split_whitespace().count() >= 2 && !head.contains(|c: char| c.is_ascii_digit()))
+        .then_some(head)
+}
+
+/// A name without its street type, as Renault's dealers give their
+/// streets: `de la resistance`, `jean moulin`. The whole line, which
+/// has one to five words, no digit, no comma and no street type of
+/// [STREET_TYPES] in front. A street nearby that has this name after
+/// its type, as [without_street_type] gives it, is the street.
+pub(crate) fn untyped_street(line: &str) -> Option<&str> {
+    let line = line.trim();
+    let words = line.split_whitespace().count();
+    let ok = (1..=5).contains(&words)
+        && line
+            .chars()
+            .all(|c| c.is_alphabetic() || matches!(c, ' ' | '-' | '\'' | '’'))
+        && !line.split_whitespace().next().is_some_and(is_street_type);
+    ok.then_some(line)
+}
+
+/// `name` without the articles and prepositions of [PARTICLES], and
+/// with `d'` and `l'` cut off, like [without_particles], but also when
+/// a single word is left: `verdun` for `de verdun`.
+pub(crate) fn bare_name(name: &str) -> String {
+    let mut words = Vec::new();
+    for word in name.split_whitespace() {
+        let word = ["d'", "l'", "d’", "l’"]
+            .iter()
+            .find_map(|p| {
+                word.get(..p.len())
+                    .filter(|head| head.eq_ignore_ascii_case(p))
+                    .map(|_| &word[p.len()..])
+            })
+            .unwrap_or(word);
+        if !word.is_empty() && !PARTICLES.contains(&plain(word).as_str()) {
+            words.push(word);
+        }
+    }
+    words.join(" ")
+}
+
+/// `name` without the French street type it starts with: `de la
+/// Résistance` for `Rue de la Résistance`, `Jean Moulin` for `Avenue
+/// Jean Moulin`. `None` if it starts with none, or nothing would be
+/// left.
+pub(crate) fn without_street_type(name: &str) -> Option<&str> {
+    let (first, rest) = name.trim().split_once(' ')?;
+    let rest = rest.trim_start();
+    (is_street_type(first) && !rest.is_empty()).then_some(rest)
+}
+
 /// `name` without `Lieu-dit`, `Lieu dit`, `Lieudit` or `LD` before it,
 /// as a lieu-dit's address may give it: `Trélidan` for `Lieu-dit
 /// Trélidan`. `name` itself if it doesn't start so.
@@ -469,6 +595,76 @@ mod tests {
         assert_eq!(n("6.8, rue Paul Langevin"), None);
         assert_eq!(n("30 Boîte 1055 Avenue d'Italie"), None);
         assert_eq!(n("2-2 bis avenue Aristide Briand"), None);
+    }
+
+    #[test]
+    fn several() {
+        let s = several_numbers;
+        assert_eq!(
+            s("19 et 21 rue du Mont Valérien"),
+            Some((
+                "rue du Mont Valérien",
+                "19",
+                "19 et 21",
+                "19-21".to_string()
+            ))
+        );
+        assert_eq!(
+            s("7 à 9 Rue Amélie Evrard"),
+            Some(("Rue Amélie Evrard", "7", "7 à 9", "7-9".to_string()))
+        );
+        assert_eq!(
+            s("20 22 avenue Roger Salengro"),
+            Some(("avenue Roger Salengro", "20", "20 22", "20-22".to_string()))
+        );
+        assert_eq!(
+            s("33, 35 Rue Jean Jaurès, 75019 Paris"),
+            Some(("Rue Jean Jaurès", "33", "33, 35", "33-35".to_string()))
+        );
+        assert_eq!(
+            s("2 ET 4 AV Z. GALLOIS"),
+            Some(("AV Z. GALLOIS", "2", "2 ET 4", "2-4".to_string()))
+        );
+        // Left to the general rules, or not two house numbers.
+        assert_eq!(s("15-17 RUE ARCHANGE"), None);
+        assert_eq!(s("21 et 19 rue du Mont Valérien"), None);
+        assert_eq!(s("2 et 200 rue Haute"), None);
+        assert_eq!(s("10 bis et 12 rue Haute"), None);
+        assert_eq!(s("12 RUE DU 8 MAI 1945"), None);
+        assert_eq!(s("19 et 21 Centre Commercial"), None);
+    }
+
+    #[test]
+    fn without_number() {
+        let w = street_without_number;
+        assert_eq!(w("PLACE DE LA MAIRIE"), Some("PLACE DE LA MAIRIE"));
+        assert_eq!(w("RUE DU CHATEAU, CS 21037"), Some("RUE DU CHATEAU"));
+        assert_eq!(w("Rue du Port - 29200 Brest"), Some("Rue du Port"));
+        assert_eq!(w("Le Bourg"), None);
+        assert_eq!(w("Rue du 8 Mai 1945"), None);
+        assert_eq!(w("Place"), None);
+    }
+
+    #[test]
+    fn untyped() {
+        assert_eq!(untyped_street("de verdun"), Some("de verdun"));
+        assert_eq!(untyped_street("jean moulin"), Some("jean moulin"));
+        assert_eq!(
+            untyped_street("Paul Emile Victor"),
+            Some("Paul Emile Victor")
+        );
+        assert_eq!(untyped_street("rue de verdun"), None);
+        assert_eq!(untyped_street("CC Leclerc, Route du Mans"), None);
+        assert_eq!(untyped_street("ZA 2000"), None);
+        assert_eq!(
+            without_street_type("Rue de la Résistance"),
+            Some("de la Résistance")
+        );
+        assert_eq!(without_street_type("Le Bourg"), None);
+        assert_eq!(bare_name("de la resistance"), "resistance");
+        assert_eq!(bare_name("de l'Europe"), "Europe");
+        assert_eq!(bare_name("Jean Moulin"), "Jean Moulin");
+        assert_eq!(without_street_type("Rue"), None);
     }
 
     #[test]

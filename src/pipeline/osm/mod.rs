@@ -25,7 +25,7 @@ mod streets;
 pub(crate) use admin::path as admin_units_path;
 pub(crate) use streets::path as streets_path;
 pub(crate) use streets::{PLACE_COARSE_LEVEL, PLACE_FINE_LEVEL, places_path};
-pub(crate) use streets::{addr_streets_path, neighbourhoods_path};
+pub(crate) use streets::{addr_streets_path, house_numbers_path, neighbourhoods_path};
 
 use prune::Prunings;
 
@@ -89,6 +89,7 @@ pub fn import_osm<'a>(
         && streets::neighbourhoods_path(workdir).exists()
         && streets::places_path(workdir).exists()
         && streets::addr_streets_path(workdir).exists()
+        && streets::house_numbers_path(workdir).exists()
         && admin::path(workdir).exists()
     {
         let features = OsmFeatures::open(&osm_index_path, &strings_path)?;

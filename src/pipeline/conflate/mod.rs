@@ -71,7 +71,10 @@ pub(super) mod diagnostics;
 pub(super) mod evidence;
 mod local_coverage;
 mod located_in;
+mod neighbourhoods;
 mod osm_addresses;
+mod post_boxes;
+mod postcodes;
 mod s2_util;
 mod similar;
 mod state_conventions;
@@ -148,6 +151,10 @@ pub fn conflate(
     if addr_streets_path.exists() {
         inputs.push(&addr_streets_path);
     }
+    let house_numbers_path = super::osm::house_numbers_path(workdir);
+    if house_numbers_path.exists() {
+        inputs.push(&house_numbers_path);
+    }
     // Without the admin-unit table, as in some tests, nothing is looked up.
     let admin_units_path = super::osm::admin_units_path(workdir);
     if admin_units_path.exists() {
@@ -209,7 +216,8 @@ pub fn conflate(
         None
     })
     .with_places(open_table(&places_path)?)
-    .with_addr_streets(open_table(&addr_streets_path)?);
+    .with_addr_streets(open_table(&addr_streets_path)?)
+    .with_house_numbers(open_table(&house_numbers_path)?);
     let mut admin_units = AdminUnits::new(if admin_units_path.exists() {
         Some(AdminTable::open(&admin_units_path)?)
     } else {
@@ -223,6 +231,8 @@ pub fn conflate(
         let learned = osm_addresses::learn(table, osm, progress)?;
         admin_units.set_state_conventions(learned.states);
         admin_units.set_city_names(learned.cities);
+        admin_units.set_neighbourhoods(learned.neighbourhoods);
+        admin_units.set_postcodes(learned.postcodes);
     }
     let atp_reader = PlaceReader::open(atp)?;
     let num_atp_features = atp_reader.total_rows() as u64;
@@ -1399,8 +1409,9 @@ fn send_row(
         Some(table) => table.units_at(lat, lng, &mut crate::tables::AdminLookupStats::default()),
         None => Vec::new(),
     };
-    // Near a border, the feature's own `addr:country` and `addr:state`
-    // pick among the units found: OSM's, or else ATP's.
+    // Near a border, the feature's own `addr:country`, `addr:state`,
+    // `addr:city`, neighbourhood and `addr:postcode` pick among the
+    // units found: OSM's, or else ATP's.
     let atp_tags: Vec<(&str, &str)> = atp
         .tags
         .iter()
@@ -1411,7 +1422,17 @@ fn send_row(
         .map(address_context::Hints::from_tags)
         .unwrap_or_default()
         .or(address_context::Hints::from_tags(&atp_tags));
-    let address_context = address_context::AddressContext::at(lat, lng, &units, hints);
+    let address_context = address_context::AddressContext::at(
+        lat,
+        lng,
+        &units,
+        address_context::Learned {
+            cities: rows.admin_units.city_names(),
+            neighbourhoods: rows.admin_units.neighbourhoods(),
+            postcodes: rows.admin_units.postcodes(),
+        },
+        hints,
+    );
     let conflated = ConflatedFeature {
         atp: Some(atp.deep_clone()),
         osm: feature,

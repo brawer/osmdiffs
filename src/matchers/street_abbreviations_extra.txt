@@ -24,3 +24,7 @@ word	fr	chemin|chem
 word	fr	chaussée|chaussee|chau
 word	fr	faubourg|fbg
 word	fr	1er|ier|premier
+# Czech ones that libpostal has only in Slovak, see "Czechia and
+# Slovakia" in docs/notes/2026-12-11-address-formats.md.
+word	cs	československé|čsl|čs|ceskoslovenske|csl|cs
+word	cs	československých|čsl|čs|ceskoslovenskych|csl|cs

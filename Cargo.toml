@@ -1,6 +1,6 @@
 [package]
 name = "osmdiffs"
-version = "0.10.0"
+version = "0.10.1"
 edition = "2024"
 license = "MIT"
 
@@ -27,6 +27,7 @@ indicatif = { version = "0.18.4", default-features = false }
 log = { version = "0.4.32", default-features = false, features = ["kv"] }
 lz4_flex = "0.14.0"
 memmap2 = "0.9.10"
+mimalloc = "3.7.3"
 once_cell = "1.21.4"
 # >=0.2.3, not the usual ^0.2.2: this project's own timestamp handling
 # (pipeline::conflate::writer) is coupled to a fix that landed in

@@ -962,7 +962,9 @@ the line is left to the general rules. With nothing before the
 kilometre, the road is the text after its number. The road loses a
 leading corner word and the street it meets (`Esq. Carr. #2`,
 `Autopista Orizaba-Córdoba Esq. Av. 21`), and a house number before
-a dash (`R. Lagoa Nº 25 - E.N. 8`).
+a dash (`R. Lagoa Nº 25 - E.N. 8`). The street it meets becomes
+`addr:street:corner` if OSM has it nearby, as for other corners (see
+"Street corners" below): `RUTA 8 KM 50 ESQ. ACCESO A DERQUI`.
 
 `addr:milestone` gets the kilometre as the proposal writes it:
 `309+314` gives `309.314`, `5, 5` gives `5.5`, `63.500` gives `63.5`.
@@ -1306,9 +1308,12 @@ finds the corner word:
 
 - **Before both streets** (`Cnr`, `Corner of`, `Angle`,
   `Intersection of`): the streets are on either side of the first
-  `&`, `and`, `y`, `/` or `et`. If nothing follows the join word, the
-  cross street is the next part, as in `Cnr Thomas Rd &, Kardan
-  Blvd`.
+  `&`, `and`, `y`, `/`, `+` or `et`. If nothing follows the join
+  word, the cross street is the next part, as in `Cnr Thomas Rd &,
+  Kardan Blvd`. If the join word is in the next part, the line names
+  three streets, which share a plural type: `Cnr Bloed, Boom And Vd
+  Walt Streets` gives `Bloed`, `Boom` and `Vd Walt Streets`. A road number with one letter, such
+  as `R37` or `N2`, counts as a street: `Cnr R37 & R555`.
 - **At the start of a part**, with no join word after it: the first
   street is the part before, as in `Rizal St., cor. Lacson St.` or
   `623-631 FERNTREE GULLY RD (CNR SPRINGVALE RD)`.
@@ -1318,7 +1323,8 @@ finds the corner word:
 Lines that split no other way, and join two streets in their first
 part (`A and B`, `A y B`, `A / B`), are tried as corners too. A slash
 next to a short word is an abbreviation, not a corner: `S/N`, `C/`
-(calle), `C/O`.
+(calle), `C/O`. `Corner` at the end of a part names a place, not a
+corner: `Shop 53, Kyalami Corner, Chestnut Road`.
 
 The lookup in `conflate` then needs OSM to have both streets near the
 feature:
@@ -1336,6 +1342,12 @@ feature:
 
 With both streets found, the address has `addr:street`,
 `addr:street:corner` and, if the line has one, `addr:housenumber`.
+At a corner of three streets, `addr:street:corner` lists both cross
+streets that OSM has nearby, separated by a semicolon, as OSM lists
+several values: `Cnr Arum, Lee and Ring Roads` gives `Arum Street`
+and `Lee Avenue;Ring Road`. On 2026-12-27, taginfo counted 3 such
+values of `addr:street:corner`, all in Manila (`Tomas Pinpin
+Street;Burke Street`).
 If OSM lacks the cross street, a line with a house number still
 gives `addr:street` and `addr:housenumber`, and a line without one
 gives nothing.
@@ -1407,16 +1419,66 @@ libpostal has no label for a cross street. Of the 53,335 lines, it
 puts both streets into one road for 59% (`av saquarema 320 esq av
 oceanica`), the first street alone for 11%, and no road for 14%.
 
+### Three streets, road numbers and place names (#1200)
+
+The rules for three streets, road numbers, `+` and place names named
+`… Corner`, and the cross street of roads at a kilometre, came later
+([#1200](https://github.com/brawer/osmdiffs/issues/1200)). We measured
+them as before, on the lines of the published `conflated.parquet` of
+release 2026-12-21, and in regional runs of Gauteng, the province of
+Buenos Aires and Paraguay (OSM extracts of openstreetmap.fr of
+2026-12-27, ATP run `2026-12-12-13-32-53`), each once with the rules
+of `main` (commit `39e41d0`) and once with the new ones.
+
+On the planet, the lines that count as corners without two streets
+went from 1,867 to 971, and the lines that split into two streets from
+44,520 to 45,376. Of the lines that counted as corners before, 514 now
+split into two streets, most of them in South Africa (`Cnr R21 &
+Nellmapius Drive`, `Cnr. Ascot + Lincoln Ave`, `Cnr Bultfontein,
+Longholand and Lawson Street`), and 383 are no corner any more, but
+a place named `… Corner`, such as `Thorns Corner` or `Shop 13,
+Garsfontein Corner, 649 Vercueil Street`. 343 lines that split into
+nothing before now name two streets, such as `R40 & Wille Street`,
+and 561 corners split into other streets, mostly because a road
+number is now the street, not a mall before it: `Diepsloot Mall Cnr R511 & 1st Avenue` gives `R511`
+and `1st Avenue`, no longer `Diepsloot Mall` and `R511 & 1st Avenue`.
+71 lines on a road at a kilometre now have a cross street, most in
+Paraguay, Mexico, Brazil and the Dominican Republic.
+
+In the Gauteng run, 151 more features got `addr:street:corner`, and
+6 got `addr:street` and `addr:housenumber` from a line with a place
+named `… Corner`. The road numbers are found by their `ref`, so `Cnr
+R55 & Marais Ave` gives `Voortrekker Road` and `Marais Avenue`. 2
+lines lost their address: `Corner Allandale Rd & M9, Kyalami` took
+`Kyalami` for the cross street before, and OSM has no road `M9`
+nearby. 17 corners of three streets found their middle street, and
+13 of these have both cross streets, such as `Cnr Pitts Avenue, Main
+And Begonia Roads`, which gives `Pitts Avenue` and `Main Road;Begonia
+Road`. In the run of Buenos Aires, nothing changed. In Paraguay, 2
+lines on a road at a kilometre found their cross street, both
+right: `LAS RESIDENTAS ESQ. TTE. HERRERO KM 467` gives
+`Las Residentas` and `Teniente Herrero`.
+
+Lines with a house number on the cross street (`XICOTENCATL ESQUINA
+MATAMOROS 114`) still give the first street and the cross street,
+without the number, which stays in `address.unparsed`. Of the 539
+planet lines like this, 108 were matched to an OSM feature with
+`addr:street`. It names the first street for 22, the cross street
+for 10, as in `Av. Ana de Viya esq. C/ Brasil 2`, and neither for 76.
+Where the OSM feature has the number of the line, it is on the first
+street 3 times, and on the cross street twice. That is too little to
+say which street the number goes with.
+
 ### Not yet handled
 
-- Corners of three streets (`Cnr Bloed, Boom And Vd Walt Streets`),
-  which we don't split right.
 - Streets that ATP misspells (`Osborn` for `Osborne Road`).
-- Corners in Germany, the United States and Argentina were measured
-  on the planet only, without a regional run.
+- Corners in Germany and the United States were measured on the
+  planet only, without a regional run.
 - Lines with a corner and a house number on the cross street
   (`PABLO SIDAR NORTE ESQ BENITO JUAREZ 7`), where the number goes
-  with neither street.
+  with neither street. See the measurement above.
+- A cross street whose type disagrees with OSM (`Cnr Voortrekker St &
+  Merriman St` gives `Merriman Avenue`), which we haven't counted.
 
 ## No house number
 
@@ -2126,6 +2188,39 @@ about 2 GB of data, a large addition to the container for that.
   places found. That needs a per-country choice of which kind of
   place goes into which tag, which #1188 and #1185 work out from the
   logs of the admin-unit table.
+
+## Post office boxes
+
+Many lines carry a post office box: `P.O. Box 26`, `BP 82`, `CS
+60169`, `Postfach 115`, `Private Bag X5890`, `Apartado 366`, `Caixa
+Postal 15`, `Postboks 118`
+([#1365](https://github.com/brawer/osmdiffs/issues/1365)). OSM tags
+the box of a feature as
+[`contact:pobox`](https://wiki.openstreetmap.org/wiki/Key:contact:pobox),
+with the bare number; on taginfo of 2026-12-27 it has 830 uses,
+against 932 for the deprecated `addr:postbox` and 191 for
+`addr:pobox`.
+
+For now, `conflate` only counts the boxes, in the `conflate.address:
+post office boxes` log line: lines with a box (`lines`), of which
+none has a number (`without_number`), boxes by kind (`kinds`), lines
+by the outcome of their lookup (`outcomes`), and the top countries
+and spiders. Words that only look like a box are counted apart
+(`look_alikes`): `CP 41500` is the postcode in Mexico and Spain and
+`č.p.` the house number in Czechia (`cp_postcode`), `BOX 09` a shop
+stall in Brazil, Portugal, Italy and Poland (`box_stall`), and
+`Puthoor P.O` the post office of an Indian locality (`post_office`).
+`BP` needs a number that starts with a digit, unlike the brand's `BP
+A15`, and `CS` five digits. `Pob.` alone is *Población* in the
+Philippines, and `PO` without dots the Italian province of Prato.
+
+On the 1.55 million unsplit lines of release v0.9.8, the recognizer
+finds boxes in 1,846 lines: 961 `po_box`, 184 `box`, 160 `bp`, 68
+`private_bag`, 53 `postfach`, 18 `postboks`, 12 `cs`, and a few
+`apartado`, `case_postale` and `caixa_postal`. It also counts 296
+`cp_postcode`, 58 `post_office` and 16 `box_stall`. Lines that split
+and keep a box in `address.unparsed` aren't in these numbers; the
+weekly run will count them too.
 
 ## United States
 
@@ -3047,6 +3142,8 @@ Slovakia (by `addr:country`, or else by its location):
   it may be either number. After `č.p.`, `čp.`, `CP.` or `s. č.`, it
   is the *číslo popisné*, and gives `addr:conscriptionnumber` too;
   the marker counts as understood.
+- But OSM's addresses on that street nearby may tell which number it
+  is, and the other one; see "House numbers from OSM" below.
 - If no street of the line's name is nearby, but OSM's addresses
   nearby give that name as `addr:place` (from the
   neighbourhood-name index), the address is `addr:place`, as OSM
@@ -3062,15 +3159,24 @@ Slovakia (by `addr:country`, or else by its location):
 - If the usual matching finds no street, `ul.`, `ulica`, `ulice` and
   `trieda` at the start or end, and titles (`gen.`, `Dr.`, `Ing.`,
   `prof.`, ...) may be missing on either side, and an initial
-  matches a word it starts (`A.` for `Antona`). At least one word that
+  matches a word it starts (`A.` for `Antona`). So does a word that
+  either side cuts short, with a dot after at least three letters, as
+  OSM's `Osvoboz. pol. vězňů` for `Osvobozených politických vězňů` and
+  `Vít. Nezvala` for `Vítězslava Nezvala`. At least one word that
   isn't an initial must be the same, and just one street nearby may
   fit.
+- `čsl.` and `čs.` stand for the Czech `československé` and
+  `československých`, which libpostal's dictionaries lack; they have
+  `čsl.` only for the Slovak `československej`.
 
 In `unparsed.rs`, everywhere: a number of one or two digits after a
 place (`Praha 12`, `Brno 2`, `Vyškov 1`, district and post office
 numbers) and a Czech post office's `u` (*near*) with up to four
 words after it (`Hrádek u Rokycan`, `Ovčáry u Kostelce nad Labem`) at
-the end of a part count as understood.
+the end of a part count as understood. So do they after a value of
+the feature's own tags, such as `addr:city` or `addr:state`: Packeta
+gives `addr:state=Praha` for its points in Prague, and `Praha 12`
+then is `Praha`, known from that tag, and `12`.
 
 ### How we measured
 
@@ -3147,25 +3253,78 @@ change. Over all features of the two runs, not just the samples:
 
 ### Not yet handled
 
-- **Single numbers.** `Hlavná 8` where OSM has `2/8`. The building
-  around the matched feature, or OSM's addresses on that street, would
-  say which number it is and give the other; that needs an index of
-  OSM's house numbers, which `import_osm` doesn't build. Until then,
-  such an address shouldn't be suggested where the building already
-  has one.
-- **`Praha 12` as a place.** In these runs `Praha` was not a place
-  around many features in Prague, so `Praha 12` stays unparsed in
-  615 Packeta lines. Other towns (`Brno 2`) work. I haven't found out
-  why.
+- **Single numbers.** `Hlavná 8` where OSM has `2/8`. Handled since
+  [#1307](https://github.com/brawer/osmdiffs/issues/1307) where OSM's
+  addresses nearby have both numbers; see "House numbers from OSM".
+  Where they don't, such an address shouldn't be suggested if the
+  building already has one.
+- **`Praha 12` as a place.** In these runs, `Praha 12` stayed
+  unparsed in 615 Packeta lines. `Praha` is a place around them, but
+  Packeta also gives `addr:state=Praha`, so the line's `Praha` counted
+  as that tag's value and left `12` on its own. Since
+  [#1307](https://github.com/brawer/osmdiffs/issues/1307), a district
+  number after a tag's value counts as understood, as after a place.
 - **Swapped numbers.** `Krnovská 218/669` and `Branišovská 43/233`
-  where OSM has `669/218` and `233/43`, a handful of lines. They now
-  give swapped `addr:conscriptionnumber` and `addr:streetnumber`.
+  where OSM has `669/218` and `233/43`. Handled since #1307 where
+  OSM's addresses nearby have them; see "House numbers from OSM".
 - **Abbreviations in OSM.** `Osvoboz. pol. vězňů`, `Vít. Nezvala`
-  and `Čsl. armády` are OSM's names; ATP writes them out.
+  and `Čsl. armády` are OSM's names; ATP writes them out. Handled
+  since [#1307](https://github.com/brawer/osmdiffs/issues/1307), see
+  above. In the runs on the extracts of 22 December, 37 more Czech
+  and 26 more Slovak addresses find their street. Where OSM's road
+  and its addresses spell a street differently, as `Československé
+  armády` and `Čsl. armády` in Tábor, the road's name now wins for
+  an ATP line that writes it either way.
 - **Evidence numbers.** `č. ev.` (`addr:provisionalnumber`, 10% of
   OSM's Czech addresses) is rare in ATP and not handled.
 - Shops, malls and hosts in brackets (`(Kaufland)`, `OC Futurum`)
   stay unparsed, as elsewhere.
+
+### House numbers from OSM
+
+Since [#1307](https://github.com/brawer/osmdiffs/issues/1307),
+`import_osm` builds a house-number index (`osm-house-numbers.table`)
+of the OSM nodes and ways that have an `addr:street`, an
+`addr:conscriptionnumber` of digits and an `addr:streetnumber` of
+digits with at most one letter, and no `addr:housenumber` other than
+the two together. Only Czech and Slovak addresses are tagged so. Like
+the address-street index, it files each address in its S2 cell of
+about 1 km, a way at its first node, and `conflate` looks at the cell
+of the feature and the eight around it. For an address on a street in
+Czechia or Slovakia:
+
+- A single number that just one of OSM's addresses on that street
+  nearby has as its `addr:streetnumber`, or just one as its
+  `addr:conscriptionnumber`, gives both: `Kláštorná ulica 5` gives
+  `18/5` and `Kláštorná ulica 18` does too. If one address has it as
+  its street number and another as its conscription number, or two
+  addresses as the same one, it stays alone. After `č.p.` only the
+  conscription number counts.
+- Two numbers that OSM's addresses there only have the other way
+  round are swapped: `Krnovská 218/669` gives `669/218`.
+
+In the openstreetmap.fr extracts of 22 December 2026, the index has
+540,506 rows for Czechia (16.2 MB) and 733,714 for Slovakia (22.5 MB).
+On the planet, it should be about 40 MB, since few addresses
+elsewhere have both numbers.
+
+Run on these extracts with AllThePlaces of 19 December, against the
+run without the index. The reference is OSM's nearest address within
+60 m of the feature, if it is on the same street; it often is a
+neighbouring house, so *neither* is not always wrong. *Was right*
+is mostly a feature whose nearest OSM address has the single number
+alone, inside or beside a building that has both.
+
+| | CZ single | CZ swapped | SK single | SK swapped |
+|---|---:|---:|---:|---:|
+| changed | 1,928 | 100 | 3,830 | 51 |
+| ... now as the reference | 1,205 | 69 | 2,113 | 30 |
+| ... as the reference before | 145 | 2 | 144 | 0 |
+| ... neither | 286 | 17 | 862 | 15 |
+| ... no reference on the street | 292 | 12 | 711 | 6 |
+
+69 Czech and 345 Slovak single numbers stayed alone because OSM's
+addresses nearby have them as both kinds of number.
 
 ## France
 
@@ -3344,29 +3503,134 @@ spelling is the road's; or a floor after the number (`17 rue Rastègue
 
 Scripts: `address-france/` in the project files.
 
+### `associatedStreet` relations
+
+OSM France keeps many of its addresses as the houses of
+`type=associatedStreet` relations, without `addr:street`; the street
+is the relation's `name`, or, in a few hundred relations in
+Brittany, its `addr:street`. `import_osm` now gives such a house the
+relation's name in the address-street index
+([brawer/osmdiffs#1310](https://github.com/brawer/osmdiffs/issues/1310)).
+With the openstreetmap.fr extracts of 22 December 2026 and the ATP
+run `2026-12-19-13-33-01`, the addresses that go into the index grow
+from 437,167 to 1,083,921 in Île-de-France and from 412,506 to
+685,525 in Brittany. The planet has some 580,000 such relations with
+8.5 million houses.
+
+The effect on the lookups is small, because the index only holds the
+names that no street nearby has, and most relations are named as
+their street is. In Île-de-France, 48 of 51,798 features got another
+address (35,178 found, then 35,196), and in Brittany 15 of 23,706
+(11,021, then 11,032). We compared each changed street with the
+nearest OSM address within 60 m whose house number is in the line,
+taking the relation's name for a house without `addr:street`:
+
+| region | better | worse | neither | no reference |
+|---|---:|---:|---:|---:|
+| Île-de-France | 31 | 4 | 5 | 8 |
+| Brittany | 8 | 0 | 1 | 6 |
+
+The better ones are streets now found (`Rue d'Égreville`, `Rue
+Verollot`, `Rue Colbert`, `Route d'Illien Ar Gwenn`), and streets now
+spelled as the houses there are where the road's name differs (`Rue
+du 8 Mai 1945` for the road's `Rue du Huit Mai 1945`, `Rue
+Saint-Denis` for `Rue de Saint-Denis`, `Rue Paul Vaillant-Couturier`
+for `Rue Paul Vaillant Couturier`). The worse ones are where OSM
+disagrees with itself: a relation `Place Stalingrad` points at the
+road `Place de Stalingrad`, and along one `Rue Paul Vaillant
+Couturier` some houses have the hyphen and others don't. Two lines
+on `Place des Prés Hauts`, which OSM knows only from three addresses
+and no road, aren't found any more; we haven't found out why.
+
+### The rest of #1310
+
+The other cases of
+[#1310](https://github.com/brawer/osmdiffs/issues/1310), measured as
+in [`associatedStreet` relations](#associatedstreet-relations), on
+Île-de-France and Brittany, `main` (commit `c3504ea`) against the
+change:
+
+| region | found before | found after | ambiguous before | ambiguous after |
+|---|---:|---:|---:|---:|
+| Île-de-France | 35,196 | 38,669 | 104 | 48 |
+| Brittany | 11,033 | 13,341 | 16 | 11 |
+
+- **Lines without a house number** now give the street alone, as
+  `addr:street` without `addr:housenumber`, if the line starts with a
+  street type and has no digit before its first comma (`PLACE DE LA
+  MAIRIE`, `RUE DU CHATEAU, CS 21037`): 2,275 in Île-de-France and
+  1,767 in Brittany, mostly La Poste's post boxes and offices,
+  libraries and schools. A line of one to five words without a type,
+  digit or comma (`de la resistance`, `jean moulin`, as Renault's
+  dealers write them) gives the one street nearby whose name is the
+  same once its type and the articles and prepositions on both sides
+  are left out: 1,056 and 528. Where the feature was matched to an
+  OSM feature with an `addr:street`, the two agreed for 383 of the
+  467 other lines and 159 of the 173 Renault lines. Many of the
+  others name a shopping centre's own street, or the street of the
+  centre's entrance (`Centre Commercial Créteil Soleil`, `Parvis de
+  la Défense` and `Le Parvis`).
+  We also tried lieux-dits without a number (`Le Bourg`, `LOCHRIST`)
+  as `addr:place`: 101 lines, but only 3 of the 18 matched to an OSM
+  feature with an address agreed with it, mostly because a shopping
+  centre or a business park is taken for the place (`Centre
+  Commercial Arcades`, `PARC LANN`). So these are left alone.
+- **Two house numbers** joined with `et`, `à`, `au`, `&`, a comma or
+  a space (`19 et 21 rue du Mont Valérien`, `7 à 9 Rue Amélie
+  Evrard`, `20 22 avenue Roger Salengro`) give a range, `19-21`, as
+  `19-21 rue …` already did: 76 lines in Île-de-France and 8 in
+  Brittany. The second number must be larger, by at most 20, and
+  neither may have `bis` or `ter`. Of the nearest OSM addresses
+  within 60 m, 51 of the 63 in Île-de-France are on the same street.
+  Where `19-21` was already split, OSM's addresses nearby mostly have
+  `19` and `21` apart, and a few `19-21`; we kept the range, as
+  before.
+- **A dot after the number** (`632. AVENUE DE PROVENCE`, `98. AVENUE
+  DU 18 JUIN 1940`, as Caisse d'Épargne writes them) splits as the
+  Greek `96. LAVRIOU Ave.` did, with a French street type after the
+  dot. Six lines in Île-de-France.
+- **`B` is not always `bis`**, but mostly: of the lines with a
+  letter before the street (`17 B RUE DES TOURNEBALLETS`) whose
+  number OSM has nearby with a letter or `bis`, OSM has `bis` for
+  55 and `B` for 10 from banks, insurers and La Poste, and `bis` for
+  17 and `B` for 8 from other spiders. So `B` stays `bis` for all.
+- **Several streets with the same name nearby** were the ambiguous
+  lines, we thought. But in a run, nearly all of Île-de-France's 104
+  are spellings of one street that differ only in case, accents or
+  punctuation (`Rue du Plat d'Etain` and `rue du plat d'etain`, `Rue
+  Kléber` and `Rue Kleber`, `Rue des Lys` and `rue des Lys`), in as
+  many cells around the feature. When such spellings tie, the only
+  one with a capital letter wins, or else the only one with the most
+  letters outside ASCII. This applies everywhere, not only in
+  France. Of the 104, 48 stay ambiguous, as `Rue de l'Arc en Ciel`
+  and `Rue de l'arc-en-ciel`, or `Avenue des Noës` and `Avenue des
+  Noés`, and a few streets in two communes (`Avenue Gallieni` and
+  `Avenue du Général Gallieni`), for which ATP's postcode or city
+  could still decide.
+
+Scripts: `address-france-1310/` in the project files.
+
 ### Not yet handled
 
-- **`associatedStreet` relations.** `import_osm` reads `addr:street`
-  only, so OSM's addresses in relations count neither for the
-  address-street index nor for the spelling of OSM's addresses nearby
-  ([Germany, Austria and
-  Switzerland](#germany-austria-and-switzerland)). In France that is
-  more than half of them.
-- **Lines without a house number**, most of what is unsplit: La
-  Poste's post boxes, schools, libraries and defibrillators (`Le
-  Bourg`, `PLACE DE LA MAIRIE`), and Renault's street names without a
-  type (`de la resistance`, `jean moulin`), which could be found with
-  the type left out, but give no house number either.
-- **Several house numbers**: `19 et 21 rue du Mont Valérien`, `20 22
-  avenue Roger Salengro`, `7 à 9 Rue Amélie Evrard`. OSM has either
-  number, a range, or one address each.
 - **Initials**: `Avenue P.V. Couturier`, `R P VAILLANT COUTURIER` and
   `Rue J.Macé` for `Paul Vaillant-Couturier` and `Jean Macé`, as in
-  Slovakia.
-- **A dot after the number**: `632. AVENUE DE PROVENCE`.
-- **`B` is not always `bis`**: in `14 B Rue de Macéria`, OSM has `14
-  ter`, in `3 A RUE DES MARRONNIERS` `3 B`. The spiders that mean `bis`
-  (banks, La Poste) could be told apart from those that mean a letter.
+  Slovakia. Handled since
+  [#1310](https://github.com/brawer/osmdiffs/issues/1310), everywhere
+  but in Czechia and Slovakia, which have a rule of their own: if no
+  street fits otherwise and the line has an initial or a word cut
+  short with a dot (`Parv.`), each such word may stand for a word of
+  OSM's name that it starts, word by word. A street type that
+  libpostal's dictionaries abbreviate may be so at the start or end
+  (`R`, `AV`, `BD`), and at least one other word must be the same.
+  In the run on Île-de-France of 22 December with AllThePlaces of 19
+  December, 118 more addresses find their street (`R P VAILLANT
+  COUTURIER` → `Rue Paul Vaillant-Couturier`, `AV F ET IRENE JOLIOT
+  CURIE` → `Avenue Frédéric et Irène Joliot-Curie`, `Parv. de la
+  Défense` → `Parvis de la Défense`), and none loses it.
+- **Lieux-dits without a number** (`Le Bourg`), see above.
+- **A street with two spellings that tie** otherwise than by case or
+  accents, and streets of one name in neighbouring communes.
+
 ## Greece
 
 ### The format

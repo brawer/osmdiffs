@@ -66,7 +66,9 @@ and page faults exist on macOS.
 
 Every pipeline run uploads its `pipeline.log` to `logs/<run-id>.log` on
 the **internal** S3 bucket (`INTERNAL_S3_*` — a log is operational, not
-a public download; see [`PRODUCTION.md`](PRODUCTION.md)). `<run-id>` is
+a public download; see [`PRODUCTION.md`](PRODUCTION.md)). For how to
+fetch the logs of the production runs, see
+[Getting the log and the outputs](WEEKLY_REVIEW.md#getting-the-log-and-the-outputs). `<run-id>` is
 `--run_id` — whatever identifier the scheduler passed in (a Kubernetes
 Job name, a cron invocation ID, …) — so a restarted attempt appends to,
 rather than forks, its run’s single log object. If that value contains

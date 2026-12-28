@@ -13,7 +13,7 @@
 //! [Sk:Adresy](https://wiki.openstreetmap.org/wiki/Sk:Adresy) and
 //! "Czechia and Slovakia" in `docs/notes/2026-12-11-address-formats.md`.
 
-use crate::matchers::street::match_key;
+use crate::matchers::street::{NameWord, name_words, same_shortened_words};
 
 /// The words that mark a *číslo popisné* in a line, folded to
 /// lowercase without spaces and dots: `č.p.`, `č. p.`, `čp.`, `čís.
@@ -156,18 +156,16 @@ const TITLES: &[&str] = &[
     "arm",
 ];
 
-/// The folded words of a street name without the [STREET_WORDS] at its
-/// start or end and without [TITLES], if something is left.
-fn czech_street_words(name: &str) -> Vec<String> {
-    let mut words: Vec<String> = match_key(name)
-        .split(' ')
-        .filter(|w| !w.is_empty() && !TITLES.contains(w))
-        .map(str::to_string)
-        .collect();
-    if words.len() > 1 && STREET_WORDS.contains(&words[0].as_str()) {
+/// The [NameWord]s of a Czech or Slovak street name without the
+/// [STREET_WORDS] at its start or end and without [TITLES], if
+/// something is left.
+fn czech_street_words(name: &str) -> Vec<NameWord> {
+    let mut words = name_words(name);
+    words.retain(|w| !TITLES.contains(&w.word.as_str()));
+    if words.len() > 1 && STREET_WORDS.contains(&words[0].word.as_str()) {
         words.remove(0);
     }
-    if words.len() > 1 && STREET_WORDS.contains(&words[words.len() - 1].as_str()) {
+    if words.len() > 1 && STREET_WORDS.contains(&words[words.len() - 1].word.as_str()) {
         words.pop();
     }
     words
@@ -177,25 +175,14 @@ fn czech_street_words(name: &str) -> Vec<String> {
 /// may be the OSM street `osm`, as a fallback when the usual street
 /// matching found none: with or without `ul.` or `ulica` (`Sklárska
 /// ul.` for `Sklárska`), with or without a title (`gen.`, `Dr.`), and
-/// with the first names as initials (`A. Bernoláka` for `Antona
-/// Bernoláka`, `M.R.Štefánika` for `Milana Rastislava Štefánika`). At
-/// least one word that is no initial must be the same, so that `A. B.`
-/// matches nothing.
+/// with words shortened as [same_shortened_words] allows: first names
+/// as initials (`A. Bernoláka` for `Antona Bernoláka`, `M.R.Štefánika`
+/// for `Milana Rastislava Štefánika`), and words that either name cuts
+/// short, as OSM's `Osvoboz. pol. vězňů` for `Osvobozených politických
+/// vězňů`. At least one word that is no initial must be the same, so
+/// that `A. B.` matches nothing.
 pub(crate) fn same_czech_street(written: &str, osm: &str) -> bool {
-    let (a, b) = (czech_street_words(written), czech_street_words(osm));
-    if a.is_empty() || a.len() != b.len() {
-        return false;
-    }
-    let initial = |w: &str| w.chars().count() == 1 && w.chars().all(char::is_alphabetic);
-    let mut full_word = false;
-    for (x, y) in a.iter().zip(&b) {
-        if x == y {
-            full_word |= !initial(x);
-        } else if !(initial(x) && y.chars().count() > 1 && y.starts_with(x.as_str())) {
-            return false;
-        }
-    }
-    full_word
+    same_shortened_words(&czech_street_words(written), &czech_street_words(osm), true)
 }
 
 #[cfg(test)]
@@ -295,6 +282,23 @@ mod tests {
         assert!(!same_czech_street("A. B.", "Antona Bernoláka"));
         assert!(!same_czech_street("Hlavná", "Hlavná trieda 2"));
         assert!(!same_czech_street("ulica", "Hlavná"));
+        // Words that OSM's name, or the address, cuts short.
+        assert!(same_czech_street(
+            "Osvobozených politických vězňů",
+            "Osvoboz. pol. vězňů"
+        ));
+        assert!(same_czech_street("Vítězslava Nezvala", "Vít. Nezvala"));
+        assert!(same_czech_street("Vít. Nezvala", "Vítězslava Nezvala"));
+        assert!(same_czech_street("Ul. Vítězslava Nezvala", "Vít. Nezvala"));
+        // Not without a dot, nor with fewer than three letters, nor
+        // with another start, nor with no whole word the same.
+        assert!(!same_czech_street("Vítězslava Nezvala", "Vít Nezvala"));
+        assert!(!same_czech_street("Vítězslava Nezvala", "Vi. Nezvala"));
+        assert!(!same_czech_street("Vítězslava Nezvala", "Vác. Nezvala"));
+        assert!(!same_czech_street("Vítězslava Nezvala", "Vít. Nezv."));
+        assert!(!same_czech_street("Nezvalova", "Nezv."));
+        // `nám.` is cut short, but the same on both sides.
+        assert!(same_czech_street("Nám. T. G. M.", "nám. T. G. Masaryka"));
     }
 
     #[test]

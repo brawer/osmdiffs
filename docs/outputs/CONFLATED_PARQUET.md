@@ -77,9 +77,30 @@ address                                      STRUCT, nullable — null without t
       wikidata_id UTF8                       nullable, such as "Q39"
       near_border BOOLEAN                    non-null — within about 200 m of the border, see below
     state     STRUCT                         nullable
-      code    UTF8                           non-null, ISO 3166-2, such as "CH-ZH"
+      code    UTF8                           nullable, ISO 3166-2, such as "CH-ZH"
       wikidata_id UTF8                       nullable, such as "Q11943"
       near_border BOOLEAN                    non-null — within about 200 m of the border, see below
+      osm_tag STRUCT                         nullable — how OSM tags it, where we know, see below
+        key   UTF8                           non-null ("addr:state" | "addr:province")
+        value UTF8                           non-null, such as "CA" or "東京都"
+        expected BOOLEAN                     non-null — whether addresses in OSM usually have the tag
+    city      STRUCT                         nullable — the unit that OSM's addr:city names, see below
+      wikidata_id UTF8                       nullable, such as "Q72"
+      names   MAP<UTF8, UTF8>                non-null map — by BCP 47 language tag, such as {"de": "Zürich"}
+      osm_tag STRUCT                         nullable — how OSM spells it, where we learned it, see below
+        key   UTF8                           non-null ("addr:city")
+        value UTF8                           non-null, such as "Biel/Bienne"
+    neighbourhood STRUCT                     nullable — only where addresses name one, such as Turkey, see below
+      wikidata_id UTF8                       nullable
+      names   MAP<UTF8, UTF8>                non-null map — by BCP 47 language tag, as for city
+      osm_tag STRUCT                         nullable — how OSM tags it, where we learned it
+        key   UTF8                           non-null, such as "addr:neighbourhood" or "addr:suburb"
+        value UTF8                           non-null, such as "Halkapınar Mahallesi"
+    postcode  STRUCT                         nullable — null where too few OSM addresses tell, see below
+      osm_tag STRUCT                         non-null — as for state
+        key   UTF8                           non-null ("addr:postcode")
+        value UTF8                           nullable — as OSM writes it, such as "8001", where found
+        expected BOOLEAN                     non-null — whether addresses in OSM usually have the tag
 
 warnings      LIST<STRUCT>                   non-null, mostly empty — what a reviewer should check, see below
   code        UTF8                           non-null, such as "side_nearby"
@@ -430,6 +451,22 @@ OpenStreetMap spells it there, with `Mahallesi` written out:
 {"tags": {"addr:housenumber": "12", "addr:neighbourhood": "Kiremitli Mahallesi", "addr:street": "Atatürk Caddesi"}}
 ```
 
+A Japanese address names no street, but a district, a block and a
+house number, as in `静岡県袋井市上山梨４丁目１番１号`. If the address
+writes the numbers as `N番N号`, and the district before them is the
+name of a district that OpenStreetMap knows within about 1.5 km,
+`address` has `addr:neighbourhood`, spelled as OpenStreetMap spells
+the district, and `addr:block_number` and `addr:housenumber` in ASCII
+digits. A short form, such as `4-1-1` or `4丁目1-1`, may be land-lot
+numbers instead, so it is split only if OpenStreetMap has an address
+nearby with the same district and block number, which shows that the
+district numbers its blocks. See [the note on Japanese
+addresses](../notes/2026-12-26-japanese-addresses.md).
+
+```text
+{"tags": {"addr:block_number": "1", "addr:housenumber": "1", "addr:neighbourhood": "上山梨四丁目"}}
+```
+
 In Czechia and Slovakia, a house number such as `122/10` names the
 building's *číslo popisné* and its *číslo orientační*, and `address`
 has them as `addr:conscriptionnumber` and `addr:streetnumber` too, as
@@ -437,8 +474,12 @@ OpenStreetMap tags them there. A village without streets numbers its
 houses by the first alone: if no street nearby has the name of
 `Stankovany 133`, but OpenStreetMap's addresses nearby give it as
 `addr:place`, `address` has `addr:place`, and the number as
-`addr:conscriptionnumber` and `addr:housenumber`. See "Czechia and
-Slovakia" in [the note on address formats](../notes/2026-12-11-address-formats.md).
+`addr:conscriptionnumber` and `addr:housenumber`. A single number on a
+street (`Kláštorná ulica 5`) gets the other number from OpenStreetMap's
+addresses on that street nearby, if just one of them has it as one of
+its two numbers (`18/5`); two numbers that they only have the other
+way round are swapped. See "Czechia and Slovakia" in [the note on
+address formats](../notes/2026-12-11-address-formats.md).
 
 ```text
 {"tags": {"addr:conscriptionnumber": "122", "addr:housenumber": "122/10", "addr:street": "Nepomucká", "addr:streetnumber": "10"}}
@@ -580,7 +621,11 @@ is usually that of a nearby building. See
 found. `atp.address_line.text` is the AllThePlaces tag that
 `address.tags` are split from: `addr:street`, `addr:street_address`
 or `addr:full`, the first of these that the feature has, trimmed.
-`atp.address_line` is null if AllThePlaces gave `addr:street` and
+If `addr:street` gives only the street, without its number, and
+`addr:street_address` or `addr:full` holds that street with a number,
+as `Rue de Lyon` and `12 Rue de Lyon, 75012 Paris` do, the longer line
+is taken. A digit that is only the postcode, as in `Rue de Lyon, Paris
+75012`, doesn't count. `atp.address_line` is null if AllThePlaces gave `addr:street` and
 `addr:housenumber` apart, or no address at all. Before version 0.10,
 the line was `address.line`, and the runs `address.unparsed`.
 
@@ -610,7 +655,10 @@ Africa` or `Suisse`; and any value of the feature's `addr:postcode`,
 `addr:city=Madrid` has an empty `unparsed`, but without those tags,
 `28013 Madrid` is unparsed. A postcode or city in the line is thus
 flagged until we split those too; see "What we didn't parse" in the
-note on address formats.
+note on address formats. The names of places around the feature don't
+count as unparsed either. Japanese addresses write them one after the
+other, as in `静岡県袋井市上山梨４丁目１番１号`, where `静岡県袋井市` is the
+prefecture and the city.
 
 ### Context
 
@@ -618,12 +666,26 @@ note on address formats.
 besides its tags. It is looked up at the centroid of the OpenStreetMap
 feature, or for rows without one at the centroid of the AllThePlaces
 feature, which is usually less accurate. `deletion_candidate` rows,
-which have no AllThePlaces feature, have none yet. For now, it has the
-country and the state; more fields will follow.
+which have no AllThePlaces feature, have none yet. It has the
+country, the state, the city, where addresses name one the
+neighbourhood, and the postcode.
 
 ```text
 {"country": {"code": "CH", "wikidata_id": "Q39", "near_border": false},
- "state": {"code": "CH-ZH", "wikidata_id": "Q11943", "near_border": false}}
+ "state": {"code": "CH-ZH", "wikidata_id": "Q11943", "near_border": false,
+           "names": {"de": "Zürich", "fr": "Zurich", "it": "Zurigo"}}}
+{"country": {"code": "JP", "wikidata_id": "Q17", "near_border": false},
+ "state": {"code": "JP-22", "wikidata_id": "Q131320", "near_border": false,
+           "names": {"en": "Shizuoka Prefecture", "ja": "静岡県", "ja-Hira": "しずおかけん", "ja-Latn": "Shizuoka-ken"},
+           "osm_tag": {"key": "addr:province", "value": "静岡県", "expected": true}}}
+{"country": {"code": "CH", "wikidata_id": "Q39", "near_border": false},
+ "state": {"code": "CH-BE", "wikidata_id": "Q11911", "near_border": false,
+           "names": {"de": "Bern", "fr": "Berne"}},
+ "city": {"wikidata_id": "Q1034", "names": {"de": "Biel", "fr": "Bienne"},
+          "osm_tag": {"key": "addr:city", "value": "Biel/Bienne"}},
+ "postcode": {"osm_tag": {"key": "addr:postcode", "value": "2502", "expected": true}}}
+{"country": {"code": "GB", "wikidata_id": "Q145", "near_border": false},
+ "postcode": {"osm_tag": {"key": "addr:postcode", "expected": true}}}
 ```
 
 `country.code` comes from the country borders that the pipeline has
@@ -634,6 +696,33 @@ boundary in OpenStreetMap, the `admin_level=2` unit with that
 one: the canton in Switzerland (`CH-ZH`), the state in the United
 States (`US-CA`), the region in France (`FR-ARA`) rather than the
 département (`FR-01`). It is null where no boundary has such a code.
+
+`state.names` are the boundary's `name:<lang>` tags, by their language
+tag, as for the [city](#context) below. In Japan, that includes the
+readings `ja-Hira` (`しずおかけん`) and `ja-Latn` (`Shizuoka-ken`). They
+may differ from the name in addresses: the names of `東京都` in OpenStreetMap are
+`東京` and `とうきょう`, without `都`. So use `osm_tag` to tag the state,
+not its names.
+
+`state.osm_tag` is the tag that names the state in OpenStreetMap's
+addresses. Its key and form differ by country, and in Canada by
+province: `addr:state=CA` in the United States, `addr:province=東京都`
+in Japan. It comes from a table that we maintain by hand, for the
+United States, Puerto Rico, Canada, Australia, India, Uruguay, Japan,
+Korea, the Philippines and South Africa, and is null elsewhere.
+`expected` is whether addresses in OpenStreetMap usually have the tag.
+It is false in India and Uruguay, where the few that have it agree on how
+to write it. Only suggest adding the tag where `expected` is true.
+Unlike `address.tags`, `osm_tag` doesn't need a street that
+OpenStreetMap confirmed, nor a state from AllThePlaces: it follows from
+the location alone.
+
+In the countries of that table, `state` is the unit that addresses
+name: in the Philippines the province (`PH-CAV`), not the region
+(`PH-40`), except where there is no province, as in Metro Manila
+(`PH-00`, without `osm_tag`). Such a unit may have no `ISO3166-2` code
+in OpenStreetMap, and then `state.code` is null; Puerto Rico's is
+`US-PR`.
 
 Boundaries are grown by up to 200 m, so within about 200 m of a border
 two countries or states can both be found. Then the feature's own
@@ -648,6 +737,92 @@ found too. So it means within about 200 m of the border, and false
 further away. A state is also near its border where the country is,
 since a country's border is a state border too. A formatter might
 then prefer the feature's own `addr:*` tags over the context.
+
+`city` is the boundary that OpenStreetMap's own addresses name in
+`addr:city` around the location, which differs by country and even
+within one: the municipality in Germany, but Berlin as a whole, not
+its districts; the city of Zürich, not its canton. We learn it from
+OpenStreetMap's features: a boundary counts if at least 10 features
+with `addr:city` lie in it and at least half of them name it. Of
+those around the location, `city` is the most local one, or a
+`place=*` area if no boundary counts. A boundary with fewer than 10
+such features, as in many villages, counts if it is of the kind that
+the country's `addr:city` usually names: the kind that at least half
+of OpenStreetMap's `addr:city` values there name, such as
+`admin_level=8` in Switzerland. Where several
+are found, as within about 200 m of the border between two cities,
+the feature's own `addr:city` picks one, the OpenStreetMap feature's
+or else the AllThePlaces feature's; without it, `city` is the most
+local one if it is the only one at its level, and null otherwise.
+Unlike the country and state, `city` has no `near_border`.
+
+`city.names` are the boundary's `name:<lang>` tags, by their language
+tag, such as `fr` for `name:fr`. A boundary that has only a `name`
+gives it under `und`, the BCP 47 tag for an undetermined language.
+`city.osm_tag` is how OpenStreetMap's features there spell it in
+`addr:city`, the spelling that most of them use, if at least three
+do, so a village may have none; it may differ from all `names`, as `Biel/Bienne` does.
+
+`neighbourhood` is the unit below the city that addresses name: the
+*mahalle* in Turkey, the *bairro* in Brazil, the *colonia* in Mexico,
+the *barangay* in the Philippines. It is only there in the countries
+whose address format has a line for it, both in Google's
+libaddressinput and in OpenCage's address-formatting templates:
+Brazil, China, Colombia, Ireland, Iran, Korea, Mexico, Malaysia, New
+Zealand, the Philippines, Pakistan, Thailand and South Africa; and in
+Turkey, where neither has one, but addresses name the *mahalle* before
+the street. Elsewhere it is null.
+
+OpenStreetMap tags it with different keys by country. Of
+`addr:neighbourhood`, `addr:suburb`, `addr:quarter`, `addr:district`,
+`addr:subdistrict` and `addr:townland`, the key of a country is the
+one that most of its OpenStreetMap features have, if at least 10 do;
+it is `neighbourhood.osm_tag.key`. Turkey always uses
+`addr:neighbourhood` and Thailand `addr:subdistrict`, because there
+`addr:district` names a larger unit, which may be tagged more often. The unit is then found as for
+`city`, from the values of that key instead of `addr:city`, among the
+units within the city: a boundary at a higher `admin_level` than the
+city's, or a `place=*` area. Its `names` and `osm_tag.value` are as
+for `city`. Neighbourhoods that OpenStreetMap maps only as place nodes,
+not as areas, give none.
+
+`postcode.osm_tag` has the same fields as `state.osm_tag`.
+`expected` is whether OpenStreetMap's addresses in the country usually
+have `addr:postcode`: whether at least half of its features with
+`addr:housenumber` have one. It is there even where no postcode was
+found, so the app can offer the tag; `postcode` is null only where the
+country has fewer than 100 features with `addr:housenumber`.
+
+`osm_tag.value` is the `addr:postcode` that OpenStreetMap's features around
+the location have, in the canonical form of the country's format, as
+OpenStreetMap writes it: `8001`, `1234 AB`, `20765-000`. Few countries
+map postcode areas as boundaries, so we learn them from the features:
+we look at the S2 cells around the location, of about 150 m, 300 m,
+600 m and 1.2 km, and take the first with at least three features
+that have a postcode. If at least three quarters of them have the same
+one, that is `osm_tag.value`. Otherwise the feature's own `addr:postcode`,
+the OpenStreetMap feature's or else the AllThePlaces feature's, picks
+one of theirs; without it, `value` is null. In the United States
+and Puerto Rico, a ZIP+4 code counts as its five-digit ZIP code.
+
+In some countries a postcode is a street, a block or a building, not
+an area: a British postcode has about 15 addresses, a Dutch one a side
+of a street, an Irish Eircode one address. A neighbour's postcode would
+then often be wrong. So a country gets a `value` only where its
+neighbouring features agree: among the cells of about 600 m with at
+least two features with a postcode, at least 80% of the features must
+have the most common postcode of their cell, over at least 100 such
+features. Elsewhere, and in countries whose postcode formats we don't
+know (see `src/matchers/address/postcode.rs`), `value` is null, but
+`expected` may still be true. The log line
+`admin units: OSM addr:postcode in XX` shows each country's agreement.
+
+A postcode is the same in every language, so unlike `city` it has no
+`names`. What differs by language and country is how an address
+writes it, which is up to the formatter: before or after the city, on
+which line, with a prefix such as `CH-` or `〒`, and what to call it
+(postcode, ZIP code, PIN, Eircode). In China and Japan, the
+local and the Latin address formats put it in different places.
 
 ## Warnings
 

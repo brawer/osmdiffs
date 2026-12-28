@@ -186,6 +186,12 @@ fn tens_and_ones(tens: &[u32], ones: &[u32]) -> Vec<u32> {
 /// `s` lowercased, without accents, with `ß` as `ss`, and with the
 /// Greek final sigma `ς` as `σ`: lowercasing letter by letter makes
 /// `ΚΗΦΙΣΙΑΣ` into `κηφισιασ`, but OSM writes `Κηφισίας`.
+///
+/// The kana voicing marks ゛ and ゜ go too, like accents, although
+/// `ガーデン` (garden) and `カーテン` (curtain) are other words. OSM
+/// names in Japan often lack them by mistake: `ドラック` for `ドラッグ`
+/// (drug store), `や台すし` for `や台ずし`. Keeping the marks lost 36
+/// right matches between ATP and OSM in Japan and gained none.
 fn fold(s: &str) -> String {
     use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
     let mut out = String::with_capacity(s.len());
@@ -203,14 +209,126 @@ fn fold(s: &str) -> String {
     out
 }
 
+/// Whether `c` is written without spaces between words, as Chinese
+/// and Japanese are: a Han character, a kana, the iteration mark `々`
+/// or the prolonged sound mark `ー`. Korean puts spaces between words,
+/// so Hangul is not.
+pub(crate) fn is_unspaced(c: char) -> bool {
+    matches!(c,
+        '\u{3005}'..='\u{3007}'
+        | '\u{3041}'..='\u{30FF}'
+        | '\u{31F0}'..='\u{31FF}'
+        | '\u{3400}'..='\u{4DBF}'
+        | '\u{4E00}'..='\u{9FFF}'
+        | '\u{F900}'..='\u{FAFF}'
+        | '\u{20000}'..='\u{3134F}')
+}
+
+/// Whether `c` is a Han character.
+fn is_han(c: char) -> bool {
+    matches!(c,
+        '\u{3005}'
+        | '\u{3400}'..='\u{4DBF}'
+        | '\u{4E00}'..='\u{9FFF}'
+        | '\u{F900}'..='\u{FAFF}'
+        | '\u{20000}'..='\u{3134F}')
+}
+
+/// Old and variant forms of kanji, with the form that Japanese place
+/// names now mostly use. Both forms appear in names of the same place,
+/// such as `飛驒` and `飛騨`, `澤` and `沢`, `髙` and `高`.
+const KANJI_VARIANTS: &[(char, char)] = &[
+    ('亞', '亜'),
+    ('圓', '円'),
+    ('鹽', '塩'),
+    ('櫻', '桜'),
+    ('會', '会'),
+    ('學', '学'),
+    ('嶽', '岳'),
+    ('舘', '館'),
+    ('峽', '峡'),
+    ('鄕', '郷'),
+    ('惠', '恵'),
+    ('縣', '県'),
+    ('廣', '広'),
+    ('國', '国'),
+    ('黑', '黒'),
+    ('碕', '崎'),
+    ('嵜', '崎'),
+    ('\u{FA11}', '崎'),
+    ('齋', '斎'),
+    ('齊', '斉'),
+    ('澁', '渋'),
+    ('澀', '渋'),
+    ('壽', '寿'),
+    ('條', '条'),
+    ('眞', '真'),
+    ('靜', '静'),
+    ('瀨', '瀬'),
+    ('淺', '浅'),
+    ('曾', '曽'),
+    ('藏', '蔵'),
+    ('澤', '沢'),
+    ('臺', '台'),
+    ('\u{FA10}', '塚'),
+    ('鐵', '鉄'),
+    ('戶', '戸'),
+    ('當', '当'),
+    ('德', '徳'),
+    ('驒', '騨'),
+    ('稻', '稲'),
+    ('濱', '浜'),
+    ('檜', '桧'),
+    ('冨', '富'),
+    ('邊', '辺'),
+    ('邉', '辺'),
+    ('豐', '豊'),
+    ('峯', '峰'),
+    ('萬', '万'),
+    ('槇', '槙'),
+    ('彌', '弥'),
+    ('埜', '野'),
+    ('與', '与'),
+    ('譽', '誉'),
+    ('栁', '柳'),
+    ('龍', '竜'),
+    ('禮', '礼'),
+    ('郞', '郎'),
+    ('驛', '駅'),
+    ('髙', '高'),
+    ('嶋', '島'),
+    ('嶌', '島'),
+    ('榮', '栄'),
+    ('營', '営'),
+];
+
+/// `c` in the form that [KANJI_VARIANTS] gives, or else `c`.
+fn kanji_variant(c: char) -> char {
+    KANJI_VARIANTS
+        .iter()
+        .find(|(old, _)| *old == c)
+        .map_or(c, |(_, new)| *new)
+}
+
 /// Like [fold], but also with the Latin letters that have no accent to
 /// remove written in ASCII, as CLDR's Latin-ASCII transliteration does:
 /// `Łódzka` gives `lodzka`, `Sørlandet` gives `sorlandet`. Other
 /// scripts stay as they are.
+///
+/// The Japanese `ケ` in place names, also written small as `ヶ` or `ヵ`
+/// or between kanji as `が` or `か`, is always `ケ`: `霞ヶ関`, `霞ケ関`
+/// and `霞が関` give `霞ケ関`, as `一ヶ所` and `一か所` give `一ケ所`. Old and variant forms of kanji are written
+/// as in [KANJI_VARIANTS].
 fn street_fold(s: &str) -> String {
+    let folded: Vec<char> = fold(s).chars().collect();
     let mut out = String::with_capacity(s.len());
-    for c in fold(s).chars() {
+    for (i, &c) in folded.iter().enumerate() {
+        let between_han =
+            || i > 0 && is_han(folded[i - 1]) && folded.get(i + 1).is_some_and(|&n| is_han(n));
         match c {
+            'ヶ' | 'ヵ' => out.push('ケ'),
+            // `が` has lost its voicing mark in [fold].
+            'か' if between_han() => out.push('ケ'),
             'æ' => out.push_str("ae"),
             'œ' => out.push_str("oe"),
             'þ' => out.push_str("th"),
@@ -225,7 +343,7 @@ fn street_fold(s: &str) -> String {
             'ſ' => out.push('s'),
             'ƀ' => out.push('b'),
             'ǝ' | 'ə' => out.push('e'),
-            c => out.push(c),
+            c => out.push(kanji_variant(c)),
         }
     }
     out
@@ -234,15 +352,28 @@ fn street_fold(s: &str) -> String {
 /// The version of [match_key]. Bump it whenever [match_key] or
 /// [street_fold] changes, so that the tables that store keys made by
 /// it, such as the admin-unit table, get rebuilt.
-pub(crate) const MATCH_KEY_VERSION: u64 = 2;
+pub(crate) const MATCH_KEY_VERSION: u64 = 3;
 
 /// `s` as a key for matching names regardless of case, accents,
 /// Latin-ASCII spelling and punctuation: its [street_fold]ed words,
 /// joined by single spaces. `ZÜRICH`, `Zürich` and `Zurich` give
 /// `zurich`; `Saint-Étienne` and `Saint Etienne` give `saint etienne`;
 /// `Łódź` gives `lodz`.
+///
+/// Chinese and Japanese put no spaces between words, so words that
+/// meet in such characters are joined without one: `東京都 千代田区`
+/// and `東京都千代田区` give `東京都千代田区`.
 pub(crate) fn match_key(s: &str) -> String {
-    folded_words(s).join(" ")
+    let mut out = String::with_capacity(s.len());
+    for word in folded_words(s) {
+        let unspaced = out.chars().next_back().is_some_and(is_unspaced)
+            && word.chars().next().is_some_and(is_unspaced);
+        if !out.is_empty() && !unspaced {
+            out.push(' ');
+        }
+        out.push_str(&word);
+    }
+    out
 }
 
 /// The [street_fold]ed words of `s`, split at anything not a letter or
@@ -565,6 +696,121 @@ pub(crate) fn street_key(s: &str) -> StreetWords {
     street_words(s).without_first(&["ul", "ulica"])
 }
 
+/// A word cut short, as signs do with long names, keeps at least this
+/// many letters: `Osvoboz.` for `Osvobozených`, `Vít.` for
+/// `Vítězslava`.
+const MIN_TRUNCATED_CHARS: usize = 3;
+
+/// A [match_key]ed word of a street name, and whether the name cut it
+/// short: `pol` of `Osvoboz. pol. vězňů`, written with a dot after at
+/// least [MIN_TRUNCATED_CHARS] letters; see [name_words].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct NameWord {
+    pub(crate) word: String,
+    pub(crate) truncated: bool,
+}
+
+/// The words of the street name `name`, as [match_key] folds them,
+/// each marked if the name cut it short; see [NameWord]. `J.Macé`
+/// gives `j` and `mace`, `Vaillant-Couturier` gives `vaillant` and
+/// `couturier`.
+pub(crate) fn name_words(name: &str) -> Vec<NameWord> {
+    let mut words = Vec::new();
+    for token in name.split_whitespace() {
+        let folded = match_key(token);
+        let mut parts: Vec<&str> = folded.split(' ').filter(|w| !w.is_empty()).collect();
+        let last = parts.pop();
+        let dot = token.trim_end_matches([',', ';']).ends_with('.');
+        for word in parts.into_iter().chain(last) {
+            let truncated =
+                dot && Some(word) == last && word.chars().count() >= MIN_TRUNCATED_CHARS;
+            words.push(NameWord {
+                word: word.to_string(),
+                truncated,
+            });
+        }
+    }
+    words
+}
+
+/// Whether a [NameWord] is a single letter, as an initial is.
+pub(crate) fn is_initial(word: &NameWord) -> bool {
+    let mut chars = word.word.chars();
+    chars.next().is_some_and(char::is_alphabetic) && chars.next().is_none()
+}
+
+/// Whether `written`, the [name_words] of a street as an address
+/// writes it, may be the words `osm` of a street in OSM, word by word,
+/// where words may be shortened: an initial of `written` stands for a
+/// word that it starts (`J.` for `Jean`, `P.V.` for `Paul Vaillant`),
+/// and a word that either side cut short for a longer word that it
+/// starts (`Vít.` for `Vítězslava`, `Osvoboz.` for `Osvobozených`). At
+/// least one word that is no initial must be the same on both sides,
+/// so that `A. B.` matches nothing; unless `types_count`, a word of
+/// libpostal's dictionaries, such as `rue`, doesn't count for that.
+pub(crate) fn same_shortened_words(
+    written: &[NameWord],
+    osm: &[NameWord],
+    types_count: bool,
+) -> bool {
+    if written.is_empty() || written.len() != osm.len() {
+        return false;
+    }
+    // `short` is the start of the longer `long`.
+    let starts = |short: &NameWord, long: &NameWord| {
+        long.word.chars().count() > short.word.chars().count()
+            && long.word.starts_with(short.word.as_str())
+    };
+    let mut full_word = false;
+    for (x, y) in written.iter().zip(osm) {
+        if x.word == y.word {
+            full_word |=
+                !is_initial(x) && (types_count || !DICTIONARY.phrases.contains_key(&x.word));
+        } else if !((is_initial(x) || x.truncated) && starts(x, y))
+            && !(y.truncated && starts(y, x))
+        {
+            return false;
+        }
+    }
+    full_word
+}
+
+/// Whether `written`, a street as an address writes it, is the OSM
+/// street `osm` with some words shortened, as [same_shortened_words]
+/// allows, as a fallback when the usual matching found none: `Avenue
+/// P.V. Couturier` for `Avenue Paul Vaillant-Couturier`, `Rue J.Macé`
+/// for `Rue Jean Macé`. A street type that libpostal's dictionaries
+/// abbreviate may be so on either side: `R P VAILLANT COUTURIER`,
+/// `Av. J. Jaurès`. Only if `written` has an initial or a word cut
+/// short at all, which [has_shortened_words] tells more cheaply.
+pub(crate) fn same_shortened_street(written: &[NameWord], osm: &str) -> bool {
+    let osm = name_words(osm);
+    if same_shortened_words(written, &osm, false) {
+        return true;
+    }
+    // The street type, at the start or the end, as the dictionaries
+    // spell it out: `r` and `av` for `rue` and `avenue`.
+    if written.len() != osm.len() || written.len() < 2 {
+        return false;
+    }
+    let same_type = |a: &NameWord, b: &NameWord| a.word == b.word || same_street(&a.word, &b.word);
+    let mut alike: Vec<NameWord> = written.to_vec();
+    let mut changed = false;
+    for i in [0, written.len() - 1] {
+        if written[i].word != osm[i].word && same_type(&written[i], &osm[i]) {
+            alike[i] = osm[i].clone();
+            changed = true;
+        }
+    }
+    changed && same_shortened_words(&alike, &osm, false)
+}
+
+/// Whether `written` has a word that [same_shortened_words] may take
+/// as shortened: an initial or a word cut short.
+pub(crate) fn has_shortened_words(written: &[NameWord]) -> bool {
+    written.iter().any(|w| w.truncated || is_initial(w))
+}
+
 /// Whether the [street_words] of `street` occur, in order and next to
 /// each other, in `text`, such as `Hauptstrasse` in `Hauptstr. 4, 8000
 /// Zürich`.
@@ -608,6 +854,39 @@ mod tests {
             ("Ærøskøbing", "aeroskobing"),
             ("São Paulo", "sao paulo"),
             ("東京都", "東京都"),
+            // Half-width kana, Hangul and full-width Latin.
+            ("ｶﾞｰﾃﾞﾝ", "カーテン"),
+            ("ガーデン", "カーテン"),
+            ("カーテン", "カーテン"),
+            ("ﾊﾟﾝ", "ハン"),
+            ("서울", "\u{1109}\u{1165}\u{110B}\u{116E}\u{11AF}"),
+            (
+                "서울 종로구",
+                "\u{1109}\u{1165}\u{110B}\u{116E}\u{11AF} \u{110C}\u{1169}\u{11BC}\u{1105}\u{1169}\u{1100}\u{116E}",
+            ),
+            ("Ｔｏｋｙｏ１２", "tokyo12"),
+            // No spaces between Chinese or Japanese words.
+            ("東京都 千代田区", "東京都千代田区"),
+            ("東京都　千代田区", "東京都千代田区"),
+            ("東京都千代田区", "東京都千代田区"),
+            ("イオン 堺北花田店", "イオン堺北花田店"),
+            ("AEON 堺北花田店", "aeon 堺北花田店"),
+            ("渋谷 Mark City", "渋谷 mark city"),
+            // ケ in place names.
+            ("霞ヶ関", "霞ケ関"),
+            ("霞ヵ関", "霞ケ関"),
+            ("霞が関", "霞ケ関"),
+            ("霞ケ関", "霞ケ関"),
+            ("ながの", "なかの"),
+            ("自由が丘", "自由ケ丘"),
+            ("一か所", "一ケ所"),
+            // Old and variant kanji.
+            ("飛驒", "飛騨"),
+            ("髙島屋", "高島屋"),
+            ("渡邊", "渡辺"),
+            ("渡邉", "渡辺"),
+            ("長﨑", "長崎"),
+            ("澤", "沢"),
             ("  --  ", ""),
             ("ΚΗΦΙΣΙΑΣ", "κηφισιασ"),
             ("Λεωφόρος Κηφισίας", "λεωφοροσ κηφισιασ"),
@@ -615,12 +894,45 @@ mod tests {
         for (name, key) in cases {
             assert_eq!(match_key(name), key, "{name}");
         }
-        assert_eq!(MATCH_KEY_VERSION, 2);
+        assert_eq!(MATCH_KEY_VERSION, 3);
+    }
+
+    #[test]
+    fn test_same_shortened_street() {
+        let same = |a: &str, b: &str| same_shortened_street(&name_words(a), b);
+        for (a, b) in [
+            ("Avenue P.V. Couturier", "Avenue Paul Vaillant-Couturier"),
+            ("R P VAILLANT COUTURIER", "Rue Paul Vaillant-Couturier"),
+            ("Rue J.Macé", "Rue Jean Macé"),
+            ("Av. J. Jaurès", "Avenue Jean Jaurès"),
+            ("Bd J. Jaurès", "Boulevard Jean Jaurès"),
+            ("A. Bernoláka", "Antona Bernoláka"),
+            ("Vítězslava Nezvala", "Vít. Nezvala"),
+        ] {
+            assert!(same(a, b), "{a} = {b}");
+        }
+        for (a, b) in [
+            // An initial on OSM's side only, or another one.
+            ("Rue Jean Macé", "Rue J. Macé"),
+            ("Rue J. Macé", "Rue Paul Macé"),
+            // No word that is no initial or street type the same.
+            ("Rue J. M.", "Rue Jean Macé"),
+            ("R. J. Macé", "Rue Jean Macé Prolongée"),
+            // Without a dot, `Vít` is no word cut short.
+            ("Vítězslava Nezvala", "Vít Nezvala"),
+        ] {
+            assert!(!same(a, b), "{a} ≠ {b}");
+        }
+        assert!(has_shortened_words(&name_words("Rue J.Macé")));
+        assert!(!has_shortened_words(&name_words("Rue Jean Macé")));
     }
 
     #[test]
     fn test_same_street() {
         for (a, b) in [
+            ("Čsl. armády", "Československé armády"),
+            ("Třída Čs. armády", "třída Československé armády"),
+            ("Nám. Čsl. legií", "Náměstí Československých legií"),
             ("Darmstädter Str.", "Darmstädter Straße"),
             ("SZÉCHENYI U.", "Széchenyi utca"),
             ("KÖRMENDI ÚT", "Körmendi út"),

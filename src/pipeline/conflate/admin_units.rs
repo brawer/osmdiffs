@@ -15,6 +15,8 @@
 //! `addr:state` and `addr:province` compare to them (#1185).
 
 use super::city_names::{CityNames, How, place_nodes, split_canton, strip_canton};
+use super::neighbourhoods::Neighbourhoods;
+use super::postcodes::Postcodes;
 use super::state_conventions::{
     Form, SLOTS, StateConventions, StateKey, classify, names_country, slot, slot_parts,
     slots_string, top_string,
@@ -181,6 +183,10 @@ pub(super) struct AdminUnits<'a> {
     table_states: Mutex<HashMap<[u8; 2], TableStateCounts>>,
     /// Learned from OSM; see [AdminUnits::set_city_names].
     cities: Option<CityNames>,
+    /// Learned from OSM; see [AdminUnits::set_neighbourhoods].
+    neighbourhoods: Option<Neighbourhoods>,
+    /// Learned from OSM; see [AdminUnits::set_postcodes].
+    postcodes: Option<Postcodes>,
     /// The place-name index, for city names that OSM maps only as
     /// place nodes.
     places: Option<StreetTable<'a>>,
@@ -218,6 +224,8 @@ impl<'a> AdminUnits<'a> {
             atp_states: Mutex::new(HashMap::new()),
             table_states: Mutex::new(HashMap::new()),
             cities: None,
+            neighbourhoods: None,
+            postcodes: None,
             places: None,
             atp_cities: Mutex::new(HashMap::new()),
             line_cities: Mutex::new(HashMap::new()),
@@ -229,6 +237,33 @@ impl<'a> AdminUnits<'a> {
     /// The table, if there is one.
     pub(super) fn table(&self) -> Option<&AdminTable<'a>> {
         self.table.as_ref()
+    }
+
+    /// What OSM's own `addr:city` values say, if learned; see
+    /// [Self::set_city_names].
+    pub(super) fn city_names(&self) -> Option<&CityNames> {
+        self.cities.as_ref()
+    }
+
+    /// For `address.context`, what OSM's features say about
+    /// neighbourhoods.
+    pub(super) fn set_neighbourhoods(&mut self, neighbourhoods: Neighbourhoods) {
+        self.neighbourhoods = Some(neighbourhoods);
+    }
+
+    /// What OSM's features say about neighbourhoods, if learned.
+    pub(super) fn neighbourhoods(&self) -> Option<&Neighbourhoods> {
+        self.neighbourhoods.as_ref()
+    }
+
+    /// Sets what OSM's features say about postcodes.
+    pub(super) fn set_postcodes(&mut self, postcodes: Postcodes) {
+        self.postcodes = Some(postcodes);
+    }
+
+    /// What OSM's features say about postcodes, if learned.
+    pub(super) fn postcodes(&self) -> Option<&Postcodes> {
+        self.postcodes.as_ref()
     }
 
     /// From now on, [Self::observe] compares ATP's `addr:state` and

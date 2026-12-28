@@ -14,11 +14,13 @@ mod floor;
 mod french;
 mod greek;
 mod highway;
+mod japanese;
 mod loose;
 mod microdistrict;
 mod milestone;
 mod nonumber;
 mod parcel;
+mod pobox;
 mod postcode;
 mod quebec;
 mod side;
@@ -34,16 +36,19 @@ pub(crate) use czech::{
 };
 pub(crate) use floor::{floors, named_floors};
 pub(crate) use french::{
-    letter_before_street, number_and_street, street_before_tail, with_letter, without_city,
-    without_lieu_dit, without_particles,
+    bare_name, letter_before_street, number_and_street, several_numbers, street_before_tail,
+    street_without_number, untyped_street, with_letter, without_city, without_lieu_dit,
+    without_particles, without_street_type,
 };
 pub(crate) use greek::{greek_key, greek_street_within, same_greek_street};
 pub(crate) use highway::highway;
+pub(crate) use japanese::{district_start, explicit_numbers, japanese_key, short_numbers};
 pub(crate) use loose::loose_key;
 pub(crate) use microdistrict::{microdistrict_key, same_microdistrict};
 pub(crate) use milestone::{ref_key, ref_keys, road_names, tidy_milestone};
 pub(crate) use nonumber::NoNumber;
 pub(crate) use parcel::Parcel;
+pub(crate) use pobox::{Found as PostBoxFound, post_boxes};
 pub(crate) use postcode::{osm_postcode, postcodes};
 pub(crate) use quebec::same_french_street;
 pub(crate) use side::{base as street_base, directions, only_directions, side as street_side};

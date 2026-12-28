@@ -14,6 +14,9 @@
 pub(crate) struct Crossing<'a> {
     pub side: &'a str,
     pub cross: &'a str,
+    /// The street between `side` and `cross` at a corner of three
+    /// streets: `Boom` in `Cnr Bloed, Boom And Vd Walt Streets`.
+    pub middle: Option<&'a str>,
     /// Whether the line says it has no house number, as in `DECIMA
     /// AVENIDA NTE. S/N ESQUINA CALLE 8 S/N`.
     pub no_number: bool,
@@ -77,8 +80,8 @@ pub(super) const LEADING_CORNER_WORDS: &[&str] = &["angle", "cnr", "corner", "cr
 
 /// Words that join two streets: `Cnr Logan & Kessels Rds`, `Corner of
 /// Queen and Marine Drive`, `RUTA 205 Y PEREYRA`, `Angle rue X / Place
-/// Y`.
-pub(super) const JOIN_WORDS: &[&str] = &["&", "and", "y", "x", "at", "@", "with", "/", "et"];
+/// Y`, `Cnr. Ascot + Lincoln Ave`.
+pub(super) const JOIN_WORDS: &[&str] = &["&", "and", "y", "x", "at", "@", "with", "/", "et", "+"];
 
 /// The parts of `line` between commas, semicolons and brackets, with
 /// their byte offsets, trimmed and without empty ones.
@@ -123,9 +126,24 @@ fn tidy(s: &str) -> &str {
     })
 }
 
-/// Whether `s` may name a street: it has at least two letters.
+/// Whether `s` may name a street: it has at least two letters, or is
+/// a road number such as `R37`, `N2` or `M4`, as South African
+/// corners give them: `Cnr R37 & R555`.
 fn is_name(s: &str) -> bool {
-    s.chars().filter(|c| c.is_alphabetic()).count() >= 2
+    s.chars().filter(|c| c.is_alphabetic()).count() >= 2 || is_road_ref(s)
+}
+
+/// Whether `s` is a road number with one capital letter: `R37`, `N2`,
+/// `M4`. Plain numbers, as in `CALLE 10 ESQ 11`, don't count, and
+/// neither do shop units, which often have a dash or a leading zero:
+/// `G-32 & F-30`, `L007 & L008`.
+fn is_road_ref(s: &str) -> bool {
+    let mut chars = s.trim().chars();
+    let digits = chars.as_str().get(1..).unwrap_or("");
+    chars.next().is_some_and(|c| c.is_ascii_uppercase())
+        && (1..=4).contains(&digits.len())
+        && !digits.starts_with('0')
+        && digits.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// The street and cross street of a line with a corner word, such as
@@ -163,6 +181,21 @@ pub(super) fn split_corner(line: &str) -> Option<Crossing<'_>> {
                 if let Some((side, cross)) = split_join(rest) {
                     let cross = if is_name(cross) { cross } else { next_part? };
                     return crossing(side, cross);
+                }
+                // Three streets, or a comma before the join word: `Cnr
+                // Bloed, Boom And Vd Walt Streets` gives `Bloed`, `Boom`
+                // and `Vd Walt Streets`, and `Cnr New England Highway,
+                // And Dwyer Street` gives `New England Highway` and
+                // `Dwyer Street`.
+                if leading
+                    && is_name(rest)
+                    && let Some((middle, cross)) = next_part.and_then(after_join)
+                {
+                    let middle = middle.map(|m| tidy(strip_no_number(tidy(m))));
+                    return crossing(rest, cross).map(|c| Crossing {
+                        middle: middle.filter(|m| is_name(m)),
+                        ..c
+                    });
                 }
                 // `Rizal St., cor. Lacson St.`, `623-631 FERNTREE GULLY
                 // RD (CNR SPRINGVALE RD)`
@@ -221,6 +254,26 @@ fn split_join(s: &str) -> Option<(&str, &str)> {
     })
 }
 
+/// What comes before and after the join word in `s`, which may start
+/// with it: `Boom` and `Vd Walt Streets` for `Boom And Vd Walt
+/// Streets`, nothing and `Dwyer Street` for `And Dwyer Street`. `None`
+/// if `s` has no join word, or nothing that may name a street follows
+/// it.
+fn after_join(s: &str) -> Option<(Option<&str>, &str)> {
+    let (before, cross) = match split_join(s) {
+        Some((before, cross)) => (Some(before), cross),
+        None => {
+            let (first, rest) = s.split_once(char::is_whitespace)?;
+            let first = first.to_lowercase();
+            if !JOIN_WORDS.contains(&first.trim_end_matches('.')) {
+                return None;
+            }
+            (None, rest)
+        }
+    };
+    is_name(cross).then_some((before, cross))
+}
+
 /// `s` cut at a slash between two names: `Hauptstr. 199` and
 /// `Leukersdorfer Str.` for `Hauptstr. 199/Leukersdorfer Str.`, but
 /// not `Viale Leonardo Sciascia 180 d/e/f`, `47/49 R`, or a slash in
@@ -246,6 +299,7 @@ fn crossing<'a>(side: &'a str, cross: &'a str) -> Option<Crossing<'a>> {
     (is_name(side) && is_name(cross) && !side.eq_ignore_ascii_case(cross)).then_some(Crossing {
         side,
         cross,
+        middle: None,
         no_number: false,
     })
 }
@@ -256,6 +310,10 @@ mod tests {
 
     fn c(line: &str) -> Option<(&str, &str)> {
         split_corner(line).map(|c| (c.side, c.cross))
+    }
+
+    fn middle(line: &str) -> Option<&str> {
+        split_corner(line).and_then(|c| c.middle)
     }
 
     fn t(line: &str) -> Option<(&str, &str)> {
@@ -352,6 +410,57 @@ mod tests {
             c("Angle Rue Magali & Av.St Exupery"),
             Some(("Rue Magali", "Av.St Exupery"))
         );
+    }
+
+    // From AllThePlaces, in the planet lines of release 2026-12-21.
+    #[test]
+    fn corners_1200() {
+        assert_eq!(
+            c("Cnr Bloed, Boom And Vd Walt Streets"),
+            Some(("Bloed", "Vd Walt Streets"))
+        );
+        assert_eq!(
+            c("Cnr Queen, Croucher and Talbo St"),
+            Some(("Queen", "Talbo St"))
+        );
+        assert_eq!(
+            c("Cnr New England Highway, And Dwyer Street, 2320 MAITLAND"),
+            Some(("New England Highway", "Dwyer Street"))
+        );
+        assert_eq!(middle("Cnr Bloed, Boom And Vd Walt Streets"), Some("Boom"));
+        assert_eq!(
+            middle("SHOP 5, CORNER KERK, ELLOF & RAHIMA MOOSA STREETS, JOHANNESBURG CBD"),
+            Some("ELLOF")
+        );
+        assert_eq!(middle("Cnr New England Highway, And Dwyer Street"), None);
+        assert_eq!(middle("Cnr Logan & Charles De Gaulle Crescent"), None);
+        assert_eq!(c("Cnr of De Beers Avenue, Somerset West"), None);
+        assert_eq!(
+            c("Cnr R37 & R555, Shop L36-37, Tubatse Crossing Mall"),
+            Some(("R37", "R555"))
+        );
+        assert_eq!(
+            c("Cnr R511 & Beethoven Street"),
+            Some(("R511", "Beethoven Street"))
+        );
+        assert_eq!(
+            c("Cnr. Ascot + Lincoln Ave, Newmarket Park, Alberton, 1448"),
+            Some(("Ascot", "Lincoln Ave"))
+        );
+        assert_eq!(c("Cnr Camden&Amersfoort Rd"), None);
+        assert_eq!(c("URB VILLAS DE CASTRO CALLE 10 ESQ 11"), None);
+    }
+
+    #[test]
+    fn road_refs() {
+        assert!(is_road_ref("R37"));
+        assert!(is_road_ref("N2"));
+        assert!(!is_road_ref("G-32"));
+        assert!(!is_road_ref("L007"));
+        assert!(!is_road_ref("11"));
+        assert!(!is_road_ref("RS150"));
+        assert!(!is_road_ref("r37"));
+        assert!(!is_road_ref("R"));
     }
 
     #[test]

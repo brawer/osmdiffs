@@ -510,6 +510,48 @@ property of its own, and the same feature filter that chooses by it
 leaves it out of the tiles (an `attribute-filter`, since tippecanoe's
 `-x` would drop the property before the filter sees it).
 
+## Measured with the larger address context
+
+v0.10.1 added the city, the neighbourhood and the postcode to
+`address.context`
+([#1352](https://github.com/brawer/osmdiffs/issues/1352),
+[#1353](https://github.com/brawer/osmdiffs/issues/1353),
+[#1354](https://github.com/brawer/osmdiffs/issues/1354)), the city
+and neighbourhood with their names in several languages. We measured
+its `details.zip` against that of v0.10.0, both for the release of
+2026-12-21 ([#1324](https://github.com/brawer/osmdiffs/issues/1324)):
+
+| | v0.10.0 | v0.10.1 |
+| --- | ---: | ---: |
+| `details.zip` | 1.13 GB | 1.26 GB |
+| blocks | 185,616 | 194,920 |
+| rows per block, mean | 31.9 | 30.5 |
+| blocks cut short by the 64 KB cap | 1,042 | 31,533 |
+| JSON per block, mean | 39.8 KB | 50.9 KB |
+| deflated block, mean | 5.97 KB | 6.35 KB |
+| deflated block, p50 / p99 / max | 5.9 / 9.4 / 23.3 KB | 6.3 / 9.7 / 21.5 KB |
+
+`address.context` grew from 141 to 534 bytes of JSON per row, in a
+sample of 400 blocks; `city` alone takes 277, mostly its `names`. So a
+block's JSON grew by 28%. Neighbours share their city, though, and
+deflate stores it about once per block, so a deflated block grew by
+only 6%. The cap, which rarely mattered before, now cuts 16% of the
+blocks short of 32 rows (counted as blocks with fewer rows and more
+than 56 KB of JSON), and the file has 5% more blocks.
+
+We keep blocks of 32 rows and the cap of 64 KB. A click still costs
+about 6 KB, and a block at most 22 KB. A larger cap would give back
+the 5% of blocks, but each click would then inflate and parse more
+JSON, for a saving that a session of ten clicks hardly notices.
+
+**The names of the state** then raised the cap to 128 KB. Many states
+have a `name:<lang>` in dozens of languages, two of the 47 in our
+sample in more than 150. We added OSM's names to 240 blocks of the
+release of 2026-12-21. Their JSON grew by 77%, from 51 to 91 KB per
+block, but deflated they grew by only 20%, from 6.9 to 8.3 KB, as
+neighbours share their state. With the cap of 64 KB, 196 of the 240
+blocks would have been too large for their rows.
+
 ## Implementation plan
 
 Each stage can ship on its own, and the app keeps working after
@@ -597,7 +639,9 @@ the stages.
 10. **Pipeline: grow the context**
     ([#1324](https://github.com/brawer/osmdiffs/issues/1324)). As `address.context` gets the
     city, the postcode and the neighbourhood, check that the blocks
-    stay about as small as measured here.
+    stay about as small as measured here. Done in v0.10.1: a deflated
+    block grew by 6%; see
+    [Measured with the larger address context](#measured-with-the-larger-address-context).
 11. **App: format addresses with the new context**
     ([osmdiffs-app#159](https://github.com/brawer/osmdiffs-app/issues/159)). Use the city,
     postcode and neighbourhood of `address.context` when formatting
