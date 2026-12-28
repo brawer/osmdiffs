@@ -145,6 +145,12 @@ pub(crate) fn split_street_address(line: &str) -> SplitAddress<'_> {
     if line.chars().any(is_unsupported_script) {
         return SplitAddress::Unsplit;
     }
+    // `Jamatie 1 -`, as Toyota writes its dealers in Finland.
+    if let Some(rest) = line.strip_suffix(['-', '–'])
+        && rest.ends_with(char::is_whitespace)
+    {
+        line = rest.trim_end();
+    }
     // `SS 16 KM 309+314`, `N-630, Km 177`; see [super::milestone].
     if let Some((road, km)) = super::milestone::split_milestone(line) {
         return SplitAddress::Milestone {
@@ -1362,6 +1368,9 @@ mod tests {
         assert_eq!(split("ul. Modrzewiowa 21"), Some(("ul. Modrzewiowa", "21")));
         assert_eq!(split("Via Roma 3 - 5"), Some(("Via Roma", "3 - 5")));
         assert_eq!(split("Via Roma n. 6"), Some(("Via Roma", "6")));
+        // A dash at the end, as Toyota writes its dealers in Finland.
+        assert_eq!(split("Jamatie 1 -"), Some(("Jamatie", "1")));
+        assert_eq!(split("Jamatie 1-"), None);
         assert_eq!(split("Mythenquai 349-B"), Some(("Mythenquai", "349-B")));
         assert_eq!(
             split("Harburger Straße 25 b-e"),

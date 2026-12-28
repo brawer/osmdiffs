@@ -467,6 +467,17 @@ addresses](../notes/2026-12-26-japanese-addresses.md).
 {"tags": {"addr:block_number": "1", "addr:housenumber": "1", "addr:neighbourhood": "上山梨四丁目"}}
 ```
 
+In Finland, an address may name a staircase and an apartment after
+the house number, as in `Pengerkatu 11 A 2` or `Asematie 6 as 4`:
+`address` has these in `addr:unit`, as written. In Estonia, the street
+is found without `tn` or `tänav`, which OSM leaves out (`Pikk` for
+`Pikk tn`). See "Finland and Estonia" in [the note on address
+formats](../notes/2026-12-11-address-formats.md).
+
+```text
+{"tags": {"addr:housenumber": "11", "addr:street": "Pengerkatu", "addr:unit": "A 2"}}
+```
+
 In Czechia and Slovakia, a house number such as `122/10` names the
 building's *číslo popisné* and its *číslo orientační*, and `address`
 has them as `addr:conscriptionnumber` and `addr:streetnumber` too, as

@@ -1,7 +1,8 @@
 //! Floors in a one-line address, for `addr:floor`: `2. OG` in `Hauptstrasse
 //! 5, 2. OG`, `Ground Floor` in `Ground Floor, Yas Mall`, `Level 2` in
 //! `Shop 264, Level 2 Westfield Liverpool`, `1er étage`, `2º andar`,
-//! `Planta Baja`, `Kat: 2`. See
+//! `Planta Baja`, `Kat: 2`, Finnish `2. krs` (*kerros*), Estonian `2.
+//! korrus`, Swedish `vån 2` (*våning*). See
 //! [brawer/osmdiffs#1196](https://github.com/brawer/osmdiffs/issues/1196)
 //! and "Floors" in `docs/notes/2026-12-11-address-formats.md`.
 //!
@@ -47,6 +48,9 @@ const FLOOR_WORDS: &[(&str, Kind)] = &[
     ("flr", Kind::Above),
     ("kat", Kind::Above),
     ("katı", Kind::Above),
+    ("kerros", Kind::Above),
+    ("korrus", Kind::Above),
+    ("krs", Kind::Above),
     ("level", Kind::Above),
     ("levels", Kind::Above),
     ("lvl", Kind::Above),
@@ -54,6 +58,8 @@ const FLOOR_WORDS: &[(&str, Kind)] = &[
     ("piso", Kind::Above),
     ("planta", Kind::Above),
     ("stock", Kind::Above),
+    ("vån", Kind::Above),
+    ("våning", Kind::Above),
     ("étage", Kind::Above),
     ("og", Kind::Above),
     ("obergeschoss", Kind::Above),
@@ -73,7 +79,7 @@ const ALONE_BELOW: &[&str] = &["basement", "sotano", "subsolo", "sótano", "unte
 /// `Floor 3`, `Level 2`, `Planta 1`, `Kat: 2` or `Sótano 2`.
 const BEFORE_NUMBER: &[&str] = &[
     "andar", "basement", "etage", "fl", "floor", "floors", "flr", "kat", "level", "levels", "lvl",
-    "piano", "piso", "planta", "sotano", "subsolo", "sótano", "étage",
+    "piano", "piso", "planta", "sotano", "subsolo", "sótano", "vån", "våning", "étage",
 ];
 
 /// Words that are the ground floor before a floor word: `Ground Floor`,
@@ -133,8 +139,8 @@ const ORDINAL_ENDINGS: &[&str] = &[
 ];
 
 /// Words between the numbers of several floors: `Ground & 1st Floor`,
-/// `1st and 2nd Floors`. Lowercase.
-const JOIN_WORDS: &[&str] = &["&", "+", "and", "e", "et", "y"];
+/// `1st and 2nd Floors`, Finnish `3. ja 4. krs`. Lowercase.
+const JOIN_WORDS: &[&str] = &["&", "+", "and", "e", "et", "ja", "och", "y"];
 
 /// Characters that end a word in addition to whitespace.
 fn is_separator(c: char) -> bool {
@@ -346,6 +352,13 @@ impl<'l> Parser<'l, '_> {
     fn value_before(&self, k: usize) -> Option<(usize, Before)> {
         let word = self.lower(k);
         if let Some(n) = ordinal(self.text(k), false) {
+            return Some((k, Before::Ordinal(n)));
+        }
+        // `2 krs.`, which Finnish writes `2. krs.`
+        if self.adjacent(k)
+            && matches!(self.lower(k + 1).as_str(), "krs" | "kerros")
+            && let Some(n) = ordinal(self.text(k), true)
+        {
             return Some((k, Before::Ordinal(n)));
         }
         if let Some(&(_, n)) = ORDINAL_WORDS.iter().find(|(w, _)| *w == word) {
@@ -652,6 +665,19 @@ mod tests {
         assert_eq!(values("Tokyu Plaza 9th floor, 5-2-1"), ["9"]);
         assert_eq!(values("1F, Fukuoka"), ["1"]);
         assert_eq!(values("Magasin Kyodo B1F"), ["-1"]);
+    }
+
+    #[test]
+    fn nordic() {
+        assert_eq!(texts("Yliopistonkatu 16 C, 2. krs"), ["2. krs"]);
+        assert_eq!(values("Länsiranta 10, 2.krs"), ["2"]);
+        assert_eq!(values("Linnoitustie 5, 3. krs."), ["3"]);
+        assert_eq!(values("Lönnrotinkatu 14, 2 krs."), ["2"]);
+        assert_eq!(values("Kalevantie 2 A-talo, 6 krs."), ["6"]);
+        assert_eq!(values("Mannerheimintie 5, 4. kerros"), ["4"]);
+        assert_eq!(values("Pärnu mnt 15, 2. korrus"), ["2"]);
+        assert_eq!(values("Storgatan 5, vån 2"), ["2"]);
+        assert_eq!(values("Hammareninkatu 2 B, 3. ja 4. krs"), ["3;4"]);
     }
 
     #[test]
