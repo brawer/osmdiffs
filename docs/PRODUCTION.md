@@ -452,22 +452,22 @@ v0.9.3 also `edits.pmtiles` and `edits-by-key.zip`. All runs below
 used the same UpCloud setup as above (6 CPUs, `--memory=8g`), with a
 250GiB scratch volume until v0.9.6 and 300GiB from v0.9.7 on. v0.9.2
 and v0.9.3 used the planet of 2026-11-23, v0.9.5 to v0.9.8 that of
-2026-11-30, v0.9.9 and v0.9.10 that of 2026-12-07, and v0.10.0 that
-of 2026-12-14. Per step, in minutes:
+2026-11-30, v0.9.9 and v0.9.10 that of 2026-12-07, v0.10.0 that of
+2026-12-14, and v0.10.1 that of 2026-12-21. Per step, in minutes:
 
-| Step | v0.9.2 (11-28) | v0.9.3 (12-02) | v0.9.5 (12-05) | v0.9.6 (12-06) | v0.9.7 (12-08) | v0.9.8 (12-10) | v0.9.9 (12-14) | v0.9.10 (12-17) | v0.10.0 (12-23) |
-|---|---|---|---|---|---|---|---|---|---|
-| `fetch_inputs` | 16 | 16 | 16 | 16 | 16 | 16 | 16 | 16 | 16 |
-| `import_osm` (`.prune` / `.assemble` / `.index`) | 73 | 68 (29 / 22 / 17) | 84 (38 / 29 / 18) | 86 (38 / 31 / 18) | 92 (38 / 28 / 17) | 81 (32 / 23 / 19) | 189 (50 / 25 / 17) | 129 (57 / 27 / 19) | 112 (46 / 22 / 19) |
-| `import_atp` | 10 | 10 | 11 | 12 | 10 | 13 | 11 | 11 | 12 |
-| `conflate` | 74 | 68 | 135 | 147 | 118 | 119 | 140 | 181 | 141 |
-| `render_conflated_overview` / `_detail` | 25 / 34 | 24 / 42 | 44 / 61 | 41 / 50 | 29 / 45 | 35 / 61 | 38 / 42 | 42 / 57 | 33 / 53 |
-| `join_conflated_tiles` | 38 | 30 | 48 | 45 | 42 | 37 | 44 | 45 | 38 |
-| `make_edits` | 35 | 36 | 30 | 29 | 29 | 42 | 39 | 36 | 56 |
-| edits tiles (`extract_`, `render_`, `join_edits_tiles`) | – | 48 | 89 | 85 | 95 | 86 | 83 | 96 | 76 |
-| `write_details` | – | – | – | – | – | – | – | – | 3 |
-| `build_edits_by_key` | – | 2 | 8 | 7 | 13 | 14 | 16 | 14 | 14 |
-| **Total** | **5h25m** | **6h02m** | **9h29m** | **9h18m** | **8h43m** | **9h08m** | **10h56m** | **11h11m** | **9h40m** |
+| Step | v0.9.2 (11-28) | v0.9.3 (12-02) | v0.9.5 (12-05) | v0.9.6 (12-06) | v0.9.7 (12-08) | v0.9.8 (12-10) | v0.9.9 (12-14) | v0.9.10 (12-17) | v0.10.0 (12-23) | v0.10.1 (12-27) |
+|---|---|---|---|---|---|---|---|---|---|---|
+| `fetch_inputs` | 16 | 16 | 16 | 16 | 16 | 16 | 16 | 16 | 16 | 16 |
+| `import_osm` (`.prune` / `.assemble` / `.index`) | 73 | 68 (29 / 22 / 17) | 84 (38 / 29 / 18) | 86 (38 / 31 / 18) | 92 (38 / 28 / 17) | 81 (32 / 23 / 19) | 189 (50 / 25 / 17) | 129 (57 / 27 / 19) | 112 (46 / 22 / 19) | 122 (47 / 23 / 18) |
+| `import_atp` | 10 | 10 | 11 | 12 | 10 | 13 | 11 | 11 | 12 | 11 |
+| `conflate` | 74 | 68 | 135 | 147 | 118 | 119 | 140 | 181 | 141 | 187 |
+| `render_conflated_overview` / `_detail` | 25 / 34 | 24 / 42 | 44 / 61 | 41 / 50 | 29 / 45 | 35 / 61 | 38 / 42 | 42 / 57 | 33 / 53 | – |
+| `join_conflated_tiles` | 38 | 30 | 48 | 45 | 42 | 37 | 44 | 45 | 38 | – |
+| `make_edits` | 35 | 36 | 30 | 29 | 29 | 42 | 39 | 36 | 56 | 12 |
+| edits tiles (`extract_`, `render_`, `join_edits_tiles`) | – | 48 | 89 | 85 | 95 | 86 | 83 | 96 | 76 | 74 |
+| `write_details` | – | – | – | – | – | – | – | – | 3 | 6 |
+| `build_edits_by_key` | – | 2 | 8 | 7 | 13 | 14 | 16 | 14 | 14 | 13 |
+| **Total** | **5h25m** | **6h02m** | **9h29m** | **9h18m** | **8h43m** | **9h08m** | **10h56m** | **11h11m** | **9h40m** | **7h35m** |
 
 From v0.9.7 on, `import_osm` also builds the street-name index
 (`.streets`, 8–9 minutes; 14–17 from v0.9.9 on), and from v0.9.9 on the
@@ -609,6 +609,46 @@ page faults with each step
   1.13GB in 185,616 blocks.
 
 The largest `rss_anon_bytes` was 1.3GiB, in `conflate.match`.
+
+**v0.10.1 took 7h35m, 2h05m less than v0.10.0**, on the planet of
+2026-12-21 and the same AllThePlaces run as v0.10.0 (2026-12-19). The
+release version was again `2026-12-21`, so, as in v0.9.9, the weekly
+spider comparisons didn't run and `make_edits` logged "not checking
+spider health" ([#1230](https://github.com/brawer/osmdiffs/issues/1230)).
+Steal stayed under 1.5% in every step.
+
+- The conflation map is gone
+  ([#1339](https://github.com/brawer/osmdiffs/pull/1339)): no
+  `render_conflated_*` and `join_conflated_tiles`, which took 128
+  minutes in v0.10.0, and no 2.49GB `conflated.pmtiles`. The slimmer
+  `edits.pmtiles` is 0.91GB, against 1.98GB.
+- `make_edits` took **12 minutes** instead of 56
+  ([#1334](https://github.com/brawer/osmdiffs/issues/1334)), with 25
+  minutes of CPU time against 71, for 1.6% more edits (2,098,934).
+- `conflate` went from 141 to **187 minutes**, and its CPU time from
+  510 to 758 minutes, on an equally quiet host. Matching, from
+  `conflate.departments: done` to `conflate.match: ATP features
+  without a matcher`, took 137 minutes against 94, for the same 7.5
+  million ATP features and 194 million candidates (193). It was 1.4–1.5
+  times slower evenly from start to end, so it's no one region but
+  something every feature pays, most likely the new address code
+  (the context's city, neighbourhood and postcode, the street
+  lookups). Learning `addr:state`, `addr:city` and now `addr:postcode`
+  from OSM took 5.9 minutes against 2.8. See
+  [#1368](https://github.com/brawer/osmdiffs/issues/1368).
+- `import_osm.streets` went from 17 to 24 minutes, as it now also
+  reads the houses of `associatedStreet` relations and builds the
+  house-number index for Japan.
+- `write_details` took 6 minutes against 3. `details.zip` grew from
+  1.13 to 1.26GB and from 185,616 to 194,920 blocks: the address
+  context with city, neighbourhood and postcode made the JSON of a
+  block 28% larger (50.9KB against 39.8KB on average), so the 64KB cap
+  now cuts 16% of the blocks short of 32 rows. Deflated, a block is
+  still small: 6.35KB on average (5.97), p99 9.7KB
+  ([#1324](https://github.com/brawer/osmdiffs/issues/1324)).
+
+The workdir peaked at 214.1GB (212.6GB in v0.10.0). The largest
+`rss_anon_bytes` was 1.8GiB, in `conflate.deletion_candidates`.
 
 **Memory:** the cgroup sits at its 8GiB limit with page cache in every
 run. The largest `rss_anon_bytes`, seen in `conflate.match`'s progress
