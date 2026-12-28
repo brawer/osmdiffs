@@ -53,6 +53,9 @@ pub(crate) struct TaiwaneseAddress<'a> {
     /// The house number in ASCII digits and without `號`, as in `41`,
     /// `33之1` or `209-1`, or several, separated by `;`, as in `85;87`.
     pub(crate) housenumber: String,
+    /// The part of the house number, as `6` of `276號之6`, which is a
+    /// part of number 276, unlike `276之6號`, a number of its own.
+    pub(crate) unit: Option<String>,
     /// The floor as written, as in `1樓` or `B1`, if the line gives it
     /// right after the house number.
     pub(crate) floor_text: Option<&'a str>,
@@ -150,8 +153,8 @@ fn is_number_separator(c: char) -> bool {
 /// The house numbers at the start of `s`, each a [one_number] with
 /// `號` after it, as in `41號`, `33之1號`, `276號之6` or `209-1號`, or
 /// several, as in `74號76號`, `85、87號` or `483, 485號`: in ASCII
-/// digits and without `號` (`41`, `33之1`, `276之6`), and their length
-/// in bytes. A number without `號` counts only before another one, so
+/// digits and without `號` (`41`, `33之1`), but `276號之6` as it is,
+/// and their length in bytes. A number without `號` counts only before another one, so
 /// `1` of `41號1樓` doesn't.
 fn house_numbers(s: &str) -> Option<(Vec<String>, usize)> {
     let mut numbers = Vec::new();
@@ -164,11 +167,12 @@ fn house_numbers(s: &str) -> Option<(Vec<String>, usize)> {
         let marked = s[at + spaces..].starts_with(['號', '号']);
         if marked {
             at += spaces + '號'.len_utf8();
-            // `276號之6`, as the import writes `276號之6` too.
+            // `276號之6`, a part of number 276, unlike `276之6號`, which
+            // is a number of its own.
             if let Some(rest) = s[at..].strip_prefix('之')
                 && let Some((more, more_len)) = number(rest)
             {
-                value.push('之');
+                value.push_str("號之");
                 value.push_str(&more);
                 at += '之'.len_utf8() + more_len;
             }
@@ -343,7 +347,15 @@ pub(crate) fn taiwanese_address(line: &str) -> Option<TaiwaneseAddress<'_>> {
         let Some((numbers, len)) = house_numbers(&line[at..]) else {
             continue;
         };
-        let housenumber = numbers.join(";");
+        // `276號之6`, a part of number 276, goes to `addr:unit`, as OSM's
+        // import has it: `276` and `6`.
+        let (housenumber, unit) = match numbers.as_slice() {
+            [one] => match one.split_once("號之") {
+                Some((number, unit)) => (number.to_string(), Some(unit.to_string())),
+                None => (one.clone(), None),
+            },
+            _ => (numbers.join(";"), None),
+        };
         if found.is_some() {
             return None;
         }
@@ -359,6 +371,7 @@ pub(crate) fn taiwanese_address(line: &str) -> Option<TaiwaneseAddress<'_>> {
             head: &line[..at],
             number_text: &line[at..end],
             housenumber,
+            unit,
             floor_text,
             floor,
         });
@@ -572,9 +585,16 @@ mod tests {
             numbers("新北市五股區工商路153號153-1號1樓").as_deref(),
             Some("153;153-1")
         );
+        let a = taiwanese_address("嘉義縣大埔鄉大埔村大埔276號之6壹樓").unwrap();
+        assert_eq!(a.housenumber, "276");
+        assert_eq!(a.unit.as_deref(), Some("6"));
+        assert_eq!(a.number_text, "276號之6");
+        let a = taiwanese_address("彰化縣埤頭鄉斗苑東路２之５號").unwrap();
+        assert_eq!(a.housenumber, "2之5");
+        assert_eq!(a.unit, None);
         assert_eq!(
-            numbers("嘉義縣大埔鄉大埔村大埔276號之6壹樓").as_deref(),
-            Some("276之6")
+            numbers("中山路179號之8、179號之9").as_deref(),
+            Some("179號之8;179號之9")
         );
         // `, 893` is a postcode, not a house number.
         let a = taiwanese_address("金門縣金城鎮民族路31號, 893 金門縣金城鎮").unwrap();

@@ -2986,7 +2986,8 @@ impl<'a> Streets<'a> {
     /// if `line` is written in Chinese order, as in
     /// `新北市新店區安康路三段41號1樓`: `addr:street` as OSM spells the
     /// street, with the lane and alley of the line (`暖暖街379巷`),
-    /// `addr:housenumber` without `號` (`41`, `33之1`) and `addr:floor`
+    /// `addr:housenumber` without `號` (`41`, `33之1`), `addr:unit` for a
+    /// part of a number (`6` of `276號之6`) and `addr:floor`
     /// (`1`, `B1`), as OSM Taiwan's shops write them; see
     /// [Streets::taiwanese_street]. [Lookup::NoStreet] if OSM doesn't
     /// have the street nearby; `None` if `line` isn't in Chinese order,
@@ -3016,6 +3017,17 @@ impl<'a> Streets<'a> {
         ];
         if !lane.is_empty() {
             c.taiwan_lane_added.fetch_add(1, Ordering::Relaxed);
+        }
+        // `6` of `276號之6`, unless ATP gives `addr:unit` itself, which
+        // then goes there, as for other units.
+        let atp_unit = atp
+            .tags
+            .iter()
+            .any(|(k, v)| k == "addr:unit" && !v.trim().is_empty());
+        if let Some(unit) = address.unit
+            && !atp_unit
+        {
+            tags.push(("addr:unit".to_string(), unit));
         }
         // As for other floors: ATP's own `addr:floor` stays, and a
         // floor of the line that differs stays unparsed.
@@ -5211,6 +5223,15 @@ mod tests {
                 ("addr:street", "暖暖街379巷")
             ])
         );
+        let (found, _) = address("暖暖街３７９巷33號之1", &[]).unwrap();
+        assert_eq!(
+            found,
+            tags(&[
+                ("addr:housenumber", "33"),
+                ("addr:street", "暖暖街379巷"),
+                ("addr:unit", "1"),
+            ])
+        );
         let (found, _) = address("暖暖街12巷5弄2號B1", &[]).unwrap();
         assert_eq!(
             found,
@@ -5227,7 +5248,7 @@ mod tests {
         // A street that OSM doesn't have nearby.
         assert_eq!(address("台北市中正區中正路1號", &[]), None);
         let get = |a: &AtomicU64| a.load(Ordering::Relaxed);
-        assert_eq!(get(&streets.counts.taiwan_found), 5);
+        assert_eq!(get(&streets.counts.taiwan_found), 6);
         assert_eq!(get(&streets.counts.taiwan_lane_added), 1);
         assert_eq!(get(&streets.counts.taiwan_no_street), 1);
     }
