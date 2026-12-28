@@ -3148,6 +3148,10 @@ was cut out of Germany with `osmium extract` by its bounding box.
 | North Rhine-Westphalia | 54,429 | 54,772 | 100 | 100 | 144 |
 | Bavaria | 67,669 | 68,142 | 129 | 168 | 176 |
 
+In Bavaria, the village rule above finds 2,060 addresses without a
+street (`addr:place`), against 52 in North Rhine-Westphalia, as
+expected where villages number their houses without streets.
+
 Most of the corners are Deutsche Post's post boxes, which have no OSM
 feature with an address to compare with. Of the newly found addresses
 whose matched OSM feature has `addr:street`, 224 of 326 agree with it
