@@ -16,14 +16,15 @@ S3 API with access keys doesn't work for reading it here; use `curl`:
 
 ```sh
 U=https://s3.pub1.infomaniak.cloud/object/v1/AUTH_94641c761a454e58b221b309701db850/osmdiffs-internal
-curl -s "$U?prefix=logs/"                      # list the logs, oldest first
+curl -s "$U?prefix=logs/osmdiffs-weekly-1"    # list the weekly logs, oldest first
 curl -s -o pipeline.log "$U/logs/osmdiffs-weekly-1798414200.log"
 head -1 pipeline.log | jq -r .fields.version  # v0.10.1
 ```
 
 A weekly run's id is `osmdiffs-weekly-<Unix time of the schedule>`, so
 the last entry of the list is the latest run, and the one before it
-last week's. The first record of each log names the pipeline version.
+last week's. Manual reruns are named `osmdiffs-weekly-rerun-<date>`, and
+the prefix above leaves them out. The first record of each log names the pipeline version.
 For example, v0.10.0 is `osmdiffs-weekly-1798043400` and v0.10.1 is
 `osmdiffs-weekly-1798414200`.
 
