@@ -55,12 +55,14 @@
 //!
 //! Units in a one-line address, such as `Shop 22` or `Ste 100`, go to
 //! `addr:unit` ([units]), unless ATP gives `addr:unit` itself; then
-//! ATP's goes there, without its unit word ([osm_unit]). In the US and
-//! Canada, units keep their word, in one spelling: `Ste 104` and ATP's
-//! `Suite 104` give `Suite 104` ([unit_labels]), so that the address can
-//! be formatted again
-//! ([brawer/osmdiffs#1294](https://github.com/brawer/osmdiffs/issues/1294)).
-//! There, a bare `#100` right after the address goes there too, as `100`
+//! ATP's goes there ([osm_unit]). Units keep their word, in one
+//! spelling per word and language: `Ste 104` and ATP's `Suite 104` give
+//! `Suite 104`, `LOJA 01` gives `Loja 01`, and `lokal 5` gives `lok. 5`
+//! ([unit_labels]), so that the address can be formatted again
+//! ([brawer/osmdiffs#1294](https://github.com/brawer/osmdiffs/issues/1294),
+//! [brawer/osmdiffs#1301](https://github.com/brawer/osmdiffs/issues/1301)).
+//! In the US and Canada, a bare `#100` right after the address goes
+//! there too, as `100`
 //! ([hash_units]), and in Canada the unit in front of a house number,
 //! as in `250-1765 Sprucewood Ave` ([canadian_unit_civic]).
 //! Several units, as in `Shop 7 & 8`, are separated by `;`. Floors,
@@ -628,7 +630,6 @@ impl<'a> Streets<'a> {
         let ll = s2::latlng::LatLng::from(CellID(atp.s2_cell_id));
         let code = country(ll.lng.deg(), ll.lat.deg());
         let code = code.as_ref().map_or("", |c| c.code());
-        let us_or_canada = matches!(code, "US" | "CA");
         // `250-1765 Sprucewood Ave`: unit 250 at number 1765.
         let mut civic_unit = None;
         if code == "CA"
@@ -638,8 +639,8 @@ impl<'a> Streets<'a> {
             civic_unit = Some(unit.to_string());
             *hn = number.to_string();
         }
-        // `Shop 22`, `Ste 100`: as written, without the word. In the US
-        // and Canada also `#100`.
+        // `Shop 22`, `Ste 100`: with the word, in one spelling. In the
+        // US and Canada also a bare `#100`.
         // `Bldg B`, `Tower 2`: the building of a site, without the word.
         if let Some(line) = line {
             let found = buildings(line, &used);
@@ -741,10 +742,9 @@ impl<'a> Streets<'a> {
                     }
                     None => {
                         used.extend(found.iter().map(|u| u.text));
-                        // `Unit 1 Wycombe Trade Park, Lincoln Road Unit 1`.
-                        // In the US and Canada with the unit's word:
-                        // `Suite 104` for `Ste 104`.
-                        let values = unit_labels(&found, us_or_canada);
+                        // `Unit 1 Wycombe Trade Park, Lincoln Road Unit 1`,
+                        // with the unit's word: `Suite 104` for `Ste 104`.
+                        let values = unit_labels(&found);
                         tags.push(("addr:unit".to_string(), values.join(";")));
                         tags.sort();
                         if !guessed.is_empty() {
@@ -756,15 +756,14 @@ impl<'a> Streets<'a> {
                 }
             }
         }
-        // ATP's own `addr:unit`, also without a line: `Suite 100` as
-        // `100`, as for the line's units, but as `Suite 100` in the US
-        // and Canada.
+        // ATP's own `addr:unit`, also without a line: `Ste. 100` as
+        // `Suite 100`, as for the line's units.
         if let Some((_, v)) = atp
             .tags
             .iter()
             .find(|(k, v)| k == "addr:unit" && !v.trim().is_empty())
         {
-            tags.push(("addr:unit".to_string(), osm_unit(v, us_or_canada)));
+            tags.push(("addr:unit".to_string(), osm_unit(v)));
             tags.sort();
         }
         // The unit in front of a Canadian house number, unless ATP or
@@ -5749,23 +5748,23 @@ mod tests {
         let line = |line| [("addr:street_address", line)];
         assert_eq!(
             unit(&line("Cnr Easton Rd & Golden Hwy, Shop 22, Evaton Mall")),
-            (Some("22".to_string()), vec!["Evaton Mall".to_string()])
+            (Some("Shop 22".to_string()), vec!["Evaton Mall".to_string()])
         );
         assert_eq!(
             unit(&line("123 Main St Ste 100")),
-            (Some("100".to_string()), vec![])
+            (Some("Suite 100".to_string()), vec![])
         );
         assert_eq!(
             unit(&line("Shop No. 7 & 8, 12 Main Street")),
-            (Some("7;8".to_string()), vec![])
+            (Some("Shop 7;Shop 8".to_string()), vec![])
         );
         assert_eq!(
             unit(&line("Unit 5, Suite 3, 12 Main Street")),
-            (Some("5;3".to_string()), vec![])
+            (Some("Unit 5;Suite 3".to_string()), vec![])
         );
         assert_eq!(
             unit(&line("Unit 1, 12 Main Street, Unit 1")),
-            (Some("1".to_string()), vec![])
+            (Some("Unit 1".to_string()), vec![])
         );
         assert_eq!(unit(&line("12 Main Street")), (None, vec![]));
         // ATP's own `addr:unit` stays. The line's unit is understood
@@ -5780,10 +5779,10 @@ mod tests {
             unit(&atp_unit("12 Main St, Shop L4", "l4")),
             (some("l4"), vec![])
         );
-        // ... without its unit word.
+        // ... with its unit word, in one spelling.
         assert_eq!(
-            unit(&atp_unit("12 Main St, Shop 4", "Shop 4")),
-            (some("4"), vec![])
+            unit(&atp_unit("12 Main St, Shop 4", "SHOP 4")),
+            (some("Shop 4"), vec![])
         );
         assert_eq!(
             unit(&atp_unit("12 Main St, Shop 7 & 8", "7;8")),
@@ -5791,7 +5790,7 @@ mod tests {
         );
         assert_eq!(
             unit(&atp_unit("12 Main St, Shop 7 & 8", "Shop 7 & 8")),
-            (some("7;8"), vec![])
+            (some("Shop 7;Shop 8"), vec![])
         );
         assert_eq!(
             unit(&atp_unit("12 Main St, Shop 4", "5")),
@@ -5804,15 +5803,15 @@ mod tests {
         // Also with no unit in the line, or no line at all.
         assert_eq!(
             unit(&atp_unit("12 Main St", "Suite 100")),
-            (some("100"), vec![])
+            (some("Suite 100"), vec![])
         );
         assert_eq!(
             unit(&[
                 ("addr:street", "Main St"),
                 ("addr:housenumber", "12"),
-                ("addr:unit", "Suite 100")
+                ("addr:unit", "Ste. 100")
             ]),
-            (some("100"), vec![])
+            (some("Suite 100"), vec![])
         );
         // A floor in ATP's `addr:unit` stays as written.
         assert_eq!(
@@ -5826,8 +5825,22 @@ mod tests {
             [
                 ("addr:housenumber".to_string(), "12".to_string()),
                 ("addr:street".to_string(), "Main Street".to_string()),
-                ("addr:unit".to_string(), "4".to_string()),
+                ("addr:unit".to_string(), "Shop 4".to_string()),
             ]
+        );
+        // Portuguese, Spanish and Polish units, each in one spelling
+        // (#1301).
+        assert_eq!(
+            unit(&line("12 Main Street, LOJA 01")),
+            (some("Loja 01"), vec![])
+        );
+        assert_eq!(
+            unit(&line("12 Main Street, Locales 3 y 4")),
+            (some("Local 3;Local 4"), vec![])
+        );
+        assert_eq!(
+            unit(&line("12 Main Street lok. U1")),
+            (some("lok. U1"), vec![])
         );
     }
 
@@ -5881,8 +5894,8 @@ mod tests {
             address(za, &line("121 Main St #100")),
             (s("121"), s(""), vec![s("#100")])
         );
-        // A unit word and `#` for the same unit. In the US and Canada,
-        // the unit keeps its word, in one spelling (#1294).
+        // A unit word and `#` for the same unit. The unit keeps its
+        // word, in one spelling (#1294).
         assert_eq!(
             address(us, &line("121 Main St Ste 100, #100")),
             (s("121"), s("Suite 100"), vec![])
@@ -5891,10 +5904,10 @@ mod tests {
             address(us, &line("121 Main St, Suite# 100")),
             (s("121"), s("Suite 100"), vec![])
         );
-        // ... but not elsewhere.
+        // ... and so elsewhere (#1301).
         assert_eq!(
             address(za, &line("121 Main St Ste 100")),
-            (s("121"), s("100"), vec![])
+            (s("121"), s("Suite 100"), vec![])
         );
         // In Canada, the unit in front of the house number.
         assert_eq!(

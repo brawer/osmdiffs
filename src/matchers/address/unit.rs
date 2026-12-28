@@ -506,34 +506,52 @@ pub(crate) fn canadian_unit_civic(housenumber: &str) -> Option<(&str, &str)> {
     Some((unit, number))
 }
 
-/// ATP's own `addr:unit`, as OSM would write it: the numbers of its
-/// units without the unit word, joined by `;` and without repeats,
-/// as [units] gives them for a line. `Suite 100` gives `100`, `Shop
-/// No. 7 & 8` gives `7;8`, `Unit 5, Suite 3` gives `5;3`, and `#4`
-/// gives `4`.
+/// ATP's own `addr:unit`, as OSM would write it: its units with their
+/// word in the one spelling of [DESIGNATORS], joined by `;` and without
+/// repeats, as [unit_labels] gives them for a line
+/// ([brawer/osmdiffs#1301](https://github.com/brawer/osmdiffs/issues/1301)).
+/// `Ste. 100` gives `Suite 100`, `Shop No. 7 & 8` gives `Shop 7;Shop
+/// 8`, `LOJA 01` gives `Loja 01`, and a bare `#4` gives `4`.
 /// Otherwise, as when there is no unit word (`100`, `7;8`), or when
 /// the value has more than its units (`Level 2, Shop 5`, `Suite 100
 /// Westfield`), the value is kept, trimmed, so that a floor or a
 /// building's name isn't lost
 /// ([brawer/osmdiffs#1207](https://github.com/brawer/osmdiffs/issues/1207)).
-pub(crate) fn osm_unit(value: &str, keep_words: bool) -> String {
-    parse_unit(value, keep_words).unwrap_or_else(|| value.trim().to_string())
+pub(crate) fn osm_unit(value: &str) -> String {
+    parse_unit(value, true).unwrap_or_else(|| value.trim().to_string())
 }
 
-/// The words of units that keep their word in `addr:unit` in the US
-/// and Canada, with the one spelling that they get there
-/// ([brawer/osmdiffs#1294](https://github.com/brawer/osmdiffs/issues/1294)):
-/// `Ste 104` and `Suite# 104` are `Suite 104`. The
+/// The words of units, with the one spelling that they get in
+/// `addr:unit`, per word and language: `Ste 104` and `Suite# 104` are
+/// `Suite 104`, `LOJA 01` and `Lj.01` are `Loja 01`, and `lokal 5` is
+/// `lok. 5`. The
 /// [addr:unit](https://wiki.openstreetmap.org/wiki/Key:addr:unit) wiki
 /// page allows the value as written locally, and with only the number
-/// a data user can't tell a suite from a room when formatting the
-/// address. Lowercase.
+/// a data user can't tell a suite from a shop or a room when
+/// formatting the address
+/// ([brawer/osmdiffs#1294](https://github.com/brawer/osmdiffs/issues/1294),
+/// [brawer/osmdiffs#1301](https://github.com/brawer/osmdiffs/issues/1301)).
+/// The spellings are the most common ones of `addr:unit` in taginfo,
+/// 2026-12-28: `Loja` 1,525 against `loja` 35, `Sala` 262 against 16,
+/// `Local` 583 against 108 and `LOCAL` 26, `Flat` 368 against 22.
+/// Québec writes `bureau` in lowercase, as French writes `rue`, and
+/// Polish addresses `lok.`, as the lines of AllThePlaces do. Lowercase.
 const DESIGNATORS: &[(&str, &str)] = &[
     ("apartment", "Apartment"),
     ("apt", "Apartment"),
-    ("bureau", "Bureau"),
+    ("bureau", "bureau"),
+    ("flat", "Flat"),
+    ("lj", "Loja"),
+    ("local", "Local"),
+    ("locales", "Local"),
+    ("loja", "Loja"),
+    ("lojas", "Loja"),
+    ("lok", "lok."),
+    ("lokal", "lok."),
     ("rm", "Room"),
     ("room", "Room"),
+    ("sala", "Sala"),
+    ("salas", "Sala"),
     ("shop", "Shop"),
     ("shops", "Shop"),
     ("space", "Space"),
@@ -549,8 +567,8 @@ const DESIGNATORS: &[(&str, &str)] = &[
 
 /// The word that `text`, a unit as written, starts with, in the one
 /// spelling of [DESIGNATORS]: `Suite` for `Ste 104`, `STE B`, `Ste104`
-/// or `Suite# 5`. `None` for a bare unit, such as `#100` or `200`, and
-/// for words without a spelling of their own, such as `Loja`.
+/// or `Suite# 5`, `Loja` for `LJ14`. `None` for a bare unit, such as
+/// `#100` or `200`.
 pub(crate) fn designator(text: &str) -> Option<&'static str> {
     DESIGNATORS
         .iter()
@@ -564,10 +582,16 @@ pub(crate) fn designator(text: &str) -> Option<&'static str> {
 }
 
 /// The values of `found` for `addr:unit`, each once: the numbers as
-/// written, with the unit's word before them if `keep_words` and it has
-/// one of [DESIGNATORS] (`Suite 104`). A number given twice, as in `Ste
-/// 100, #100`, is kept once, with its word if one of them has it.
-pub(crate) fn unit_labels(found: &[Unit], keep_words: bool) -> Vec<String> {
+/// written, with the unit's word before them if it has one of
+/// [DESIGNATORS] (`Suite 104`, `Shop 7` and `Shop 8` for `Shop 7 & 8`).
+/// A number given twice, as in `Ste 100, #100`, is kept once, with its
+/// word if one of them has it.
+pub(crate) fn unit_labels(found: &[Unit]) -> Vec<String> {
+    labels(found, true)
+}
+
+/// [unit_labels], or only the numbers if not `keep_words`.
+fn labels(found: &[Unit], keep_words: bool) -> Vec<String> {
     let mut out: Vec<(&str, String)> = Vec::new();
     for unit in found {
         let word = designator(unit.text).filter(|_| keep_words);
@@ -618,7 +642,7 @@ fn parse_unit(value: &str, keep_words: bool) -> Option<String> {
     if !only_units {
         return None;
     }
-    Some(unit_labels(&found, keep_words).join(";"))
+    Some(labels(&found, keep_words).join(";"))
 }
 
 #[cfg(test)]
@@ -889,36 +913,39 @@ mod tests {
 
     #[test]
     fn atp_units() {
-        assert_eq!(osm_unit("Suite 100", false), "100");
-        // In the US and Canada, with the word in one spelling (#1294).
-        assert_eq!(osm_unit("Ste. 100", true), "Suite 100");
-        assert_eq!(osm_unit("Shop No. 7 & 8", true), "Shop 7;Shop 8");
-        assert_eq!(osm_unit("#160", true), "160");
-        assert_eq!(osm_unit("160", true), "160");
-        assert_eq!(osm_unit("Loja 3", true), "3");
-        assert_eq!(osm_unit(" Ste. 100 ", false), "100");
-        assert_eq!(osm_unit("Shop 4", false), "4");
-        assert_eq!(osm_unit("Shop No. 7 & 8", false), "7;8");
-        assert_eq!(osm_unit("Unit 5, Suite 3", false), "5;3");
-        assert_eq!(osm_unit("Unit 5 and Unit 6", false), "5;6");
-        assert_eq!(osm_unit("Unit 1, Unit 1", false), "1");
-        assert_eq!(osm_unit("LOJA 01", false), "01");
-        assert_eq!(osm_unit("Loja3", false), "3");
-        // No unit word: kept as is.
-        assert_eq!(osm_unit("100", false), "100");
-        assert_eq!(osm_unit("L48", false), "L48");
-        assert_eq!(osm_unit("7;8", false), "7;8");
-        assert_eq!(osm_unit("#4", false), "4");
-        assert_eq!(osm_unit("#5 & 6", false), "5;6");
-        assert_eq!(osm_unit("#I-J", false), "#I-J");
-        assert_eq!(osm_unit("Level 2", false), "Level 2");
+        // With the word in one spelling (#1294, #1301).
+        assert_eq!(osm_unit("Suite 100"), "Suite 100");
+        assert_eq!(osm_unit("Ste. 100"), "Suite 100");
+        assert_eq!(osm_unit(" Ste. 100 "), "Suite 100");
+        assert_eq!(osm_unit("Shop 4"), "Shop 4");
+        assert_eq!(osm_unit("Shop No. 7 & 8"), "Shop 7;Shop 8");
+        assert_eq!(osm_unit("Unit 5, Suite 3"), "Unit 5;Suite 3");
+        assert_eq!(osm_unit("Unit 5 and Unit 6"), "Unit 5;Unit 6");
+        assert_eq!(osm_unit("Unit 1, Unit 1"), "Unit 1");
+        assert_eq!(osm_unit("Loja 3"), "Loja 3");
+        assert_eq!(osm_unit("LOJA 01"), "Loja 01");
+        assert_eq!(osm_unit("Loja3"), "Loja 3");
+        assert_eq!(osm_unit("Lj.213"), "Loja 213");
+        assert_eq!(osm_unit("SALA 07"), "Sala 07");
+        assert_eq!(osm_unit("Locales 3 y 4"), "Local 3;Local 4");
+        assert_eq!(osm_unit("lok. U1"), "lok. U1");
+        assert_eq!(osm_unit("Lokal 6"), "lok. 6");
+        assert_eq!(osm_unit("Bureau 8"), "bureau 8");
+        assert_eq!(osm_unit("Flat 2"), "Flat 2");
+        // No unit word: kept as is, or bare.
+        assert_eq!(osm_unit("100"), "100");
+        assert_eq!(osm_unit("160"), "160");
+        assert_eq!(osm_unit("L48"), "L48");
+        assert_eq!(osm_unit("7;8"), "7;8");
+        assert_eq!(osm_unit("#4"), "4");
+        assert_eq!(osm_unit("#160"), "160");
+        assert_eq!(osm_unit("#5 & 6"), "5;6");
+        assert_eq!(osm_unit("#I-J"), "#I-J");
+        assert_eq!(osm_unit("Level 2"), "Level 2");
         // More than units: kept, so that nothing is lost.
-        assert_eq!(osm_unit("Level 2, Shop 5", false), "Level 2, Shop 5");
-        assert_eq!(
-            osm_unit("Suite 100 Westfield", false),
-            "Suite 100 Westfield"
-        );
-        assert_eq!(osm_unit("", false), "");
+        assert_eq!(osm_unit("Level 2, Shop 5"), "Level 2, Shop 5");
+        assert_eq!(osm_unit("Suite 100 Westfield"), "Suite 100 Westfield");
+        assert_eq!(osm_unit(""), "");
     }
 
     #[test]
@@ -963,20 +990,46 @@ mod tests {
         assert_eq!(designator("Spc 7"), Some("Space"));
         assert_eq!(designator("#100"), None);
         assert_eq!(designator("200"), None);
-        assert_eq!(designator("Loja 3"), None);
+        assert_eq!(designator("Loja 3"), Some("Loja"));
+        assert_eq!(designator("LJ14"), Some("Loja"));
+        assert_eq!(designator("Lj.213/214"), Some("Loja"));
+        assert_eq!(designator("SALA 07"), Some("Sala"));
+        assert_eq!(designator("Locales 3 y 4"), Some("Local"));
+        assert_eq!(designator("Local2145"), Some("Local"));
+        assert_eq!(designator("lok. U1"), Some("lok."));
+        assert_eq!(designator("LOK.U25 i U26"), Some("lok."));
+        assert_eq!(designator("Lokal 6"), Some("lok."));
+        assert_eq!(designator("bureau 8"), Some("bureau"));
+        assert_eq!(designator("Flat 4"), Some("Flat"));
+        assert_eq!(designator("Localidad 5"), None);
         assert_eq!(designator("Stevens"), None);
     }
 
     #[test]
     fn labels() {
-        let labels = |line: &str, keep: bool| unit_labels(&units(line, &[]), keep);
-        assert_eq!(labels("123 Main St Ste 100", true), ["Suite 100"]);
-        assert_eq!(labels("123 Main St Ste 100", false), ["100"]);
-        assert_eq!(labels("Shop no. 7 & 8", true), ["Shop 7", "Shop 8"]);
-        assert_eq!(labels("Unit 5, Suite 3", true), ["Unit 5", "Suite 3"]);
+        let labels = |line: &str| unit_labels(&units(line, &[]));
+        assert_eq!(labels("123 Main St Ste 100"), ["Suite 100"]);
+        assert_eq!(labels("Shop no. 7 & 8"), ["Shop 7", "Shop 8"]);
+        assert_eq!(labels("Unit 5, Suite 3"), ["Unit 5", "Suite 3"]);
+        // Outside the US and Canada too (#1301).
+        assert_eq!(
+            labels("Cnr Easton Rd & Golden Hwy, Shop 22, Evaton Mall"),
+            ["Shop 22"]
+        );
+        assert_eq!(labels("Unit 4a Bradley Park"), ["Unit 4a"]);
+        assert_eq!(labels("Av. Paulista, 1000, LOJA 01"), ["Loja 01"]);
+        assert_eq!(labels("Lj.213 Coimbra Shopping"), ["Loja 213"]);
+        assert_eq!(labels("Sala 02 - Av. Gustavo Paiva, 5395"), ["Sala 02"]);
+        assert_eq!(labels("Locales 3 y 4"), ["Local 3", "Local 4"]);
+        assert_eq!(labels("ul. Długa 12 lok. U1"), ["lok. U1"]);
+        assert_eq!(
+            labels("UL. TUKANÓW 10 LOK.U25 i U26."),
+            ["lok. U25", "lok. U26"]
+        );
+        assert_eq!(labels("1000 rue Sherbrooke, bureau 8"), ["bureau 8"]);
         // The same unit twice.
         assert_eq!(
-            labels("Unit 1 Wycombe Trade Park, Lincoln Road Unit 1", true),
+            labels("Unit 1 Wycombe Trade Park, Lincoln Road Unit 1"),
             ["Unit 1"]
         );
         let found = [
@@ -989,6 +1042,11 @@ mod tests {
                 values: vec!["100"],
             },
         ];
-        assert_eq!(unit_labels(&found, true), ["Suite 100"]);
+        assert_eq!(unit_labels(&found), ["Suite 100"]);
+        let found = [Unit {
+            text: "#100",
+            values: vec!["100"],
+        }];
+        assert_eq!(unit_labels(&found), ["100"]);
     }
 }
