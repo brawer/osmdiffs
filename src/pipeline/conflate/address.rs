@@ -110,17 +110,18 @@ use super::evidence::house_number;
 use super::post_boxes::PostBoxCounts;
 use super::warning::{Warning, osm_element};
 use crate::matchers::address::{
-    Crossing, NoNumber, Parcel, SplitAddress, TailKind, bare_name, bare_units, block_number,
-    buildings, canadian_unit_civic, compound_key, directions, district_start, estate_key,
-    explicit_numbers, floors, greek_key, greek_street_within, hash_units, highway, japanese_key,
-    letter_before_street, loose_key, mend_turkish_street, microdistrict_key, named_floors,
-    neighbourhood_base, neighbourhood_key, number_and_street, only_directions, osm_house_number,
-    osm_postcode, osm_unit, postcodes, ref_key, ref_keys, road_names, same_french_street,
-    same_greek_street, same_microdistrict, several_numbers, short_numbers, split_street_address,
-    split_two_streets, street_base, street_before_tail, street_number_head, street_side,
-    street_without_number, tail_units, tidy_milestone, turkish_neighbourhood, turkish_title_case,
-    unit_labels, unit_tail, units, unparsed, untyped_street, village_key, with_letter,
-    without_city, without_lieu_dit, without_particles, without_street_type,
+    Crossing, NoNumber, Parcel, SplitAddress, TailKind, austrian_door, austrian_doors, bare_name,
+    bare_units, block_number, buildings, canadian_unit_civic, compound_key, directions,
+    district_start, estate_key, explicit_numbers, floors, greek_key, greek_street_within,
+    hash_units, highway, japanese_key, letter_before_street, loose_key, mend_turkish_street,
+    microdistrict_key, named_floors, neighbourhood_base, neighbourhood_key, number_and_street,
+    only_directions, osm_house_number, osm_postcode, osm_unit, postcodes, ref_key, ref_keys,
+    road_names, same_french_street, same_greek_street, same_microdistrict, several_numbers,
+    short_numbers, split_street_address, split_two_streets, street_base, street_before_tail,
+    street_number_head, street_side, street_without_number, tail_units, tidy_milestone,
+    turkish_neighbourhood, turkish_title_case, unit_labels, unit_tail, units, unparsed,
+    untyped_street, village_key, with_letter, without_city, without_lieu_dit, without_particles,
+    without_street_type,
 };
 use crate::matchers::address::{
     czech_numbers, number_then_village, same_czech_street, strip_conscription_marker,
@@ -452,6 +453,10 @@ pub(super) struct Counts {
     /// Found from a one-line address that names a unit, with
     /// `addr:unit` ([units]).
     unit: AtomicU64,
+    /// Found in Austria from a one-line address that names a door
+    /// (`Top 16A`), or with ATP's `addr:unit` or `addr:door` being one,
+    /// with `addr:door` ([austrian_doors]).
+    door: AtomicU64,
     /// ... where ATP gives an `addr:unit` of its own that doesn't name
     /// all of the line's units.
     unit_atp_other: AtomicU64,
@@ -683,6 +688,41 @@ impl<'a> Streets<'a> {
             civic_unit = Some(unit.to_string());
             *hn = number.to_string();
         }
+        // `Top 16A`: in Austria, the door, as `addr:door` with only its
+        // number; see [austrian_doors]. ATP's own `addr:door`, or an
+        // `addr:unit` that is a door (`Top 3`), wins, and a door of the
+        // line that it doesn't name stays unparsed.
+        let mut atp_unit_is_door = false;
+        if code == "AT" {
+            let atp_tag = |key: &str| {
+                atp.tags
+                    .iter()
+                    .find(|(k, v)| k == key && !v.trim().is_empty())
+                    .map(|(_, v)| v.trim())
+            };
+            let unit_door = atp_tag("addr:unit").and_then(austrian_door);
+            atp_unit_is_door = unit_door.is_some();
+            let given = atp_tag("addr:door").or(unit_door);
+            let found = line.map_or_else(Vec::new, |line| austrian_doors(line, &used));
+            let mut values: Vec<&str> = Vec::new();
+            for door in &found {
+                let value = door.values[0];
+                if given.is_none_or(|g| g.eq_ignore_ascii_case(value)) {
+                    used.push(door.text);
+                    if !values.iter().any(|v| v.eq_ignore_ascii_case(value)) {
+                        values.push(value);
+                    }
+                }
+            }
+            let door = given
+                .map(str::to_string)
+                .or_else(|| (!values.is_empty()).then(|| values.join(";")));
+            if let Some(door) = door {
+                c.door.fetch_add(1, Ordering::Relaxed);
+                tags.push(("addr:door".to_string(), door));
+                tags.sort();
+            }
+        }
         // `Shop 22`, `Ste 100`: with the word, in one spelling. In the
         // US and Canada also a bare `#100`.
         // `Bldg B`, `Tower 2`: the building of a site, without the word.
@@ -762,6 +802,7 @@ impl<'a> Streets<'a> {
                     .tags
                     .iter()
                     .find(|(k, v)| k == "addr:unit" && !v.trim().is_empty())
+                    .filter(|_| !atp_unit_is_door)
                     .map(|(_, v)| unit_values(v));
                 match atp_unit {
                     // ATP's own `addr:unit` stays. A unit of the line
@@ -806,6 +847,7 @@ impl<'a> Streets<'a> {
             .tags
             .iter()
             .find(|(k, v)| k == "addr:unit" && !v.trim().is_empty())
+            && !atp_unit_is_door
         {
             tags.push(("addr:unit".to_string(), osm_unit(v)));
             tags.sort();
@@ -3508,6 +3550,7 @@ impl<'a> Streets<'a> {
             milestone_cross = get(&c.milestone_cross),
             three_streets = get(&c.three_streets),
             unit = get(&c.unit),
+            door = get(&c.door),
             unit_atp_other = get(&c.unit_atp_other),
             unit_guessed = get(&c.unit_guessed),
             building = get(&c.building),
@@ -6567,6 +6610,105 @@ mod tests {
     }
 
     #[test]
+    fn test_austrian_doors() {
+        let dir = tempfile::tempdir().unwrap();
+        // Vienna, and Munich for a place outside Austria.
+        let (wien, muc) = ((48.2, 16.37), (48.14, 11.58));
+        let mut rows = Vec::new();
+        for (lat, lng) in [wien, muc] {
+            rows.push((lat, lng, "Wiener Straße", "Wiener Straße"));
+        }
+        let streets = Streets::new(Some(table(dir.path(), &rows)), None);
+        let address = |at: (f64, f64), tags: &[(&str, &str)]| {
+            let a = streets
+                .address(&place(at.0, at.1, tags), None::<std::iter::Empty<_>>)
+                .unwrap_or_else(|| panic!("not found: {tags:?}"));
+            let tag = |key: &str| {
+                a.tags
+                    .iter()
+                    .find(|(k, _)| k == key)
+                    .map(|(_, v)| v.clone())
+                    .unwrap_or_default()
+            };
+            let unparsed: Vec<String> = a.unparsed.iter().map(|u| u.text.clone()).collect();
+            (
+                format!(
+                    "{} {} door={} unit={}",
+                    tag("addr:housenumber"),
+                    tag("addr:street"),
+                    tag("addr:door"),
+                    tag("addr:unit")
+                ),
+                unparsed,
+            )
+        };
+        let s = |v: &str| v.to_string();
+        let line = |at, line: &str| address(at, &[("addr:street_address", line)]);
+        assert_eq!(
+            line(wien, "Wiener Straße 3 Top 16A"),
+            (s("3 Wiener Straße door=16A unit="), vec![])
+        );
+        assert_eq!(
+            line(wien, "Wiener Straße 3/Top 4"),
+            (s("3 Wiener Straße door=4 unit="), vec![])
+        );
+        assert_eq!(
+            line(wien, "Wiener Straße 3 (TOP 12)"),
+            (s("3 Wiener Straße door=12 unit="), vec![])
+        );
+        // ATP's own `addr:unit`, if it is a door, goes to `addr:door`.
+        assert_eq!(
+            address(
+                wien,
+                &[
+                    ("addr:street_address", "Wiener Straße 3"),
+                    ("addr:unit", "Top 7")
+                ]
+            ),
+            (s("3 Wiener Straße door=7 unit="), vec![])
+        );
+        assert_eq!(
+            address(
+                wien,
+                &[
+                    ("addr:street_address", "Wiener Straße 3 Top 7"),
+                    ("addr:unit", "Top 7")
+                ]
+            ),
+            (s("3 Wiener Straße door=7 unit="), vec![])
+        );
+        // ATP's own door wins; a door of the line that differs stays
+        // unparsed.
+        assert_eq!(
+            address(
+                wien,
+                &[
+                    ("addr:street_address", "Wiener Straße 3 Top 8"),
+                    ("addr:door", "9")
+                ]
+            ),
+            (s("3 Wiener Straße door=9 unit="), vec![s("Top 8")])
+        );
+        // Other units stay.
+        assert_eq!(
+            address(
+                wien,
+                &[
+                    ("addr:street_address", "Wiener Straße 3"),
+                    ("addr:unit", "5")
+                ]
+            ),
+            (s("3 Wiener Straße door= unit=5"), vec![])
+        );
+        // Not outside Austria.
+        assert_eq!(
+            line(muc, "Wiener Straße 3 Top 16A"),
+            (s("3 Wiener Straße door= unit="), vec![s("Top 16A")])
+        );
+        assert_eq!(streets.counts.door.load(Ordering::Relaxed), 6);
+    }
+
+    #[test]
     fn test_german_speaking_gaps() {
         // https://github.com/brawer/osmdiffs/issues/1306
         let dir = tempfile::tempdir().unwrap();
@@ -6613,7 +6755,7 @@ mod tests {
         // Text after the house number, without a comma.
         assert_eq!(
             line(wien, "Wiener Straße 3 Top 16A"),
-            Some((s("3 Wiener Straße corner="), vec![s("Top 16A")]))
+            Some((s("3 Wiener Straße corner="), vec![]))
         );
         assert_eq!(
             line(ddorf, "Schadowstrasse 84 40212 Duesseldorf"),
