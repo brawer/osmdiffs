@@ -63,7 +63,7 @@ pub(crate) use side::{base as street_base, directions, only_directions, side as 
 pub(crate) use split::{SplitAddress, split_street_address};
 pub(crate) use tail::{TailKind, tail_units, unit_tail};
 pub(crate) use taiwanese::{
-    taiwanese_address, taiwanese_key, taiwanese_neighbourhood, taiwanese_place_in,
+    ascii_number, taiwanese_address, taiwanese_key, taiwanese_neighbourhood, taiwanese_place_in,
     taiwanese_street_in,
 };
 pub(crate) use turkish::{

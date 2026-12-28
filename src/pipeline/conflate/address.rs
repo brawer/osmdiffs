@@ -127,13 +127,14 @@ use crate::matchers::address::{
     without_street_type,
 };
 use crate::matchers::address::{
+    ascii_number, taiwanese_address, taiwanese_neighbourhood, taiwanese_place_in,
+    taiwanese_street_in,
+};
+use crate::matchers::address::{
     czech_numbers, number_then_village, same_czech_street, strip_conscription_marker,
 };
 use crate::matchers::address::{
     finnish_apartment, nordic_street_without_number, two_streets, without_estonian_street_type,
-};
-use crate::matchers::address::{
-    taiwanese_address, taiwanese_neighbourhood, taiwanese_place_in, taiwanese_street_in,
 };
 use crate::matchers::street::{
     StreetWords, has_shortened_words, is_unspaced, match_key, name_words,
@@ -568,6 +569,10 @@ pub(super) struct Counts {
     taiwan_city: AtomicU64,
     /// ... or the district.
     taiwan_district: AtomicU64,
+    /// ... or the village.
+    taiwan_hamlet: AtomicU64,
+    /// ... and the neighbourhood (`鄰`) right after the village.
+    taiwan_neighbourhood: AtomicU64,
     /// A neighbourhood was found, and the matched OSM feature has the
     /// same `addr:neighbourhood`.
     osm_same_neighbourhood: AtomicU64,
@@ -3350,26 +3355,50 @@ impl<'a> Streets<'a> {
             ("addr:housenumber".to_string(), address.housenumber),
             (key.to_string(), value),
         ];
-        // `新北市` and `新店區`, the city or county and the district
-        // that the feature lies in, as their units in OSM are named
-        // (`臺北市` for `台北市`), if the line names them; ATP's own
-        // `addr:city` and `addr:district` stay.
-        for (key, level, counter) in [
-            ("addr:city", 4, &c.taiwan_city),
-            ("addr:district", 7, &c.taiwan_district),
+        // `新北市`, `新店區` and `安康里`, the city or county, the
+        // district and the village that the feature lies in, as their
+        // units in OSM are named (`臺北市` for `台北市`), if the line
+        // names them; ATP's own `addr:city`, `addr:district` and
+        // `addr:hamlet` stay. Districts of special municipalities and
+        // cities (`區`) are at `admin_level=7`, those of counties (`鄉`,
+        // `鎮`, `市`) at 8; villages (`里`, `村`) at 9.
+        let prefix = &head[..start];
+        let given = |key: &str| {
+            atp.tags
+                .iter()
+                .any(|(k, v)| k == key && !v.trim().is_empty())
+        };
+        let mut village = None;
+        for (key, levels, counter) in [
+            ("addr:city", &[4][..], &c.taiwan_city),
+            ("addr:district", &[7, 8][..], &c.taiwan_district),
+            ("addr:hamlet", &[9][..], &c.taiwan_hamlet),
         ] {
-            let Some((text, name)) = self.taiwanese_unit(atp, &head[..start], level) else {
+            let Some((text, name)) = self.taiwanese_unit(atp, prefix, levels) else {
                 continue;
             };
             counter.fetch_add(1, Ordering::Relaxed);
             used.push(text);
-            let given = atp
-                .tags
-                .iter()
-                .any(|(k, v)| k == key && !v.trim().is_empty());
-            if !given {
+            if key == "addr:hamlet" {
+                village = Some(text);
+            }
+            if !given(key) {
                 tags.push((key.to_string(), name));
             }
+        }
+        // `15` of `15鄰`, the neighbourhood of the village, right after a
+        // village that OSM confirms, as the import writes it in
+        // `addr:neighbourhood`. OSM maps no boundaries for these.
+        if let Some(village) = village
+            && let Some(text) = taiwanese_neighbourhood(prefix)
+            && prefix[..prefix.len() - text.len()]
+                .trim_end()
+                .ends_with(village)
+            && !given("addr:neighbourhood")
+            && !ascii_number(text).is_empty()
+        {
+            c.taiwan_neighbourhood.fetch_add(1, Ordering::Relaxed);
+            tags.push(("addr:neighbourhood".to_string(), ascii_number(text)));
         }
         // `6` of `276號之6`, unless ATP gives `addr:unit` itself, which
         // then goes there, as for other units.
@@ -3404,25 +3433,26 @@ impl<'a> Streets<'a> {
         Some(Lookup::Found(tags))
     }
 
-    /// The unit of Taiwan at `level` that `atp` lies in, if `prefix`,
-    /// the line before the street, names it, as [taiwanese_place_in]
-    /// compares them, by its `name` or a name in one language: the
-    /// slice of `prefix` that names it, and its `name`. At level 4, the
-    /// special municipality, county or city (`臺北市`, `彰化縣`); at
-    /// level 7, the district (`區`, `鄉`, `鎮` or `市`).
+    /// The unit of Taiwan at one of `levels` that `atp` lies in, if
+    /// `prefix`, the line before the street, names it, as
+    /// [taiwanese_place_in] compares them, by its `name` or a name in
+    /// one language: the slice of `prefix` that names it, and its
+    /// `name`. At level 4, the special municipality, county or city
+    /// (`臺北市`, `彰化縣`); at 7 and 8, the district (`區`, `鄉`, `鎮`
+    /// or `市`); at 9, the village (`里`, `村`).
     fn taiwanese_unit<'p>(
         &self,
         atp: &Place,
         prefix: &'p str,
-        level: u8,
+        levels: &[u8],
     ) -> Option<(&'p str, String)> {
         let admin = self.admin.as_ref()?;
         let ll = s2::latlng::LatLng::from(CellID(atp.s2_cell_id));
         let mut stats = AdminLookupStats::default();
         for unit in admin.units_at(ll.lat.deg(), ll.lng.deg(), &mut stats) {
-            if unit.admin_level() != Some(level) {
+            let Some(level) = unit.admin_level().filter(|l| levels.contains(l)) else {
                 continue;
-            }
+            };
             let names = std::iter::once(unit.name()).chain(unit.localized_names().map(|(_, n)| n));
             for name in names {
                 if let Some((start, end)) = taiwanese_place_in(prefix, name, level < 7) {
@@ -3758,6 +3788,8 @@ impl<'a> Streets<'a> {
             taiwan_no_street = get(&c.taiwan_no_street),
             taiwan_city = get(&c.taiwan_city),
             taiwan_district = get(&c.taiwan_district),
+            taiwan_hamlet = get(&c.taiwan_hamlet),
+            taiwan_neighbourhood = get(&c.taiwan_neighbourhood),
             japan_no_numbers = get(&c.japan_no_numbers),
             japan_no_district = get(&c.japan_no_district),
             japan_found_short = get(&c.japan_found_short),

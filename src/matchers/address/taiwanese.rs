@@ -567,6 +567,14 @@ pub(crate) fn taiwanese_place_in(prefix: &str, name: &str, more: bool) -> Option
     None
 }
 
+/// The number in `s`, as `15` in `１５鄰`: its digits, ASCII or
+/// full-width, in ASCII without leading zeros; empty if it has none
+/// but zeros.
+pub(crate) fn ascii_number(s: &str) -> String {
+    let digits: String = s.chars().filter_map(digit).collect();
+    digits.trim_start_matches('0').to_string()
+}
+
 /// The neighbourhood of a village at the end of `prefix`, the line
 /// before the street, as in `15鄰` of `桃園市桃園區中平里15鄰`.
 pub(crate) fn taiwanese_neighbourhood(prefix: &str) -> Option<&str> {
@@ -726,6 +734,9 @@ mod tests {
         assert_eq!(taiwanese_neighbourhood("中平里１５鄰 "), Some("１５鄰"));
         assert_eq!(taiwanese_neighbourhood("桃園市桃園區"), None);
         assert_eq!(taiwanese_neighbourhood("鄰"), None);
+        assert_eq!(ascii_number("１５鄰"), "15");
+        assert_eq!(ascii_number("05鄰"), "5");
+        assert_eq!(ascii_number("0鄰"), "");
     }
 
     #[test]
