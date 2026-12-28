@@ -636,6 +636,20 @@ Steal stayed under 1.5% in every step.
   lookups). Learning `addr:state`, `addr:city` and now `addr:postcode`
   from OSM took 5.9 minutes against 2.8. See
   [#1368](https://github.com/brawer/osmdiffs/issues/1368).
+
+  Most of the extra time was kernel time, not our code: `conflate`'s
+  `cpu_system_seconds` went from 15,596 to 26,990 (260 → 450
+  minutes), and `cpu_user_seconds` only from 15,023 to 18,550. Major
+  page faults stayed at 1.08 million. The image is a static musl
+  binary, and musl's `malloc` hands freed memory back to the kernel
+  so eagerly that every allocation can cost page faults, so the new
+  address code's extra allocations cost far more in the kernel than
+  in the code itself. On Île-de-France with AllThePlaces of
+  2026-12-19, a musl build of v0.10.1 took 249 seconds for the match
+  loop, with 631 s user and 309 s system time; with mimalloc as the
+  global allocator, it took 28 seconds, with 187 s user and 5 s
+  system time, and wrote the same `conflated.parquet`. A glibc build
+  took 28 seconds too. From v0.10.2 on, the binary uses mimalloc.
 - `import_osm.streets` went from 17 to 24 minutes, as it now also
   reads the houses of `associatedStreet` relations and builds the
   house-number index for Japan.
