@@ -655,7 +655,10 @@ Africa` or `Suisse`; and any value of the feature's `addr:postcode`,
 `addr:city=Madrid` has an empty `unparsed`, but without those tags,
 `28013 Madrid` is unparsed. A postcode or city in the line is thus
 flagged until we split those too; see "What we didn't parse" in the
-note on address formats.
+note on address formats. The names of places around the feature don't
+count as unparsed either. Japanese addresses write them one after the
+other, as in `静岡県袋井市上山梨４丁目１番１号`, where `静岡県袋井市` is the
+prefecture and the city.
 
 ### Context
 
@@ -669,12 +672,15 @@ neighbourhood, and the postcode.
 
 ```text
 {"country": {"code": "CH", "wikidata_id": "Q39", "near_border": false},
- "state": {"code": "CH-ZH", "wikidata_id": "Q11943", "near_border": false}}
+ "state": {"code": "CH-ZH", "wikidata_id": "Q11943", "near_border": false,
+           "names": {"de": "Zürich", "fr": "Zurich", "it": "Zurigo"}}}
 {"country": {"code": "JP", "wikidata_id": "Q17", "near_border": false},
- "state": {"code": "JP-13", "wikidata_id": "Q1490", "near_border": false,
-           "osm_tag": {"key": "addr:province", "value": "東京都", "expected": true}}}
+ "state": {"code": "JP-22", "wikidata_id": "Q131320", "near_border": false,
+           "names": {"en": "Shizuoka Prefecture", "ja": "静岡県", "ja-Hira": "しずおかけん", "ja-Latn": "Shizuoka-ken"},
+           "osm_tag": {"key": "addr:province", "value": "静岡県", "expected": true}}}
 {"country": {"code": "CH", "wikidata_id": "Q39", "near_border": false},
- "state": {"code": "CH-BE", "wikidata_id": "Q11911", "near_border": false},
+ "state": {"code": "CH-BE", "wikidata_id": "Q11911", "near_border": false,
+           "names": {"de": "Bern", "fr": "Berne"}},
  "city": {"wikidata_id": "Q1034", "names": {"de": "Biel", "fr": "Bienne"},
           "osm_tag": {"key": "addr:city", "value": "Biel/Bienne"}},
  "postcode": {"osm_tag": {"key": "addr:postcode", "value": "2502", "expected": true}}}
@@ -690,6 +696,13 @@ boundary in OpenStreetMap, the `admin_level=2` unit with that
 one: the canton in Switzerland (`CH-ZH`), the state in the United
 States (`US-CA`), the region in France (`FR-ARA`) rather than the
 département (`FR-01`). It is null where no boundary has such a code.
+
+`state.names` are the boundary's `name:<lang>` tags, by their language
+tag, as for the [city](#context) below. In Japan, that includes the
+readings `ja-Hira` (`しずおかけん`) and `ja-Latn` (`Shizuoka-ken`). They
+may differ from the name in addresses: the names of `東京都` in OpenStreetMap are
+`東京` and `とうきょう`, without `都`. So use `osm_tag` to tag the state,
+not its names.
 
 `state.osm_tag` is the tag that names the state in OpenStreetMap's
 addresses. Its key and form differ by country, and in Canada by

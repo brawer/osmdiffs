@@ -544,6 +544,14 @@ about 6 KB, and a block at most 22 KB. A larger cap would give back
 the 5% of blocks, but each click would then inflate and parse more
 JSON, for a saving that a session of ten clicks hardly notices.
 
+**The names of the state** then raised the cap to 128 KB. Many states
+have a `name:<lang>` in dozens of languages, two of the 47 in our
+sample in more than 150. We added OSM's names to 240 blocks of the
+release of 2026-12-21. Their JSON grew by 77%, from 51 to 91 KB per
+block, but deflated they grew by only 20%, from 6.9 to 8.3 KB, as
+neighbours share their state. With the cap of 64 KB, 196 of the 240
+blocks would have been too large for their rows.
+
 ## Implementation plan
 
 Each stage can ship on its own, and the app keeps working after

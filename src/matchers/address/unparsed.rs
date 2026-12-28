@@ -293,6 +293,8 @@ pub(crate) fn unparsed<'a>(
         let to = s + (run.len() - rest.len()) + trimmed.len();
         // `Sector III` of `S/N Sector III`, once `Calle Mayor` is used.
         let trimmed = skip_syntax_words(trimmed);
+        // `字山梨` of `静岡県袋井市字山梨`.
+        let trimmed = skip_japanese_places(trimmed, known, is_place);
         let from = to - trimmed.len();
         let start = line[..from].chars().count();
         out.push(Unparsed {
@@ -319,6 +321,51 @@ fn skip_syntax_words(part: &str) -> &str {
         rest = tail;
     }
     rest
+}
+
+/// The last characters of the names of Japan's prefectures, counties,
+/// cities, wards, towns and villages: `静岡県`, `周智郡`, `袋井市`.
+const JAPANESE_PLACE_ENDS: &str = "都道府県郡市区町村";
+
+/// The most characters of a name that ends in one of
+/// [JAPANESE_PLACE_ENDS]; `いちき串木野市` has 7.
+const MAX_JAPANESE_PLACE_CHARS: usize = 10;
+
+/// `part` without the names of places at its start that Japanese
+/// addresses write one after the other, from the prefecture down:
+/// nothing for `静岡県袋井市`, `字山梨` for `静岡県袋井市字山梨`. Each
+/// must end in one of [JAPANESE_PLACE_ENDS], and be a value of `known`
+/// or a place that `is_place` knows, so `袋井市` stays in Tokyo. A name
+/// may hold such a character inside, as in `四日市市` or `京都府`, so
+/// this tries all ways to cut them and takes the one that goes
+/// furthest.
+fn skip_japanese_places<'a>(
+    part: &'a str,
+    known: &[&str],
+    is_place: &mut dyn FnMut(&str) -> bool,
+) -> &'a str {
+    // Ends of names found, which are also where the next can start.
+    let mut starts = vec![0];
+    let mut furthest = 0;
+    while let Some(start) = starts.pop() {
+        let rest = part[start..].trim_start();
+        let start = part.len() - rest.len();
+        for (i, c) in rest.char_indices().take(MAX_JAPANESE_PLACE_CHARS) {
+            if c.is_whitespace() {
+                break;
+            }
+            let end = i + c.len_utf8();
+            if i == 0 || !JAPANESE_PLACE_ENDS.contains(c) || starts.contains(&(start + end)) {
+                continue;
+            }
+            let name = &rest[..end];
+            if known.iter().any(|k| k.trim() == name) || is_place(name) {
+                starts.push(start + end);
+                furthest = furthest.max(start + end);
+            }
+        }
+    }
+    part[furthest..].trim_start()
 }
 
 /// The most words that [is_understood] tries as one place name:
@@ -423,7 +470,7 @@ fn is_understood(part: &str, known: &[&str], is_place: &mut dyn FnMut(&str) -> b
                 continue 'words;
             }
         }
-        if is_syntax_word(words[i]) {
+        if is_syntax_word(words[i]) || skip_japanese_places(words[i], known, is_place).is_empty() {
             i += 1;
             continue;
         }
@@ -543,6 +590,43 @@ mod tests {
             &line[line.len() - 1..],
         ];
         assert_eq!(texts(line, &used, &["Москва"]), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn japanese_places() {
+        let places = [
+            "京都府",
+            "京都市",
+            "南区",
+            "静岡県",
+            "四日市市",
+            "周智郡",
+            "森町",
+        ];
+        let texts = |line: &'static str, known: &[&str]| {
+            unparsed(line, &[], known, &mut |name| places.contains(&name))
+                .into_iter()
+                .map(|u| (u.text, u.start, u.end))
+                .collect::<Vec<_>>()
+        };
+        for line in [
+            "京都府京都市南区",
+            "静岡県周智郡森町",
+            "静岡県　周智郡 森町",
+            "四日市市",
+        ] {
+            assert_eq!(texts(line, &[]), [], "{line}");
+        }
+        // Known values, before, between or after the names.
+        assert_eq!(texts("〒437-0061 静岡県周智郡森町", &["437-0061"]), []);
+        assert_eq!(texts("静岡県袋井市", &["袋井市"]), []);
+        assert_eq!(texts("静岡県袋井市森町", &["袋井市"]), []);
+        // What comes after them, from where it starts.
+        assert_eq!(texts("静岡県森町字山梨", &[]), [("字山梨", 5, 8)]);
+        assert_eq!(texts("静岡県袋井市字山梨", &["袋井市"]), [("字山梨", 6, 9)]);
+        // A city that isn't around, and a name that isn't one's start.
+        assert_eq!(texts("静岡県袋井市", &[]), [("袋井市", 3, 6)]);
+        assert_eq!(texts("東静岡県", &[]), [("東静岡県", 0, 4)]);
     }
 
     #[test]
