@@ -3128,9 +3128,12 @@ all only in Germany, Austria, Switzerland and Liechtenstein:
 - **Two streets in `addr:street`.** If ATP's `addr:street` isn't
   found and joins two streets (`Thywissenstr./Ridderstr.`, as
   Deutsche Post gives them), with `addr:housenumber` apart, it is
-  looked up as a corner, as one-line addresses are: the number goes
-  with the first street, the second becomes `addr:street:corner`.
-  Counted as `street_tag_corner`.
+  looked up as a corner. The number goes with the second street, and
+  the first becomes `addr:street:corner`: of the 139 such lines in
+  North Rhine-Westphalia, OSM had an address with that number within
+  500 m on the second street only for 62, on the first only for 25,
+  on both for 43, and on neither for 9. Counted as
+  `street_tag_corner`.
 
 ### Not yet handled
 

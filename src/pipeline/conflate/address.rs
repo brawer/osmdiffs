@@ -1226,24 +1226,40 @@ impl<'a> Streets<'a> {
         let mut lookup = self.lookup_parts(atp, parts, used);
         // `Thywissenstr./Ridderstr.` and `1`, as Deutsche Post gives
         // its addresses: two streets at a corner in `addr:street`, with
-        // the house number apart.
+        // the house number apart. The number goes with the second
+        // street, where OSM's addresses mostly have it: of 139 such
+        // lines in North Rhine-Westphalia, OSM had the number nearby
+        // on the second street only for 62, on the first only for 25,
+        // and on both for 43.
         if let (Lookup::NoStreet, Some((street, housenumber))) = (&lookup, street_tags)
             && let Some(crossing) = split_two_streets(street)
         {
             used.clear();
-            if let Lookup::Found(mut tags) = self.lookup_crossing(atp, crossing, used)
-                && !tags.iter().any(|(k, _)| k == "addr:housenumber")
-            {
-                tags.push((
-                    "addr:housenumber".to_string(),
-                    osm_housenumber(atp, housenumber),
-                ));
-                tags.sort();
-                used.push(housenumber);
+            let swapped = Crossing {
+                side: crossing.cross,
+                cross: crossing.side,
+                ..crossing
+            };
+            let mut found = self.lookup_crossing(atp, swapped, used);
+            // `Bültstiege/ Emsstraße 63` and `63`: the number may also
+            // be written after the second street.
+            let given = osm_housenumber(atp, housenumber);
+            if let Lookup::Found(tags) = &mut found {
+                match tags.iter().find(|(k, _)| k == "addr:housenumber") {
+                    Some((_, number)) if *number != given => found = Lookup::NoStreet,
+                    Some(_) => {}
+                    None => {
+                        tags.push(("addr:housenumber".to_string(), given));
+                        tags.sort();
+                        used.push(housenumber);
+                    }
+                }
+            }
+            if matches!(found, Lookup::Found(_)) {
                 self.counts
                     .street_tag_corner
                     .fetch_add(1, Ordering::Relaxed);
-                lookup = Lookup::Found(tags);
+                lookup = found;
             } else {
                 used.clear();
             }
@@ -6310,7 +6326,17 @@ mod tests {
                     ("addr:housenumber", "1")
                 ]
             ),
-            Some((s("1 Thywissenstraße corner=Ridderstraße"), vec![]))
+            Some((s("1 Ridderstraße corner=Thywissenstraße"), vec![]))
+        );
+        assert_eq!(
+            address(
+                ddorf,
+                &[
+                    ("addr:street", "Thywissenstr./ Ridderstr. 1"),
+                    ("addr:housenumber", "1")
+                ]
+            ),
+            Some((s("1 Ridderstraße corner=Thywissenstraße"), vec![]))
         );
         // None of this outside Germany, Austria, Switzerland and
         // Liechtenstein.
@@ -6325,7 +6351,7 @@ mod tests {
         }
         assert_eq!(streets.counts.german_head.load(Ordering::Relaxed), 3);
         assert_eq!(streets.counts.compound.load(Ordering::Relaxed), 3);
-        assert_eq!(streets.counts.street_tag_corner.load(Ordering::Relaxed), 1);
+        assert_eq!(streets.counts.street_tag_corner.load(Ordering::Relaxed), 2);
     }
 
     #[test]
