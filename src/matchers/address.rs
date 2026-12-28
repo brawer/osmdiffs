@@ -12,6 +12,7 @@ mod cyrillic;
 mod czech;
 mod floor;
 mod french;
+mod german;
 mod greek;
 mod highway;
 mod japanese;
@@ -29,7 +30,7 @@ mod tail;
 mod turkish;
 mod unit;
 mod unparsed;
-pub(crate) use corner::Crossing;
+pub(crate) use corner::{Crossing, split_two_streets};
 pub(crate) use cyrillic::{block_number, estate_key, osm_house_number, village_key};
 pub(crate) use czech::{
     czech_numbers, number_then_village, same_czech_street, strip_conscription_marker,
@@ -40,6 +41,7 @@ pub(crate) use french::{
     street_without_number, untyped_street, with_letter, without_city, without_lieu_dit,
     without_particles, without_street_type,
 };
+pub(crate) use german::{compound_key, street_number_head};
 pub(crate) use greek::{greek_key, greek_street_within, same_greek_street};
 pub(crate) use highway::highway;
 pub(crate) use japanese::{district_start, explicit_numbers, japanese_key, short_numbers};
