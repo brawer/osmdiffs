@@ -7,6 +7,13 @@ use rustls::version::TLS13;
 use rustls::{ClientConfig, RootCertStore};
 use webpki_roots::TLS_SERVER_ROOTS;
 
+/// The production image is a static musl binary, and musl's own
+/// `malloc` returns freed memory to the kernel so eagerly that
+/// `conflate` spent as much CPU time in the kernel as in our code
+/// ([brawer/osmdiffs#1368](https://github.com/brawer/osmdiffs/issues/1368)).
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 /// Computes diffs between AllThePlaces and OpenStreetMap data, producing
 /// edit suggestions to help keep OpenStreetMap complete and up to date.
 #[derive(Parser)]
