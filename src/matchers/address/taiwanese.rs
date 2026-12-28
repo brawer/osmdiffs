@@ -466,7 +466,7 @@ fn is_lane(rest: &[char]) -> bool {
 
 /// Whether a street may start right after `c`: after the end of a city
 /// or county, a district, a village or its neighbourhood (`13鄰`), a
-/// postcode, or a comma.
+/// postcode (also in parentheses, as in `(24149)`), or a comma.
 fn is_street_boundary(c: char) -> bool {
     matches!(
         c,
@@ -486,6 +486,8 @@ fn is_street_boundary(c: char) -> bool {
             | ','
             | '，'
             | '、'
+            | ')'
+            | '）'
     ) || c.is_ascii_digit()
 }
 
@@ -519,6 +521,48 @@ pub(crate) fn taiwanese_street_in(head: &str, name: &str) -> Option<(usize, Stri
             continue;
         }
         return Some((head[start].1, rest.iter().collect()));
+    }
+    None
+}
+
+/// Where the place `name`, such as the district `新店區`, lies in
+/// `prefix`, the line before the street, as [taiwanese_key] compares
+/// them: its start and end in `prefix`. The place must start `prefix`
+/// or follow the end of a city, county, postcode or comma. Unless
+/// `more` (for a city or county, which a district follows), it must
+/// end `prefix` or be followed by a village or neighbourhood. So
+/// `新店區` lies in `新北市新店區` and `新北市新店區安康里`, but `店區`
+/// doesn't.
+pub(crate) fn taiwanese_place_in(prefix: &str, name: &str, more: bool) -> Option<(usize, usize)> {
+    let wanted: Vec<char> = taiwanese_key(name).chars().collect();
+    if wanted.len() < 2 {
+        return None;
+    }
+    let keyed = keyed(prefix);
+    let chars: Vec<char> = keyed.iter().map(|(c, _)| *c).collect();
+    for start in 0..chars.len() {
+        if !chars[start..].starts_with(&wanted) {
+            continue;
+        }
+        if start > 0 && !is_street_boundary(chars[start - 1]) {
+            continue;
+        }
+        let end = start + wanted.len();
+        // A village (`安康里`) or neighbourhood (`15鄰`) may follow.
+        if let Some(&(_, at)) = keyed.get(end).filter(|_| !more) {
+            let rest = &chars[end..];
+            let village = rest
+                .iter()
+                .position(|c| matches!(c, '里' | '村'))
+                .is_some_and(|at| at > 0);
+            if !village && taiwanese_neighbourhood(&prefix[at..]).is_none() {
+                continue;
+            }
+        }
+        let (_, start_byte) = keyed[start];
+        let last = keyed[end - 1].1;
+        let last_end = last + prefix[last..].chars().next().map_or(0, char::len_utf8);
+        return Some((start_byte, last_end));
     }
     None
 }
@@ -653,6 +697,24 @@ mod tests {
         assert_eq!(floors("中山路66號B1F").as_deref(), Some("B1"));
         assert_eq!(floors("中山路66號1樓及地下室").as_deref(), Some("1"));
         assert_eq!(floors("中山路66號1樓A").as_deref(), None);
+    }
+
+    #[test]
+    fn test_taiwanese_place_in() {
+        fn place<'p>(prefix: &'p str, name: &str) -> Option<&'p str> {
+            taiwanese_place_in(prefix, name, false).map(|(s, e)| &prefix[s..e])
+        }
+        assert_eq!(place("新北市新店區", "新店區"), Some("新店區"));
+        assert_eq!(place("(231)新北市 新店區 ", "新店區"), Some("新店區"));
+        assert_eq!(place("新北市新店區安康里", "新店區"), Some("新店區"));
+        assert_eq!(place("桃園市桃園區中平里15鄰", "桃園區"), Some("桃園區"));
+        assert_eq!(place("台北市大安區", "臺北市大安區"), Some("台北市大安區"));
+        assert_eq!(place("臺北市大安區", "台北市"), None);
+        let city = taiwanese_place_in("(231)臺北市大安區", "台北市", true);
+        assert_eq!(city, Some(("(231)".len(), "(231)臺北市".len())));
+        assert_eq!(place("新店區", "新店區"), Some("新店區"));
+        assert_eq!(place("新北市新店區", "店區"), None);
+        assert_eq!(place("新北市新店區某大樓", "新店區"), None);
     }
 
     #[test]
