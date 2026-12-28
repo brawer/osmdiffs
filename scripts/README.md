@@ -22,6 +22,13 @@ hardware.
   comparing street names with abbreviations such as `Str.` and
   `Straße`, or number words such as `Treze` and `13`. Run via `uv run scripts/generate_street_abbreviations.py
   path/to/libpostal-checkout`.
+- [`generate_traditional_simplified.py`](generate_traditional_simplified.py):
+  generates `src/matchers/traditional_simplified.tsv` from the
+  one-character rules of the `Simplified-Traditional` transform of
+  [Unicode CLDR](https://github.com/unicode-org/cldr) (Unicode License
+  v3), for comparing Taiwanese street names written with other
+  traditional characters, such as `臺灣大道` and `台灣大道`. Run via
+  `uv run scripts/generate_traditional_simplified.py path/to/cldr-checkout`.
 - [`infer_contact_category_pairs.py`](infer_contact_category_pairs.py):
   suggests the pairs of categories in
   `src/matchers/category_pairs.tsv`, from a planet run without
