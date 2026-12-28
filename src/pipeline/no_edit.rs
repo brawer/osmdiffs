@@ -1,7 +1,7 @@
-//! Why a row of `conflated.parquet` led to no edit. Both `details.zip`
-//! (`no_edit` of a record, see `pipeline::details`) and the `context`
-//! layer of `edits.pmtiles` (`reason`, see `pipeline::edits_context`)
-//! say it, and both ask [`NoEditRules`], so that they agree.
+//! Why a row of `conflated.parquet` led to no edit. `details.zip` says
+//! it (`no_edit` of a record, see `pipeline::details`), and the maps of
+//! one spider show these rows (see `pipeline::edits_context`); both ask
+//! [`NoEditRules`], so that they agree.
 //!
 //! Only rows with an AllThePlaces side get a reason: a matched one
 //! (`same` or `located_in`) whose OpenStreetMap feature got no modify,
@@ -40,7 +40,7 @@ pub(crate) enum Reason {
 }
 
 impl Reason {
-    /// The code, as `details.zip` and the tiles write it.
+    /// The code, as `details.zip` writes it.
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Reason::NoChange => "no_change",

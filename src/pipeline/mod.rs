@@ -440,61 +440,9 @@ fn run_pipeline_steps(
             },
         )
     })?;
-    // The matches and unmatched AllThePlaces features that led to no
-    // edit, and the deletion candidates, in a `context` layer of their own from
-    // `edits_context::CONTEXT_MIN_ZOOM` on, built in passes of their own
-    // so that they never crowd out edits. See `edits_context`.
-    let context_layers = run_step("extract_edits_context", || {
-        edits_context::extract_context_layers(
-            &conflated,
-            &edits,
-            &details,
-            &spider_stats,
-            &unhealthy,
-            &id_presets::path(workdir),
-            progress,
-            workdir,
-        )
-    })?;
-    let context_overview = run_step("render_edits_context_overview", || {
-        tiles::render_tiles(
-            std::slice::from_ref(&context_layers.overview),
-            progress,
-            workdir,
-            "edits-context-overview.pmtiles",
-            tiles::ZoomRange {
-                min: edits_context::CONTEXT_MIN_ZOOM,
-                max: tiles::DETAIL_MIN_ZOOM - 1,
-            },
-            tiles::Thinning::DropDensest {
-                importance_attr: None,
-            },
-        )
-    })?;
-    let context_detail = run_step("render_edits_context_detail", || {
-        tiles::render_tiles(
-            std::slice::from_ref(&context_layers.detail),
-            progress,
-            workdir,
-            "edits-context-detail.pmtiles",
-            tiles::ZoomRange {
-                min: tiles::DETAIL_MIN_ZOOM,
-                max: tiles::DETAIL_MAX_ZOOM,
-            },
-            tiles::Thinning::DropDensest {
-                importance_attr: None,
-            },
-        )
-    })?;
     let edits_tiles_out = run_step("join_edits_tiles", || {
         tiles::join_tiles(
-            &[
-                edits_overview,
-                edits_detail,
-                edit_count_cells,
-                context_overview,
-                context_detail,
-            ],
+            &[edits_overview, edits_detail, edit_count_cells],
             workdir,
             "edits.pmtiles",
         )
@@ -502,6 +450,22 @@ fn run_pipeline_steps(
     published.push(run_step("upload_edits_tiles", || {
         upload::upload_edits_tiles(&edits_tiles_out, &date, progress)
     })?);
+
+    // The matches and unmatched AllThePlaces features that led to no
+    // edit, and the deletion candidates. There is nothing to do about
+    // them, so the map of all edits leaves them out; only the maps of one
+    // spider or Wikidata ID show them. See `edits_context`.
+    let context_points = run_step("extract_edits_context", || {
+        edits_context::extract_context_points(
+            &conflated,
+            &edits,
+            &details,
+            &unhealthy,
+            &id_presets::path(workdir),
+            progress,
+            workdir,
+        )
+    })?;
 
     // `edits-by-key.zip` has every edit of one spider or Wikidata ID,
     // and a spider's context points, for the map's filtered mode, which
@@ -513,7 +477,7 @@ fn run_pipeline_steps(
         edits_by_key::build_edits_by_key(
             &edits,
             &details,
-            &context_layers.keys,
+            &context_points,
             &id_presets::path(workdir),
             &spider_stats,
             anchor,

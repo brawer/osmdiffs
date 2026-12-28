@@ -212,8 +212,7 @@ fields may go here too.
 
 A source's `fid` is the ordinal of its row in
 [`conflated.parquet`](CONFLATED_PARQUET.md), counted from 0. It is
-the same `fid` as in [`details.zip`](DETAILS.md) and in the `context`
-layer of [`edits.pmtiles`](EDITS_TILES.md), so a viewer can look up
+the same `fid` as in [`details.zip`](DETAILS.md), so a viewer can look up
 all of the place's AllThePlaces tags, not only the ones the edit
 reads
 ([#1138](https://github.com/brawer/osmdiffs/issues/1138)). As a
