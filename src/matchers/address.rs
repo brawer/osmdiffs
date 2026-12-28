@@ -10,6 +10,7 @@ use super::street;
 mod corner;
 mod cyrillic;
 mod czech;
+mod finnish;
 mod floor;
 mod french;
 mod german;
@@ -35,6 +36,10 @@ pub(crate) use corner::{Crossing, split_two_streets};
 pub(crate) use cyrillic::{block_number, estate_key, osm_house_number, village_key};
 pub(crate) use czech::{
     czech_numbers, number_then_village, same_czech_street, strip_conscription_marker,
+};
+pub(crate) use finnish::{
+    finnish_apartment, street_without_number as nordic_street_without_number, two_streets,
+    without_estonian_street_type,
 };
 pub(crate) use floor::{floors, named_floors};
 pub(crate) use french::{
@@ -66,7 +71,7 @@ pub(crate) use turkish::{
     turkish_title_case,
 };
 pub(crate) use unit::{
-    bare_units, buildings, canadian_unit_civic, hash_units, osm_unit, unit_labels, units,
+    Unit, bare_units, buildings, canadian_unit_civic, hash_units, osm_unit, unit_labels, units,
 };
 pub(crate) use unparsed::unparsed;
 

@@ -3897,3 +3897,156 @@ two ways in as many cells, which leaves our lookup ambiguous.
   the rules apply only in Greece for now.
 - Lines without a digit (2,717 of those not found), such as village
   names or `ΛΙΜΕΝΑΣ ΧΕΡΣΟΝΗΣΟΥ`, have nothing to suggest.
+
+## Finland and Estonia
+
+### The format
+
+In the production run of 21 December 2026 (`conflated-20261221`),
+AllThePlaces gave 22,778 one-line addresses in Finland and 2,104 in
+Estonia. 8.0% of the Finnish ones and 30.0% of the Estonian ones
+split into no address at all, and 3.1% and 3.9% only partly. Sorted
+by why:
+
+- **A staircase and apartment after the house number.** Finnish
+  addresses write the staircase (*porras*) as a letter, then the
+  apartment (*asunto*), or `as` and the apartment: `Pengerkatu 11 A
+  2`, `Asematie 6 as 4`, `Kauppakatu 4-6 as 1`. Swedish ones write
+  `bst` (*bostad*), shops `LH` (*liikehuoneisto*). The general rules
+  took `Pengerkatu 11 A` for the street and `2` for the house number.
+  670 lines, nearly all `posti_fi`.
+- **`tn` in Estonian street names.** The state's address register
+  (ADS) adds `tn` (*tänav*, street) to street names, and Omniva,
+  Venipak, uDrop and others copy it: `Pikk tn 18a, Toila alevik,
+  Toila vald, Ida-Viru maakond`. OSM Estonia names these streets
+  without it, as `Pikk`, but keeps `mnt` (*maantee*), `pst`
+  (*puiestee*), `tee` and `põik`; of the 69,700 named highways in the
+  Estonian extract, 21,400 have a name of one word. 372 lines.
+- **A street without a house number**, as Rinki's recycling points,
+  Suomi.fi's service points (`ptv_fi`) and others give them:
+  `Aittatie`, `Lapinlahden puistikko`, `Rakvere mnt`. About 500
+  Finnish lines have no digit at all; some of those are names of
+  shops, malls or stations (`Asematunneli`, `Mall of Tripla`).
+- **A dash at the end**, as Toyota writes its Finnish dealers:
+  `Jamatie 1 -`. 138 lines.
+- **Two streets**, joined by `/`, mostly Rinki: `Utintie 88 /
+  Lennostontie 2`, `Tuottajantie / Yrittäjäntie 1`. Bilingual towns
+  give the Swedish and the Finnish name of one street: `Vasavägen 1 -
+  Vaasantie 1`, `Museigatan 8/Museokatu 8`.
+- **Floors** as `2. krs` (*kerros*), `2.krs`, `2 krs.`, and `3. ja 4.
+  krs`, left unparsed after an address that was found.
+- **The county and municipality** after the address, as ADS writes
+  them: `Tallinn, Harju maakond` with uDrop's `addr:state=Harju`,
+  `Tartu linn, Tartu maakond`.
+
+OSM Finland tags the apartment, if at all, mostly in `addr:unit`,
+with the staircase letter: of the 295 matched OSM features in Finland
+with `addr:unit`, most have `addr:housenumber=1` and `addr:unit=A` or
+`B 1`; 13 put all of it in `addr:housenumber` (`41 A 4`). The
+[Fi:Key:addr](https://wiki.openstreetmap.org/wiki/Fi:Key:addr) page
+describes `addr:unit` for an apartment or office, and `addr:door`
+for its door.
+
+### The rule
+
+In `finnish.rs` and `conflate`:
+
+- In Finland (by `addr:country`, or else by location; Åland
+  counts too), a line whose first part ends with a house number, a
+  staircase letter or `as`, `bst` or `LH`, and an apartment number
+  gives the street and house number, and `addr:unit` with the rest as
+  written: `Pengerkatu 11 A 2` is `addr:street=Pengerkatu`,
+  `addr:housenumber=11` and `addr:unit=A 2`; `Asematie 6 as 4` has
+  `addr:unit=as 4`. ATP's own `addr:unit` wins, as for other units.
+- In Estonia, a street that isn't found as written is tried without
+  `tn`, `tn.` or `tänav` at its end: `Pikk tn` is OSM's `Pikk`.
+- In Finland and Estonia, a line that splits into nothing and has no
+  digit up to its first comma is a street, if it has one to four
+  words there, the last of which ends like a Finnish or Swedish street
+  name (`-tie`, `-katu`, `-kuja`, `-polku`, `-tori`, `-vägen`,
+  `-gatan`, ...) or is an Estonian street word (`tee`, `mnt`, `pst`,
+  `põik`, ...), and OSM has that street nearby. The address then has
+  `addr:street` alone.
+- In Finland and Estonia, a line that isn't found and joins two parts
+  with `/` (not between two digits, as in `13/15`) or ` - ` is tried
+  half by half: the first half that is found gives the address. If
+  the other half names another street that OSM has nearby, that is
+  `addr:street:corner`; if it names the same street, as the Swedish
+  and Finnish names do, it is understood too. A house number on the
+  other street stays unparsed, since OSM has no tag for it.
+
+Everywhere:
+
+- In `split.rs`, a `-` or `–` at the end of a line, after a space, is
+  dropped.
+- In `floor.rs`, `krs`, `kerros` (Finnish), `korrus` (Estonian),
+  `vån` and `våning` (Swedish) are floor words, and `ja` and `och`
+  join floors, as `and` does. A plain number before `krs` or `kerros`
+  counts as an ordinal, as in `2 krs.`.
+- In `unparsed.rs`, the Estonian words for a county, municipality,
+  town, district of a town, small town and village (`maakond`,
+  `vald`, `linn`, `linnaosa`, `alev`, `alevik`, `küla`) after a
+  known place, or a value of the feature's tags, count as understood:
+  `Harju maakond` with `addr:state=Harju`.
+
+### How we measured
+
+Pipeline runs of `main` (aad9d85) and of the change, on the
+openstreetmap.fr extract of Finland of 27 December 2026 and the
+geo2day extract of Estonia of the same day, and the AllThePlaces
+features of run 2026-12-12-13-32-53 in boxes around each country
+(without the address and tree spiders `fi_ryhti_addresses`,
+`no_kartverket_addresses` and `city_of_helsinki_trees_fi`, whose
+features have no one-line address). Rows count for a country by
+their `addr:country`, or else by `address.context`. Each row whose
+address changed was compared with the OSM feature it matched, where
+that feature has an `addr:street`. Scripts: `address-fi-ee/` in the
+project files.
+
+### Results
+
+| | FI main | FI change | EE main | EE change |
+|---|---:|---:|---:|---:|
+| one-line addresses | 22,411 | 22,411 | 1,763 | 1,763 |
+| parsed fully | 88.9% | 93.8% | 61.9% | 84.7% |
+| parsed partly | 3.2% | 3.3% | 4.8% | 2.6% |
+| not parsed | 7.9% | 2.9% | 33.3% | 12.7% |
+
+No address that was found on `main` is lost. Of the addresses that
+are new with the change, where the matched OSM feature has an
+`addr:street`:
+
+| | street as OSM | number as OSM |
+|---|---:|---:|
+| FI, with an apartment (`addr:unit`) | 48 of 50 | 36 of 50 |
+| FI, street without number | 48 of 50 | – |
+| FI, other (dash at the end, two streets) | 44 of 53 | 41 of 53 |
+| EE, without `tn` | 27 of 27 | 26 of 27 |
+| EE, two streets | 0 of 4 | 0 of 4 |
+
+- **Most new addresses have no OSM address to compare with**: 606
+  of the 656 Finnish ones with an apartment, mostly `posti_fi`, which
+  matched OSM features that have no address, or none at all.
+- **Numbers that differ** for the apartments are mostly OSM features
+  that put all of it in `addr:housenumber` (`2 A 98`, `3 A 37`).
+- **Two streets with a number each are two addresses** of a corner
+  building, and OSM has the one or the other. Over all such lines
+  whose matched OSM feature has a street, OSM had the first 24 times
+  and the second 5 times in Finland, and each 3 times in Estonia. We
+  keep the first.
+- 45 Finnish addresses that were found before now also have
+  `addr:floor`.
+
+### Not yet handled
+
+- **Malls and stores after the address**: `Savarinkatu 9, Prisma`,
+  `Leppävaarankatu 3-9, Kauppakeskus Sello` (*shopping centre*),
+  `Ahtri 9, Nautica Keskus`. They stay unparsed, as elsewhere.
+- **Staircases alone**: `Koskikatu 27, A-rappu`; and buildings,
+  `Kalevantie 2 A-talo` (*building A*).
+- **Post office boxes**: `PL 22` (*postilokero*), from
+  `palokuntahaku_fi`.
+- **Villages without a number** in Estonia: `Kaasiku küla, Saue
+  vald, Harju maakond`, which name no street.
+- **A house number range with a letter**: `Tehtaankatu 27-29 A`, 13
+  lines, still doesn't split.

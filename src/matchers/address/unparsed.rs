@@ -488,9 +488,19 @@ const KNOWN: char = '\u{FFFC}';
 /// [KNOWN] as a word.
 const KNOWN_WORD: &str = "\u{FFFC}";
 
+/// Words after the name of a place that say what kind of place it is,
+/// as Estonian addresses write them (`Tartu linn`, `Harku vald`, `Harju
+/// maakond`), where OSM and AllThePlaces' `addr:state` or `addr:city`
+/// often leave them out: county, rural municipality, town, district
+/// of a town, small towns, village. Lowercase, without accents.
+const ESTONIAN_PLACE_WORDS: &[&str] = &[
+    "maakond", "vald", "linn", "linnaosa", "alev", "alevik", "kula",
+];
+
 /// Where the words of a part go on after a place that ends at `j`,
 /// skipping what only qualifies the place: the number of a district
-/// or post office, as in `Praha 12` or `Brno 2`, and a Czech or Slovak
+/// or post office, as in `Praha 12` or `Brno 2`, a word for its kind
+/// in Estonia, as in `Harju maakond` ([ESTONIAN_PLACE_WORDS]), and a Czech or Slovak
 /// post office's `u` (*near*) and the town it is near, at the end of
 /// the part, as in `Hrádek u Rokycan` or `Ovčáry u Kostelce nad
 /// Labem`, whose genitive names no place index has.
@@ -499,6 +509,10 @@ fn after_place(words: &[&str], j: usize) -> usize {
         return j;
     };
     if next.len() <= 2 && next.bytes().all(|b| b.is_ascii_digit()) {
+        return j + 1;
+    }
+    // `Harju maakond` with `addr:state=Harju`, `Tartu linn`.
+    if ESTONIAN_PLACE_WORDS.contains(&fold(next).as_str()) {
         return j + 1;
     }
     let rest = &words[j + 1..];
@@ -748,6 +762,32 @@ mod tests {
             .map(|u| u.text)
             .collect();
         assert_eq!(found, ["Rio de Janeiro Mall"]);
+    }
+
+    #[test]
+    fn estonian_place_words() {
+        let mut places = |name: &str| ["Tallinn", "Kristiine", "Toila"].contains(&name);
+        // As Omniva and uDrop write their lines, with `addr:state=Harju`.
+        let line = "Endla tn 45, Kristiine linnaosa, Tallinn, Harju maakond";
+        let used = [&line[..8], &line[9..11]];
+        assert_eq!(
+            unparsed(line, &used, &["Harju"], &mut places),
+            Vec::<Unparsed>::new()
+        );
+        let line = "Merivälja tee 1, Tallinn, 11911 Harju maakond";
+        let used = [&line[..14], &line[15..16]];
+        assert_eq!(
+            texts(line, &used, &["Tallinn", "Harju", "11911"]),
+            Vec::<&str>::new()
+        );
+        // Only after a place.
+        let line = "Pikk 18a, Toila alevik, Kuusiku küla";
+        let used = [&line[..4], &line[5..8]];
+        let found: Vec<&str> = unparsed(line, &used, &[], &mut places)
+            .into_iter()
+            .map(|u| u.text)
+            .collect();
+        assert_eq!(found, ["Kuusiku küla"]);
     }
 
     #[test]

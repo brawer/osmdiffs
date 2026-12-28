@@ -113,8 +113,8 @@ use super::evidence::house_number;
 use super::post_boxes::PostBoxCounts;
 use super::warning::{Warning, osm_element};
 use crate::matchers::address::{
-    Crossing, NoNumber, Parcel, SplitAddress, TailKind, austrian_door, austrian_doors, bare_name,
-    bare_units, block_number, buildings, canadian_unit_civic, compound_key, directions,
+    Crossing, NoNumber, Parcel, SplitAddress, TailKind, Unit, austrian_door, austrian_doors,
+    bare_name, bare_units, block_number, buildings, canadian_unit_civic, compound_key, directions,
     district_start, estate_key, explicit_numbers, floors, greek_key, greek_street_within,
     hash_units, highway, japanese_key, letter_before_street, loose_key, mend_turkish_street,
     microdistrict_key, named_floors, neighbourhood_base, neighbourhood_key, number_and_street,
@@ -128,6 +128,9 @@ use crate::matchers::address::{
 };
 use crate::matchers::address::{
     czech_numbers, number_then_village, same_czech_street, strip_conscription_marker,
+};
+use crate::matchers::address::{
+    finnish_apartment, nordic_street_without_number, two_streets, without_estonian_street_type,
 };
 use crate::matchers::address::{
     taiwanese_address, taiwanese_neighbourhood, taiwanese_place_in, taiwanese_street_in,
@@ -415,6 +418,22 @@ pub(super) struct Counts {
     /// Found in Czechia or Slovakia once the first parts of the line,
     /// such as `Praha 10, Záběhlice`, were left out.
     czech_tail: AtomicU64,
+    /// Found in Finland with a staircase or apartment after the house
+    /// number, as in `Pengerkatu 11 A 2`; see [finnish_apartment].
+    finnish_apartment: AtomicU64,
+    /// Found in Finland or Estonia from one half of a line that joins
+    /// two streets, or two names of a street, as in `Utintie 88 /
+    /// Lennostontie 2`; see [two_streets].
+    two_streets: AtomicU64,
+    /// Of these, the other half named another street nearby, which
+    /// went into `addr:street:corner`.
+    two_streets_corner: AtomicU64,
+    /// Found in Finland or Estonia as a street without a house number,
+    /// as in `Aittatie`; see [nordic_street_without_number].
+    nordic_no_number: AtomicU64,
+    /// Found in Estonia once `tn` or `tänav` was left out, as in `Pikk
+    /// tn 18a`; see [without_estonian_street_type].
+    estonian_untyped: AtomicU64,
     /// Found outside Czechia and Slovakia with initials or words cut
     /// short; see [Streets::find_shortened_street].
     shortened: AtomicU64,
@@ -771,6 +790,18 @@ impl<'a> Streets<'a> {
         }
         if let Some(line) = line {
             let mut found = units(line, &used);
+            // `A 2` in `Pengerkatu 11 A 2`, `as 4` in `Asematie 6 as 4`.
+            if matches!(code, "FI" | "AX")
+                && let Some((_, _, unit)) = finnish_apartment(line)
+                && !used.iter().any(|u| overlaps(u, unit))
+                && !found.iter().any(|f| overlaps(f.text, unit))
+            {
+                c.finnish_apartment.fetch_add(1, Ordering::Relaxed);
+                found.push(Unit {
+                    text: unit,
+                    values: vec![unit],
+                });
+            }
             // `105` in `1501 50 Ave, 105`, which only might be a unit.
             let mut guessed = Vec::new();
             if matches!(code, "US" | "CA") {
@@ -1303,6 +1334,12 @@ impl<'a> Streets<'a> {
                 if let Some(found) = self.lookup_french_rest(atp, one_line(atp), used) {
                     return (found, one_line(atp), Vec::new());
                 }
+                // `Aittatie`, `Rakvere mnt`
+                if let Some(line) = one_line(atp)
+                    && let Some(found) = self.lookup_nordic_no_number(atp, line, used)
+                {
+                    return (found, Some(line), Vec::new());
+                }
                 return (lookup, None, Vec::new());
             }
         };
@@ -1377,6 +1414,12 @@ impl<'a> Streets<'a> {
                 }
             }
         }
+        // `Utintie 88 / Lennostontie 2`, `Vasavägen 1 - Vaasantie 1`.
+        if let (Lookup::NoStreet | Lookup::Unsplit | Lookup::Corner, Some(line)) = (&lookup, line)
+            && let Some(found) = self.lookup_two_streets(atp, line, used)
+        {
+            lookup = found;
+        }
         if !matches!(lookup, Lookup::Found(_)) {
             used.clear();
             if let Some(found) = self.lookup_german_head(atp, line, used) {
@@ -1417,6 +1460,83 @@ impl<'a> Streets<'a> {
             used.clear();
             None
         }
+    }
+
+    /// The address of `atp` in Finland or Estonia from a line that
+    /// joins two streets, or two names of one street, with `/` or ` -
+    /// `, as [two_streets] splits it: from the first half whose street
+    /// OSM has nearby, then the second (`Tuottajantie / Yrittäjäntie
+    /// 1`). If the other half names another street nearby, that street
+    /// is `addr:street:corner`; if it names the same one, as Finland's
+    /// bilingual towns do (`Vasavägen 1 - Vaasantie 1`), it is
+    /// understood too. `None` if neither half is found, with `used`
+    /// left empty.
+    fn lookup_two_streets<'p>(
+        &self,
+        atp: &Place,
+        line: &'p str,
+        used: &mut Vec<&'p str>,
+    ) -> Option<Lookup> {
+        if !(in_finland(atp) || in_country(atp, "EE")) {
+            return None;
+        }
+        let (first, second) = two_streets(line)?;
+        for (half, other) in [(first, second), (second, first)] {
+            used.clear();
+            let Ok(parts) = split_line(half) else {
+                continue;
+            };
+            let Lookup::Found(mut tags) = self.lookup_parts(atp, parts, used) else {
+                continue;
+            };
+            self.counts.two_streets.fetch_add(1, Ordering::Relaxed);
+            let street = tags
+                .iter()
+                .find(|(k, _)| k == "addr:street")
+                .map(|(_, v)| v.clone());
+            let other_street = match split_street_address(other) {
+                SplitAddress::Street { street, .. } => street,
+                _ => other,
+            };
+            if let Ok(name) = self.find_street(atp, other_street) {
+                if street.as_deref() != Some(name) {
+                    self.counts
+                        .two_streets_corner
+                        .fetch_add(1, Ordering::Relaxed);
+                    tags.push(("addr:street:corner".to_string(), name.to_string()));
+                    tags.sort();
+                    used.push(other_street);
+                } else {
+                    used.push(other);
+                }
+            }
+            return Some(Lookup::Found(tags));
+        }
+        used.clear();
+        None
+    }
+
+    /// The street of a line in Finland or Estonia without a house
+    /// number, as [nordic_street_without_number] finds it (`Aittatie`,
+    /// `Rakvere mnt`), if OSM has the street nearby. The tags have no
+    /// `addr:housenumber`. `None` otherwise, with `used` left empty.
+    fn lookup_nordic_no_number<'p>(
+        &self,
+        atp: &Place,
+        line: &'p str,
+        used: &mut Vec<&'p str>,
+    ) -> Option<Lookup> {
+        if !(in_finland(atp) || in_country(atp, "EE")) {
+            return None;
+        }
+        let street = nordic_street_without_number(line)?;
+        let name = self.find_street(atp, street).ok()?;
+        used.push(street);
+        self.counts.nordic_no_number.fetch_add(1, Ordering::Relaxed);
+        Some(Lookup::Found(vec![(
+            "addr:street".to_string(),
+            name.to_string(),
+        )]))
     }
 
     /// The address of `atp` in France from what the general rules
@@ -2363,6 +2483,17 @@ impl<'a> Streets<'a> {
         match self.find_greek(atp, street) {
             Err(Lookup::NoStreet) => {}
             found => return found,
+        }
+        // `Pikk` for `Pikk tn`: OSM Estonia names streets without `tn`
+        // or `tänav`, but keeps `mnt`, `pst` and `tee`.
+        if let Some(name) = without_estonian_street_type(street)
+            && in_country(atp, "EE")
+        {
+            let found = self.find_street(atp, name);
+            if found.is_ok() {
+                self.counts.estonian_untyped.fetch_add(1, Ordering::Relaxed);
+            }
+            return found;
         }
         // `Петко Каравелов` for `ул. Петко Каравелов`: OSM Bulgaria
         // names streets without `ул.`, but keeps `бул.` and the like.
@@ -3581,6 +3712,11 @@ impl<'a> Streets<'a> {
             czech_numbers = get(&c.czech_numbers),
             czech_street = get(&c.czech_street),
             czech_tail = get(&c.czech_tail),
+            finnish_apartment = get(&c.finnish_apartment),
+            two_streets = get(&c.two_streets),
+            two_streets_corner = get(&c.two_streets_corner),
+            nordic_no_number = get(&c.nordic_no_number),
+            estonian_untyped = get(&c.estonian_untyped),
             shortened = get(&c.shortened),
             czech_other_number = get(&c.czech_other_number),
             czech_number_ambiguous = get(&c.czech_number_ambiguous),
@@ -3807,6 +3943,13 @@ fn split(atp: &Place) -> Result<(Parts<'_>, Option<&str>), Lookup> {
     {
         return Ok((Parts::NumberThenVillage(village, number), Some(line)));
     }
+    // `Pengerkatu 11 A 2`, which would otherwise split as the street
+    // `Pengerkatu 11 A` and the house number `2`.
+    if in_finland(atp)
+        && let Some((street, housenumber, _)) = finnish_apartment(line)
+    {
+        return Ok((Parts::Street(street, housenumber), Some(line)));
+    }
     Ok((split_line(line)?, Some(line)))
 }
 
@@ -3909,6 +4052,18 @@ fn in_country(atp: &Place, code: &str) -> bool {
             country(ll.lng.deg(), ll.lat.deg()).is_some_and(|c| c.code() == code)
         }
     }
+}
+
+/// Whether `atp` is in Finland, by `addr:country` or else by its
+/// location; Åland counts too.
+fn in_finland(atp: &Place) -> bool {
+    in_country(atp, "FI") || in_country(atp, "AX")
+}
+
+/// Whether two slices of one line overlap.
+fn overlaps(a: &str, b: &str) -> bool {
+    let (a0, b0) = (a.as_ptr() as usize, b.as_ptr() as usize);
+    a0 < b0 + b.len() && b0 < a0 + a.len()
 }
 
 /// Whether `atp` is in Czechia or Slovakia: by its `addr:country`, or
@@ -5878,6 +6033,139 @@ mod tests {
         assert_eq!(c.czech_place.load(Ordering::Relaxed), 4);
         assert_eq!(c.czech_numbers.load(Ordering::Relaxed), 2);
         assert_eq!(c.czech_tail.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn test_finland_estonia() {
+        let dir = tempfile::tempdir().unwrap();
+        // Helsinki and Tallinn.
+        let (lat, lng) = (60.17, 24.94);
+        let (elat, elng) = (59.44, 24.75);
+        let streets = Streets::new(
+            Some(table(
+                dir.path(),
+                &[
+                    (lat, lng, "Pengerkatu", "Pengerkatu"),
+                    (lat, lng, "Asematie", "Asematie"),
+                    (lat, lng, "Utintie", "Utintie"),
+                    (lat, lng, "Lennostontie", "Lennostontie"),
+                    (lat, lng, "Aittatie", "Aittatie"),
+                    (lat, lng, "Vaasantie", "Vaasantie"),
+                    (elat, elng, "Pikk", "Pikk"),
+                    (elat, elng, "Rakvere mnt", "Rakvere mnt"),
+                ],
+            )),
+            None,
+        );
+        let address = |lat, lng, country: &str, line: &str| {
+            streets
+                .address(
+                    &place(
+                        lat,
+                        lng,
+                        &[("addr:country", country), ("addr:street_address", line)],
+                    ),
+                    None::<std::iter::Empty<_>>,
+                )
+                .map(|a| {
+                    let unparsed: Vec<String> = a.unparsed.into_iter().map(|u| u.text).collect();
+                    (a.tags, unparsed)
+                })
+        };
+        let found = |found: &[(&str, &str)]| {
+            Some((
+                found
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect::<Vec<_>>(),
+                Vec::<String>::new(),
+            ))
+        };
+        assert_eq!(
+            address(lat, lng, "FI", "Pengerkatu 11 A 2"),
+            found(&[
+                ("addr:housenumber", "11"),
+                ("addr:street", "Pengerkatu"),
+                ("addr:unit", "A 2"),
+            ])
+        );
+        assert_eq!(
+            address(lat, lng, "FI", "Asematie 6 as 4"),
+            found(&[
+                ("addr:housenumber", "6"),
+                ("addr:street", "Asematie"),
+                ("addr:unit", "as 4"),
+            ])
+        );
+        // Not outside Finland.
+        assert_eq!(address(lat, lng, "SE", "Pengerkatu 11 A 2"), None);
+        assert_eq!(
+            address(lat, lng, "FI", "Utintie 88 / Lennostontie 2"),
+            Some((
+                vec![
+                    ("addr:housenumber".to_string(), "88".to_string()),
+                    ("addr:street".to_string(), "Utintie".to_string()),
+                    ("addr:street:corner".to_string(), "Lennostontie".to_string()),
+                ],
+                vec!["2".to_string()],
+            ))
+        );
+        assert_eq!(
+            address(lat, lng, "FI", "Tuottajantie / Utintie 1"),
+            Some((
+                vec![
+                    ("addr:housenumber".to_string(), "1".to_string()),
+                    ("addr:street".to_string(), "Utintie".to_string()),
+                ],
+                vec!["Tuottajantie".to_string()],
+            ))
+        );
+        // The Swedish name of the street, which isn't in this table,
+        // then the Finnish one.
+        assert_eq!(
+            address(lat, lng, "FI", "Vasavägen 1 - Vaasantie 1"),
+            Some((
+                vec![
+                    ("addr:housenumber".to_string(), "1".to_string()),
+                    ("addr:street".to_string(), "Vaasantie".to_string()),
+                ],
+                vec!["Vasavägen 1".to_string()],
+            ))
+        );
+        assert_eq!(
+            address(lat, lng, "FI", "Aittatie"),
+            found(&[("addr:street", "Aittatie")])
+        );
+        assert_eq!(address(lat, lng, "FI", "Asematunneli"), None);
+        assert_eq!(
+            address(lat, lng, "FI", "Pengerkatu 5 -"),
+            found(&[("addr:housenumber", "5"), ("addr:street", "Pengerkatu")])
+        );
+        assert_eq!(
+            address(elat, elng, "EE", "Pikk tn 18a, Kesklinna linnaosa"),
+            Some((
+                vec![
+                    ("addr:housenumber".to_string(), "18a".to_string()),
+                    ("addr:street".to_string(), "Pikk".to_string()),
+                ],
+                vec!["Kesklinna linnaosa".to_string()],
+            ))
+        );
+        assert_eq!(
+            address(elat, elng, "EE", "PIKK TANAV 3"),
+            found(&[("addr:housenumber", "3"), ("addr:street", "Pikk")])
+        );
+        assert_eq!(
+            address(elat, elng, "EE", "Rakvere mnt."),
+            found(&[("addr:street", "Rakvere mnt")])
+        );
+        // Not outside Estonia.
+        assert_eq!(address(elat, elng, "LV", "Pikk tn 18a"), None);
+        assert_eq!(streets.counts.finnish_apartment.load(Ordering::Relaxed), 2);
+        assert_eq!(streets.counts.two_streets.load(Ordering::Relaxed), 3);
+        assert_eq!(streets.counts.two_streets_corner.load(Ordering::Relaxed), 1);
+        assert_eq!(streets.counts.nordic_no_number.load(Ordering::Relaxed), 2);
+        assert_eq!(streets.counts.estonian_untyped.load(Ordering::Relaxed), 2);
     }
 
     #[test]
