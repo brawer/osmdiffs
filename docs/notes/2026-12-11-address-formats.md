@@ -3101,25 +3101,72 @@ mostly kept a brand or a place in the street, or the street is a
 village (`addr:place`), which libpostal can't know. So libpostal would
 not do better here either.
 
+### Text after the number, compound names, and two streets
+
+Three more rules, from
+[brawer/osmdiffs#1306](https://github.com/brawer/osmdiffs/issues/1306),
+all only in Germany, Austria, Switzerland and Liechtenstein:
+
+- **Text after the house number.** If a line isn't found otherwise, a
+  street ending in a German street type and a house number at the
+  start of its first part are looked up, and what follows stays
+  unparsed (`street_number_head` in
+  `src/matchers/address/german.rs`): `Wiener Straße` and `3` for
+  `Wiener Straße 3 Top 16A`, `Schadowstrasse` and `84` for
+  `Schadowstrasse 84 40212 Duesseldorf`. A street with a digit is
+  left alone, so that `Straße des 17. Juni` and numbered roads stay
+  whole. Austria's `Top 16A` stays unparsed for now; whether OSM
+  Austria puts it into `addr:door` or `addr:unit` still needs
+  checking. Counted as `german_head`.
+- **Compound names.** Once nothing else fits, a street is compared
+  with the names nearby without spaces, hyphens and dots, after the
+  usual folding, with a final `str` read as `strasse`
+  (`compound_key`): `Kaiser-Ebersdorfer Straße` for
+  `Kaiserebersdorferstrasse`, `Weblinger Gürtel` for
+  `Weblingergürtel`, `Humboldtring` for `Humboldt Ring`. Counted as
+  `compound`.
+- **Two streets in `addr:street`.** If ATP's `addr:street` isn't
+  found and joins two streets (`Thywissenstr./Ridderstr.`, as
+  Deutsche Post gives them), with `addr:housenumber` apart, it is
+  looked up as a corner. The number goes with the second street, and
+  the first becomes `addr:street:corner`: of the 139 such lines in
+  North Rhine-Westphalia, OSM had an address with that number within
+  500 m on the second street only for 62, on the first only for 25,
+  on both for 43, and on neither for 9. Counted as
+  `street_tag_corner`.
+
+Results, with `conflate` built from `main` (commit `3b57906`) and
+with these rules, on four regions with the ATP run
+`2026-12-19-13-33-01` (only its features within a bounding box around
+each region) and OSM data of 2026-12-27 from openstreetmap.fr. Bavaria
+was cut out of Germany with `osmium extract` by its bounding box.
+
+| region | found before | found after | `german_head` | `compound` | `street_tag_corner` |
+|---|---:|---:|---:|---:|---:|
+| Switzerland | 20,365 | 20,484 | 78 | 41 | 1 |
+| Austria | 38,609 | 38,857 | 122 | 126 | 3 |
+| North Rhine-Westphalia | 54,429 | 54,772 | 100 | 100 | 144 |
+| Bavaria | 67,669 | 68,142 | 129 | 168 | 176 |
+
+In Bavaria, the village rule above finds 2,060 addresses without a
+street (`addr:place`), against 52 in North Rhine-Westphalia, as
+expected where villages number their houses without streets.
+
+Most of the corners are Deutsche Post's post boxes, which have no OSM
+feature with an address to compare with. Of the newly found addresses
+whose matched OSM feature has `addr:street`, 224 of 326 agree with it
+on street and house number, 81 on the street only, and 21 name another
+street. The other house numbers are mostly ranges on one side
+(`12-18` for `12`), Bavaria's fractions (`47` for `47 1/4`) and the
+building next door; the other streets are mostly a feature matched
+across a corner.
+
 ### Not yet handled
 
-- **Text after the house number** (above, about 0.5% of lines). A rule
-  could take `<street with a German type> <number>` at the start of a
-  part and leave the rest unparsed; Austria's `Top 16A` is a door
-  or unit number, for `addr:door` or `addr:unit`; which one OSM
-  Austria prefers needs checking.
-- **Compound names**: comparing names without spaces and hyphens,
-  after the usual folding, when nothing else fits, would find
-  `Kaiserebersdorferstrasse` and `Humboldt Ring`.
-- **Deutsche Post's two streets in `addr:street`**: split
-  `addr:street` at `/` as a corner when `addr:housenumber` comes
-  apart.
+- **Germany beyond North Rhine-Westphalia and Bavaria** wasn't run.
 - **Mojibake from one spider**: `hyundai_at` writes `Hauptstrau00DFe`
-  for `Hauptstraße` (165 features), which is a bug to report to
-  AllThePlaces rather than to work around.
-- **Germany as a whole** wasn't run; North Rhine-Westphalia has few
-  villages without streets, so Bavaria, where they are common, would
-  be the next region to measure.
+  for `Hauptstraße`, reported to AllThePlaces as
+  [alltheplaces#23152](https://github.com/alltheplaces/alltheplaces/issues/23152).
 
 ## Czechia and Slovakia
 

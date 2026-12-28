@@ -114,16 +114,16 @@ use super::post_boxes::PostBoxCounts;
 use super::warning::{Warning, osm_element};
 use crate::matchers::address::{
     Crossing, NoNumber, Parcel, SplitAddress, TailKind, bare_name, bare_units, block_number,
-    buildings, canadian_unit_civic, directions, district_start, estate_key, explicit_numbers,
-    floors, greek_key, greek_street_within, hash_units, highway, japanese_key,
+    buildings, canadian_unit_civic, compound_key, directions, district_start, estate_key,
+    explicit_numbers, floors, greek_key, greek_street_within, hash_units, highway, japanese_key,
     letter_before_street, loose_key, mend_turkish_street, microdistrict_key, named_floors,
     neighbourhood_base, neighbourhood_key, number_and_street, only_directions, osm_house_number,
     osm_postcode, osm_unit, postcodes, ref_key, ref_keys, road_names, same_french_street,
     same_greek_street, same_microdistrict, several_numbers, short_numbers, split_street_address,
-    street_base, street_before_tail, street_side, street_without_number, tail_units,
-    tidy_milestone, turkish_neighbourhood, turkish_title_case, unit_labels, unit_tail, units,
-    unparsed, untyped_street, village_key, with_letter, without_city, without_lieu_dit,
-    without_particles, without_street_type,
+    split_two_streets, street_base, street_before_tail, street_number_head, street_side,
+    street_without_number, tail_units, tidy_milestone, turkish_neighbourhood, turkish_title_case,
+    unit_labels, unit_tail, units, unparsed, untyped_street, village_key, with_letter,
+    without_city, without_lieu_dit, without_particles, without_street_type,
 };
 use crate::matchers::address::{
     czech_numbers, number_then_village, same_czech_street, strip_conscription_marker,
@@ -324,6 +324,18 @@ pub(super) struct Counts {
     /// (`McDonald's 116 Boulevard Victor Bordier`); see
     /// [number_and_street].
     french_inside: AtomicU64,
+    /// Found in Germany, Austria, Switzerland or Liechtenstein from a
+    /// street and house number with other text after them, without a
+    /// comma (`Wiener Straße 3 Top 16A`); see [street_number_head].
+    german_head: AtomicU64,
+    /// Found in Germany, Austria, Switzerland or Liechtenstein with a
+    /// compound name written apart or together (`Weblinger Gürtel` for
+    /// `Weblingergürtel`); see [Streets::find_compound_street].
+    compound: AtomicU64,
+    /// Found from two streets in ATP's `addr:street`, with its
+    /// `addr:housenumber` given apart (`Thywissenstr./Ridderstr.` and
+    /// `1`), as a corner; see [split_two_streets].
+    street_tag_corner: AtomicU64,
     /// Found in France with two house numbers (`19 et 21 rue du Mont
     /// Valérien`), given as a range; see [several_numbers].
     french_several: AtomicU64,
@@ -1241,6 +1253,10 @@ impl<'a> Streets<'a> {
         let (parts, line) = match split(atp) {
             Ok(split) => split,
             Err(lookup) => {
+                // `Wittener Straße 301 Rockers Bikeshop`
+                if let Some(found) = self.lookup_german_head(atp, one_line(atp), used) {
+                    return (found, one_line(atp), Vec::new());
+                }
                 // `McDonald's 116 Boulevard Victor Bordier`
                 if let Some(found) = self.lookup_french_rest(atp, one_line(atp), used) {
                     return (found, one_line(atp), Vec::new());
@@ -1248,7 +1264,51 @@ impl<'a> Streets<'a> {
                 return (lookup, None, Vec::new());
             }
         };
+        let street_tags = match (line, &parts) {
+            (None, &Parts::Street(street, housenumber)) => Some((street, housenumber)),
+            _ => None,
+        };
         let mut lookup = self.lookup_parts(atp, parts, used);
+        // `Thywissenstr./Ridderstr.` and `1`, as Deutsche Post gives
+        // its addresses: two streets at a corner in `addr:street`, with
+        // the house number apart. The number goes with the second
+        // street, where OSM's addresses mostly have it: of 139 such
+        // lines in North Rhine-Westphalia, OSM had the number nearby
+        // on the second street only for 62, on the first only for 25,
+        // and on both for 43.
+        if let (Lookup::NoStreet, Some((street, housenumber))) = (&lookup, street_tags)
+            && let Some(crossing) = split_two_streets(street)
+        {
+            used.clear();
+            let swapped = Crossing {
+                side: crossing.cross,
+                cross: crossing.side,
+                ..crossing
+            };
+            let mut found = self.lookup_crossing(atp, swapped, used);
+            // `Bültstiege/ Emsstraße 63` and `63`: the number may also
+            // be written after the second street.
+            let given = osm_housenumber(atp, housenumber);
+            if let Lookup::Found(tags) = &mut found {
+                match tags.iter().find(|(k, _)| k == "addr:housenumber") {
+                    Some((_, number)) if *number != given => found = Lookup::NoStreet,
+                    Some(_) => {}
+                    None => {
+                        tags.push(("addr:housenumber".to_string(), given));
+                        tags.sort();
+                        used.push(housenumber);
+                    }
+                }
+            }
+            if matches!(found, Lookup::Found(_)) {
+                self.counts
+                    .street_tag_corner
+                    .fetch_add(1, Ordering::Relaxed);
+                lookup = found;
+            } else {
+                used.clear();
+            }
+        }
         // `Praha 10, Záběhlice, Jesenická 3328/46`, as Packeta writes
         // its addresses in Czechia and Slovakia: the town and its
         // district before the street, where `Praha 10` would pass for
@@ -1277,12 +1337,44 @@ impl<'a> Streets<'a> {
         }
         if !matches!(lookup, Lookup::Found(_)) {
             used.clear();
+            if let Some(found) = self.lookup_german_head(atp, line, used) {
+                lookup = found;
+            }
+        }
+        if !matches!(lookup, Lookup::Found(_)) {
+            used.clear();
             if let Some(found) = self.lookup_french_rest(atp, line, used) {
                 lookup = found;
             }
         }
         let codes = Self::take_warnings(&mut lookup);
         (lookup, line, codes)
+    }
+
+    /// The address of `atp` in Germany, Austria, Switzerland or
+    /// Liechtenstein from a street and house number at the start of
+    /// `line`, with other text after them and no comma between, as
+    /// [street_number_head] finds them (`Wiener Straße 3 Top 16A`), if
+    /// the street is found. The text after is left unparsed. `None`
+    /// otherwise, with `used` left empty.
+    fn lookup_german_head<'p>(
+        &self,
+        atp: &Place,
+        line: Option<&'p str>,
+        used: &mut Vec<&'p str>,
+    ) -> Option<Lookup> {
+        let (street, housenumber) = street_number_head(line?)?;
+        if !in_german_speaking_country(atp) {
+            return None;
+        }
+        let lookup = self.lookup_parts(atp, Parts::Street(street, housenumber), used);
+        if matches!(lookup, Lookup::Found(_)) {
+            self.counts.german_head.fetch_add(1, Ordering::Relaxed);
+            Some(lookup)
+        } else {
+            used.clear();
+            None
+        }
     }
 
     /// The address of `atp` in France from what the general rules
@@ -1572,6 +1664,10 @@ impl<'a> Streets<'a> {
             found = self.find_czech_street(atp, street);
         } else if matches!(found, Err(Lookup::NoStreet)) {
             found = self.find_shortened_street(atp, street);
+        }
+        // `Weblingergürtel` for `Weblinger Gürtel`.
+        if matches!(found, Err(Lookup::NoStreet)) && in_german_speaking_country(atp) {
+            found = self.find_compound_street(atp, street);
         }
         let mut street = street;
         // `Ηρώων Πολυτεχνείου 59 & Γλάδστωνος 2`, `Σοφοκλέους & Βικέλα 1`.
@@ -2352,6 +2448,36 @@ impl<'a> Streets<'a> {
             match Self::find_in(table, cell, same, None) {
                 Ok(name) => {
                     self.counts.shortened.fetch_add(1, Ordering::Relaxed);
+                    return Ok(name);
+                }
+                Err(Lookup::Ambiguous) => result = Err(Lookup::Ambiguous),
+                Err(_) => {}
+            }
+        }
+        result
+    }
+
+    /// The OSM name of the one street near `atp` whose [compound_key]
+    /// is that of `street`, which writes a compound name apart where
+    /// OSM writes it together, or the other way round:
+    /// `Kaiser-Ebersdorfer Straße` for `Kaiserebersdorferstrasse`,
+    /// `Humboldtring` for `Humboldt Ring`. First among the roads, then
+    /// among OSM's addresses. Only for a street with a house number,
+    /// once nothing else fits.
+    fn find_compound_street(&self, atp: &Place, street: &str) -> Result<&'a str, Lookup> {
+        let Some(wanted) = compound_key(street) else {
+            return Err(Lookup::NoStreet);
+        };
+        let cell = CellID(atp.s2_cell_id);
+        let same = |name: &str| compound_key(name).is_some_and(|key| key == wanted);
+        let mut result = Err(Lookup::NoStreet);
+        for table in [self.table.as_ref(), self.addr_streets.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            match Self::find_in(table, cell, same, None) {
+                Ok(name) => {
+                    self.counts.compound.fetch_add(1, Ordering::Relaxed);
                     return Ok(name);
                 }
                 Err(Lookup::Ambiguous) => result = Err(Lookup::Ambiguous),
@@ -3381,6 +3507,9 @@ impl<'a> Streets<'a> {
             french_tail = get(&c.french_tail),
             french_letter = get(&c.french_letter),
             french_inside = get(&c.french_inside),
+            german_head = get(&c.german_head),
+            compound = get(&c.compound),
+            street_tag_corner = get(&c.street_tag_corner),
             french_several = get(&c.french_several),
             french_no_number = get(&c.french_no_number),
             french_untyped = get(&c.french_untyped),
@@ -3846,6 +3975,14 @@ fn numbers_houses_by_place(atp: &Place) -> bool {
     let ll = s2::latlng::LatLng::from(CellID(atp.s2_cell_id));
     country(ll.lng.deg(), ll.lat.deg())
         .is_some_and(|c| matches!(c.code(), "AT" | "DE" | "CH" | "LI" | "FR"))
+}
+
+/// Whether `atp` lies in Germany, Austria, Switzerland or
+/// Liechtenstein, where German street names are common.
+fn in_german_speaking_country(atp: &Place) -> bool {
+    let ll = s2::latlng::LatLng::from(CellID(atp.s2_cell_id));
+    country(ll.lng.deg(), ll.lat.deg())
+        .is_some_and(|c| matches!(c.code(), "AT" | "DE" | "CH" | "LI"))
 }
 
 /// Whether `atp` is in France: by its `addr:country`, or else by where
@@ -6502,6 +6639,113 @@ mod tests {
             Lookup::NoStreet
         );
         assert_eq!(streets.counts.unit_tail.load(Ordering::Relaxed), 11);
+    }
+
+    #[test]
+    fn test_german_speaking_gaps() {
+        // https://github.com/brawer/osmdiffs/issues/1306
+        let dir = tempfile::tempdir().unwrap();
+        // Vienna, Düsseldorf, Zürich, and Paris for a place outside.
+        let (wien, ddorf, zh, paris) = ((48.2, 16.37), (51.22, 6.78), (47.37, 8.54), (48.86, 2.35));
+        let mut rows = Vec::new();
+        for (lat, lng) in [wien, ddorf, zh, paris] {
+            rows.push((lat, lng, "Wiener Straße", "Wiener Straße"));
+            rows.push((lat, lng, "Schadowstraße", "Schadowstraße"));
+            rows.push((
+                lat,
+                lng,
+                "Kaiser-Ebersdorfer Straße",
+                "Kaiser-Ebersdorfer Straße",
+            ));
+            rows.push((lat, lng, "Weblinger Gürtel", "Weblinger Gürtel"));
+            rows.push((lat, lng, "Humboldtring", "Humboldtring"));
+            rows.push((lat, lng, "Thywissenstraße", "Thywissenstraße"));
+            rows.push((lat, lng, "Ridderstraße", "Ridderstraße"));
+        }
+        let streets = Streets::new(Some(table(dir.path(), &rows)), None);
+        let address = |at: (f64, f64), tags: &[(&str, &str)]| {
+            let a = streets.address(&place(at.0, at.1, tags), None::<std::iter::Empty<_>>)?;
+            let tag = |key: &str| {
+                a.tags
+                    .iter()
+                    .find(|(k, _)| k == key)
+                    .map(|(_, v)| v.clone())
+                    .unwrap_or_default()
+            };
+            let unparsed: Vec<String> = a.unparsed.iter().map(|u| u.text.clone()).collect();
+            Some((
+                format!(
+                    "{} {} corner={}",
+                    tag("addr:housenumber"),
+                    tag("addr:street"),
+                    tag("addr:street:corner")
+                ),
+                unparsed,
+            ))
+        };
+        let line = |at, line: &str| address(at, &[("addr:street_address", line)]);
+        let s = |v: &str| v.to_string();
+        // Text after the house number, without a comma.
+        assert_eq!(
+            line(wien, "Wiener Straße 3 Top 16A"),
+            Some((s("3 Wiener Straße corner="), vec![s("Top 16A")]))
+        );
+        assert_eq!(
+            line(ddorf, "Schadowstrasse 84 40212 Duesseldorf"),
+            Some((s("84 Schadowstraße corner="), vec![s("Duesseldorf")]))
+        );
+        assert_eq!(
+            line(zh, "WIENER STRASSE 330 POSTFACH"),
+            Some((s("330 Wiener Straße corner="), vec![s("POSTFACH")]))
+        );
+        // Compound names written together or apart.
+        assert_eq!(
+            line(wien, "Kaiserebersdorferstrasse 12"),
+            Some((s("12 Kaiser-Ebersdorfer Straße corner="), vec![]))
+        );
+        assert_eq!(
+            line(wien, "Weblingergürtel 25"),
+            Some((s("25 Weblinger Gürtel corner="), vec![]))
+        );
+        assert_eq!(
+            line(ddorf, "Humboldt Ring 7"),
+            Some((s("7 Humboldtring corner="), vec![]))
+        );
+        // Two streets in `addr:street`, with the number apart.
+        assert_eq!(
+            address(
+                ddorf,
+                &[
+                    ("addr:street", "Thywissenstr./Ridderstr."),
+                    ("addr:housenumber", "1")
+                ]
+            ),
+            Some((s("1 Ridderstraße corner=Thywissenstraße"), vec![]))
+        );
+        assert_eq!(
+            address(
+                ddorf,
+                &[
+                    ("addr:street", "Thywissenstr./ Ridderstr. 1"),
+                    ("addr:housenumber", "1")
+                ]
+            ),
+            Some((s("1 Ridderstraße corner=Thywissenstraße"), vec![]))
+        );
+        // None of this outside Germany, Austria, Switzerland and
+        // Liechtenstein.
+        for l in ["Wiener Straße 3 Top 16A", "Weblingergürtel 25"] {
+            assert!(
+                !matches!(
+                    streets.lookup(&place(paris.0, paris.1, &[("addr:street_address", l)])),
+                    Lookup::Found(_)
+                ),
+                "{l}"
+            );
+        }
+        assert_eq!(streets.counts.german_head.load(Ordering::Relaxed), 3);
+        assert_eq!(streets.counts.compound.load(Ordering::Relaxed), 3);
+        assert_eq!(streets.counts.street_tag_corner.load(Ordering::Relaxed), 2);
     }
 
     #[test]
