@@ -53,9 +53,13 @@ pub(crate) struct TaiwaneseAddress<'a> {
     /// The house number in ASCII digits and without `號`, as in `41`,
     /// `33之1` or `209-1`, or several, separated by `;`, as in `85;87`.
     pub(crate) housenumber: String,
-    /// The part of the house number, as `6` of `276號之6`, which is a
-    /// part of number 276, unlike `276之6號`, a number of its own.
+    /// The unit, as OSM's import writes it in `addr:unit`: `6` of
+    /// `276號之6`, a part of number 276 (unlike `276之6號`, a number of
+    /// its own), or `3` of `1樓之3`, a unit on the first floor.
     pub(crate) unit: Option<String>,
+    /// The unit after the floor as written, as `之3` of `1樓之3`; `None`
+    /// for the unit of `276號之6`, which is in [Self::number_text].
+    pub(crate) unit_text: Option<&'a str>,
     /// The floor as written, as in `1樓` or `B1`, if the line gives it
     /// right after the house number.
     pub(crate) floor_text: Option<&'a str>,
@@ -361,17 +365,32 @@ pub(crate) fn taiwanese_address(line: &str) -> Option<TaiwaneseAddress<'_>> {
         }
         let end = at + len;
         seen = end;
-        let (floor, floor_text) = match floors(&line[end..]) {
-            Some((floor, floor_len)) => {
-                (Some(floor), Some(line[end..end + floor_len].trim_start()))
-            }
-            None => (None, None),
+        let (floor, floor_text, floor_end) = match floors(&line[end..]) {
+            Some((floor, floor_len)) => (
+                Some(floor),
+                Some(line[end..end + floor_len].trim_start()),
+                end + floor_len,
+            ),
+            None => (None, None, end),
         };
+        // `3` of `1樓之3`, a unit on the floor, which OSM's import has in
+        // `addr:unit` too; only one unit, and only after one floor.
+        let mut unit = unit;
+        let mut unit_text = None;
+        if unit.is_none()
+            && floor.as_deref().is_some_and(|f| !f.contains(';'))
+            && let Some(rest) = line[floor_end..].strip_prefix('之')
+            && let Some((n, len)) = number(rest)
+        {
+            unit = Some(n);
+            unit_text = Some(&line[floor_end..floor_end + '之'.len_utf8() + len]);
+        }
         found = Some(TaiwaneseAddress {
             head: &line[..at],
             number_text: &line[at..end],
             housenumber,
             unit,
+            unit_text,
             floor_text,
             floor,
         });
@@ -555,9 +574,11 @@ mod tests {
         let a = taiwanese_address("高雄市前金區中正四路2號1F").unwrap();
         assert_eq!(a.floor.as_deref(), Some("1"));
 
-        // `1樓之3` gives the floor; `之3` is left over.
+        // `1樓之3`, unit 3 on the first floor.
         let a = taiwanese_address("台北市中山區南京東路二段8號1樓之3").unwrap();
         assert_eq!(a.floor.as_deref(), Some("1"));
+        assert_eq!(a.unit.as_deref(), Some("3"));
+        assert_eq!(a.unit_text, Some("之3"));
 
         // The `13` of `13鄰` is not a house number.
         let a = taiwanese_address("桃園市桃園區中平里15鄰中山路685巷82弄1號").unwrap();

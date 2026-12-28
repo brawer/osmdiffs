@@ -2986,7 +2986,8 @@ impl<'a> Streets<'a> {
     /// `新北市新店區安康路三段41號1樓`: `addr:street` as OSM spells the
     /// street, with the lane and alley of the line (`暖暖街379巷`),
     /// `addr:housenumber` without `號` (`41`, `33之1`), `addr:unit` for a
-    /// part of a number (`6` of `276號之6`) and `addr:floor`
+    /// part of a number or a unit on a floor (`6` of `276號之6`, `3` of
+    /// `1樓之3`), as OSM's import writes them, and `addr:floor`
     /// (`1`, `B1`), as OSM Taiwan's shops write them; see
     /// [Streets::taiwanese_street]. [Lookup::NoStreet] if OSM doesn't
     /// have the street nearby; `None` if `line` isn't in Chinese order,
@@ -3026,6 +3027,7 @@ impl<'a> Streets<'a> {
         if let Some(unit) = address.unit
             && !atp_unit
         {
+            used.extend(address.unit_text);
             tags.push(("addr:unit".to_string(), unit));
         }
         // As for other floors: ATP's own `addr:floor` stays, and a
