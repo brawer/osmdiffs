@@ -3135,11 +3135,31 @@ all only in Germany, Austria, Switzerland and Liechtenstein:
   on both for 43, and on neither for 9. Counted as
   `street_tag_corner`.
 
+Results, with `conflate` built from `main` (commit `3b57906`) and
+with these rules, on four regions with the ATP run
+`2026-12-19-13-33-01` (only its features within a bounding box around
+each region) and OSM data of 2026-12-27 from openstreetmap.fr. Bavaria
+was cut out of Germany with `osmium extract` by its bounding box.
+
+| region | found before | found after | `german_head` | `compound` | `street_tag_corner` |
+|---|---:|---:|---:|---:|---:|
+| Switzerland | 20,365 | 20,484 | 78 | 41 | 1 |
+| Austria | 38,609 | 38,857 | 122 | 126 | 3 |
+| North Rhine-Westphalia | 54,429 | 54,772 | 100 | 100 | 144 |
+| Bavaria | 67,669 | 68,142 | 129 | 168 | 176 |
+
+Most of the corners are Deutsche Post's post boxes, which have no OSM
+feature with an address to compare with. Of the newly found addresses
+whose matched OSM feature has `addr:street`, 224 of 326 agree with it
+on street and house number, 81 on the street only, and 21 name another
+street. The other house numbers are mostly ranges on one side
+(`12-18` for `12`), Bavaria's fractions (`47` for `47 1/4`) and the
+building next door; the other streets are mostly a feature matched
+across a corner.
+
 ### Not yet handled
 
-- **Germany as a whole** wasn't run; North Rhine-Westphalia has few
-  villages without streets, so Bavaria, where they are common, would
-  be the next region to measure.
+- **Germany beyond North Rhine-Westphalia and Bavaria** wasn't run.
 - **Mojibake from one spider**: `hyundai_at` writes `Hauptstrau00DFe`
   for `Hauptstraße`, reported to AllThePlaces as
   [alltheplaces#23152](https://github.com/alltheplaces/alltheplaces/issues/23152).
