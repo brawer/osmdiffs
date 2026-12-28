@@ -98,7 +98,10 @@
 //! (`1`, `B1`). If the line names the city or county and the district
 //! that the feature lies in, by the admin-unit table, the column also
 //! holds `addr:city` and `addr:district`, as OSM names the units
-//! (`臺北市` for `台北市`). Traditional characters are folded to simplified ones to
+//! (`臺北市` for `台北市`). An address without a street, as in
+//! `台東縣東河鄉都蘭村46鄰新社24號`, gets `addr:place` instead, if OSM's
+//! addresses nearby have that place (`新社`) in `addr:place`.
+//! Traditional characters are folded to simplified ones to
 //! compare streets, so that ATP's `台灣大道` finds OSM's `臺灣大道`; see
 //! [Streets::lookup_taiwanese] and
 //! [brawer/osmdiffs#1362](https://github.com/brawer/osmdiffs/issues/1362).
@@ -530,7 +533,11 @@ pub(super) struct Counts {
     /// the lane or alley of the line (`暖暖街379巷`); the others add
     /// it to a street that OSM has without.
     taiwan_lane_added: AtomicU64,
-    /// A line in Chinese order whose street OSM doesn't have nearby.
+    /// ... of which an address without a street, with `addr:place`
+    /// from OSM's addresses nearby.
+    taiwan_place: AtomicU64,
+    /// A line in Chinese order whose street OSM doesn't have nearby,
+    /// nor its place.
     taiwan_no_street: AtomicU64,
     /// Found in Taiwan, and the line names the city or county that the
     /// feature lies in.
@@ -3125,8 +3132,11 @@ impl<'a> Streets<'a> {
     /// part of a number or a unit on a floor (`6` of `276號之6`, `3` of
     /// `1樓之3`), as OSM's import writes them, and `addr:floor`
     /// (`1`, `B1`), as OSM Taiwan's shops write them; see
-    /// [Streets::taiwanese_street]. [Lookup::NoStreet] if OSM doesn't
-    /// have the street nearby; `None` if `line` isn't in Chinese order,
+    /// [Streets::taiwanese_street]. Without a street, as in
+    /// `台東縣東河鄉都蘭村46鄰新社24號`, `addr:place` as OSM's addresses
+    /// nearby spell the place; see [Streets::taiwanese_place].
+    /// [Lookup::NoStreet] if OSM doesn't have the street nor the place
+    /// nearby; `None` if `line` isn't in Chinese order,
     /// so that English lines (`No. 9, Hangzhan South Road`) are split
     /// as elsewhere.
     fn lookup_taiwanese<'p>(
@@ -3138,9 +3148,25 @@ impl<'a> Streets<'a> {
         let c = &self.counts;
         let address = taiwanese_address(line)?;
         let head = address.head.trim_end();
-        let Some((start, street, lane)) = self.taiwanese_street(atp, head) else {
-            c.taiwan_no_street.fetch_add(1, Ordering::Relaxed);
-            return Some(Lookup::NoStreet);
+        // The street, or else the place of an address without one,
+        // as in `嘉義縣番路鄉公田村龍頭18號`.
+        let (start, key, value) = match self.taiwanese_street(atp, head) {
+            Some((start, street, lane)) => {
+                if !lane.is_empty() {
+                    c.taiwan_lane_added.fetch_add(1, Ordering::Relaxed);
+                }
+                (start, "addr:street", format!("{street}{lane}"))
+            }
+            None => match self.taiwanese_place(atp, head) {
+                Some((start, place)) => {
+                    c.taiwan_place.fetch_add(1, Ordering::Relaxed);
+                    (start, "addr:place", place.to_string())
+                }
+                None => {
+                    c.taiwan_no_street.fetch_add(1, Ordering::Relaxed);
+                    return Some(Lookup::NoStreet);
+                }
+            },
         };
         c.taiwan_found.fetch_add(1, Ordering::Relaxed);
         used.extend([&head[start..], address.number_text]);
@@ -3149,11 +3175,8 @@ impl<'a> Streets<'a> {
         used.extend(taiwanese_neighbourhood(&head[..start]));
         let mut tags = vec![
             ("addr:housenumber".to_string(), address.housenumber),
-            ("addr:street".to_string(), format!("{street}{lane}")),
+            (key.to_string(), value),
         ];
-        if !lane.is_empty() {
-            c.taiwan_lane_added.fetch_add(1, Ordering::Relaxed);
-        }
         // `新北市` and `新店區`, the city or county and the district
         // that the feature lies in, as their units in OSM are named
         // (`臺北市` for `台北市`), if the line names them; ATP's own
@@ -3248,13 +3271,38 @@ impl<'a> Streets<'a> {
     /// starts in `head`, its name, and the lane after it in ASCII
     /// digits, or an empty one.
     fn taiwanese_street(&self, atp: &Place, head: &str) -> Option<(usize, &'a str, String)> {
+        let tables = [self.table.as_ref(), self.addr_streets.as_ref()];
+        Self::taiwanese_name(&tables, atp, head, true)
+    }
+
+    /// The place of a Taiwanese address without a street, whose line
+    /// before the house number is `head`, as OSM's addresses near `atp`
+    /// spell it in `addr:place`: a locality within a village, as `新社`
+    /// in `台東縣東河鄉都蘭村46鄰新社24號`, or the village itself, as
+    /// `大王村` in `臺東縣太麻里鄉大王村276-13號`. Of the names in the
+    /// neighbourhood-name index nearby, which has the `addr:place` of
+    /// OSM's addresses, the one that `head` ends with, as
+    /// [taiwanese_street_in] compares them, without a lane after it;
+    /// chosen as [Streets::taiwanese_street] chooses. Gives where the
+    /// place starts in `head`, and its name.
+    fn taiwanese_place(&self, atp: &Place, head: &str) -> Option<(usize, &'a str)> {
+        let tables = [self.neighbourhoods.as_ref()];
+        Self::taiwanese_name(&tables, atp, head, false).map(|(start, name, _)| (start, name))
+    }
+
+    /// The name in `tables` near `atp` that `head` ends with, for
+    /// [Streets::taiwanese_street] and [Streets::taiwanese_place]; with
+    /// `lanes`, possibly followed by a lane or alley.
+    fn taiwanese_name(
+        tables: &[Option<&StreetTable<'a>>],
+        atp: &Place,
+        head: &str,
+        lanes: bool,
+    ) -> Option<(usize, &'a str, String)> {
         let cell = CellID(atp.s2_cell_id);
         // The best start and lane so far, and the spellings with them.
         let mut best: Option<(usize, String, HashMap<&'a str, usize>)> = None;
-        for table in [self.table.as_ref(), self.addr_streets.as_ref()]
-            .into_iter()
-            .flatten()
-        {
+        for table in tables.iter().flatten() {
             for candidate in table.near_cell(cell) {
                 if let Some((_, _, spellings)) = &mut best
                     && let Some(n) = spellings.get_mut(candidate.name)
@@ -3265,6 +3313,9 @@ impl<'a> Streets<'a> {
                 let Some((start, lane)) = taiwanese_street_in(head, candidate.name) else {
                     continue;
                 };
+                if !lanes && !lane.is_empty() {
+                    continue;
+                }
                 // The least lane, then the shortest name: `中央路三段`
                 // over `新北市土城區中央路三段`, which some of OSM's
                 // addresses have in `addr:street`.
@@ -3524,6 +3575,7 @@ impl<'a> Streets<'a> {
             japan_found = get(&c.japan_found),
             taiwan_found = get(&c.taiwan_found),
             taiwan_lane_added = get(&c.taiwan_lane_added),
+            taiwan_place = get(&c.taiwan_place),
             taiwan_no_street = get(&c.taiwan_no_street),
             taiwan_city = get(&c.taiwan_city),
             taiwan_district = get(&c.taiwan_district),
@@ -5367,7 +5419,17 @@ mod tests {
                     (lat + 0.1, lng, "中正路", "中正路"),
                 ],
             )),
-            None,
+            // The `addr:place` of OSM's addresses without a street.
+            Some(table_at(
+                dir.path(),
+                "neighbourhoods.table",
+                &[
+                    (lat, lng, "新社", "新社"),
+                    (lat, lng, "大王村", "大王村"),
+                    (lat, lng, "社", "社"),
+                    (lat, lng, "15", "15"),
+                ],
+            )),
         )
         // OSM's addresses, with the lane in `addr:street`, and one
         // with the city and district too.
@@ -5445,10 +5507,23 @@ mod tests {
         let (found, unparsed) = address("安康路三段41號2樓", &[("addr:floor", "3")]).unwrap();
         assert!(!found.iter().any(|(k, _)| k == "addr:floor"));
         assert_eq!(unparsed, ["2樓"]);
+        // No street, but a place that OSM's addresses have.
+        let (found, unparsed) = address("台東縣東河鄉都蘭村46鄰新社24號", &[]).unwrap();
+        assert_eq!(
+            found,
+            tags(&[("addr:housenumber", "24"), ("addr:place", "新社")])
+        );
+        assert_eq!(unparsed, ["台東縣東河鄉都蘭村"]);
+        let (found, _) = address("臺東縣太麻里鄉大王村276-13號", &[]).unwrap();
+        assert_eq!(
+            found,
+            tags(&[("addr:housenumber", "276-13"), ("addr:place", "大王村")])
+        );
         // A street that OSM doesn't have nearby.
         assert_eq!(address("台北市中正區中正路1號", &[]), None);
         let get = |a: &AtomicU64| a.load(Ordering::Relaxed);
-        assert_eq!(get(&streets.counts.taiwan_found), 6);
+        assert_eq!(get(&streets.counts.taiwan_found), 8);
+        assert_eq!(get(&streets.counts.taiwan_place), 2);
         assert_eq!(get(&streets.counts.taiwan_lane_added), 1);
         assert_eq!(get(&streets.counts.taiwan_no_street), 1);
     }
