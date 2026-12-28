@@ -26,6 +26,7 @@
 //! `name:en`, gives its `name`.
 
 use super::state_conventions::top_string;
+use crate::matchers::address::taiwanese_key;
 use crate::matchers::street::match_key;
 use crate::pipeline::osm::{PLACE_COARSE_LEVEL, PLACE_FINE_LEVEL};
 use crate::tables::{AdminUnit, NameKind, StreetTable};
@@ -361,7 +362,14 @@ impl CityNames {
                     }
                 }
                 _ => {
+                    // `臺北市` for `台北市`: the same name with other
+                    // forms of a character goes as most of OSM's
+                    // features write it, unlike other spellings.
+                    let variant = learned
+                        .and_then(|u| u.spelling())
+                        .filter(|s| *s != value && same_but_han_variants(s, value));
                     let spelling = match learned {
+                        _ if variant.is_some() => variant.unwrap_or(value),
                         Some(u) if u.uses(value) => value,
                         Some(u) => match u.spelling() {
                             Some(s) => s,
@@ -500,6 +508,13 @@ fn fallback<'a>(unit: &AdminUnit<'a>, value: &'a str, naming: Naming) -> &'a str
         Some(name) if naming == Naming::Historic || respellable(value, name) => name,
         _ => value,
     }
+}
+
+/// Whether `a` and `b` are one Chinese name written with other forms
+/// of some characters, as `臺北市` and `台北市`, by [taiwanese_key].
+fn same_but_han_variants(a: &str, b: &str) -> bool {
+    let han = |s: &str| s.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c));
+    han(a) && han(b) && taiwanese_key(a) == taiwanese_key(b)
 }
 
 /// Whether `name` spells `value` with nothing but other case or
@@ -820,6 +835,14 @@ mod tests {
 
     fn names<'a>(units: &[AdminUnit<'a>]) -> Vec<&'a str> {
         units.iter().map(|u| u.name()).collect()
+    }
+
+    #[test]
+    fn test_same_but_han_variants() {
+        assert!(same_but_han_variants("臺北市", "台北市"));
+        assert!(same_but_han_variants("臺東縣", "台東縣"));
+        assert!(!same_but_han_variants("臺北市", "新北市"));
+        assert!(!same_but_han_variants("Zurich", "zurich"));
     }
 
     #[test]
