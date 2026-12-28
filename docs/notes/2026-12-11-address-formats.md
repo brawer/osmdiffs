@@ -1773,33 +1773,62 @@ by `&`, `+`, `/`, `and`, `e`, `y` or `i` are several units (`Shop
 No. 7 & 8`, `LOJA 2013 E 2014`). The number may also be glued to the word
 (`LJ14`, `Loja3`, `lok.10U`, `Unit#004`).
 
-`addr:unit` is the unit as written, without the word: `22`, `L48`.
-Several units go into one value, separated by `;`, as OSM separates
-values: `Shop No. 7 & 8` gives `7;8`, and `LOJA 2013 E 2014` gives
-`2013;2014`. Repeats are dropped. A `/` inside a number stays, as in
-`Shop 217/219`, since it may be one unit or two. The unit counts as understood for
-`address.unparsed`. If the feature has `addr:unit` of its own, that
-one is kept, and the line's unit counts as understood only if all its
-numbers are in ATP's `addr:unit` (`4` or `Shop 4`, `7;8`, in any
-letter case). Otherwise it stays unparsed, so that the mismatch shows,
-and `unit_atp_other` in `conflate.address: street lookups` counts it.
+`addr:unit` is the unit with its word, in one spelling per word and
+language: `Shop 22`, `Shop L48`, `Suite 100` for `Ste 100` or `Suite#
+100`, `Loja 01` for `LOJA 01` or `Lj.01`, `Sala 07`, `Local 3`,
+`lok. U1` for `lokal U1`, and `bureau 8` in Québec
+([#1294](https://github.com/brawer/osmdiffs/issues/1294) for the US
+and Canada, [#1301](https://github.com/brawer/osmdiffs/issues/1301)
+elsewhere). With only the number, a data user can't tell a shop from
+a suite or a room, and can format the address only as `#22`; the
+[`addr:unit`](https://wiki.openstreetmap.org/wiki/Key:addr:unit) wiki
+page allows the value as written locally. Each spelling is the most
+common one in taginfo's `addr:unit` (2026-12-28): `Loja` 1,525 against
+`loja` 35, `Sala` 262 against 16, `Local` 583 against 108 (and `LOCAL`
+26), `Flat` 368 against 22, `Shop` 1,454 against 17. Polish and
+Québec units are rare in OSM (`lokal` 12 against `lok.` 4, `Bureau` 6
+against `bureau` 4), so they follow the local convention, as the lines
+of AllThePlaces write them: `lok.`, and `bureau` in lowercase as French
+writes `rue`. A bare unit, such as `#100` or `401 Main St 200` in the
+US, keeps only its number.
 
-ATP's own `addr:unit` loses its unit word in the same way, both in the
+Several units go into one value, separated by `;`, as OSM separates
+values, each with its word: `Shop No. 7 & 8` gives `Shop 7;Shop 8`,
+`LOJA 2013 E 2014` gives `Loja 2013;Loja 2014`, and `Locales 3 y 4`
+gives `Local 3;Local 4`. Repeats are dropped, compared on the number,
+and the form with the word wins: `Ste 100, #100` gives `Suite 100`. A
+`/` inside a number stays, as in `Shop 217/219`, since it may be one
+unit or two. The unit counts as understood for `address.unparsed`. If
+the feature has `addr:unit` of its own, that one is kept, and the
+line's unit counts as understood only if all its numbers are in ATP's
+`addr:unit` (`4` or `Shop 4`, `7;8`, in any letter case). Otherwise it
+stays unparsed, so that the mismatch shows, and `unit_atp_other` in
+`conflate.address: street lookups` counts it.
+
+ATP's own `addr:unit` gets its word in the same spelling, both in the
 `address` column (which then carries it also when ATP's address came
 pre-split, without a line) and in the OSM-ready tags of
-`conflated.pmtiles`: `Suite 100` gives `100`, `Shop No. 7 & 8` gives
-`7;8` ([#1207](https://github.com/brawer/osmdiffs/issues/1207)). A
+`conflated.pmtiles`: `Ste. 100` gives `Suite 100`, `Shop No. 7 & 8`
+gives `Shop 7;Shop 8`, and `#5 & 6` gives `5;6`
+([#1207](https://github.com/brawer/osmdiffs/issues/1207),
+[#1301](https://github.com/brawer/osmdiffs/issues/1301)). A
 value with more than its units, such as `Level 2, Shop 5` or `Suite
 100 Westfield`, is kept as written, so that a floor or a building's
 name isn't dropped; so is one without a unit word (`100`, `L48`). A
 value that is neither unit numbers nor units with their word gets the
 warning `unparsed_unit` in the tiles' `warnings`.
 
+Most of OSM's own `addr:unit` values are bare numbers (taginfo counts
+about 78,613 `A` against 2,273 `Suite A`, `Unit A` or `Apartment A`).
+When `addr:unit` edits are suggested, `22` in OSM and our `Shop 22`
+should therefore count as the same unit, compared on the number, not
+as a difference; nothing compares them yet.
+
 In `conflated-20261209-f8054c87.parquet`, only 938 features of 19
 spiders have an `addr:unit` of their own (spiders mostly leave the
 unit in the line). 709 are unit numbers already (`ptv_fi` in Finland
-gives 788 of all, mostly a staircase letter: `A`, `B`), 76 lose their
-word or `#` (`Suite 100`, `Unit A`, `#5 & 6`, mostly
+gives 788 of all, mostly a staircase letter: `A`, `B`), 76 lost their
+word or `#` until #1301 (`Suite 100`, `Unit A`, `#5 & 6`, mostly
 `city_electric_supply` in Canada and `bambu` and `keke` in the US),
 and 153 get the warning: 131 from `ptv_fi` (`rak. 3 B-porras`,
 building and staircase, `A 2`, `A-ovi`), and a few such as `Floor 23`,
