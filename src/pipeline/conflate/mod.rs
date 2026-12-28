@@ -1384,7 +1384,13 @@ fn send_row(
     if let Some(address) = &mut address
         && !tags.is_empty()
     {
-        address.tags.extend(tags);
+        // Not a key that the address has already, such as the
+        // `addr:city` of a Taiwanese line.
+        for (key, value) in tags {
+            if !address.tags.iter().any(|(k, _)| *k == key) {
+                address.tags.push((key, value));
+            }
+        }
         address.tags.sort();
     }
     // The OSM feature's centroid, or else the ATP feature's, which is

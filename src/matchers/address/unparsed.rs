@@ -324,8 +324,10 @@ fn skip_syntax_words(part: &str) -> &str {
 }
 
 /// The last characters of the names of Japan's prefectures, counties,
-/// cities, wards, towns and villages: `静岡県`, `周智郡`, `袋井市`.
-const JAPANESE_PLACE_ENDS: &str = "都道府県郡市区町村";
+/// cities, wards, towns and villages: `静岡県`, `周智郡`, `袋井市`; and
+/// of Taiwan's counties, districts, townships and villages: `彰化縣`,
+/// `新店區`, `竹崎鄉`, `和美鎮`, `中平里`.
+const JAPANESE_PLACE_ENDS: &str = "都道府県郡市区町村縣區鄉鎮里";
 
 /// The most characters of a name that ends in one of
 /// [JAPANESE_PLACE_ENDS]; `いちき串木野市` has 7.
