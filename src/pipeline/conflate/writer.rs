@@ -102,6 +102,7 @@ pub struct ParquetWriter {
     context_city: LocalityBuilder,
     context_neighbourhood: LocalityBuilder,
     context_postcode: PostcodeBuilder,
+    context_official_languages: ListBuilder<StringBuilder>,
 
     warnings: ListBuilder<StructBuilder>,
 }
@@ -804,6 +805,7 @@ impl ParquetWriter {
             context_city: LocalityBuilder::new(max_rows_per_group),
             context_neighbourhood: LocalityBuilder::new(max_rows_per_group),
             context_postcode: PostcodeBuilder::new(max_rows_per_group),
+            context_official_languages: list_of_strings(),
             warnings: crate::pipeline::warning::list_builder(),
         })
     }
@@ -835,7 +837,7 @@ impl ParquetWriter {
 
     /// Appends `address.context`: null without a context, and in it
     /// `country`, `state`, `city`, `neighbourhood` and `postcode` null
-    /// if unknown.
+    /// if unknown, and `official_languages` empty.
     fn append_context(&mut self, context: Option<&AddressContext>) -> Result<()> {
         self.context_present.append(context.is_some());
         self.context_country
@@ -848,6 +850,12 @@ impl ParquetWriter {
             .append(context.and_then(|c| c.neighbourhood.as_ref()))?;
         self.context_postcode
             .append(context.and_then(|c| c.postcode.as_ref()));
+        for language in context.map_or(&[][..], |c| c.official_languages.as_slice()) {
+            self.context_official_languages
+                .values()
+                .append_value(language);
+        }
+        self.context_official_languages.append(true);
         Ok(())
     }
 
@@ -1324,6 +1332,7 @@ impl ParquetWriter {
                 Arc::new(city_struct) as ArrayRef,
                 Arc::new(neighbourhood_struct) as ArrayRef,
                 Arc::new(self.context_postcode.finish(child_fields("postcode"))?) as ArrayRef,
+                Arc::new(self.context_official_languages.finish()) as ArrayRef,
             ],
             self.context_present.finish(),
         )?;
@@ -1728,8 +1737,8 @@ mod schema {
         // `conflate::address`.
         // `context` is what a formatter needs besides, looked up at the
         // feature's location: the country and the state, by ISO 3166
-        // code and Wikidata item, the city, the neighbourhood and the
-        // postcode. See `conflate::address_context`.
+        // code and Wikidata item, the city, the neighbourhood, the
+        // postcode and the official languages. See `conflate::address_context`.
         // `address` is null if there is neither.
         let country = Field::new_struct(
             "country",
@@ -1741,7 +1750,8 @@ mod schema {
             NULLABLE,
         );
         // A few states have no ISO 3166-2 code. `names` are those of its
-        // boundary, by BCP 47 language tag. `osm_tag` is how OSM tags
+        // boundary in the state's official languages, by BCP 47
+        // language tag. `osm_tag` is how OSM tags
         // the state, if `conflate::state_table` says.
         let state = Field::new_struct(
             "state",
@@ -1789,6 +1799,14 @@ mod schema {
                         NOT_NULLABLE,
                     )],
                     NULLABLE,
+                ),
+                // The official languages at the location, as BCP 47
+                // tags, the most widely used first. See
+                // `conflate::address_context::official_languages`.
+                Field::new_list(
+                    "official_languages",
+                    Field::new("item", DataType::Utf8, NOT_NULLABLE),
+                    NOT_NULLABLE,
                 ),
             ],
             NULLABLE,
@@ -2017,6 +2035,7 @@ mod tests {
                 value: Some("8001".to_string()),
                 expected: true,
             }),
+            official_languages: vec!["de-CH".to_string()],
         });
         let mut gb = conflated_node_687015806(0);
         gb.address_context = Some(AddressContext {
@@ -2025,6 +2044,7 @@ mod tests {
             city: None,
             neighbourhood: None,
             postcode: None,
+            official_languages: vec![],
         });
         let mut kr = conflated_node_687015806(0);
         kr.address_context = Some(AddressContext {
@@ -2057,6 +2077,7 @@ mod tests {
                 value: None,
                 expected: true,
             }),
+            official_languages: vec!["ko-KR".to_string()],
         });
         for mut cf in [ch, gb, conflated_node_687015806(0), kr] {
             cf.osm = None; // an ATP-only row
@@ -2172,6 +2193,18 @@ mod tests {
         assert_eq!(value.value(0), "8001");
         assert!(value.is_null(3));
         assert!(column("expected").as_boolean().value(3));
+        let languages = context.column_by_name("official_languages");
+        let languages = languages.expect("official_languages").as_list::<i32>();
+        let languages_of = |row| {
+            let items = languages.value(row);
+            let items = items.as_string::<i32>();
+            (0..items.len())
+                .map(|i| items.value(i).to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(languages_of(0), ["de-CH"]);
+        assert!(languages_of(1).is_empty());
+        assert_eq!(languages_of(3), ["ko-KR"]);
         Ok(())
     }
 

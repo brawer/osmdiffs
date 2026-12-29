@@ -283,7 +283,9 @@ null already covers it.
   feature.
 - **Size.** Some states and cities have `name:<lang>` in 100 or more
   languages. What that adds to `details.zip` is in
-  [the note on feature details](2026-12-23-feature-details.md).
+  [the note on feature details](2026-12-23-feature-details.md). The
+  state keeps only its names in its official languages; the city and
+  neighbourhood still have all.
 
 ## What the next planet run should tell us
 

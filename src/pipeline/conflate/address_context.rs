@@ -62,6 +62,7 @@ use super::state_table::{self, OsmTag};
 use crate::matchers::street::match_key;
 use crate::tables::AdminUnit;
 use crate::utils::countries::country;
+use local_official_languages::{IsoCode, Place};
 use std::cmp::Reverse;
 
 /// What a feature's own tags say about its country and state, for
@@ -130,6 +131,10 @@ pub(super) struct AddressContext {
     /// The postcode, as OSM writes it, such as `8001` or `1234 AB`, if
     /// found, and whether OSM expects `addr:postcode` there.
     pub(super) postcode: Option<Postcode>,
+    /// The official languages at the location, as BCP 47 tags, the
+    /// most widely used first, such as `["de-CH", "fr-CH"]` in
+    /// Biel/Bienne; see [official_languages].
+    pub(super) official_languages: Vec<String>,
 }
 
 /// A country in an [AddressContext].
@@ -158,7 +163,8 @@ pub(super) struct State {
     /// Whether the point lies within about 200 m of its border, where
     /// another state was found too; see [near_border].
     pub(super) near_border: bool,
-    /// Its names by language, as for a [Locality]; in Japan also their
+    /// Its names by language, as for a [Locality], but only in its
+    /// official languages ([in_languages]); in Japan also their
     /// readings, such as `("ja-Hira", "しずおかけん")`.
     pub(super) names: Vec<(String, String)>,
     /// The tag that names it in OSM, if the [state_table] says.
@@ -254,12 +260,19 @@ impl AddressContext {
         if let Some(state) = &mut state {
             state.near_border |= country_near_border;
         }
+        let official_languages = official_languages(
+            code,
+            units,
+            city.as_ref().map(|(_, unit)| unit),
+            state.as_ref(),
+        );
         Some(AddressContext {
             country: Some(country),
             state,
             city: city.map(|(city, _)| city),
             neighbourhood,
             postcode: None,
+            official_languages,
         })
     }
 }
@@ -334,7 +347,7 @@ fn locality<'t>(
     };
     let locality = Locality {
         wikidata_id: unit.wikidata_id(),
-        names: localized_names(&unit),
+        names: localized_names(&unit, |_| true),
         osm_tag: learned(&unit)
             .and_then(CityUnit::spelling)
             .map(|spelling| LocalityTag {
@@ -346,10 +359,12 @@ fn locality<'t>(
 }
 
 /// The names of `unit` by BCP 47 language tag, sorted by tag: from its
-/// `name:<lang>` tags, or if it has none, its `name` as `und`.
-fn localized_names(unit: &AdminUnit) -> Vec<(String, String)> {
+/// `name:<lang>` tags whose language tag passes `keep`, or if none
+/// does, its `name` as `und`.
+fn localized_names(unit: &AdminUnit, keep: impl Fn(&str) -> bool) -> Vec<(String, String)> {
     let mut names: Vec<(String, String)> = unit
         .localized_names()
+        .filter(|(lang, _)| keep(lang))
         .map(|(lang, name)| (lang.to_string(), name.to_string()))
         .collect();
     names.sort();
@@ -400,11 +415,13 @@ fn state(code: &str, units: &[AdminUnit], hint: Option<&str>) -> Option<State> {
     }
     let (iso, _) = unique(found.iter().map(id))?;
     let first = found.first()?;
+    let wikidata_id = unique(found.iter().filter_map(|u| u.wikidata_id()));
+    let languages = state_languages(code, iso.as_deref(), wikidata_id);
     Some(State {
         code: iso,
-        wikidata_id: unique(found.iter().filter_map(|u| u.wikidata_id())),
+        wikidata_id,
         near_border: near_border(units, first.admin_level()?),
-        names: localized_names(first),
+        names: localized_names(first, |lang| in_languages(lang, languages)),
         osm_tag: unique(
             found
                 .iter()
@@ -491,6 +508,127 @@ fn names(hint: &str, unit: &AdminUnit) -> bool {
         let subdivision = iso.split_once('-').map_or(iso, |(_, s)| s);
         hint.eq_ignore_ascii_case(iso) || hint.eq_ignore_ascii_case(subdivision)
     }) || unit.match_key(&match_key(hint)).is_some()
+}
+
+/// Stands for the location in a chain for
+/// [local_official_languages::official_languages]: an item that doesn't
+/// exist, so the lookup gives the languages of a place within the areas
+/// that follow, not the own languages of the innermost one. A canton
+/// such as Bern has both French and German, but a place within it,
+/// unless the dataset knows it, only German.
+const LOCATION: Place = Place::Wikidata(0);
+
+/// The ISO 3166 code `code` for a lookup, if well-formed.
+fn iso(code: &str) -> Option<Place> {
+    IsoCode::parse(code).map(Place::Iso)
+}
+
+/// What the dataset may know `unit` by: its Wikidata item and its
+/// ISO 3166 codes.
+fn places(unit: &AdminUnit) -> impl Iterator<Item = Place> {
+    unit.wikidata_id()
+        .map(Place::Wikidata)
+        .into_iter()
+        .chain(unit.iso3166_2().and_then(iso))
+        .chain(unit.iso3166_1().and_then(iso))
+}
+
+/// The official languages of the state with the ISO 3166-2 code `iso`
+/// or the Wikidata item `wikidata_id` in the country `country`, from
+/// [local-official-languages](https://github.com/brawer/local-official-languages):
+/// its own languages, such as `es-ES`, `ca-ES` and `oc-ES-aranes` for
+/// Catalonia, or if the dataset doesn't know the state, those of the
+/// places in its country.
+fn state_languages(
+    country: &str,
+    iso: Option<&str>,
+    wikidata_id: Option<u64>,
+) -> &'static [&'static str] {
+    let known = [iso.and_then(self::iso), wikidata_id.map(Place::Wikidata)]
+        .into_iter()
+        .flatten()
+        .find(|place| !local_official_languages::official_languages(&[*place]).is_empty());
+    let chain: Vec<Place> = [known.unwrap_or(LOCATION)]
+        .into_iter()
+        .chain(self::iso(country))
+        .collect();
+    local_official_languages::official_languages(&chain)
+}
+
+/// Whether the BCP 47 tag `lang`, such as `ja-Hira`, is in one of
+/// `languages`, such as `ja-JP`: compared by language, the first
+/// subtag, so that the readings of a Japanese name stay.
+fn in_languages(lang: &str, languages: &[&str]) -> bool {
+    let primary = |tag: &str| {
+        let end = tag.find(['-', '_']).unwrap_or(tag.len());
+        tag[..end].to_ascii_lowercase()
+    };
+    let lang = primary(lang);
+    languages.iter().any(|l| primary(l) == lang)
+}
+
+/// The official languages at a location in the country `code`, where
+/// the admin-unit table found `units`, from
+/// [local-official-languages](https://github.com/brawer/local-official-languages).
+/// The lookup takes the units around the location, from the most local
+/// outwards, by their Wikidata items and ISO 3166 codes: so Biel/Bienne
+/// gets French and German, but Pieterlen next to it, which the dataset
+/// doesn't list, the German of the canton of Bern.
+///
+/// Near a border, several units may be found at one level. `city` and
+/// `state`, if found, pick among them; units of another country don't
+/// count. If those left at a level would give different languages,
+/// such as two municipalities with different languages near their
+/// common border, the level is skipped, so the units around both
+/// decide.
+fn official_languages(
+    code: &str,
+    units: &[AdminUnit],
+    city: Option<&AdminUnit>,
+    state: Option<&State>,
+) -> Vec<String> {
+    let foreign = |u: &AdminUnit| {
+        u.iso3166_1().is_some_and(|c| c != code)
+            || u.iso3166_2()
+                .and_then(|iso| iso.split_once('-'))
+                // Puerto Rico is `US-PR`, in the United States.
+                .is_some_and(|(country, sub)| country != code && sub != code)
+    };
+    let mut units: Vec<&AdminUnit> = units.iter().filter(|u| !foreign(u)).collect();
+    if let Some(city) = city {
+        let level = city.admin_level();
+        units.retain(|u| u.admin_level() != level || u.feature_id() == city.feature_id());
+    }
+    if let Some(iso) = state.and_then(|s| s.code.as_deref())
+        && let Some(level) = units
+            .iter()
+            .find(|u| u.iso3166_2() == Some(iso))
+            .map(|u| u.admin_level())
+    {
+        units.retain(|u| u.admin_level() != level || u.iso3166_2() == Some(iso));
+    }
+    // From the outermost level inwards; place areas, which have no
+    // level, are the most local.
+    units.sort_by_key(|u| (u.admin_level().unwrap_or(u8::MAX), u.feature_id()));
+    let lookup = |chain: &[Place]| {
+        let chain: Vec<Place> = [LOCATION]
+            .into_iter()
+            .chain(chain.iter().copied())
+            .collect();
+        local_official_languages::official_languages(&chain)
+    };
+    let mut chain: Vec<Place> = iso(code).into_iter().collect();
+    for level in units.chunk_by(|a, b| a.admin_level() == b.admin_level()) {
+        let with = |unit: &AdminUnit| -> Vec<Place> {
+            places(unit).chain(chain.iter().copied()).collect()
+        };
+        let first = with(level[0]);
+        let languages = lookup(&first);
+        if level[1..].iter().all(|u| lookup(&with(u)) == languages) {
+            chain = first;
+        }
+    }
+    lookup(&chain).iter().map(|l| l.to_string()).collect()
 }
 
 /// The one value of `values`, or `None` if there are none or several
@@ -624,6 +762,7 @@ mod tests {
                 city: None,
                 neighbourhood: None,
                 postcode: None,
+                official_languages: vec!["de-CH".into()],
             }
         );
         // Where two cantons overlap, no state.
@@ -635,6 +774,7 @@ mod tests {
                 city: None,
                 neighbourhood: None,
                 postcode: None,
+                official_languages: vec!["de-CH".into()],
             }
         );
         // ... unless the feature's tags say which.
@@ -697,6 +837,7 @@ mod tests {
                 city: None,
                 neighbourhood: None,
                 postcode: None,
+                official_languages: vec!["de-CH".into()],
             })
         );
         Ok(())
@@ -794,40 +935,190 @@ mod tests {
         Ok(())
     }
 
-    /// A Japanese prefecture has its names and their readings.
+    /// A state has its names in its official languages only: a Japanese
+    /// prefecture its Japanese names and their readings, a Catalan
+    /// state those in Spanish, Catalan and Aranese. Without such a
+    /// name, its `name` as `und`.
     #[test]
     fn test_state_names() -> anyhow::Result<()> {
-        let dir = TempDir::new()?;
-        let mut writer = AdminTableWriter::create(&dir.path().join("admin.table"), 1)?;
-        writer.add(&NewAdminUnit {
-            feature_id: 1,
-            kind: "admin_level=4",
-            name: "静岡県",
-            reference: None,
-            localized: &[
+        let state_of = |country: &str,
+                        name: &str,
+                        localized: &[(&str, &str)],
+                        wikidata_id: Option<u64>,
+                        iso: Option<&str>|
+         -> anyhow::Result<State> {
+            let dir = TempDir::new()?;
+            let mut writer = AdminTableWriter::create(&dir.path().join("admin.table"), 1)?;
+            writer.add(&NewAdminUnit {
+                feature_id: 1,
+                kind: "admin_level=4",
+                name,
+                reference: None,
+                localized,
+                keys: &[(&match_key(name), NameKind::Current, name)],
+                wikidata_id,
+                iso3166_1: None,
+                iso3166_2: iso,
+                geometry: &square(0.0, 0.0, 1.0),
+                covering: &[(CellID::from_face(0), false)],
+            })?;
+            let table = writer.finish()?;
+            let units = table.units_at(0.5, 0.5, &mut AdminLookupStats::default());
+            Ok(state(country, &units, None).expect("state"))
+        };
+        let pair = |k: &str, v: &str| (k.to_string(), v.to_string());
+        let shizuoka = state_of(
+            "JP",
+            "静岡県",
+            &[
                 ("ja-Latn", "Shizuoka-ken"),
                 ("ja-Hira", "しずおかけん"),
+                ("ja", "静岡県"),
                 ("en", "Shizuoka Prefecture"),
+                ("ko", "시즈오카현"),
             ],
-            keys: &[(&match_key("静岡県"), NameKind::Current, "静岡県")],
-            wikidata_id: Some(131320),
-            iso3166_1: None,
-            iso3166_2: Some("JP-22"),
-            geometry: &square(0.0, 0.0, 1.0),
-            covering: &[(CellID::from_face(0), false)],
-        })?;
-        let table = writer.finish()?;
-        let units = table.units_at(0.5, 0.5, &mut AdminLookupStats::default());
-        let state = state("JP", &units, None).expect("state");
-        let pair = |k: &str, v: &str| (k.to_string(), v.to_string());
+            Some(131320),
+            Some("JP-22"),
+        )?;
         assert_eq!(
-            state.names,
+            shizuoka.names,
             [
-                pair("en", "Shizuoka Prefecture"),
+                pair("ja", "静岡県"),
                 pair("ja-Hira", "しずおかけん"),
                 pair("ja-Latn", "Shizuoka-ken"),
             ]
         );
+        let catalonia = [
+            ("ca", "Catalunya"),
+            ("de", "Katalonien"),
+            ("es", "Cataluña"),
+            ("fr", "Catalogne"),
+            ("oc", "Catalonha"),
+        ];
+        let expected = [
+            pair("ca", "Catalunya"),
+            pair("es", "Cataluña"),
+            pair("oc", "Catalonha"),
+        ];
+        let state = state_of("ES", "Catalunya", &catalonia, Some(5705), Some("ES-CT"))?;
+        assert_eq!(state.names, expected);
+        // Without a code, by its Wikidata item.
+        assert_eq!(
+            state_languages("ES", None, Some(5705)),
+            ["es-ES", "ca-ES", "oc-ES-aranes"]
+        );
+        // A state that the dataset doesn't know has the languages of
+        // its country.
+        let state = state_of("ES", "Catalunya", &catalonia, None, Some("ES-XX"))?;
+        assert_eq!(state.names, [pair("es", "Cataluña")]);
+        let constanta = state_of(
+            "RO",
+            "Constanța",
+            &[("en", "Constanța County"), ("tr", "Köstence")],
+            Some(181947),
+            Some("RO-CT"),
+        )?;
+        assert_eq!(constanta.names, [pair("und", "Constanța")]);
+        Ok(())
+    }
+
+    #[test]
+    fn test_in_languages() {
+        assert!(in_languages("ja-Hira", &["ja-JP"]));
+        assert!(in_languages("ja", &["ja-JP"]));
+        assert!(in_languages("OC", &["es-ES", "ca-ES", "oc-ES-aranes"]));
+        assert!(in_languages("zh_Hant", &["zh-TW"]));
+        assert!(!in_languages("en", &["ja-JP"]));
+        assert!(!in_languages("jam", &["ja-JP"]));
+        assert!(!in_languages("en", &[]));
+    }
+
+    /// The official languages at a location, from the units around it.
+    #[test]
+    fn test_official_languages() -> anyhow::Result<()> {
+        let dir = TempDir::new()?;
+        let mut writer = AdminTableWriter::create(&dir.path().join("admin.table"), 1)?;
+        let covering = [(CellID::from_face(0), false)];
+        // Switzerland; the canton of Bern; Biel/Bienne, which is
+        // bilingual; Pieterlen, which the dataset doesn't list and
+        // overlaps Biel at their border; a neighbourhood of Biel; and
+        // a French municipality across the border.
+        type Unit<'u> = (
+            &'u str,
+            Option<u64>,
+            (Option<&'u str>, Option<&'u str>),
+            MultiPolygon,
+        );
+        let units: [Unit; 6] = [
+            (
+                "admin_level=2",
+                Some(39),
+                (Some("CH"), None),
+                square(0.0, 0.0, 1.0),
+            ),
+            (
+                "admin_level=4",
+                Some(11911),
+                (None, Some("CH-BE")),
+                square(0.0, 0.0, 1.0),
+            ),
+            (
+                "admin_level=8",
+                Some(1034),
+                (None, None),
+                square(0.0, 0.0, 0.5),
+            ),
+            (
+                "admin_level=8",
+                Some(67849),
+                (None, None),
+                square(0.49, 0.0, 0.3),
+            ),
+            ("place=suburb", Some(1), (None, None), square(0.0, 0.0, 0.2)),
+            (
+                "admin_level=8",
+                Some(90),
+                (Some("FR"), None),
+                square(0.95, 0.95, 0.1),
+            ),
+        ];
+        for (i, (kind, wikidata_id, (iso3166_1, iso3166_2), geometry)) in units.iter().enumerate() {
+            writer.add(&NewAdminUnit {
+                feature_id: i as u64 + 1,
+                kind,
+                name: "x",
+                reference: None,
+                localized: &[],
+                keys: &[(&match_key("x"), NameKind::Current, "x")],
+                wikidata_id: *wikidata_id,
+                iso3166_1: *iso3166_1,
+                iso3166_2: *iso3166_2,
+                geometry,
+                covering: &covering,
+            })?;
+        }
+        let table = writer.finish()?;
+        let languages = |lat, lng| {
+            let units = table.units_at(lat, lng, &mut AdminLookupStats::default());
+            AddressContext::new(Some("CH"), &units, Learned::default(), Hints::default())
+                .expect("context")
+                .official_languages
+        };
+        // In Biel/Bienne, and in its neighbourhood.
+        assert_eq!(languages(0.3, 0.3), ["de-CH", "fr-CH"]);
+        assert_eq!(languages(0.1, 0.1), ["de-CH", "fr-CH"]);
+        // In Pieterlen, the default of the canton of Bern, not its own
+        // languages.
+        assert_eq!(languages(0.15, 0.7), ["de-CH"]);
+        // Where Biel and Pieterlen overlap, the canton decides.
+        assert_eq!(languages(0.25, 0.495), ["de-CH"]);
+        // Outside any municipality, too.
+        assert_eq!(languages(0.9, 0.9), ["de-CH"]);
+        // A unit of another country doesn't count.
+        assert_eq!(languages(0.97, 0.97), ["de-CH"]);
+        // Without units, the default of the country.
+        let none = AddressContext::new(Some("CA"), &[], Learned::default(), Hints::default());
+        assert_eq!(none.expect("context").official_languages, ["en-CA"]);
         Ok(())
     }
 

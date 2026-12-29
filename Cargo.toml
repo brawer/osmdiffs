@@ -24,6 +24,7 @@ geojson = "1.0.0"
 icu_properties = "2.4.0"
 idna = "1.1.0"
 indicatif = { version = "0.18.4", default-features = false }
+local-official-languages = "0.3.0"
 log = { version = "0.4.32", default-features = false, features = ["kv"] }
 lz4_flex = "0.14.0"
 memmap2 = "0.9.10"

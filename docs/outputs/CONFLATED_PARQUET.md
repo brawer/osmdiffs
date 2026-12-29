@@ -80,6 +80,7 @@ address                                      STRUCT, nullable — null without t
       code    UTF8                           nullable, ISO 3166-2, such as "CH-ZH"
       wikidata_id UTF8                       nullable, such as "Q11943"
       near_border BOOLEAN                    non-null — within about 200 m of the border, see below
+      names   MAP<UTF8, UTF8>                non-null map — by BCP 47 language tag, in its official languages, see below
       osm_tag STRUCT                         nullable — how OSM tags it, where we know, see below
         key   UTF8                           non-null ("addr:state" | "addr:province")
         value UTF8                           non-null, such as "CA" or "東京都"
@@ -101,6 +102,7 @@ address                                      STRUCT, nullable — null without t
         key   UTF8                           non-null ("addr:postcode")
         value UTF8                           nullable — as OSM writes it, such as "8001", where found
         expected BOOLEAN                     non-null — whether addresses in OSM usually have the tag
+    official_languages LIST<UTF8>            non-null, non-null items — BCP 47 tags, such as ["de-CH", "fr-CH"], see below
 
 warnings      LIST<STRUCT>                   non-null, mostly empty — what a reviewer should check, see below
   code        UTF8                           non-null, such as "side_nearby"
@@ -685,24 +687,28 @@ feature, or for rows without one at the centroid of the AllThePlaces
 feature, which is usually less accurate. `deletion_candidate` rows,
 which have no AllThePlaces feature, have none yet. It has the
 country, the state, the city, where addresses name one the
-neighbourhood, and the postcode.
+neighbourhood, the postcode, and the official languages.
 
 ```text
 {"country": {"code": "CH", "wikidata_id": "Q39", "near_border": false},
  "state": {"code": "CH-ZH", "wikidata_id": "Q11943", "near_border": false,
-           "names": {"de": "Zürich", "fr": "Zurich", "it": "Zurigo"}}}
+           "names": {"de": "Zürich"}},
+ "official_languages": ["de-CH"]}
 {"country": {"code": "JP", "wikidata_id": "Q17", "near_border": false},
  "state": {"code": "JP-22", "wikidata_id": "Q131320", "near_border": false,
-           "names": {"en": "Shizuoka Prefecture", "ja": "静岡県", "ja-Hira": "しずおかけん", "ja-Latn": "Shizuoka-ken"},
-           "osm_tag": {"key": "addr:province", "value": "静岡県", "expected": true}}}
+           "names": {"ja": "静岡県", "ja-Hira": "しずおかけん", "ja-Latn": "Shizuoka-ken"},
+           "osm_tag": {"key": "addr:province", "value": "静岡県", "expected": true}},
+ "official_languages": ["ja-JP"]}
 {"country": {"code": "CH", "wikidata_id": "Q39", "near_border": false},
  "state": {"code": "CH-BE", "wikidata_id": "Q11911", "near_border": false,
            "names": {"de": "Bern", "fr": "Berne"}},
  "city": {"wikidata_id": "Q1034", "names": {"de": "Biel", "fr": "Bienne"},
           "osm_tag": {"key": "addr:city", "value": "Biel/Bienne"}},
- "postcode": {"osm_tag": {"key": "addr:postcode", "value": "2502", "expected": true}}}
+ "postcode": {"osm_tag": {"key": "addr:postcode", "value": "2502", "expected": true}},
+ "official_languages": ["de-CH", "fr-CH"]}
 {"country": {"code": "GB", "wikidata_id": "Q145", "near_border": false},
- "postcode": {"osm_tag": {"key": "addr:postcode", "expected": true}}}
+ "postcode": {"osm_tag": {"key": "addr:postcode", "expected": true}},
+ "official_languages": ["en-GB"]}
 ```
 
 `country.code` comes from the country borders that the pipeline has
@@ -715,8 +721,16 @@ States (`US-CA`), the region in France (`FR-ARA`) rather than the
 département (`FR-01`). It is null where no boundary has such a code.
 
 `state.names` are the boundary's `name:<lang>` tags, by their language
-tag, as for the [city](#context) below. In Japan, that includes the
-readings `ja-Hira` (`しずおかけん`) and `ja-Latn` (`Shizuoka-ken`). They
+tag, as for the [city](#context) below, but only those in the state's
+official languages, from
+[local-official-languages](https://github.com/brawer/local-official-languages):
+`de` and `fr` for the canton of Bern, `es`, `ca` and `oc` for
+Catalonia. Where the dataset doesn't know the state, those of its
+country count. Tags are compared by their language, the first subtag,
+so in Japan the readings `ja-Hira` (`しずおかけん`) and `ja-Latn`
+(`Shizuoka-ken`) stay too. A boundary without a name in these
+languages gives its `name` under `und`. Names in other languages are
+in Wikidata, by `state.wikidata_id`. They
 may differ from the name in addresses: the names of `東京都` in OpenStreetMap are
 `東京` and `とうきょう`, without `都`. So use `osm_tag` to tag the state,
 not its names.
@@ -833,6 +847,24 @@ features. Elsewhere, and in countries whose postcode formats we don't
 know (see `src/matchers/address/postcode.rs`), `value` is null, but
 `expected` may still be true. The log line
 `admin units: OSM addr:postcode in XX` shows each country's agreement.
+
+`official_languages` are the official languages at the location, as
+BCP 47 tags with the country, the most widely used first, from
+[local-official-languages](https://github.com/brawer/local-official-languages):
+`["de-CH", "fr-CH"]` in bilingual Biel/Bienne, but `["de-CH"]` in
+Pieterlen next to it, as most of the canton of Bern uses German only.
+A formatter can write the address in one of them, the one that best
+matches the reader's language, and take the names of the state, city
+and neighbourhood in that language. The lookup takes the boundaries
+and `place=*` areas around the location, from the most local
+outwards, by their `wikidata` and `ISO3166-1` and `ISO3166-2` tags,
+then the country. Where the dataset lists the municipality, its own
+languages count, else the default of the state or country for the
+places within it. Near a border, the `city` and `state` found pick
+among the units at their level, and units of other countries don't
+count; if the units left at a level would still give different
+languages, that level is skipped. The list is empty only where the
+dataset knows nothing about the location.
 
 A postcode is the same in every language, so unlike `city` it has no
 `names`. What differs by language and country is how an address

@@ -552,6 +552,18 @@ block, but deflated they grew by only 20%, from 6.9 to 8.3 KB, as
 neighbours share their state. With the cap of 64 KB, 196 of the 240
 blocks would have been too large for their rows.
 
+**Only the state's official languages** then brought the cap back to
+64 KB ([#1375](https://github.com/brawer/osmdiffs/issues/1375)). We
+keep the state's names in its official languages, from
+[local-official-languages](https://github.com/brawer/local-official-languages),
+compared by language, so that the Japanese readings stay. Simulated
+on the same 240 blocks, that is 52.2 KB of JSON per block, 6.84 KB
+deflated, and 20 blocks over 64 KB, against 196 with all names.
+Pruning the names of the city and neighbourhood too would leave one,
+but the app shows those in the reader's language, so they stay until
+the app can get the other languages from Wikidata, as it does for
+brands.
+
 ## Implementation plan
 
 Each stage can ship on its own, and the app keeps working after
