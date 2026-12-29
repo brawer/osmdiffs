@@ -327,6 +327,26 @@ impl NsiNames {
         self.items.len()
     }
 
+    /// Whether the table is empty, as when NSI wasn't loaded.
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// Whether NSI has an item with `id` as its brand, operator or
+    /// network, anywhere and in any category.
+    pub fn has_id(&self, id: u64) -> bool {
+        self.items.contains_key(&id)
+    }
+
+    /// Whether NSI is loaded but knows none of `ids`, such as an OSM
+    /// FamilyMart still tagged with `Q1191685`, the company, after NSI
+    /// moved to `Q11247682`, the brand (brawer/osmdiffs#1391). OSM
+    /// keeps such outdated IDs for years, so they say less than an ID
+    /// that NSI still has. False for no IDs, and if NSI wasn't loaded.
+    pub fn knows_none(&self, ids: &[u64]) -> bool {
+        !self.is_empty() && !ids.is_empty() && !ids.iter().any(|id| self.has_id(*id))
+    }
+
     /// Adds to `out` the [name_key]s of the NSI items of `ids` that
     /// hold at (`lng`, `lat`). Items of `category` (`key=value`) are
     /// preferred: NSI's `matchNames` are meant for one category, such
@@ -574,6 +594,22 @@ mod tests {
         assert_eq!(names(&nsi, 2, fuel, ZURICH.0, ZURICH.1), vec!["euro"]);
         assert!(names(&nsi, 2, fuel, lng, lat).is_empty());
         assert!(names(&nsi, 3, fuel, 12.57, 55.68).is_empty()); // unresolved
+    }
+
+    #[test]
+    fn test_knows_none() {
+        let nsi = nsi();
+        assert!(nsi.has_id(11247682));
+        assert!(!nsi.has_id(1191685));
+        // FamilyMart's former ID, Q1191685, isn't in NSI.
+        assert!(nsi.knows_none(&[1191685]));
+        assert!(!nsi.knows_none(&[11247682]));
+        assert!(!nsi.knows_none(&[1191685, 11247682]));
+        // Flags don't count.
+        assert!(nsi.knows_none(&[4]));
+        assert!(!nsi.knows_none(&[]));
+        // Without NSI, every ID could be outdated, so none counts.
+        assert!(!NsiNames::default().knows_none(&[1191685]));
     }
 
     #[test]
