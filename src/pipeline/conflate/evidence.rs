@@ -65,13 +65,15 @@ pub(super) fn agreeing<'a>(
                 let o = values(&mut osm.clone());
                 a.iter().any(|v| o.contains(v))
             }
-            Check::Whole(key, same) => {
-                let a = atp.clone().find(|(k, _)| k == key).map(|(_, v)| v);
-                let o = osm.clone().find(|(k, _)| k == key).map(|(_, v)| v);
-                match (a, o) {
-                    (Some(a), Some(o)) => same(a, o),
-                    _ => false,
-                }
+            Check::Whole(keys, same) => {
+                let o: Vec<&str> = osm
+                    .clone()
+                    .filter(|(k, _)| keys.contains(k))
+                    .map(|(_, v)| v)
+                    .collect();
+                atp.clone()
+                    .filter(|(k, _)| keys.contains(k))
+                    .any(|(_, a)| o.iter().any(|o| same(a, o)))
             }
             Check::Contact(is_key) => {
                 let contacts = AtpContacts::from_tags(
@@ -116,14 +118,33 @@ type Normalize = fn(&str) -> Option<String>;
 enum Check {
     /// The values of these keys, normalized.
     Text(&'static [&'static str], Normalize),
-    /// The whole value of this key, compared by the function: for
+    /// The whole values of these keys, compared by the function: for
     /// values whose `;`-separated parts mean nothing on their own, such
-    /// as the rules of `opening_hours`.
-    Whole(&'static str, fn(&str, &str) -> bool),
+    /// as the rules of `opening_hours`. The tag agrees if any value on
+    /// one side is the same as any on the other.
+    Whole(&'static [&'static str], fn(&str, &str) -> bool),
     /// Contacts of the keys for which the function is true, as
     /// [AtpContacts] compares them.
     Contact(fn(&str) -> bool),
 }
+
+/// The keys of a feature's streets. A shop on a corner may have an
+/// address on each street: OSM gives the second in `addr2:street` with
+/// `addr2:housenumber` (about 23,000 features in December 2026, a
+/// tenth of them shops and amenities), or names the other street in
+/// `addr:street:corner` (about 4,400) or as a second value of
+/// `addr:street` (`Calle 20;Bolivar`, about 7,000). ATP's single
+/// street agrees with any of them.
+const STREET_KEYS: &[&str] = &[
+    "addr:street",
+    "addr2:street",
+    "addr3:street",
+    "addr:street:corner",
+];
+
+/// The keys of a feature's house numbers, for the streets of
+/// [STREET_KEYS].
+const HOUSE_NUMBER_KEYS: &[&str] = &["addr:housenumber", "addr2:housenumber", "addr3:housenumber"];
 
 /// Tags compared by [agreeing], by the name they get in its result.
 const AGREEING: &[(&str, Check)] = &[
@@ -134,12 +155,12 @@ const AGREEING: &[(&str, Check)] = &[
     ("website", Check::Contact(is_website_key)),
     (
         "opening_hours",
-        Check::Whole("opening_hours", same_schedule),
+        Check::Whole(&["opening_hours"], same_schedule),
     ),
-    ("addr:street", Check::Whole("addr:street", same_streets)),
+    ("addr:street", Check::Whole(STREET_KEYS, same_streets)),
     (
         "addr:housenumber",
-        Check::Text(&["addr:housenumber"], house_number),
+        Check::Text(HOUSE_NUMBER_KEYS, house_number),
     ),
     ("addr:postcode", Check::Text(&["addr:postcode"], postcode)),
     ("addr:city", Check::Text(&["addr:city"], text)),
@@ -167,7 +188,7 @@ pub(in crate::pipeline) fn has_compared_tag<'a>(
         !v.trim().is_empty()
             && match check {
                 Check::Text(keys, _) => keys.contains(&k),
-                Check::Whole(key, _) => k == *key,
+                Check::Whole(keys, _) => keys.contains(&k),
                 Check::Contact(is_key) => is_key(k),
             }
     })
@@ -461,6 +482,39 @@ mod tests {
             vec!["addr:street", "addr:housenumber"]
         );
         assert!(has_compared_tag("addr:housenumber", atp.iter().copied()));
+        // A corner shop, whose other address OSM gives in `addr2:*`, in
+        // `addr:street:corner` or after a `;`.
+        let atp = [("addr:street", "光明路"), ("addr:housenumber", "111")];
+        let osm = [
+            ("addr:street", "維新路"),
+            ("addr:housenumber", "97"),
+            ("addr2:street", "光明路"),
+            ("addr2:housenumber", "111"),
+        ];
+        assert_eq!(
+            agreeing(atp.iter().copied(), osm.iter().copied(), None),
+            vec!["addr:street", "addr:housenumber"]
+        );
+        let atp = [("addr:street", "Bolívar")];
+        for osm in [
+            [
+                ("addr:street", "Calle 20"),
+                ("addr:street:corner", "Bolívar"),
+            ],
+            [("addr:street", "Calle 20;Bolívar"), ("name", "x")],
+        ] {
+            assert_eq!(
+                agreeing(atp.iter().copied(), osm.iter().copied(), None),
+                vec!["addr:street"]
+            );
+        }
+        let osm = [("addr:street", "Calle 20"), ("addr2:street", "Córdoba")];
+        assert_eq!(
+            disagreeing(atp.iter().copied(), osm.iter().copied(), &[]),
+            vec!["addr:street"]
+        );
+        let osm = [("addr2:street", "Bolívar")];
+        assert!(has_compared_tag("addr:street", osm.iter().copied()));
         // With its own house number, the street is left alone.
         let atp = [("addr:street", "Route 66"), ("addr:housenumber", "1")];
         assert!(agreeing(atp.iter().copied(), osm.iter().copied(), None).is_empty());
