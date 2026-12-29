@@ -1775,9 +1775,9 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "local-official-languages"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5cd17d24eacc73157e96c7c329fa117d6307f66bad5af63d53b60c529d304428"
+checksum = "8f4f551d6131c646f5422ce6ce36cd811ec341108cd2b765b5f31d1c83ee2a3d"
 
 [[package]]
 name = "lock_api"
