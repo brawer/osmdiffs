@@ -485,6 +485,16 @@ formats](../notes/2026-12-11-address-formats.md).
 {"tags": {"addr:housenumber": "11", "addr:street": "Pengerkatu", "addr:unit": "A 2"}}
 ```
 
+In Brazil and Portugal, the street is also found if the line leaves
+out prepositions or titles, or has an old spelling (`R IGREJA` for `Rua
+da Igreja`, `Regis Bitencourt` for `Régis Bittencourt`), and if it has
+no house number; `address` then has `addr:street` alone. In Brazil, the
+line may also have the street's type twice (`Rua R BELO HORIZONTE`) or
+not at all (`MARIZA DE SOUZA MENDES 31`). `BLOCO B` and `Torre 2` go to
+`addr:building`, and a dot for the thousands is dropped from the house
+number (`3.370` is `3370`). See "Brazil and Portugal" in [the note on
+address formats](../notes/2026-12-11-address-formats.md).
+
 In Czechia and Slovakia, a house number such as `122/10` names the
 building's *číslo popisné* and its *číslo orientační*, and `address`
 has them as `addr:conscriptionnumber` and `addr:streetnumber` too, as

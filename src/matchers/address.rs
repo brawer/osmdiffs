@@ -23,6 +23,7 @@ mod milestone;
 mod nonumber;
 mod parcel;
 mod pobox;
+mod portuguese;
 mod postcode;
 mod quebec;
 mod side;
@@ -54,9 +55,14 @@ pub(crate) use japanese::{district_start, explicit_numbers, japanese_key, short_
 pub(crate) use loose::loose_key;
 pub(crate) use microdistrict::{microdistrict_key, same_microdistrict};
 pub(crate) use milestone::{ref_key, ref_keys, road_names, tidy_milestone};
-pub(crate) use nonumber::NoNumber;
+pub(crate) use nonumber::{NoNumber, split_no_number};
 pub(crate) use parcel::Parcel;
 pub(crate) use pobox::{Found as PostBoxFound, post_boxes};
+pub(crate) use portuguese::{
+    PORTUGUESE_BUILDING_WORDS, PORTUGUESE_UNIT_WORDS, PortugueseLine, PortugueseName,
+    after_short_postcode, is_town_centre, number_after_km, numbered_road, split_portuguese,
+    without_thousands_dot,
+};
 pub(crate) use postcode::{osm_postcode, postcodes};
 pub(crate) use quebec::same_french_street;
 pub(crate) use side::{base as street_base, directions, only_directions, side as street_side};
@@ -72,6 +78,7 @@ pub(crate) use turkish::{
 };
 pub(crate) use unit::{
     Unit, bare_units, buildings, canadian_unit_civic, hash_units, osm_unit, unit_labels, units,
+    units_with,
 };
 pub(crate) use unparsed::unparsed;
 

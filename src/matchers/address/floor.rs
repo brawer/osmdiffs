@@ -41,6 +41,7 @@ enum Kind {
 /// dot.
 const FLOOR_WORDS: &[(&str, Kind)] = &[
     ("andar", Kind::Above),
+    ("andares", Kind::Above),
     ("etage", Kind::Above),
     ("fl", Kind::Above),
     ("floor", Kind::Above),
@@ -54,6 +55,7 @@ const FLOOR_WORDS: &[(&str, Kind)] = &[
     ("level", Kind::Above),
     ("levels", Kind::Above),
     ("lvl", Kind::Above),
+    ("pavimento", Kind::Above),
     ("piano", Kind::Above),
     ("piso", Kind::Above),
     ("planta", Kind::Above),
@@ -78,8 +80,27 @@ const ALONE_BELOW: &[&str] = &["basement", "sotano", "subsolo", "sótano", "unte
 /// Words of [FLOOR_WORDS] that name a floor before a number, as in
 /// `Floor 3`, `Level 2`, `Planta 1`, `Kat: 2` or `Sótano 2`.
 const BEFORE_NUMBER: &[&str] = &[
-    "andar", "basement", "etage", "fl", "floor", "floors", "flr", "kat", "level", "levels", "lvl",
-    "piano", "piso", "planta", "sotano", "subsolo", "sótano", "vån", "våning", "étage",
+    "andar",
+    "basement",
+    "etage",
+    "fl",
+    "floor",
+    "floors",
+    "flr",
+    "kat",
+    "level",
+    "levels",
+    "lvl",
+    "pavimento",
+    "piano",
+    "piso",
+    "planta",
+    "sotano",
+    "subsolo",
+    "sótano",
+    "vån",
+    "våning",
+    "étage",
 ];
 
 /// Words that are the ground floor before a floor word: `Ground Floor`,
@@ -99,8 +120,16 @@ const GROUND_BEFORE: &[(&str, i32)] = &[
 const GROUND_AFTER: &[&str] = &["baja", "g", "terra", "terreno", "terreo", "térreo"];
 
 /// Words that are the ground floor on their own: `G/F`, `EG`
-/// (*Erdgeschoss*), `RDC` (*rez-de-chaussée*), `Térreo`.
-const GROUND_ALONE: &[&str] = &["erdgeschoss", "g/f", "parterre", "rdc", "terreo", "térreo"];
+/// (*Erdgeschoss*), `RDC` (*rez-de-chaussée*), `R/C` (*rés-do-chão*), `Térreo`.
+const GROUND_ALONE: &[&str] = &[
+    "erdgeschoss",
+    "g/f",
+    "parterre",
+    "r/c",
+    "rdc",
+    "terreo",
+    "térreo",
+];
 
 /// Ordinals in words, before a floor word: `First Floor`, `Segundo
 /// Piso`, `Primo Piano`, `Premier étage`. Lowercase.
@@ -354,9 +383,21 @@ impl<'l> Parser<'l, '_> {
         if let Some(n) = ordinal(self.text(k), false) {
             return Some((k, Before::Ordinal(n)));
         }
-        // `2 krs.`, which Finnish writes `2. krs.`
+        // `2 krs.`, which Finnish writes `2. krs.`; `4 ANDAR`, which
+        // Portuguese writes `4º andar`; and `3 E 4 ANDARES`.
+        let is_plain = |k: usize| {
+            matches!(
+                self.lower(k).as_str(),
+                "krs" | "kerros" | "andar" | "andares" | "pavimento"
+            )
+        };
+        let joined = self.adjacent(k)
+            && self.adjacent(k + 1)
+            && self.adjacent(k + 2)
+            && self.lower(k + 1) == "e"
+            && is_plain(k + 3);
         if self.adjacent(k)
-            && matches!(self.lower(k + 1).as_str(), "krs" | "kerros")
+            && (is_plain(k + 1) || joined)
             && let Some(n) = ordinal(self.text(k), true)
         {
             return Some((k, Before::Ordinal(n)));
@@ -446,7 +487,7 @@ impl<'l> Parser<'l, '_> {
                     "g" => matches!(word.as_str(), "level" | "lvl"),
                     "baja" => word == "planta",
                     "terra" | "terreno" => word == "piano",
-                    _ => matches!(word.as_str(), "piso" | "andar"),
+                    _ => matches!(word.as_str(), "piso" | "andar" | "pavimento"),
                 };
                 if !fits {
                     return None;
@@ -718,6 +759,14 @@ mod tests {
         assert_eq!(values("2 Rue de la Paix, Rez-de-chaussée"), ["0"]);
         assert_eq!(values("2 Rue de la Paix, rez de chaussee"), ["0"]);
         assert_eq!(values("2 Rue de la Paix, Sous-sol"), ["-1"]);
+    }
+
+    #[test]
+    fn portuguese() {
+        assert_eq!(values("AV BRIGADEIRO FARIA LIMA, 100, 4 ANDAR"), ["4"]);
+        assert_eq!(values("AV PAULISTA, 1000, 3 E 4 ANDARES"), ["3;4"]);
+        assert_eq!(values("Rua X, 5, 2 PAVIMENTO"), ["2"]);
+        assert_eq!(values("Rua X, 5, R/C"), ["0"]);
     }
 
     #[test]
