@@ -716,6 +716,8 @@ neighbourhood, the postcode, and the official languages.
  "official_languages": ["en-GB"]}
 {"official_languages": [],
  "claims": [{"country": {"code": "RU", "wikidata_id": "Q159", "near_border": false},
+             "state": {"wikidata_id": "Q17436425", "near_border": false,
+                       "names": {"ru": "Севастополь"}},
              "official_languages": ["ru-RU"], "boundaries": ["relation/3788485"]},
             {"country": {"code": "UA", "wikidata_id": "Q212", "near_border": false},
              "state": {"code": "UA-40", "wikidata_id": "Q2659239", "near_border": false,
@@ -886,7 +888,11 @@ context has no single `country`, `state` or `official_languages`.
 Instead, `claims` lists the context under each claim, ordered by
 country code: that country, the state among the boundaries it claims
 or that nobody claims, the official languages under its law, and the
-boundaries it claims. The row then has the warning `disputed_area`.
+boundaries it claims. Where a claim has no state with an `ISO3166-2`
+code, its state is the boundary that the country claims at the lowest
+`admin_level` above 2, with `code` null, such as the Republic of Crimea
+(`Q15966495`) that Russia claims. The row then has the warning
+`disputed_area`.
 Where OpenStreetMap records one country only, `claims` is empty. How a
 disputed area is tagged is decided in OpenStreetMap, not here; see
 [Disputed territories](https://wiki.openstreetmap.org/wiki/Disputed_territories)

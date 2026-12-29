@@ -70,7 +70,7 @@ As OpenStreetMap tagged them on 2026-12-29:
 | `admin_level=2` around it | Russia, Ukraine | Cyprus |
 | Claimed boundaries | `Севастополь` (`ISO3166-2=UA-40`, `claimed_by=UA`); `Севастополь` (`claimed_by=RU`) | none |
 | Other boundaries | Southern Federal District (`admin_level=3`), districts | Northern Cyprus (`admin_level=3`), Girne district (`ISO3166-2=CY-06`), Girne |
-| `address.context` | `claims`: RU with `ru-RU`; UA with state `UA-40` and `uk-UA` | country CY, `official_languages` `["tr"]` |
+| `address.context` | `claims`: RU with state Q17436425 (no code) and `ru-RU`; UA with state `UA-40` and `uk-UA` | country CY, state `CY-06`, `official_languages` `["tr"]` |
 | Warning | `disputed_area` `["RU", "UA"]` | none |
 
 In Crimea, OpenStreetMap records both claims, so we pass on both. In
@@ -96,10 +96,13 @@ tags them differently.
 - **Close to a disputed area.** A boundary's polygon is grown by up to
   200 m, so a place within about 200 m outside a claimed area may see
   its claims too, and get `claims`.
-- **A claim without a state.** As elsewhere, `state` needs a boundary
-  with an `ISO3166-2` code of the country, or a unit that the state
-  table names. A claim whose boundaries have none, such as Russia's in
-  Sevastopol, has no `state`.
+- **States without a code.** Elsewhere, `state` needs a boundary with
+  an `ISO3166-2` code of the country, or a unit that the state table
+  names. Within a claim that has neither, the state is the boundary
+  that the country claims at the lowest `admin_level` above 2, with no
+  `code` but with its Wikidata item: Russia's Sevastopol (Q17436425),
+  or the Republic of Crimea (Q15966495) around Simferopol. Its names
+  are those in the official languages under that claim.
 - **Areas that OpenStreetMap tags with one claim only**, or not at
   all, are not disputed as far as we can tell, whatever their status
   elsewhere.

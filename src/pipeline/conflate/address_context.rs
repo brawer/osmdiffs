@@ -283,6 +283,7 @@ impl AddressContext {
                     ..hints
                 };
                 let context = AddressContext::new(Some(claimant), &units, learned, hints)?;
+                let state = context.state.or_else(|| claimed_state(claimant, &units));
                 let boundaries = units
                     .iter()
                     .filter(|u| u.claimed_by().any(|c| c == claimant))
@@ -291,7 +292,7 @@ impl AddressContext {
                     .collect();
                 Some(Claim {
                     country: context.country?,
-                    state: context.state,
+                    state,
                     official_languages: context.official_languages,
                     boundaries,
                 })
@@ -510,6 +511,36 @@ fn state(code: &str, units: &[AdminUnit], hint: Option<&str>) -> Option<State> {
                 .iter()
                 .filter_map(|u| state_table::osm_tag(country?, u)),
         ),
+    })
+}
+
+/// The state under the claim of the country `code` where [state] finds
+/// none, as where the claimed boundaries have no ISO 3166-2 code: the
+/// boundary among `units` that the country claims (`claimed_by`) at
+/// the lowest `admin_level` above 2, such as the Republic of Crimea
+/// that Russia claims. `None` if there is none, or several different
+/// ones at that level.
+fn claimed_state(code: &str, units: &[AdminUnit]) -> Option<State> {
+    let claimed = || {
+        units.iter().filter_map(|u| {
+            let level = u.admin_level().filter(|l| *l > 2)?;
+            u.claimed_by().any(|c| c == code).then_some((level, u))
+        })
+    };
+    let level = claimed().map(|(level, _)| level).min()?;
+    let found: Vec<&AdminUnit> = claimed()
+        .filter(|(l, _)| *l == level)
+        .map(|(_, u)| u)
+        .collect();
+    let first = *found.first()?;
+    unique(found.iter().map(|u| u.feature_id()))?;
+    let languages = state_languages(code, None, first.wikidata_id());
+    Some(State {
+        code: None,
+        wikidata_id: first.wikidata_id(),
+        near_border: false,
+        names: localized_names(first, |lang| in_languages(lang, languages)),
+        osm_tag: None,
     })
 }
 
@@ -1180,7 +1211,7 @@ mod tests {
                     c.country.code.as_str(),
                     c.country.wikidata_id,
                     c.country.near_border,
-                    c.state.as_ref().and_then(|s| s.code.as_deref()),
+                    c.state.as_ref().map(|s| (s.code.as_deref(), s.wikidata_id)),
                     c.official_languages.join(","),
                     c.boundaries.join(","),
                 )
@@ -1193,7 +1224,9 @@ mod tests {
                     "RU",
                     Some(159),
                     false,
-                    None,
+                    // Russia's Sevastopol has no ISO 3166-2 code in OSM,
+                    // but is the boundary that Russia claims.
+                    Some((None, Some(17436425))),
                     "ru-RU".into(),
                     "relation/3788485".into()
                 ),
@@ -1201,7 +1234,7 @@ mod tests {
                     "UA",
                     Some(212),
                     false,
-                    Some("UA-40"),
+                    Some((Some("UA-40"), Some(2659239))),
                     "uk-UA".into(),
                     "relation/1574364".into()
                 ),
