@@ -50,7 +50,7 @@ Rows are packed in `fid` order. Since `conflated.parquet` is sorted
 along a space-filling curve, rows next to each other in `fid` order
 are mostly places next to each other on the ground.
 
-* A block has at most 32 rows, and at most 128 KB of JSON, unless one
+* A block has at most 32 rows, and at most 64 KB of JSON, unless one
   group of rows alone is larger; that group gets a block of its own.
 * The sources of an edit form a group that is never split across
   blocks; every other row is a group of its own.
@@ -132,8 +132,10 @@ Readers must ignore fields they don't know, so that we can add some.
 * **`address`** is `address` of `conflated.parquet`: `tags`, the
   `addr:*` tags to write, and `context`, what was looked up at the
   place, such as its country, state, city, neighbourhood and postcode, and how
-  OpenStreetMap tags them (`osm_tag`), without null fields. The `names`
-  of the state, city and neighbourhood are an object by language tag. See
+  OpenStreetMap tags them (`osm_tag`), and its `official_languages`,
+  without null fields. The `names` of the state, city and
+  neighbourhood are an object by language tag, those of the state only
+  in its official languages; `official_languages` is an array. See
   [Address](CONFLATED_PARQUET.md#address).
 * **`warnings`** are those of the row in `conflated.parquet`; see
   [Warnings](CONFLATED_PARQUET.md#warnings).

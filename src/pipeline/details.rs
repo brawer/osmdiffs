@@ -76,7 +76,7 @@ const BLOCK_ROWS: usize = 32;
 /// The most bytes of JSON in a block, unless one group alone is larger.
 /// Bounds what one click can cost: about 11 KB deflated. See "One
 /// request per click" in `docs/notes/2026-12-23-feature-details.md`.
-const BLOCK_MAX_BYTES: usize = 128 * 1024;
+const BLOCK_MAX_BYTES: usize = 64 * 1024;
 
 /// A shape longer than this, in bytes of JSON, is left out; the app
 /// then fetches it from the OSM API. About 1.3% of the shapes of ways
@@ -782,6 +782,14 @@ fn to_json(array: &dyn Array, row: usize) -> Option<Value> {
             }
             Value::Object(object)
         }
+        DataType::List(..) => {
+            let items = array.as_list::<i32>().value(row);
+            Value::Array(
+                (0..items.len())
+                    .filter_map(|i| to_json(items.as_ref(), i))
+                    .collect(),
+            )
+        }
         DataType::Utf8 => Value::from(array.as_string::<i32>().value(row)),
         DataType::Boolean => Value::from(array.as_boolean().value(row)),
         DataType::UInt16 => Value::from(array.as_primitive::<UInt16Type>().value(row)),
@@ -1346,11 +1354,11 @@ mod tests {
 
     #[test]
     fn closes_blocks_at_the_byte_cap() -> Result<()> {
-        // Rows of 20 KB: six fit under 128 KB, a seventh doesn't. Row
+        // Rows of 20 KB: three fit under 64 KB, a fourth doesn't. Row
         // 20 alone is over the cap and gets a block of its own.
-        let (zip, blocks) = pack(30, &[], |fid| if fid == 20 { 140_000 } else { 20_000 })?;
+        let (zip, blocks) = pack(30, &[], |fid| if fid == 20 { 70_000 } else { 20_000 })?;
         let (fids, _) = block(&zip, blocks.of_row(0).unwrap())?;
-        assert_eq!(fids, (0..6).collect::<Vec<_>>());
+        assert_eq!(fids, (0..3).collect::<Vec<_>>());
         let (fids, _) = block(&zip, blocks.of_row(20).unwrap())?;
         assert_eq!(fids, [20]);
         let (fids, _) = block(&zip, blocks.of_row(21).unwrap())?;
@@ -1526,6 +1534,18 @@ mod tests {
         );
         assert_eq!(to_json(&names, 1), Some(serde_json::json!({})));
         assert_eq!(to_json(&names, 2), None);
+        // A list, such as the official languages, is an array.
+        let mut languages = arrow::array::ListBuilder::new(arrow::array::StringBuilder::new());
+        languages.values().append_value("de-CH");
+        languages.values().append_value("fr-CH");
+        languages.append(true);
+        languages.append(true);
+        let languages = languages.finish();
+        assert_eq!(
+            to_json(&languages, 0),
+            Some(serde_json::json!(["de-CH", "fr-CH"]))
+        );
+        assert_eq!(to_json(&languages, 1), Some(serde_json::json!([])));
         Ok(())
     }
 

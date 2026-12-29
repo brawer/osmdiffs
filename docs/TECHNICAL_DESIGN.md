@@ -586,7 +586,7 @@ fetch away.
   `details.zip`, for every row of `conflated.parquet` what the map
   shows after a click on the place, with the edit of `edits.parquet`
   on the row of its first source. Rows are packed in `fid` order into
-  blocks of up to 32 rows and 128 KB of JSON, never splitting the
+  blocks of up to 32 rows and 64 KB of JSON, never splitting the
   sources of an edit, and each block becomes a deflated entry of a
   ZIP64 archive written by hand, so that the step knows where each
   block's data starts, for the tiles to point to

@@ -1774,6 +1774,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
+name = "local-official-languages"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5cd17d24eacc73157e96c7c329fa117d6307f66bad5af63d53b60c529d304428"
+
+[[package]]
 name = "lock_api"
 version = "0.4.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2058,6 +2064,7 @@ dependencies = [
  "idna",
  "indicatif",
  "libc",
+ "local-official-languages",
  "log",
  "lz4_flex",
  "memmap2",
