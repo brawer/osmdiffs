@@ -492,8 +492,15 @@ no house number; `address` then has `addr:street` alone. In Brazil, the
 line may also have the street's type twice (`Rua R BELO HORIZONTE`) or
 not at all (`MARIZA DE SOUZA MENDES 31`). `BLOCO B` and `Torre 2` go to
 `addr:building`, and a dot for the thousands is dropped from the house
-number (`3.370` is `3370`). See "Brazil and Portugal" in [the note on
-address formats](../notes/2026-12-11-address-formats.md).
+number (`3.370` is `3370`). Two house numbers give a range for `a`
+(*to*) or a space (`10 a 16` is `10-16`), and both for `e` (*and*):
+`828 e 840` is `828;840`. In Brazil, `1 AND` and `2 PAV` are floors. In
+Portugal, a road may be named by its number as OSM's `ref` has it in
+other ways (`N 249` or `E. N. 249` for `EN 249`), a shop or mall may
+come before the street (`Galp Av. da Índia, 12`), and a street whose
+name ends in a number keeps it (`Rua de Infantaria 16, 106`). See
+"Brazil and Portugal" in [the note on address
+formats](../notes/2026-12-11-address-formats.md).
 
 In Czechia and Slovakia, a house number such as `122/10` names the
 building's *číslo popisné* and its *číslo orientační*, and `address`

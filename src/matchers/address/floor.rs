@@ -272,9 +272,20 @@ fn signed(word: &str) -> Option<i32> {
     ordinal(word, true)
 }
 
+/// Short words for a floor after its number, as Brazil writes them:
+/// `1 AND` (*andar*), `2 PAV` (*pavimento*). Elsewhere, `and` is
+/// English, and `Pav.` in Portugal may be a *pavilhão*. Lowercase.
+pub(crate) const BRAZILIAN_FLOOR_WORDS: &[&str] = &["and", "pav"];
+
 /// The floors in `line`, outside the slices of `used` (the street,
 /// house number and units that the line was split into).
 pub(crate) fn floors<'a>(line: &'a str, used: &[&str]) -> Vec<Floor<'a>> {
+    floors_with(line, used, &[])
+}
+
+/// Like [floors], but `short` words, such as [BRAZILIAN_FLOOR_WORDS],
+/// also name a floor after a number: `1 AND`, `2º PAV`.
+pub(crate) fn floors_with<'a>(line: &'a str, used: &[&str], short: &[&str]) -> Vec<Floor<'a>> {
     let base = line.as_ptr() as usize;
     let used: Vec<(usize, usize)> = used
         .iter()
@@ -289,6 +300,7 @@ pub(crate) fn floors<'a>(line: &'a str, used: &[&str]) -> Vec<Floor<'a>> {
     let parser = Parser {
         line,
         words: &words,
+        short,
     };
     let mut out = Vec::new();
     let mut i = 0;
@@ -331,6 +343,8 @@ enum Before {
 struct Parser<'l, 'w> {
     line: &'l str,
     words: &'w [Word],
+    /// Words that name a floor after a number only: `AND` in `1 AND`.
+    short: &'w [&'w str],
 }
 
 impl<'l> Parser<'l, '_> {
@@ -361,7 +375,15 @@ impl<'l> Parser<'l, '_> {
                 .all(char::is_whitespace)
     }
 
+    /// Whether word `k` is one of [Self::short].
+    fn is_short(&self, k: usize) -> bool {
+        k < self.words.len() && self.short.contains(&self.lower(k).as_str())
+    }
+
     fn kind(&self, k: usize) -> Option<Kind> {
+        if self.is_short(k) {
+            return Some(Kind::Above);
+        }
         let word = self.lower(k);
         FLOOR_WORDS
             .iter()
@@ -389,7 +411,7 @@ impl<'l> Parser<'l, '_> {
             matches!(
                 self.lower(k).as_str(),
                 "krs" | "kerros" | "andar" | "andares" | "pavimento"
-            )
+            ) || self.is_short(k)
         };
         let joined = self.adjacent(k)
             && self.adjacent(k + 1)
@@ -431,7 +453,10 @@ impl<'l> Parser<'l, '_> {
                 return None;
             }
             let next = self.lower(last + 1);
-            if JOIN_WORDS.contains(&next.as_str()) && self.adjacent(last + 1) {
+            // `1 AND` in Brazil is a floor, `1st and 2nd Floor` two.
+            let short = self.is_short(last + 1)
+                && (last + 2 >= self.words.len() || self.value_before(last + 2).is_none());
+            if !short && JOIN_WORDS.contains(&next.as_str()) && self.adjacent(last + 1) {
                 k = last + 2;
                 continue;
             }
@@ -767,6 +792,24 @@ mod tests {
         assert_eq!(values("AV PAULISTA, 1000, 3 E 4 ANDARES"), ["3;4"]);
         assert_eq!(values("Rua X, 5, 2 PAVIMENTO"), ["2"]);
         assert_eq!(values("Rua X, 5, R/C"), ["0"]);
+        // `AND` and `PAV` only where they are asked for.
+        assert!(values("AV PAULISTA, 1000, 1 AND").is_empty());
+        let brazil = |line| -> Vec<String> {
+            floors_with(line, &[], BRAZILIAN_FLOOR_WORDS)
+                .into_iter()
+                .map(|f| {
+                    let v: Vec<String> = f.values.iter().map(i32::to_string).collect();
+                    format!("{}={}", f.text, v.join(";"))
+                })
+                .collect()
+        };
+        assert_eq!(brazil("AV PAULISTA, 1000, 1 AND"), ["1 AND=1"]);
+        assert_eq!(brazil("RUA AUGUSTA, 50, 2 PAV."), ["2 PAV=2"]);
+        assert_eq!(brazil("RUA AUGUSTA, 50 - 3º AND, SALA 31"), ["3º AND=3"]);
+        assert_eq!(brazil("AV PAULISTA, 1000, 1 E 2 AND"), ["1 E 2 AND=1;2"]);
+        assert_eq!(brazil("AV PAULISTA, 1000, 4 ANDAR"), ["4 ANDAR=4"]);
+        assert!(brazil("RUA DO PAVAO, 12").is_empty());
+        assert!(brazil("AND 2, RUA AUGUSTA").is_empty());
     }
 
     #[test]

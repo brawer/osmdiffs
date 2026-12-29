@@ -42,7 +42,7 @@ pub(crate) use finnish::{
     finnish_apartment, street_without_number as nordic_street_without_number, two_streets,
     without_estonian_street_type,
 };
-pub(crate) use floor::{floors, named_floors};
+pub(crate) use floor::{BRAZILIAN_FLOOR_WORDS, floors, floors_with, named_floors};
 pub(crate) use french::{
     bare_name, letter_before_street, number_and_street, several_numbers, street_before_tail,
     street_without_number, untyped_street, with_letter, without_city, without_lieu_dit,
@@ -60,8 +60,9 @@ pub(crate) use parcel::Parcel;
 pub(crate) use pobox::{Found as PostBoxFound, post_boxes};
 pub(crate) use portuguese::{
     PORTUGUESE_BUILDING_WORDS, PORTUGUESE_UNIT_WORDS, PortugueseLine, PortugueseName,
-    after_short_postcode, is_town_centre, number_after_km, numbered_road, split_portuguese,
-    without_thousands_dot,
+    after_short_postcode, is_town_centre, later_streets, number_after_km,
+    number_after_street_number, numbered_road, portuguese_numbered_road, portuguese_ref_key,
+    second_number, split_portuguese, without_thousands_dot,
 };
 pub(crate) use postcode::{osm_postcode, postcodes};
 pub(crate) use quebec::same_french_street;

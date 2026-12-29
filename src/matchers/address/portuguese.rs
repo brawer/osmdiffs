@@ -485,6 +485,39 @@ pub(crate) fn split_portuguese(line: &str) -> Option<PortugueseLine<'_>> {
     })
 }
 
+/// The rests of `line` from each street type after its first word on,
+/// as a shop, mall or petrol station before the street leaves them:
+/// `AV DR OSCAR LOPES LOJA 1034` for `MAR SHOPPING MATOSINHOS, AV DR
+/// OSCAR LOPES LOJA 1034`, `Av. da Índia, 12` for `Galp Av. da Índia,
+/// 12`. The type needs a word after it with a letter, before any comma.
+/// Nothing if the line starts with a type.
+pub(crate) fn later_streets(line: &str) -> impl Iterator<Item = &str> {
+    let words: Vec<(usize, &str)> = words_at(line).collect();
+    let type_at = |i: usize| {
+        let (_, word) = words[i];
+        let next = words.get(i + 1).map(|(_, w)| plain(w));
+        !word.ends_with(',')
+            && next
+                .as_ref()
+                .is_some_and(|n| n.chars().any(char::is_alphabetic))
+            && street_type(&plain(word), next.as_ref()).is_some_and(|t| t != "bairro")
+    };
+    // `Rua 12 do Bairro da Calçada dos Mestres` names one street.
+    let starts = words.first().is_some_and(|(_, w)| {
+        let next = words.get(1).map(|(_, n)| plain(n));
+        street_type(&plain(w), next.as_ref()).is_some()
+    });
+    let found: Vec<&str> = if starts {
+        Vec::new()
+    } else {
+        (1..words.len())
+            .filter(|&i| type_at(i))
+            .map(|i| &line[words[i].0..])
+            .collect()
+    };
+    found.into_iter()
+}
+
 /// The road and house number of a `line` such as `ESTR REGIONAL 222,
 /// 151, JUNTA FREGUESIA`, where the road's own number comes first.
 /// `None` for other lines.
@@ -505,6 +538,123 @@ pub(crate) fn numbered_road(line: &str) -> Option<(&str, &str)> {
     Some((road.trim(), number))
 }
 
+/// Kinds of Portuguese roads by how addresses write them before the
+/// number, folded and without dots or spaces, with the letters of
+/// their OSM `ref`: `N 249`, `E. N. 10` and `EST. NAC. 250/2` are
+/// national roads, `EN`.
+const ROAD_KINDS: &[(&str, &str)] = &[
+    ("n", "EN"),
+    ("en", "EN"),
+    ("estnac", "EN"),
+    ("estrnac", "EN"),
+    ("estnacional", "EN"),
+    ("estrnacional", "EN"),
+    ("estradanac", "EN"),
+    ("estradanacional", "EN"),
+    ("er", "ER"),
+    ("estreg", "ER"),
+    ("estrreg", "ER"),
+    ("estregional", "ER"),
+    ("estrregional", "ER"),
+    ("estradareg", "ER"),
+    ("estradaregional", "ER"),
+    ("em", "EM"),
+    ("estmun", "EM"),
+    ("estmunic", "EM"),
+    ("estrmun", "EM"),
+    ("estrmunic", "EM"),
+    ("estmunicipal", "EM"),
+    ("estrmunicipal", "EM"),
+    ("estradamun", "EM"),
+    ("estradamunicipal", "EM"),
+];
+
+/// The Portuguese road that `s` starts with, and its OSM `ref`: `EN
+/// 249` for `N 249`, `N249` or `E. N. 249`, `EN 250-2` for `EST. NAC.
+/// 250/2`, `EN 250-1` for `EN 250 - 1`, `ER 101` for `Estrada Regional
+/// 101`, `EM 1044` for `E.M. 1044`. Gives the road as written, and the
+/// ref. `None` if `s` starts with no such road, or the number goes on
+/// with a letter or another sign, as in `N 25º`.
+pub(crate) fn portuguese_road(s: &str) -> Option<(&str, String)> {
+    let at = s.find(|c: char| c.is_ascii_digit())?;
+    let kind = plain(&s[..at]);
+    let (_, letters) = ROAD_KINDS.iter().find(|(k, _)| *k == kind)?;
+    let digits = |s: &str| s.bytes().take_while(u8::is_ascii_digit).count();
+    let n = digits(&s[at..]);
+    if n > 4 {
+        return None;
+    }
+    let mut end = at + n;
+    let mut number = s[at..end].to_string();
+    // `250-1`, `250/2`, `250 - 1`, `1-1A`, `1-2ª`
+    for sep in ["-", "/", " - "] {
+        let Some(rest) = s[end..].strip_prefix(sep) else {
+            continue;
+        };
+        let m = digits(rest);
+        if !(1..=2).contains(&m) {
+            continue;
+        }
+        let mut part = rest[..m].to_string();
+        let mut len = m;
+        if let Some(c) = rest[m..]
+            .chars()
+            .next()
+            .filter(|c| matches!(c, 'A'..='D' | 'ª'))
+        {
+            part.push(c);
+            len += c.len_utf8();
+        }
+        number = format!("{number}-{part}");
+        end += sep.len() + len;
+        break;
+    }
+    // `N1-1A`
+    if let Some(c) = s[end..].chars().next().filter(|c| matches!(c, 'A'..='D')) {
+        number.push(c);
+        end += 1;
+    }
+    if s[end..].starts_with(|c: char| c.is_alphanumeric() || matches!(c, 'º' | 'ª' | '°' | '.'))
+    {
+        return None;
+    }
+    Some((&s[..end], format!("{letters} {number}")))
+}
+
+/// The road, its OSM `ref` and the house number of a `line` in Portugal
+/// that names a road by its number, as [portuguese_road] reads it, and
+/// a house number after a comma or sign: `EN 18`, `EN 18` and `19` for
+/// `EN 18, 19, COXERRO`; `ESTRADA NACIONAL 124`, `EN 124` and `77`
+/// for `ESTRADA NACIONAL 124, N 77`. `None` for other lines, as for a
+/// kilometre (`EN 385, km 23, 5`).
+pub(crate) fn portuguese_numbered_road(line: &str) -> Option<(&str, String, &str)> {
+    let (road, osm_ref) = portuguese_road(line)?;
+    let rest = &line[road.len()..];
+    let number = match rest.trim_start().strip_prefix(',') {
+        Some(after) => {
+            let after = after.trim_start();
+            signed_number(after).or_else(|| number_at_start(after))?
+        }
+        None => signed_number(rest.trim_start())?,
+    };
+    Some((road, osm_ref, number))
+}
+
+/// `key`, a road number as `ref_key` or `ref_keys` give it, as Portugal
+/// may write it: `n125` for `en125`, since addresses write `EN 125` as
+/// `N125` too.
+pub(crate) fn portuguese_ref_key(key: &str) -> String {
+    match key.strip_prefix('e') {
+        Some(rest)
+            if rest.starts_with(['n', 'r', 'm'])
+                && rest[1..].starts_with(|c: char| c.is_ascii_digit()) =>
+        {
+            rest.to_string()
+        }
+        _ => key.to_string(),
+    }
+}
+
 /// The house number after the kilometre `km`, a slice of `line`: `3200`
 /// in `RODOVIA BR 101 KM 116, N. 3200`, `7751` in `KM 41, 7751, LOJA
 /// 3`. Without a sign, only after a comma and with three digits or more:
@@ -517,6 +667,94 @@ pub(crate) fn number_after_km<'a>(line: &'a str, km: &str) -> Option<&'a str> {
         number_at_start(tail)
             .filter(|n| rest.starts_with(',') && n.len() >= 3 && !n.contains(['.', '/', '-']))
     })
+}
+
+/// The house number after `number`, a slice of `line`, for a street
+/// whose name may end in `number`: `40` in `Av. do Regimento de
+/// Infantaria 13 40`, `106` in `Rua de Infantaria 16, 106`, `51 A` in
+/// `R.de Infantaria 16, nº 51 A`. The street's number may come twice,
+/// as in `Avenida do Regimento de Infantaria 13 13 40`. Gives the
+/// number and the part of `line` from `number` to its end. `None` if
+/// `number` isn't digits alone, or no number follows it.
+pub(crate) fn number_after_street_number<'a>(
+    line: &'a str,
+    number: &str,
+) -> Option<(&'a str, &'a str)> {
+    let start = (number.as_ptr() as usize).checked_sub(line.as_ptr() as usize)?;
+    let end = start + number.len();
+    if end > line.len() || number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let skip = |s: &'a str| s.trim_start_matches(|c: char| c.is_whitespace() || c == ',');
+    let mut rest = skip(&line[end..]);
+    if rest.len() == line.len() - end {
+        return None;
+    }
+    if let Some(after) = rest.strip_prefix(number)
+        && after.starts_with(' ')
+    {
+        rest = skip(after);
+    }
+    let found = signed_number(rest).or_else(|| number_at_start(rest))?;
+    let found_end = found.as_ptr() as usize - line.as_ptr() as usize + found.len();
+    Some((found, &line[start..found_end]))
+}
+
+/// Words between two house numbers: `828 e 840` (*and*), `10 a 16`
+/// (*to*), `12 & 14`. Lowercase.
+const BOTH_WORDS: &[&str] = &["a", "e", "&"];
+
+/// A second house number right after `number`, a slice of `line`: `851`
+/// in `RUA VISCONDE DE INHAUMA, 849 851`, `840` in `828 e 840`, `16` in
+/// `10 a 16`. Gives the part of `line` with both numbers, and the value
+/// of `addr:housenumber`: a range, as the general rules give `45-47`,
+/// for `a` (*to*) or a space (`849-851`, `10-16`), and both numbers for
+/// `e` (*and*) or `&` (`828;840`), as OSM mostly writes those. Only for
+/// numbers of digits alone, the second larger than the first by at most
+/// 20, and on the same side of the street if only a space is between
+/// them: `RUA EZEQUIEL RAMOS, 8 35` may name a shop, and `AV GETULIO
+/// VARGAS, 5 20` two numbers apart.
+pub(crate) fn second_number<'a>(line: &'a str, number: &str) -> Option<(&'a str, String)> {
+    let start = (number.as_ptr() as usize).checked_sub(line.as_ptr() as usize)?;
+    let end = start + number.len();
+    if end > line.len() || !(1..=5).contains(&number.len()) {
+        return None;
+    }
+    if !number.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let mut rest = line[end..].strip_prefix(' ')?.trim_start();
+    let mut joined = false;
+    // `828 e 840` are two numbers, `10 a 16` and `849 851` a range.
+    let mut sep = '-';
+    if let Some((word, after)) = rest.split_once(' ')
+        && BOTH_WORDS.contains(&word.to_lowercase().as_str())
+    {
+        rest = after.trim_start();
+        joined = true;
+        if word != "a" && word != "A" {
+            sep = ';';
+        }
+    }
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let after = &rest[digits..];
+    // `16`, `16,` or `16 -`, but not `16A`, `16º`, `16/18` or the
+    // postcode `01310-100`.
+    if !(1..=5).contains(&digits)
+        || after.starts_with(|c: char| {
+            c.is_alphanumeric() || matches!(c, '/' | '-' | '.' | 'º' | 'ª' | '°')
+        })
+    {
+        return None;
+    }
+    let (a, b): (u32, u32) = (number.parse().ok()?, rest[..digits].parse().ok()?);
+    // `AV CASTELO BRANCO, 16 27` without a word between are on two
+    // sides of the street, and maybe no range.
+    if b <= a || b - a > 20 || (!joined && (b - a) % 2 == 1) {
+        return None;
+    }
+    let both_end = line.len() - after.len();
+    Some((&line[start..both_end], format!("{a}{sep}{b}")))
 }
 
 /// Words for units in Brazil and Portugal, besides `Loja` and `Sala`: a
@@ -757,6 +995,52 @@ mod tests {
     }
 
     #[test]
+    fn portuguese_roads() {
+        let road = portuguese_road;
+        let some = |w: &'static str, r: &str| Some((w, r.to_string()));
+        assert_eq!(road("N 249, 5"), some("N 249", "EN 249"));
+        assert_eq!(road("N249"), some("N249", "EN 249"));
+        assert_eq!(road("E. N. 10 - Loja 3"), some("E. N. 10", "EN 10"));
+        assert_eq!(
+            road("EST. NAC. 250/2, 4"),
+            some("EST. NAC. 250/2", "EN 250-2")
+        );
+        assert_eq!(road("EN 250-1, 75"), some("EN 250-1", "EN 250-1"));
+        assert_eq!(road("EN 125 - 5, 39"), some("EN 125 - 5", "EN 125-5"));
+        assert_eq!(road("EN1-1A, S/N"), some("EN1-1A", "EN 1-1A"));
+        assert_eq!(road("ER 1-2ª, 3"), some("ER 1-2ª", "ER 1-2ª"));
+        assert_eq!(
+            road("Estrada Regional 101"),
+            some("Estrada Regional 101", "ER 101")
+        );
+        assert_eq!(road("E.M. 1044, S/N"), some("E.M. 1044", "EM 1044"));
+        assert_eq!(road("Rua 25 de Abril"), None);
+        assert_eq!(road("N 25º"), None);
+        assert_eq!(road("Nº 25"), None);
+        assert_eq!(road("EN 12345"), None);
+        let numbered = |s| portuguese_numbered_road(s);
+        assert_eq!(
+            numbered("EN 18, 19, COXERRO"),
+            Some(("EN 18", "EN 18".to_string(), "19"))
+        );
+        assert_eq!(
+            numbered("ESTRADA NACIONAL 124, N 77"),
+            Some(("ESTRADA NACIONAL 124", "EN 124".to_string(), "77"))
+        );
+        assert_eq!(
+            numbered("EN 250-1, 75"),
+            Some(("EN 250-1", "EN 250-1".to_string(), "75"))
+        );
+        assert_eq!(numbered("EN 385, km 23, 5"), None);
+        assert_eq!(numbered("EN 243-1, S/N, POSTO"), None);
+        assert_eq!(numbered("EN 125"), None);
+        assert_eq!(portuguese_ref_key("en125"), "n125");
+        assert_eq!(portuguese_ref_key("er1"), "r1");
+        assert_eq!(portuguese_ref_key("ic19"), "ic19");
+        assert_eq!(portuguese_ref_key("e80"), "e80");
+    }
+
+    #[test]
     fn numbers_after_km() {
         let after = |line: &str, km: &str| {
             let at = line.find(km).unwrap();
@@ -769,6 +1053,92 @@ mod tests {
         assert_eq!(after("ROD BR 101 KM 254 8, S/N", "254"), None);
         assert_eq!(after("ROD BR 376 KM 13 12955", "13"), None);
         assert_eq!(after("ESTRADA NACIONAL 125 KM 103, 0.5", "103"), None);
+    }
+
+    #[test]
+    fn later() {
+        let later = |line| later_streets(line).collect::<Vec<_>>();
+        assert_eq!(
+            later("MAR SHOPPING MATOSINHOS, AV DR OSCAR LOPES LOJA 1034"),
+            ["AV DR OSCAR LOPES LOJA 1034"]
+        );
+        assert_eq!(later("Galp Av. da Índia, 12"), ["Av. da Índia, 12"]);
+        assert_eq!(
+            later("Centro Comercial Rua Nova, R. do Sol 3"),
+            ["Rua Nova, R. do Sol 3", "R. do Sol 3"]
+        );
+        assert!(later("Rua Augusta, Rua Nova").is_empty());
+        assert!(later("Mercado Av, 12").is_empty());
+        assert!(later("Loja R 12").is_empty());
+        assert!(later("Rua 12 do Bairro da Calçada dos Mestres").is_empty());
+        assert!(later("TRAVESA DO BAIRRO DO HOSPITAL").is_empty());
+    }
+
+    #[test]
+    fn after_street_number() {
+        fn after(line: &'static str, number: &str) -> Option<(&'static str, &'static str)> {
+            let at = line.find(number).unwrap();
+            number_after_street_number(line, &line[at..at + number.len()])
+        }
+        assert_eq!(
+            after("Av. do Regimento de Infantaria 13 40, Portugal", "13"),
+            Some(("40", "13 40"))
+        );
+        assert_eq!(
+            after("Avenida do Regimento de Infantaria 13 13 40", "13"),
+            Some(("40", "13 13 40"))
+        );
+        assert_eq!(
+            after("Rua de Infantaria 16, 106", "16"),
+            Some(("106", "16, 106"))
+        );
+        assert_eq!(
+            after("R.de Infantaria 16, nº 51 A", "16"),
+            Some(("51 A", "16, nº 51 A"))
+        );
+        assert_eq!(after("Rua de Infantaria 16", "16"), None);
+        assert_eq!(after("Rua de Infantaria 16, Lisboa", "16"), None);
+        assert_eq!(after("Rua de Infantaria 16A 3", "16A"), None);
+    }
+
+    #[test]
+    fn second_numbers() {
+        fn second(line: &'static str, number: &str) -> Option<(&'static str, String)> {
+            let at = line.find(number).unwrap();
+            second_number(line, &line[at..at + number.len()])
+        }
+        fn some(part: &'static str, range: &str) -> Option<(&'static str, String)> {
+            Some((part, range.to_string()))
+        }
+        assert_eq!(
+            second("RUA VISCONDE DE INHAUMA, 849 851", "849"),
+            some("849 851", "849-851")
+        );
+        assert_eq!(
+            second("Rua do Carmo, 828 e 840, Lisboa", "828"),
+            some("828 e 840", "828;840")
+        );
+        assert_eq!(
+            second("Rua Augusta 10 a 16", "10"),
+            some("10 a 16", "10-16")
+        );
+        assert_eq!(
+            second("Rua Augusta 10 A 16 - Loja", "10"),
+            some("10 A 16", "10-16")
+        );
+        // Too far apart, the other way round, or no number.
+        assert_eq!(second("RUA EZEQUIEL RAMOS, 8 35", "8"), None);
+        assert_eq!(second("RUA MANAUS 207, 207", "207"), None);
+        assert_eq!(second("Rua Augusta 10 12A", "10"), None);
+        assert_eq!(second("Rua Augusta 10 12º andar", "10"), None);
+        assert_eq!(second("Rua Augusta 10 01310-100", "10"), None);
+        assert_eq!(second("Rua Augusta 10, 12", "10"), None);
+        assert_eq!(second("AV GETULIO VARGAS, 5 20", "5"), None);
+        assert_eq!(
+            second("Praça da República, 1 e 2", "1"),
+            some("1 e 2", "1;2")
+        );
+        assert_eq!(second("Rua Augusta 10", "10"), None);
     }
 
     #[test]

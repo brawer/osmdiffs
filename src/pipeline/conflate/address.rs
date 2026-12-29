@@ -119,20 +119,22 @@ use super::evidence::house_number;
 use super::post_boxes::PostBoxCounts;
 use super::warning::{Warning, osm_element};
 use crate::matchers::address::{
-    Crossing, NoNumber, PORTUGUESE_BUILDING_WORDS, PORTUGUESE_UNIT_WORDS, Parcel, PortugueseLine,
-    PortugueseName, SplitAddress, TailKind, Unit, after_short_postcode, austrian_door,
-    austrian_doors, bare_name, bare_units, block_number, buildings, canadian_unit_civic,
-    compound_key, directions, district_start, estate_key, explicit_numbers, floors, greek_key,
-    greek_street_within, hash_units, highway, is_town_centre, japanese_key, letter_before_street,
-    loose_key, mend_turkish_street, microdistrict_key, named_floors, neighbourhood_base,
-    neighbourhood_key, number_after_km, number_and_street, numbered_road, only_directions,
-    osm_house_number, osm_postcode, osm_unit, postcodes, ref_key, ref_keys, road_names,
-    same_french_street, same_greek_street, same_microdistrict, several_numbers, short_numbers,
-    split_no_number, split_portuguese, split_street_address, split_two_streets, street_base,
-    street_before_tail, street_number_head, street_side, street_without_number, tail_units,
-    tidy_milestone, turkish_neighbourhood, turkish_title_case, unit_labels, unit_tail, units,
-    units_with, unparsed, untyped_street, village_key, with_letter, without_city, without_lieu_dit,
-    without_particles, without_street_type, without_thousands_dot,
+    BRAZILIAN_FLOOR_WORDS, Crossing, NoNumber, PORTUGUESE_BUILDING_WORDS, PORTUGUESE_UNIT_WORDS,
+    Parcel, PortugueseLine, PortugueseName, SplitAddress, TailKind, Unit, after_short_postcode,
+    austrian_door, austrian_doors, bare_name, bare_units, block_number, buildings,
+    canadian_unit_civic, compound_key, directions, district_start, estate_key, explicit_numbers,
+    floors, floors_with, greek_key, greek_street_within, hash_units, highway, is_town_centre,
+    japanese_key, later_streets, letter_before_street, loose_key, mend_turkish_street,
+    microdistrict_key, named_floors, neighbourhood_base, neighbourhood_key, number_after_km,
+    number_after_street_number, number_and_street, numbered_road, only_directions,
+    osm_house_number, osm_postcode, osm_unit, portuguese_numbered_road, portuguese_ref_key,
+    postcodes, ref_key, ref_keys, road_names, same_french_street, same_greek_street,
+    same_microdistrict, second_number, several_numbers, short_numbers, split_no_number,
+    split_portuguese, split_street_address, split_two_streets, street_base, street_before_tail,
+    street_number_head, street_side, street_without_number, tail_units, tidy_milestone,
+    turkish_neighbourhood, turkish_title_case, unit_labels, unit_tail, units, units_with, unparsed,
+    untyped_street, village_key, with_letter, without_city, without_lieu_dit, without_particles,
+    without_street_type, without_thousands_dot,
 };
 use crate::matchers::address::{
     ascii_number, taiwanese_addresses, taiwanese_neighbourhood, taiwanese_place_in,
@@ -365,6 +367,18 @@ pub(super) struct Counts {
     portuguese_rest: AtomicU64,
     /// Of these, the ones whose street lacks its type.
     portuguese_untyped: AtomicU64,
+    /// Two house numbers in Brazil and Portugal, given as a range or
+    /// both; see [second_number].
+    portuguese_several: AtomicU64,
+    /// Of [Self::portuguese_rest], the lines in Portugal with a name
+    /// before the street; see [later_streets].
+    portuguese_after_name: AtomicU64,
+    /// Streets in Brazil and Portugal whose name ends in what was taken
+    /// for the house number; see [number_after_street_number].
+    portuguese_street_number: AtomicU64,
+    /// Lines in Portugal on a road named by its number, with a house
+    /// number; see [portuguese_numbered_road].
+    portuguese_road: AtomicU64,
     /// Street lookups in Greece that found a street with or without
     /// its type, in another case, with an initial for a first name, or
     /// in Latin letters; see [Streets::find_greek].
@@ -728,6 +742,23 @@ impl<'a> Streets<'a> {
         let ll = s2::latlng::LatLng::from(CellID(atp.s2_cell_id));
         let code = country(ll.lng.deg(), ll.lat.deg());
         let code = code.as_ref().map_or("", |c| c.code());
+        // `Av. do Regimento de Infantaria 13 40`: a street whose name
+        // ends in a number, which the rules took for the house number.
+        if matches!(code, "BR" | "PT")
+            && let Some(line) = line
+            && let Some(found) = self.street_with_number(atp, line, &tags, &used)
+        {
+            let (street, number, span) = found;
+            for (key, value) in tags.iter_mut() {
+                match key.as_str() {
+                    "addr:street" => *value = street.to_string(),
+                    "addr:housenumber" => *value = osm_housenumber(atp, number),
+                    _ => {}
+                }
+            }
+            used.push(span);
+            c.portuguese_street_number.fetch_add(1, Ordering::Relaxed);
+        }
         // `250-1765 Sprucewood Ave`: unit 250 at number 1765.
         let mut civic_unit = None;
         if code == "CA"
@@ -933,7 +964,13 @@ impl<'a> Streets<'a> {
         }
         // `2. OG`, `Ground Floor`: as numbers, as the line writes them.
         if let Some(line) = line {
-            let found = floors(line, &used);
+            // `1 AND`, `2 PAV` in Brazil.
+            let short = if code == "BR" {
+                BRAZILIAN_FLOOR_WORDS
+            } else {
+                &[]
+            };
+            let found = floors_with(line, &used, short);
             if !found.is_empty() {
                 c.floor.fetch_add(1, Ordering::Relaxed);
                 let atp_floor = atp
@@ -1119,6 +1156,18 @@ impl<'a> Streets<'a> {
                 .filter(|w| !used.iter().any(|u| overlaps(u, w)))
                 .collect::<Vec<_>>();
             used.extend(again);
+        }
+        // `RUA VISCONDE DE INHAUMA, 849 851`, `828 e 840`, `10 a 16`:
+        // two house numbers, as a range or both.
+        if matches!(code, "BR" | "PT")
+            && let Some(line) = line
+            && let Some((_, number)) = tags.iter_mut().find(|(k, _)| k == "addr:housenumber")
+            && let Some(written) = used.iter().find(|u| **u == number.as_str()).copied()
+            && let Some((both, range)) = second_number(line, written)
+        {
+            *number = range;
+            used.push(both);
+            c.portuguese_several.fetch_add(1, Ordering::Relaxed);
         }
         let unparsed = match line {
             Some(line) => {
@@ -1492,6 +1541,32 @@ impl<'a> Streets<'a> {
             used.clear();
             if let Some(found) = self.lookup_portuguese_rest(atp, line, used) {
                 lookup = found;
+            }
+        }
+        // `Av Mario Brito Nr 5546, Estrada Nac 107 Km 8.1`: a street and
+        // house number before the road and kilometre, on the same road,
+        // which Portugal's addresses mostly give that way. The number
+        // wins over the kilometre.
+        if let Lookup::Found(tags) = &lookup
+            && tags.iter().any(|(k, _)| k == "addr:milestone")
+            && !tags.iter().any(|(k, _)| k == "addr:housenumber")
+            && in_brazil_or_portugal(atp)
+        {
+            let mut before = Vec::new();
+            let street = tags
+                .iter()
+                .find(|(k, _)| k == "addr:street")
+                .map(|(_, v)| v);
+            if let Some(Lookup::Found(found)) = self.lookup_portuguese_rest(atp, line, &mut before)
+                && found.iter().any(|(k, _)| k == "addr:housenumber")
+                && found
+                    .iter()
+                    .find(|(k, _)| k == "addr:street")
+                    .map(|(_, v)| v)
+                    == street
+            {
+                *used = before;
+                lookup = Lookup::Found(found);
             }
         }
         let codes = Self::take_warnings(&mut lookup);
@@ -2893,6 +2968,42 @@ impl<'a> Streets<'a> {
         Err(Lookup::NoStreet)
     }
 
+    /// For a line in Brazil or Portugal whose house number in `tags`
+    /// may end the street's name instead, as in `Rua de Infantaria 16,
+    /// 106`: the OSM street with the number (`Rua de Infantaria 16`),
+    /// the number after it as written (`106`), and the part of `line`
+    /// from the street's start to that number. `None` if no number
+    /// follows, or no street nearby has that name.
+    fn street_with_number<'p>(
+        &self,
+        atp: &Place,
+        line: &'p str,
+        tags: &[(String, String)],
+        used: &[&'p str],
+    ) -> Option<(&'a str, &'p str, &'p str)> {
+        let (_, value) = tags.iter().find(|(k, _)| k == "addr:housenumber")?;
+        let written = *used.iter().find(|u| **u == value.as_str())?;
+        let (number, after) = number_after_street_number(line, written)?;
+        let base = line.as_ptr() as usize;
+        let at = written.as_ptr() as usize - base;
+        // The street, right before the number.
+        let street = used.iter().find(|u| {
+            let end = (u.as_ptr() as usize).wrapping_sub(base) + u.len();
+            end <= at
+                && line
+                    .get(end..at)
+                    .is_some_and(|gap| gap.chars().all(|c| c.is_whitespace() || c == ','))
+        })?;
+        let start = street.as_ptr() as usize - base;
+        let with_number = &line[start..at + written.len()];
+        let name = self
+            .find_street(atp, with_number)
+            .ok()
+            .filter(|name| name.ends_with(|c: char| c.is_ascii_digit()))?;
+        let end = after.as_ptr() as usize - base + after.len();
+        Some((name, number, &line[start..end]))
+    }
+
     /// The address of `atp` in Brazil or Portugal from a line that the
     /// general rules don't split, or split into no street that OSM has,
     /// as [split_portuguese] splits it: with text after the number, or
@@ -2911,6 +3022,52 @@ impl<'a> Streets<'a> {
         if !brazil && !in_country(atp, "PT") {
             return None;
         }
+        // `EN 18, 19, COXERRO`, `ESTRADA NACIONAL 124, N 77`: a road by
+        // its number, as OSM Portugal has it in `ref` (`EN 18`).
+        if !brazil
+            && let Some((road, osm_ref, number)) = portuguese_numbered_road(line)
+            && let Ok(street) = self
+                .find_street(atp, &osm_ref)
+                .or_else(|_| self.find_street(atp, road))
+        {
+            self.counts.portuguese_road.fetch_add(1, Ordering::Relaxed);
+            used.extend([road, number]);
+            return Some(Lookup::Found(vec![
+                ("addr:housenumber".to_string(), osm_housenumber(atp, number)),
+                ("addr:street".to_string(), street.to_string()),
+            ]));
+        }
+        if let Some(found) = self.lookup_portuguese_line(atp, line, brazil, used) {
+            return Some(found);
+        }
+        // `MAR SHOPPING MATOSINHOS, AV DR OSCAR LOPES LOJA 1034`, `Galp
+        // Av. da Índia, 12`: a shop, mall or petrol station before the
+        // street, in Portugal. The text before stays unparsed.
+        if brazil {
+            return None;
+        }
+        for rest in later_streets(line) {
+            if let Some(found) = self.lookup_portuguese_line(atp, rest, false, used) {
+                self.counts
+                    .portuguese_after_name
+                    .fetch_add(1, Ordering::Relaxed);
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    /// The address of `atp` from `line` as [split_portuguese] splits
+    /// it, for [Self::lookup_portuguese_rest]. Without a street type,
+    /// only in Brazil. `None` if no street is found, with `used` left
+    /// empty.
+    fn lookup_portuguese_line<'p>(
+        &self,
+        atp: &Place,
+        line: &'p str,
+        brazil: bool,
+        used: &mut Vec<&'p str>,
+    ) -> Option<Lookup> {
         // `JULIA KUBITSCHEK S/N`
         let no_number = split_no_number(line).map(|n| n.street);
         let split = match no_number {
@@ -3327,7 +3484,20 @@ impl<'a> Streets<'a> {
         };
         // `Ялуторовского тракта` is `Ялуторовский тракт`.
         let wanted: Vec<StreetWords> = road_names(road).iter().map(|r| street_key(r)).collect();
-        let wanted_refs = ref_keys(road);
+        // `N125` for Portugal's `EN 125`.
+        let portugal = in_country(atp, "PT");
+        let ref_key = |r: &str| {
+            let key = ref_key(r);
+            if portugal {
+                portuguese_ref_key(&key)
+            } else {
+                key
+            }
+        };
+        let wanted_refs: Vec<String> = ref_keys(road)
+            .into_iter()
+            .map(|k| if portugal { portuguese_ref_key(&k) } else { k })
+            .collect();
         let mut by_name: Option<&str> = None;
         let mut by_ref: HashMap<&str, usize> = HashMap::new();
         // How often each street goes by each spelling of the ref.
@@ -3913,6 +4083,10 @@ impl<'a> Streets<'a> {
             portuguese = get(&c.portuguese),
             portuguese_rest = get(&c.portuguese_rest),
             portuguese_untyped = get(&c.portuguese_untyped),
+            portuguese_several = get(&c.portuguese_several),
+            portuguese_after_name = get(&c.portuguese_after_name),
+            portuguese_street_number = get(&c.portuguese_street_number),
+            portuguese_road = get(&c.portuguese_road),
             greek = get(&c.greek),
             greek_corner = get(&c.greek_corner),
             loose = get(&c.loose),
@@ -8144,6 +8318,12 @@ mod tests {
                     row(lat, lng, "Largo de Nossa Senhora da Graça"),
                     row(lat, lng, "Rua Capitão Afonso Pala"),
                     row(lat, lng, "Estrada Regional 222"),
+                    row(lat, lng, "Rua de Infantaria"),
+                    row(lat, lng, "Rua de Infantaria 16"),
+                    (lat, lng, "Estrada de Cuba", "EN 18"),
+                    row(lat, lng, "Avenida da Índia"),
+                    row(lat, lng, "Avenida Mário Brito"),
+                    (lat, lng, "Avenida Mário Brito", "EN 107"),
                     row(blat, blng, "Avenida Nossa Senhora Penha"),
                     row(blat, blng, "Avenida Nossa Senhora da Penha"),
                     row(blat, blng, "Avenida Régis Bittencourt"),
@@ -8175,9 +8355,84 @@ mod tests {
                 "Estrada Regional 222",
                 "151",
             ),
+            (
+                "EN 18, 22, BOMBAS COMBUSTIVEL GAVIÃOZINHO, GAVIÃOZINHO",
+                "Estrada de Cuba",
+                "22",
+            ),
+            ("ESTRADA NACIONAL 18, N 77", "Estrada de Cuba", "77"),
+            ("Galp Av. da Índia, 12", "Avenida da Índia", "12"),
+            ("MAR SHOPPING, AV DA INDIA 12", "Avenida da Índia", "12"),
+            (
+                "Av Mario Brito Nr 5546, Estrada Nac 107 Km 8.1",
+                "Avenida Mário Brito",
+                "5546",
+            ),
         ] {
             assert_eq!(lookup(lat, lng, line), found(street, number), "{line}");
         }
+        // Through `address`, which also reads what follows the number.
+        let address = |lat, lng, line| {
+            let a = streets
+                .address(
+                    &place(lat, lng, &[("addr:street_address", line)]),
+                    None::<std::iter::Empty<_>>,
+                )
+                .expect("found");
+            let mut tags: Vec<(String, String)> = a
+                .tags
+                .into_iter()
+                .filter(|(k, _)| k != "addr:city")
+                .collect();
+            tags.sort();
+            let unparsed: Vec<String> = a.unparsed.into_iter().map(|u| u.text).collect();
+            (tags, unparsed)
+        };
+        let owned = |t: &[(&str, &str)]| -> Vec<(String, String)> {
+            t.iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        let none: Vec<String> = Vec::new();
+        assert_eq!(
+            address(lat, lng, "Rua de Infantaria 16, 106"),
+            (
+                owned(&[
+                    ("addr:housenumber", "106"),
+                    ("addr:street", "Rua de Infantaria 16")
+                ]),
+                none.clone()
+            )
+        );
+        assert_eq!(
+            address(lat, lng, "Rua da Igreja 5 e 7"),
+            (
+                owned(&[
+                    ("addr:housenumber", "5;7"),
+                    ("addr:street", "Rua da Igreja")
+                ]),
+                none.clone()
+            )
+        );
+        // `PAV` is a floor in Brazil, but not in Portugal.
+        assert_eq!(
+            address(blat, blng, "Avenida Presidente Kennedy, 30, 2 PAV"),
+            (
+                owned(&[
+                    ("addr:floor", "2"),
+                    ("addr:housenumber", "30"),
+                    ("addr:street", "Avenida Presidente Kennedy")
+                ]),
+                none.clone()
+            )
+        );
+        assert_eq!(
+            address(lat, lng, "Rua da Igreja, 5, 2 PAV"),
+            (
+                owned(&[("addr:housenumber", "5"), ("addr:street", "Rua da Igreja")]),
+                vec!["2 PAV".to_string()]
+            )
+        );
         assert_eq!(
             lookup(lat, lng, "Rua Capitão Afonso Pala"),
             tags(&[("addr:street", "Rua Capitão Afonso Pala")])
@@ -8223,6 +8478,19 @@ mod tests {
         assert_eq!(lookup(mlat, mlng, "R IGREJA, 5"), Lookup::NoStreet);
         let c = &streets.counts;
         assert_eq!(c.portuguese_untyped.load(Ordering::Relaxed), 2);
+        assert_eq!(c.portuguese_road.load(Ordering::Relaxed), 1);
+        // `N107` finds the road with `ref=EN 107`.
+        assert_eq!(
+            lookup(lat, lng, "N107, Km 8.1"),
+            tags(&[
+                ("addr:milestone", "8.1"),
+                ("addr:street", "Avenida Mário Brito"),
+                ("addr:street:ref", "EN 107"),
+            ])
+        );
+        assert_eq!(c.portuguese_after_name.load(Ordering::Relaxed), 1);
+        assert_eq!(c.portuguese_street_number.load(Ordering::Relaxed), 1);
+        assert_eq!(c.portuguese_several.load(Ordering::Relaxed), 1);
     }
 
     #[test]
