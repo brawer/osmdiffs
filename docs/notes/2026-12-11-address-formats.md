@@ -4050,3 +4050,138 @@ are new with the change, where the matched OSM feature has an
   vald, Harju maakond`, which name no street.
 - **A house number range with a letter**: `Tehtaankatu 27-29 A`, 13
   lines, still doesn't split.
+
+## Brazil and Portugal
+
+### The format
+
+In the published `conflated.parquet` of 2026-12-21, 49,889 Brazilian
+and 23,077 Portuguese features have a one-line address. In Brazil,
+24,573 of these were parsed fully, 4,075 partly and 21,241 not at all;
+in Portugal, 5,926, 1,948 and 15,203. The causes we found by reading
+the lines, in both `address_line.unparsed` and among those not found:
+
+- **Prepositions left out.** The Portuguese post office (`ctt_pt`,
+  7,199 lines not found) writes `R IGREJA, 5` for `Rua da Igreja`, and
+  `LG N SRA GRAÇA` for `Largo de Nossa Senhora da Graça`. In Brazil
+  too, `da`, `do` and `de` come and go.
+- **No house number**: `Rua Capitão Afonso Pala`, from Portugal's
+  bicycle-sharing systems and others.
+- **Text after the number without a comma**: `Avenida Presidente
+  Kennedy, 3010 Campo da Aviacao`, or with a dash, `AV.MORAES SALES,
+  668-CENTRO`. In Brazil it is mostly the neighbourhood.
+- **The type twice**: `Rua R BELO HORIZONTE`, `Avenida AV PAULISTA`,
+  from Brazilian spiders such as `cacau_show` and `banco_do_brasil`
+  that put a type in front of a street that has one.
+- **No type**: `MARIZA DE SOUZA MENDES 31`, from `petrobras_br`.
+- **Titles and old spellings**: `REGIS BITENCOURT` for `Régis
+  Bittencourt`, `Luiz` for `Luís`, `Dr.` left out or added.
+- **Number signs**: `nº65`, `n.º 3`, `n14`, `N. 71`; and a dot for the
+  thousands in Brazil, `1.690`.
+- **Roads**: `ESTR REGIONAL 222, 151`, where 222 is the road and 151
+  the house, which gave `Estrada Regional` and the house number 222;
+  and `RODOVIA BR 101 KM 116, N. 3200`.
+- **Parts of buildings** left unparsed: `BOX 04`, `LUC 113` (*loja de
+  uso comercial*), `Quiosque 209`, `SL 9`, `CJ 12`, `Fracção A`,
+  `BLOCO B`, `Torre 2`, `4 ANDAR`, `R/C` (*rés-do-chão*).
+
+### The rule
+
+In `portuguese.rs` and `conflate`, only in Brazil and Portugal (by
+`addr:country`, or else by location):
+
+- A street that isn't found as written is compared again by its type,
+  spelled out, and its name, in three steps: with saints and `N SRA`
+  spelled out; then also without `da`, `do`, `de`, `das`, `dos` and
+  `e`, and with the abbreviations of the dictionaries; then also
+  without titles, and with the letters that spelling reforms changed
+  made alike (`ph` and `f`, `th` and `t`, `y` and `i`, `z` and `s`,
+  double letters). The type must be the same: `R IGREJA` is never
+  `Travessa da Igreja`. As everywhere, only one street nearby may fit.
+  A title isn't dropped if it leaves just one word (`Rua Doutor
+  Silva`).
+- In Brazil, a street with two types counts with the second.
+- A line that gives nothing is split again: the street goes up to the
+  first comma, dash, bracket, number sign, house number or word such as
+  `Lote`, and the house number may follow right after that. Without a
+  number, the address has `addr:street` alone.
+- In Brazil, such a line may lack the type, if it has a house number or
+  `S/N`, and all streets nearby with that name are one: `AMAZONAS 336`
+  isn't found where there are a `Rua Amazonas` and an `Avenida
+  Amazonas`.
+- In Portugal, the number of an `Estrada Nacional`, `Regional` or
+  `Municipal` isn't a house number if another number follows.
+- A number after a kilometre is a house number with a sign, or after a
+  comma with three digits or more.
+- `3.370` is `addr:housenumber=3370`.
+- `Box`, `LUC`, `SUC`, `Quiosque`, `SL`, `CJ` and `Fração` go to
+  `addr:unit`, and `Bloco` and `Torre` to `addr:building`, without the
+  word, as `Bldg B` does elsewhere.
+- `Centro` and `CTO` (Brazil), a place after an old postcode of four
+  digits (`4460 Custóias`, Portugal), and a repeated house number
+  (`RUA MANAUS 207, 207`, Brazil) count as understood.
+
+Everywhere, `4 ANDAR`, `3 E 4 ANDARES`, `2 PAVIMENTO` and `R/C` are
+floors, `Loja nº1` and `Loja N. 104` are units without the sign, and
+`n.º` before a number counts as understood.
+
+### How we measured
+
+Pipeline runs of `main` (086cc5e) and of the change, on the
+openstreetmap.fr extracts of Portugal and of southeast Brazil (São
+Paulo, Rio de Janeiro, Minas Gerais, Espírito Santo) of 29 December
+2026, and the AllThePlaces features of run 2026-12-12-13-32-53 around
+them. Rows count for a country by `address.context`. The rest of
+Brazil was not measured. Each new address was compared with the OSM
+feature that the row matched, where that has an `addr:street`. Scripts:
+`address-br-pt/` in the project files.
+
+### Results
+
+| | PT main | PT change | BR main | BR change |
+|---|---:|---:|---:|---:|
+| one-line addresses | 22,880 | 22,880 | 31,670 | 31,670 |
+| parsed fully | 25.7% | 46.1% | 38.9% | 50.0% |
+| parsed partly | 8.4% | 19.2% | 6.2% | 9.4% |
+| not parsed | 65.9% | 34.7% | 54.8% | 40.6% |
+
+No address that was found on `main` is lost. 16 changed their street or
+number, all for the better: 8 Portuguese ones, 7 of them road numbers
+that were taken for house numbers, and 8 Brazilian ones, 7 of them with
+a house number after the kilometre.
+
+| | street as OSM | number as OSM |
+|---|---:|---:|
+| PT, found on `main` | 995 of 1,268 | 776 of 976 |
+| PT, new | 827 of 1,008 | 273 of 378 |
+| BR, found on `main` | 1,996 of 2,410 | 1,343 of 1,658 |
+| BR, new | 505 of 647 | 272 of 356 |
+
+- **Most new addresses have no OSM address to compare with**: 6,158 of
+  7,166 in Portugal, 3,973 of 4,620 in Brazil.
+- **Streets that differ** are often spelled otherwise in OSM's address
+  (`Av. Padre Cruz`, `Rua Nove de Julho`, `Avenida República`), or
+  belong to an OSM feature on another street around the corner.
+- **Brazilian streets without a type** are as good as the others: of
+  231 with an OSM street to compare, 179 have the same one, against 318
+  of 402 for the new ones with a type.
+
+### Not yet handled
+
+- **Quadra and lote** (`QD 5 LT 12`), block and plot, which stay
+  unparsed: OSM has no established key. `addr:quadra` is used 3 times
+  and `addr:lote` twice (taginfo, 29 December 2026).
+- **Shops, parish councils and landmarks** after the address: `JUNTA
+  FREGUESIA`, `POSTO CORREIOS`, `oposto ao número 84`.
+- **Several house numbers** joined by a space or word, as in `RUA
+  VISCONDE DE INHAUMA, 849 851`, `828 e 840`, `10 a 16`: only the first
+  is taken. The second may also be a shop (`RUA EZEQUIEL RAMOS, 8 35`).
+- **Post office boxes** as `AP.149`, for *apartado*: 83 lines in
+  Portugal. Elsewhere, `Ap` is an apartment.
+- **`1 AND` and `2 PAV`** for floors: too short to tell from `and` and
+  *pavilhão*.
+- **Another type**: `Rua` for what OSM has as `Avenida`.
+- **A street name that ends in a number** before two numbers: `Avenida
+  do Regimento de Infantaria 13 13 40` gives the house number 13.
+- **Villages without streets** in Portugal, and addresses further than
+  about 1 km from their street.

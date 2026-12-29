@@ -33,6 +33,8 @@ fn is_syntax_word(word: &str) -> bool {
             "sin",
             "sem",
             "numero",
+            // `n.º`, folded.
+            "n.o",
             "kms",
             "mahallesi",
             // Before a postcode: `CEP 20765-000`, `C.P. 06600`.

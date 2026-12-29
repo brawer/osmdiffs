@@ -47,6 +47,10 @@ const NUMBER_SIGNS: &[&str] = &[
     "#", "n°", "nº", "no", "no.", "nr", "nr.", "num", "num.", "number",
 ];
 
+/// Signs of a number with nothing between them and the number: `Suite
+/// #100`, `Loja nº1`.
+const GLUED_SIGNS: &[&str] = &["#", "nº", "n°", "Nº", "N°", "n.º", "n.°", "N.º", "N.°"];
+
 /// Words between the numbers of several units: `Shop 4 & 5`, `LOJA
 /// 2013 E 2014`, `Locales 3 y 4`, `lok. U25 i U26`. Lowercase.
 const JOIN_WORDS: &[&str] = &["&", "+", "/", "and", "e", "et", "i", "y"];
@@ -103,9 +107,10 @@ pub(super) fn is_unit_number(word: &str) -> bool {
 /// `Loja3`, `lok.10U`, `Lj.131` or `Unit#004`, the byte offset of the
 /// number. Without a `.`, `:` or `#` between them, the number must
 /// start with a digit, so that `UNITY` is no unit.
-fn glued_number(word: &str) -> Option<usize> {
+fn glued_number(word: &str, more_words: &[&str]) -> Option<usize> {
     UNIT_WORDS
         .iter()
+        .chain(more_words)
         .filter(|u| {
             word.get(..u.len())
                 .is_some_and(|w| w.eq_ignore_ascii_case(u))
@@ -160,6 +165,12 @@ fn words(line: &str) -> Vec<(usize, usize)> {
 /// have none. If the numbers of a unit run into `used`, as `Unit 5 E
 /// 5th St` might, only those before it are taken.
 pub(crate) fn units<'a>(line: &'a str, used: &[&str]) -> Vec<Unit<'a>> {
+    units_with(line, used, &[])
+}
+
+/// Like [units], but with the unit words `more_words` of some country
+/// too, lowercase and without a trailing dot, such as Brazil's `box`.
+pub(crate) fn units_with<'a>(line: &'a str, used: &[&str], more_words: &[&str]) -> Vec<Unit<'a>> {
     let base = line.as_ptr() as usize;
     let used: Vec<(usize, usize)> = used
         .iter()
@@ -185,21 +196,36 @@ pub(crate) fn units<'a>(line: &'a str, used: &[&str]) -> Vec<Unit<'a>> {
         let word = lower(i);
         // `Suite# 105`, `Un. 113`
         let word = word.trim_end_matches(['.', ':', '#']);
-        let is_word = UNIT_WORDS.contains(&word) || (word == "un" && text(i).ends_with('.'));
+        let is_word = UNIT_WORDS.contains(&word)
+            || more_words.contains(&word)
+            || (word == "un" && text(i).ends_with('.'));
         // The word with the unit's number, and where that starts.
         let (first, value_start) = if is_word && adjacent(i) {
             let mut first = i + 1;
-            if NUMBER_SIGNS.contains(&lower(first).as_str()) && adjacent(first) {
+            // `LOJA N. 104`, but `Shop N, 104`
+            let is_sign = NUMBER_SIGNS.contains(&lower(first).as_str())
+                || (matches!(lower(first).as_str(), "n." | "n.º" | "n.°")
+                    && words.get(first + 1).is_some_and(|&(s, _)| {
+                        line[s..].starts_with(|c: char| c.is_ascii_digit())
+                    }));
+            if is_sign && adjacent(first) {
                 first += 1;
             }
-            // `Suite #100`
-            let number = text(first).strip_prefix('#').unwrap_or(text(first));
+            // `Suite #100`, `Loja nº1`
+            let number = GLUED_SIGNS
+                .iter()
+                .find_map(|sign| {
+                    text(first)
+                        .strip_prefix(sign)
+                        .filter(|n| *sign == "#" || n.starts_with(|c: char| c.is_ascii_digit()))
+                })
+                .unwrap_or(text(first));
             if !is_unit_number(number) {
                 i += 1;
                 continue;
             }
             (first, words[first].1 - number.len())
-        } else if let Some(at) = glued_number(text(i)) {
+        } else if let Some(at) = glued_number(text(i), more_words) {
             (i, words[i].0 + at)
         } else {
             i += 1;
@@ -424,7 +450,9 @@ const BUILDING_WORDS: &[&str] = &["bldg", "bld", "building", "tower", "twr"];
 /// number](is_unit_number) after it, so `Tower Road` and `Trump Tower`
 /// have none
 /// ([brawer/osmdiffs#1272](https://github.com/brawer/osmdiffs/issues/1272)).
-pub(crate) fn buildings<'a>(line: &'a str, used: &[&str]) -> Vec<Unit<'a>> {
+/// `more_words` are the words of some country besides [BUILDING_WORDS],
+/// such as Brazil's `bloco`.
+pub(crate) fn buildings<'a>(line: &'a str, used: &[&str], more_words: &[&str]) -> Vec<Unit<'a>> {
     let base = line.as_ptr() as usize;
     let used: Vec<(usize, usize)> = used
         .iter()
@@ -445,7 +473,8 @@ pub(crate) fn buildings<'a>(line: &'a str, used: &[&str]) -> Vec<Unit<'a>> {
     let mut i = 0;
     while i < words.len() {
         let word = text(i).to_lowercase();
-        if !BUILDING_WORDS.contains(&word.trim_end_matches('.')) || !adjacent(i) {
+        let word = word.trim_end_matches('.');
+        if !(BUILDING_WORDS.contains(&word) || more_words.contains(&word)) || !adjacent(i) {
             i += 1;
             continue;
         }
@@ -539,24 +568,38 @@ pub(crate) fn osm_unit(value: &str) -> String {
 const DESIGNATORS: &[(&str, &str)] = &[
     ("apartment", "Apartment"),
     ("apt", "Apartment"),
+    ("box", "Box"),
+    ("boxes", "Box"),
     ("bureau", "bureau"),
+    ("cj", "Conjunto"),
+    ("conj", "Conjunto"),
     ("flat", "Flat"),
+    ("fracao", "Fração"),
+    ("fraccao", "Fração"),
+    ("fracção", "Fração"),
+    ("fração", "Fração"),
     ("lj", "Loja"),
+    ("ljs", "Loja"),
     ("local", "Local"),
     ("locales", "Local"),
+    ("loj", "Loja"),
     ("loja", "Loja"),
     ("lojas", "Loja"),
     ("lok", "lok."),
     ("lokal", "lok."),
+    ("luc", "LUC"),
+    ("quiosque", "Quiosque"),
     ("rm", "Room"),
     ("room", "Room"),
     ("sala", "Sala"),
     ("salas", "Sala"),
     ("shop", "Shop"),
     ("shops", "Shop"),
+    ("sl", "Sala"),
     ("space", "Space"),
     ("spc", "Space"),
     ("ste", "Suite"),
+    ("suc", "SUC"),
     ("suite", "Suite"),
     ("suites", "Suite"),
     ("un.", "Unit"),
@@ -861,9 +904,34 @@ mod tests {
     }
 
     #[test]
+    fn portuguese_words() {
+        use crate::matchers::address::{PORTUGUESE_BUILDING_WORDS, PORTUGUESE_UNIT_WORDS};
+        let labels = |line| unit_labels(&units_with(line, &[], PORTUGUESE_UNIT_WORDS));
+        assert_eq!(
+            labels("Rua Carlos Gomes, 229, BOX 1 e 2"),
+            ["Box 1", "Box 2"]
+        );
+        assert_eq!(labels("Avenida do Contorno, 6061, LUC 113"), ["LUC 113"]);
+        assert_eq!(labels("RDV PE 75 KM 28, S/N SL 01"), ["Sala 01"]);
+        assert_eq!(labels("Av. X, 3600, Quiosque 209"), ["Quiosque 209"]);
+        assert_eq!(labels("Rua X, nº 39, Fracção A"), ["Fração A"]);
+        assert_eq!(labels("Av. Europa, Loja nº1"), ["Loja 1"]);
+        assert_eq!(labels("C.C. CIDADE LOJA N. 104, RUA X 350"), ["Loja 104"]);
+        assert_eq!(labels("Rua X 350, Loja n.º 2"), ["Loja 2"]);
+        assert_eq!(labels("Rua X 350, Loja N"), ["Loja N"]);
+        assert!(units("Rua X, 229, BOX 1", &[]).is_empty());
+        let line = "PRACA SAO LAZARO, 86, BLOCO A";
+        assert_eq!(
+            buildings(line, &[], PORTUGUESE_BUILDING_WORDS)[0].values,
+            ["A"]
+        );
+        assert!(buildings(line, &[], &[]).is_empty());
+    }
+
+    #[test]
     fn buildings_as_written() {
         let b = |line: &str| -> Vec<String> {
-            buildings(line, &[])
+            buildings(line, &[], &[])
                 .into_iter()
                 .map(|u| format!("{}={}", u.text, u.values.join(";")))
                 .collect()
