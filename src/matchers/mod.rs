@@ -651,7 +651,7 @@ pub fn create_matcher<'a>(
     place: &'a Place,
     nondescript: &contact::Nondescript,
     brand_domains: &'a brand_domains::BrandDomains,
-    nsi: &brand_names::NsiNames,
+    nsi: &'a brand_names::NsiNames,
 ) -> Option<Box<dyn Matcher + 'a>> {
     // Before the POI matcher, which would take a partner's host name
     // for its own.

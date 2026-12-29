@@ -216,7 +216,12 @@ const COLOCATED_METERS: f64 = 25.0;
 ///   whatever else agrees, unless the OSM brand is a former brand of
 ///   ours in this country, such as Idemitsu for apollostation in
 ///   Japan ([former_brands]). Then [FORMER_BRAND_FACTOR] times
-///   [category_factor] times the distance score.
+///   [category_factor] times the distance score. Also unless the
+///   name-suggestion-index knows none of the OSM IDs, and the brand
+///   names agree ([NsiNames::knows_none]): many OSM FamilyMart stores
+///   still have `Q1191685`, the company, which NSI replaced with
+///   `Q11247682`, the brand (brawer/osmdiffs#1391). Then the same as
+///   for an equal brand name without `brand:wikidata`, below.
 /// - Otherwise, the first of four kinds of evidence that agrees, times
 ///   [category_factor] times the distance score:
 ///   - a shared descriptive phone number, email address or website, with
@@ -285,6 +290,9 @@ pub struct PoiMatcher<'a> {
     brand: Option<String>,
     /// See [official_id::atp_ids].
     official_ids: Vec<(&'static str, String)>,
+    /// To tell whether an OSM `brand:wikidata` is outdated, see
+    /// [NsiNames::knows_none].
+    nsi: &'a NsiNames,
 }
 
 impl<'a> PoiMatcher<'a> {
@@ -295,7 +303,7 @@ impl<'a> PoiMatcher<'a> {
         place: &Place,
         nondescript: &Nondescript,
         brand_domains: &'a BrandDomains,
-        nsi: &NsiNames,
+        nsi: &'a NsiNames,
     ) -> Option<PoiMatcher<'a>> {
         if !place.mask.intersects(&POI_MASK) {
             return None;
@@ -367,6 +375,7 @@ impl<'a> PoiMatcher<'a> {
             name: find("name"),
             brand: find("brand"),
             official_ids,
+            nsi,
         })
     }
 
@@ -394,6 +403,10 @@ impl<'a> PoiMatcher<'a> {
             {
                 let category = category_factor(self.category.as_deref(), osm_category().as_deref());
                 return (FORMER_BRAND_FACTOR * category, "former_brand");
+            }
+            if self.nsi.knows_none(&osm_brand) && self.brand_name_agrees(candidate) {
+                let category = category_factor(self.category.as_deref(), osm_category().as_deref());
+                return (BRAND_NAME_FACTOR * category, "brand_name");
             }
             return (0.0, "brand_wikidata");
         }
@@ -1718,6 +1731,121 @@ mod tests {
             &[("amenity", "fuel"), ("brand:wikidata", "Q110716465")],
         );
         assert_eq!((shell, rule), (0.0, "brand_wikidata"));
+    }
+
+    /// brawer/osmdiffs#1391: an OSM FamilyMart still tagged with the
+    /// Wikidata ID that NSI used to give it matches by its brand name,
+    /// but only if NSI no longer has that ID.
+    #[test]
+    fn test_poi_matcher_outdated_brand_wikidata() {
+        use crate::tables::{Feature, StringPool};
+        use s2::{cellid::CellID, latlng::LatLng};
+        use tempfile::TempDir;
+        use wkb::writer::{WriteOptions, write_point};
+
+        let dir = TempDir::new().expect("tempdir");
+        let strings = [
+            "shop",
+            "convenience",
+            "brand",
+            "brand:wikidata",
+            "FamilyMart",
+            "Lawson",
+            "Q11247682",
+            "Q1191685",
+            "Q1557223",
+        ];
+        let pool = StringPool::create(
+            strings.iter().map(|s| s.to_string()),
+            dir.path(),
+            &dir.path().join("strings"),
+        )
+        .expect("StringPool::create");
+        let yamagata = CellID::from(LatLng::from_degrees(38.2497, 140.3271)).0;
+        let score = |matcher: &PoiMatcher, tags: &[(&str, &str)]| {
+            let mut flat_tags = Vec::with_capacity(tags.len() * 2);
+            for (k, v) in tags {
+                flat_tags.push(pool.lookup(k).expect("key in pool") as u32);
+                flat_tags.push(pool.lookup(v).expect("value in pool") as u32);
+            }
+            let ll = LatLng::from(CellID(yamagata));
+            let mut geometry_wkb = Vec::new();
+            write_point(
+                &mut geometry_wkb,
+                &geo::Point::new(ll.lng.deg(), ll.lat.deg()),
+                &WriteOptions {
+                    endianness: wkb::Endianness::LittleEndian,
+                },
+            )
+            .expect("wkb encode");
+            let feature = Feature {
+                id: 1,
+                tags: flat_tags,
+                geometry_wkb,
+                ..Default::default()
+            };
+            let candidate = OsmCandidate {
+                feature: &feature,
+                strings: &pool,
+            };
+            (
+                matcher.score_osm_candidate(&candidate),
+                matcher.rule(&candidate),
+            )
+        };
+        let nsi = NsiNames::from_json(&serde_json::json!({
+            "nsi": {"brands/shop/convenience": {"items": [{
+                "id": "familymart-652b3e",
+                "locationSet": {"include": ["jp"]},
+                "tags": {"brand": "FamilyMart", "brand:wikidata": "Q11247682"}
+            }, {
+                "id": "lawson-0b4b0b",
+                "locationSet": {"include": ["jp"]},
+                "tags": {"brand": "Lawson", "brand:wikidata": "Q1557223"}
+            }]}}
+        }));
+        let atp = Place {
+            s2_cell_id: yamagata,
+            spider: String::from("familymart_jp"),
+            mask: MatchMask::SHOP,
+            fetched: test_timestamp(),
+            source_uri: None,
+            converted_from: None,
+            shape_wkb: test_shape(yamagata),
+            tags: tags(&[
+                ("shop", "convenience"),
+                ("brand", "FamilyMart"),
+                ("brand:wikidata", "Q11247682"),
+            ]),
+        };
+        let m =
+            PoiMatcher::for_place(&atp, &Nondescript::none(), &NO_DOMAINS, &nsi).expect("matcher");
+        let shop = |brand, id| {
+            [
+                ("shop", "convenience"),
+                ("brand", brand),
+                ("brand:wikidata", id),
+            ]
+        };
+
+        let (same, rule) = score(&m, &shop("FamilyMart", "Q11247682"));
+        assert_eq!(rule, "brand_wikidata");
+        let (outdated, rule) = score(&m, &shop("FamilyMart", "Q1191685"));
+        assert_eq!(rule, "brand_name");
+        assert!(outdated > 0.0 && outdated < same, "{outdated}");
+
+        // Another brand name, with the outdated ID: no match.
+        let (other, rule) = score(&m, &shop("Lawson", "Q1191685"));
+        assert_eq!((other, rule), (0.0, "brand_wikidata"));
+        // An ID that NSI has still vetoes, whatever the name.
+        let (other, rule) = score(&m, &shop("FamilyMart", "Q1557223"));
+        assert_eq!((other, rule), (0.0, "brand_wikidata"));
+
+        // Without NSI, any ID might be current, so all of them veto.
+        let m = PoiMatcher::for_place(&atp, &Nondescript::none(), &NO_DOMAINS, &NO_NSI)
+            .expect("matcher");
+        let (none, rule) = score(&m, &shop("FamilyMart", "Q1191685"));
+        assert_eq!((none, rule), (0.0, "brand_wikidata"));
     }
 
     /// Address evidence: an OSM feature without a brand of its own, at
