@@ -103,6 +103,11 @@ address                                      STRUCT, nullable — null without t
         value UTF8                           nullable — as OSM writes it, such as "8001", where found
         expected BOOLEAN                     non-null — whether addresses in OSM usually have the tag
     official_languages LIST<UTF8>            non-null, non-null items — BCP 47 tags, such as ["de-CH", "fr-CH"], see below
+    claims    LIST<STRUCT>                   non-null, non-null items; empty unless OSM records several countries' claims, see below
+      country STRUCT                         non-null — as for context.country
+      state   STRUCT                         nullable — as for context.state
+      official_languages LIST<UTF8>          non-null — as for context.official_languages
+      boundaries LIST<UTF8>                  non-null — the OSM boundaries this country claims, such as "relation/3788485"
 
 warnings      LIST<STRUCT>                   non-null, mostly empty — what a reviewer should check, see below
   code        UTF8                           non-null, such as "side_nearby"
@@ -709,6 +714,13 @@ neighbourhood, the postcode, and the official languages.
 {"country": {"code": "GB", "wikidata_id": "Q145", "near_border": false},
  "postcode": {"osm_tag": {"key": "addr:postcode", "expected": true}},
  "official_languages": ["en-GB"]}
+{"official_languages": [],
+ "claims": [{"country": {"code": "RU", "wikidata_id": "Q159", "near_border": false},
+             "official_languages": ["ru-RU"], "boundaries": ["relation/3788485"]},
+            {"country": {"code": "UA", "wikidata_id": "Q212", "near_border": false},
+             "state": {"code": "UA-40", "wikidata_id": "Q2659239", "near_border": false,
+                       "names": {"uk": "Севастополь"}},
+             "official_languages": ["uk-UA"], "boundaries": ["relation/1574364"]}]}
 ```
 
 `country.code` comes from the country borders that the pipeline has
@@ -866,6 +878,23 @@ count; if the units left at a level would still give different
 languages, that level is skipped. The list is empty only where the
 dataset knows nothing about the location.
 
+**Disputed areas.** OSMDiffs takes no position on disputed borders.
+It follows OpenStreetMap's tagging, which records a country's claim
+with `claimed_by` on a boundary. Where the boundaries around the
+location are claimed by two or more countries, as in Crimea, the
+context has no single `country`, `state` or `official_languages`.
+Instead, `claims` lists the context under each claim, ordered by
+country code: that country, the state among the boundaries it claims
+or that nobody claims, the official languages under its law, and the
+boundaries it claims. The row then has the warning `disputed_area`.
+Where OpenStreetMap records one country only, `claims` is empty. How a
+disputed area is tagged is decided in OpenStreetMap, not here; see
+[Disputed territories](https://wiki.openstreetmap.org/wiki/Disputed_territories)
+on the OpenStreetMap wiki. When the tagging changes, the next release
+follows. See
+[`2026-12-29-disputed-areas.md`](../notes/2026-12-29-disputed-areas.md)
+for why, and for examples.
+
 A postcode is the same in every language, so unlike `city` it has no
 `names`. What differs by language and country is how an address
 writes it, which is up to the formatter: before or after the city, on
@@ -926,6 +955,12 @@ All of these are only checked in the United States and Canada, where streets
 of the same name on several sides of town are common, as in Tulsa,
 Calgary and Edmonton
 ([#1271](https://github.com/brawer/osmdiffs/issues/1271)).
+
+This one comes with the row's `address.context`. No edit carries it.
+
+| `code` | Meaning | `params` | Example `params` |
+| --- | --- | --- | --- |
+| `disputed_area` | OpenStreetMap records claims by several countries on the boundaries around the place, so `address.context` has them side by side in `claims`, rather than one country and state; see [Context](#context). Example wording: *Disputed area. OpenStreetMap records claims by {countries}.* Link the OpenStreetMap wiki's [Disputed territories](https://wiki.openstreetmap.org/wiki/Disputed_territories) page. | The ISO 3166-1 codes of the claiming countries, ordered by code. | `["RU", "UA"]` |
 
 ### In the edits
 

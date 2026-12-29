@@ -615,6 +615,7 @@ mod tests {
             wikidata_id: None,
             iso3166_1: None,
             iso3166_2: None,
+            claimed_by: &[],
             geometry: &square(-81.0, 43.0, 2.0),
             covering: &ontario,
         })?;
@@ -628,6 +629,7 @@ mod tests {
             wikidata_id: None,
             iso3166_1: None,
             iso3166_2: None,
+            claimed_by: &[],
             geometry: &square(-80.5, 43.5, 1.0),
             covering: &ontario,
         })?;
@@ -646,6 +648,7 @@ mod tests {
             wikidata_id: None,
             iso3166_1: None,
             iso3166_2: None,
+            claimed_by: &[],
             geometry: &square(-64.0, 44.0, 2.0),
             covering: &[(cell(45.0, -63.0), false)],
         })?;

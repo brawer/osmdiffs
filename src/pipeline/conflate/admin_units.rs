@@ -934,6 +934,7 @@ mod tests {
             wikidata_id: None,
             iso3166_1: None,
             iso3166_2: None,
+            claimed_by: &[],
             geometry: &square(8.4, 47.3, 0.2),
             covering: &covering,
         })?;
@@ -950,6 +951,7 @@ mod tests {
             wikidata_id: None,
             iso3166_1: None,
             iso3166_2: None,
+            claimed_by: &[],
             geometry: &square(8.3, 47.2, 0.5),
             covering: &covering,
         })?;
@@ -1013,6 +1015,7 @@ mod tests {
             wikidata_id: None,
             iso3166_1: None,
             iso3166_2: None,
+            claimed_by: &[],
             geometry: &square(8.3, 47.2, 0.5),
             covering: &covering,
         })?;
@@ -1066,6 +1069,7 @@ mod tests {
                 wikidata_id: None,
                 iso3166_1: None,
                 iso3166_2: None,
+                claimed_by: &[],
                 geometry: &square(9.0, 45.0, 1.0),
                 covering: &covering,
             })
@@ -1129,6 +1133,7 @@ mod tests {
             wikidata_id: None,
             iso3166_1: None,
             iso3166_2: None,
+            claimed_by: &[],
             geometry: &square(139.0, 35.0, 1.0),
             covering: &covering,
         })?;
@@ -1179,6 +1184,7 @@ mod tests {
             wikidata_id: None,
             iso3166_1: None,
             iso3166_2: None,
+            claimed_by: &[],
             geometry: &square(7.0, 46.0, 1.0),
             covering: &covering,
         })?;
@@ -1192,6 +1198,7 @@ mod tests {
             wikidata_id: None,
             iso3166_1: None,
             iso3166_2: None,
+            claimed_by: &[],
             geometry: &square(7.8, 46.2, 0.1),
             covering: &covering,
         })?;

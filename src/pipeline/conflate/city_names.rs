@@ -755,6 +755,7 @@ mod tests {
             wikidata_id: None,
             iso3166_1: None,
             iso3166_2: None,
+            claimed_by: &[],
             geometry: &square(12.0, 52.0, 2.0),
             covering: &berlin,
         })?;
@@ -768,6 +769,7 @@ mod tests {
             wikidata_id: None,
             iso3166_1: None,
             iso3166_2: None,
+            claimed_by: &[],
             geometry: &square(13.0, 52.3, 0.8),
             covering: &berlin,
         })?;
@@ -781,6 +783,7 @@ mod tests {
             wikidata_id: None,
             iso3166_1: None,
             iso3166_2: None,
+            claimed_by: &[],
             geometry: &square(13.2, 52.4, 0.2),
             covering: &berlin,
         })?;
@@ -798,6 +801,7 @@ mod tests {
             wikidata_id: None,
             iso3166_1: None,
             iso3166_2: None,
+            claimed_by: &[],
             geometry: &square(8.3, 47.2, 0.5),
             covering: &zurich,
         })?;
@@ -814,6 +818,7 @@ mod tests {
             wikidata_id: None,
             iso3166_1: None,
             iso3166_2: None,
+            claimed_by: &[],
             geometry: &square(8.45, 47.32, 0.15),
             covering: &zurich,
         })?;
@@ -827,6 +832,7 @@ mod tests {
             wikidata_id: None,
             iso3166_1: None,
             iso3166_2: None,
+            claimed_by: &[],
             geometry: &square(8.53, 47.40, 0.03),
             covering: &zurich,
         })?;

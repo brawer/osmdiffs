@@ -23,7 +23,7 @@
 //! 8 bytes.
 //!
 //! ```text
-//! byte 0..8:     magic "admunit6"
+//! byte 0..8:     magic "admunit7"
 //! byte 8..16:    unit count
 //! byte 16..24:   row count
 //! byte 24..32:   string count
@@ -64,8 +64,10 @@
 //!         name that a match on the key gives
 //! codes:  `ISO 3166 code count` pairs (u32, u32) of a unit index
 //!         and the string index of an ISO 3166-1 code of the unit,
-//!         such as `CH`, or of an ISO 3166-2 code, such as `CH-ZH`;
-//!         sorted by unit, only for units with a code
+//!         such as `CH`, or of an ISO 3166-2 code, such as `CH-ZH`,
+//!         or of a country that claims the unit by its `claimed_by`
+//!         tag, as `claimed_by=RU`; sorted by unit, only for units
+//!         with a code or claim
 //! names:  each unit's names in single languages, as pairs of string
 //!         indices (u32): the language, such as `fr`, and the name
 //! kinds:  `kind count` string indices (u32)
@@ -137,7 +139,10 @@ const FULL_TURN: i64 = 3_600_000_000;
 const POLYGON_HEADER_SIZE: usize = 32;
 
 /// Magic bytes identifying an `AdminTable` file.
-const FILE_SIGNATURE: &[u8; 8] = b"admunit6";
+const FILE_SIGNATURE: &[u8; 8] = b"admunit7";
+
+/// How a claim is stored in the codes array: `claimed_by=RU`.
+const CLAIM_PREFIX: &str = "claimed_by=";
 
 /// Size of the file header, in bytes.
 const HEADER_SIZE: usize = 22 * 8;
@@ -203,6 +208,10 @@ pub struct NewAdminUnit<'n> {
     pub iso3166_1: Option<&'n str>,
     /// The unit's ISO 3166-2 code, such as `CH-ZH`, if it has one.
     pub iso3166_2: Option<&'n str>,
+    /// The ISO 3166-1 codes of the countries that claim the unit, from
+    /// its `claimed_by` tag, such as `["RU"]`; OpenStreetMap sets it on
+    /// boundaries in disputed areas.
+    pub claimed_by: &'n [&'n str],
     /// The unit's polygons, simplified and grown; they must not
     /// overlap.
     pub geometry: &'n MultiPolygon,
@@ -325,6 +334,10 @@ impl AdminTableWriter {
         for code in [unit.iso3166_1, unit.iso3166_2].into_iter().flatten() {
             let code = self.intern(code);
             self.iso_codes.push((index, code));
+        }
+        for country in unit.claimed_by {
+            let claim = self.intern(&format!("{CLAIM_PREFIX}{country}"));
+            self.iso_codes.push((index, claim));
         }
         self.units.write_all(&unit.feature_id.to_le_bytes())?;
         self.units.write_all(&self.geoms_len.to_le_bytes())?;
@@ -701,6 +714,12 @@ impl<'a> AdminUnit<'a> {
         self.iso_codes().find(|c| !c.contains('-'))
     }
 
+    /// The ISO 3166-1 codes of the countries that claim the unit, from
+    /// its `claimed_by` tag, such as `RU`.
+    pub fn claimed_by(&self) -> impl Iterator<Item = &'a str> + 'a {
+        self.codes().filter_map(|c| c.strip_prefix(CLAIM_PREFIX))
+    }
+
     /// The unit's ISO 3166-2 code, such as `CH-ZH` for the canton of
     /// Zürich, from its `ISO3166-2` tag, if it has one.
     pub fn iso3166_2(&self) -> Option<&'a str> {
@@ -709,6 +728,12 @@ impl<'a> AdminUnit<'a> {
 
     /// The unit's ISO 3166 codes, of either kind.
     fn iso_codes(&self) -> impl Iterator<Item = &'a str> + 'a {
+        self.codes().filter(|c| !c.starts_with(CLAIM_PREFIX))
+    }
+
+    /// The entries of the codes array for the unit: its ISO 3166 codes
+    /// and its claims.
+    fn codes(&self) -> impl Iterator<Item = &'a str> + 'a {
         let table = self.table;
         let index = self.index;
         let pairs = table.iso_codes.as_chunks::<2>().0;
@@ -1073,6 +1098,7 @@ mod tests {
             wikidata_id: None,
             iso3166_1: None,
             iso3166_2: None,
+            claimed_by: &[],
             geometry,
             covering: &covering,
         })?;
@@ -1257,6 +1283,8 @@ mod tests {
             wikidata_id: Some(11933),
             iso3166_1: None,
             iso3166_2: Some("CH-ZG"),
+            // Not disputed, just for the test.
+            claimed_by: &["CH", "LI"],
             geometry: &canton,
             covering: &[(cell(47.5, 8.5, 9), true), (cell(47.05, 8.05, 6), false)],
         })?;
@@ -1272,6 +1300,7 @@ mod tests {
             wikidata_id: Some(u64::from(u32::MAX) + 1),
             iso3166_1: None,
             iso3166_2: None,
+            claimed_by: &[],
             geometry: &town,
             covering: &[(cell(47.05, 8.05, 6), false)],
         })?;
@@ -1334,9 +1363,12 @@ mod tests {
             units.iter().map(|u| u.wikidata_id()).collect::<Vec<_>>()
         };
         assert_eq!(wikidata(47.05, 8.05), [Some(11933), None]);
-        let codes = reopened.units_at(47.05, 8.05, &mut AdminLookupStats::default());
-        let codes: Vec<_> = codes.iter().map(|u| u.iso3166_2()).collect();
+        let units = reopened.units_at(47.05, 8.05, &mut AdminLookupStats::default());
+        let codes: Vec<_> = units.iter().map(|u| u.iso3166_2()).collect();
         assert_eq!(codes, [Some("CH-ZG"), None]);
+        let claims: Vec<Vec<&str>> = units.iter().map(|u| u.claimed_by().collect()).collect();
+        assert_eq!(claims, [vec!["CH", "LI"], vec![]]);
+        assert_eq!(units[0].iso3166_1(), None);
         assert_eq!(
             names_at(&reopened, 47.05, 8.05),
             ["admin_level=4 Zug", "admin_level=8 Cham"]
@@ -1382,6 +1414,7 @@ mod tests {
             wikidata_id: None,
             iso3166_1: None,
             iso3166_2: None,
+            claimed_by: &[],
             geometry: &fiji,
             covering: &[
                 (cell(-16.5, -179.5, 5), false),

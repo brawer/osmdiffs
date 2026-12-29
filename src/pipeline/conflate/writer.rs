@@ -26,7 +26,7 @@ use std::{
 
 use super::ConflatedFeature;
 use super::address::{Address, address_line};
-use super::address_context::{AddressContext, Locality, Region, State};
+use super::address_context::{AddressContext, Claim, DISPUTED_AREA, Locality, Region, State};
 use super::postcodes::Postcode;
 use super::similar::Similar;
 use super::warning::Warning;
@@ -103,6 +103,7 @@ pub struct ParquetWriter {
     context_neighbourhood: LocalityBuilder,
     context_postcode: PostcodeBuilder,
     context_official_languages: ListBuilder<StringBuilder>,
+    context_claims: ClaimsBuilder,
 
     warnings: ListBuilder<StructBuilder>,
 }
@@ -385,6 +386,83 @@ impl StateBuilder {
                 Arc::new(osm_tag) as ArrayRef,
             ],
             self.present.finish(),
+        )?)
+    }
+}
+
+/// Builds `address.context.claims`: for each row, a list of [Claim]s,
+/// each with its `country`, `state`, `official_languages` and
+/// `boundaries`.
+struct ClaimsBuilder {
+    offsets: Vec<i32>,
+    countries: RegionBuilder,
+    states: StateBuilder,
+    official_languages: ListBuilder<StringBuilder>,
+    boundaries: ListBuilder<StringBuilder>,
+}
+
+impl ClaimsBuilder {
+    fn new(capacity: usize) -> ClaimsBuilder {
+        let mut offsets = Vec::with_capacity(capacity + 1);
+        offsets.push(0);
+        ClaimsBuilder {
+            offsets,
+            countries: RegionBuilder::new(0),
+            states: StateBuilder::new(0),
+            official_languages: list_of_strings(),
+            boundaries: list_of_strings(),
+        }
+    }
+
+    fn append(&mut self, claims: &[Claim]) -> Result<()> {
+        for claim in claims {
+            self.countries.append(Some(&claim.country));
+            self.states.append(claim.state.as_ref())?;
+            for language in &claim.official_languages {
+                self.official_languages.values().append_value(language);
+            }
+            self.official_languages.append(true);
+            for boundary in &claim.boundaries {
+                self.boundaries.values().append_value(boundary);
+            }
+            self.boundaries.append(true);
+        }
+        let last = *self.offsets.last().expect("offsets start with 0");
+        self.offsets.push(last + i32::try_from(claims.len())?);
+        Ok(())
+    }
+
+    /// The list column, for `field`, the `claims` field of the schema.
+    fn finish(&mut self, field: Option<(usize, &Arc<Field>)>) -> Result<arrow::array::ListArray> {
+        let Some((_, field)) = field else {
+            anyhow::bail!("field \"address.context\" must have \"claims\"");
+        };
+        let DataType::List(item) = field.data_type() else {
+            anyhow::bail!("field \"address.context.claims\" must be a list");
+        };
+        let DataType::Struct(fields) = item.data_type() else {
+            anyhow::bail!("items of \"address.context.claims\" must be structs");
+        };
+        let child = |name: &str| match fields.find(name).map(|(_, f)| f.data_type()) {
+            Some(DataType::Struct(fields)) => Ok(fields.clone()),
+            _ => Err(anyhow::anyhow!("claims must have a struct \"{name}\"")),
+        };
+        let values = StructArray::try_new(
+            fields.clone(),
+            vec![
+                Arc::new(self.countries.finish(child("country")?)?) as ArrayRef,
+                Arc::new(self.states.finish(child("state")?)?) as ArrayRef,
+                Arc::new(self.official_languages.finish()) as ArrayRef,
+                Arc::new(self.boundaries.finish()) as ArrayRef,
+            ],
+            None,
+        )?;
+        let offsets = std::mem::replace(&mut self.offsets, vec![0]);
+        Ok(arrow::array::ListArray::try_new(
+            item.clone(),
+            arrow_buffer::OffsetBuffer::new(offsets.into()),
+            Arc::new(values),
+            None,
         )?)
     }
 }
@@ -806,6 +884,7 @@ impl ParquetWriter {
             context_neighbourhood: LocalityBuilder::new(max_rows_per_group),
             context_postcode: PostcodeBuilder::new(max_rows_per_group),
             context_official_languages: list_of_strings(),
+            context_claims: ClaimsBuilder::new(max_rows_per_group),
             warnings: crate::pipeline::warning::list_builder(),
         })
     }
@@ -856,6 +935,8 @@ impl ParquetWriter {
                 .append_value(language);
         }
         self.context_official_languages.append(true);
+        self.context_claims
+            .append(context.map_or(&[][..], |c| c.claims.as_slice()))?;
         Ok(())
     }
 
@@ -1333,6 +1414,7 @@ impl ParquetWriter {
                 Arc::new(neighbourhood_struct) as ArrayRef,
                 Arc::new(self.context_postcode.finish(child_fields("postcode"))?) as ArrayRef,
                 Arc::new(self.context_official_languages.finish()) as ArrayRef,
+                Arc::new(self.context_claims.finish(context_fields.find("claims"))?) as ArrayRef,
             ],
             self.context_present.finish(),
         )?;
@@ -1398,6 +1480,12 @@ impl ParquetRow {
             .map(|a| a.warnings.clone())
             .unwrap_or_default();
         warnings.extend(super::warning::position_warnings(atp.as_ref(), &matching));
+        if let Some(context) = &cf.address_context
+            && !context.claims.is_empty()
+        {
+            let codes = context.claims.iter().map(|c| c.country.code.clone());
+            warnings.push(Warning::new(DISPUTED_AREA, codes.collect()));
+        }
 
         let mut distance_m = None;
         let mut agreeing = Vec::new();
@@ -1780,11 +1868,19 @@ mod schema {
                 NULLABLE,
             )
         };
+        // The official languages at the location, as BCP 47 tags, the
+        // most widely used first. See
+        // `conflate::address_context::official_languages`.
+        let official_languages = Field::new_list(
+            "official_languages",
+            Field::new("item", DataType::Utf8, NOT_NULLABLE),
+            NOT_NULLABLE,
+        );
         let context = Field::new_struct(
             "context",
             vec![
-                country,
-                state,
+                country.clone(),
+                state.clone(),
                 locality("city"),
                 locality("neighbourhood"),
                 // `osm_tag` as for the state: `value` as OSM writes it in
@@ -1800,12 +1896,26 @@ mod schema {
                     )],
                     NULLABLE,
                 ),
-                // The official languages at the location, as BCP 47
-                // tags, the most widely used first. See
-                // `conflate::address_context::official_languages`.
+                official_languages.clone(),
+                // Where OSM records several countries' claims, the
+                // context under each. See
+                // `conflate::address_context::AddressContext::with_claims`.
                 Field::new_list(
-                    "official_languages",
-                    Field::new("item", DataType::Utf8, NOT_NULLABLE),
+                    "claims",
+                    Field::new_struct(
+                        "item",
+                        vec![
+                            country.clone().with_nullable(NOT_NULLABLE),
+                            state.clone(),
+                            official_languages,
+                            Field::new_list(
+                                "boundaries",
+                                Field::new("item", DataType::Utf8, NOT_NULLABLE),
+                                NOT_NULLABLE,
+                            ),
+                        ],
+                        NOT_NULLABLE,
+                    ),
                     NOT_NULLABLE,
                 ),
             ],
@@ -2036,6 +2146,7 @@ mod tests {
                 expected: true,
             }),
             official_languages: vec!["de-CH".to_string()],
+            claims: Vec::new(),
         });
         let mut gb = conflated_node_687015806(0);
         gb.address_context = Some(AddressContext {
@@ -2045,6 +2156,7 @@ mod tests {
             neighbourhood: None,
             postcode: None,
             official_languages: vec![],
+            claims: Vec::new(),
         });
         let mut kr = conflated_node_687015806(0);
         kr.address_context = Some(AddressContext {
@@ -2078,8 +2190,30 @@ mod tests {
                 expected: true,
             }),
             official_languages: vec!["ko-KR".to_string()],
+            claims: Vec::new(),
         });
-        for mut cf in [ch, gb, conflated_node_687015806(0), kr] {
+        let mut disputed = conflated_node_687015806(0);
+        disputed.address_context = Some(AddressContext {
+            claims: vec![
+                Claim {
+                    country: region("RU", Some(159), false),
+                    state: None,
+                    official_languages: vec!["ru-RU".to_string()],
+                    boundaries: vec!["relation/3788485".to_string()],
+                },
+                Claim {
+                    country: region("UA", Some(212), false),
+                    state: Some(State {
+                        code: Some("UA-40".to_string()),
+                        ..State::default()
+                    }),
+                    official_languages: vec!["uk-UA".to_string()],
+                    boundaries: vec!["relation/1574364".to_string()],
+                },
+            ],
+            ..AddressContext::default()
+        });
+        for mut cf in [ch, gb, conflated_node_687015806(0), kr, disputed] {
             cf.osm = None; // an ATP-only row
             writer.write(ParquetRow::from_conflated(cf, &pool)?, 0.5)?;
         }
@@ -2205,6 +2339,41 @@ mod tests {
         assert_eq!(languages_of(0), ["de-CH"]);
         assert!(languages_of(1).is_empty());
         assert_eq!(languages_of(3), ["ko-KR"]);
+        // In a disputed area, the claims, and a warning.
+        let claims = context.column_by_name("claims").expect("claims");
+        let claims = claims.as_list::<i32>();
+        assert_eq!(
+            (0..5)
+                .map(|row| claims.value_length(row))
+                .collect::<Vec<_>>(),
+            [0, 0, 0, 0, 2]
+        );
+        let claim = claims.value(4);
+        let claim = claim.as_struct();
+        let country = claim
+            .column_by_name("country")
+            .expect("country")
+            .as_struct();
+        let code = country
+            .column_by_name("code")
+            .expect("code")
+            .as_string::<i32>();
+        assert_eq!((code.value(0), code.value(1)), ("RU", "UA"));
+        let state = claim.column_by_name("state").expect("state").as_struct();
+        assert!(state.is_null(0) && state.is_valid(1));
+        let boundaries = claim.column_by_name("boundaries").expect("boundaries");
+        let boundaries = boundaries.as_list::<i32>().value(1);
+        assert_eq!(boundaries.as_string::<i32>().value(0), "relation/1574364");
+        assert!(
+            context
+                .column_by_name("country")
+                .expect("country")
+                .is_null(4)
+        );
+        let warnings = batch.column_by_name("warnings").expect("warnings");
+        let warnings = warnings.as_list::<i32>().value(4);
+        let warning_codes = warnings.as_struct().column_by_name("code").expect("code");
+        assert_eq!(warning_codes.as_string::<i32>().value(0), DISPUTED_AREA);
         Ok(())
     }
 
