@@ -120,8 +120,8 @@ fn chinese_number(s: &str) -> Option<u32> {
     (n > 0).then_some(n)
 }
 
-/// A number at the start of `s`: digits, then optionally `之` or a
-/// dash and more digits, as in `33之1` or `209-1`. The number in ASCII
+/// A number at the start of `s`: digits, then optionally `之`, `附` or
+/// a dash and more digits, as in `33之1`, `170附1` or `209-1`. The number in ASCII
 /// digits, and its length in bytes.
 fn one_number(s: &str) -> Option<(String, usize)> {
     let (mut out, mut len) = number(s)?;
@@ -132,6 +132,8 @@ fn one_number(s: &str) -> Option<(String, usize)> {
         };
         let sep_out = match sep {
             '之' => "之",
+            // `170附1號`, as OSM's import writes it too.
+            '附' => "附",
             '-' | '－' | '‐' | '–' => "-",
             _ => break,
         };
@@ -172,13 +174,16 @@ fn house_numbers(s: &str) -> Option<(Vec<String>, usize)> {
         if marked {
             at += spaces + '號'.len_utf8();
             // `276號之6`, a part of number 276, unlike `276之6號`, which
-            // is a number of its own.
-            if let Some(rest) = s[at..].strip_prefix('之')
-                && let Some((more, more_len)) = number(rest)
-            {
-                value.push_str("號之");
-                value.push_str(&more);
-                at += '之'.len_utf8() + more_len;
+            // is a number of its own; also `52號附1`.
+            for (sep, mark) in [('之', "號之"), ('附', "號附")] {
+                if let Some(rest) = s[at..].strip_prefix(sep)
+                    && let Some((more, more_len)) = number(rest)
+                {
+                    value.push_str(mark);
+                    value.push_str(&more);
+                    at += sep.len_utf8() + more_len;
+                    break;
+                }
             }
         }
         numbers.push(value);
@@ -327,24 +332,45 @@ fn is_han(c: char) -> bool {
 
 /// The parts of the Taiwanese address `line`, as in
 /// `新北市新店區安康路三段41號1樓`: the line before the house number, the
-/// house number with `號` (`41號`, `33之1號`, `209-1號`), in ASCII or
-/// full-width digits, and the floor right after it. `None` if `line`
-/// has no Han character, no such house number, or more than one.
-pub(crate) fn taiwanese_address(line: &str) -> Option<TaiwaneseAddress<'_>> {
+/// house number with `號` (`41號`, `33之1號`, `209-1號`, the temporary
+/// `臨528號`), in ASCII or full-width digits, and the floor right after
+/// it. `None` if `line` has no Han character, no such house number, or
+/// more than one; see [taiwanese_addresses] for those.
+#[cfg(test)]
+fn taiwanese_address(line: &str) -> Option<TaiwaneseAddress<'_>> {
+    let mut found = taiwanese_addresses(line);
+    if found.len() == 1 { found.pop() } else { None }
+}
+
+/// The addresses in the Taiwanese `line`, as [taiwanese_address] reads
+/// them, in their order: usually one, but two for a corner shop, as in
+/// `高雄市鳳山區維新路97號光明路111號`. The head of each is the line
+/// before its house number, so the head of the second one holds the
+/// first address.
+pub(crate) fn taiwanese_addresses(line: &str) -> Vec<TaiwaneseAddress<'_>> {
+    let mut found = Vec::new();
     if !line.chars().any(is_han) {
-        return None;
+        return found;
     }
-    let mut found = None;
     // The end of the last house number, whose parts, as the `1` of
     // `33之1號`, don't start house numbers of their own.
     let mut seen = 0;
+    // The end of the last address, after its floor and unit.
+    let mut end_of_last = 0;
     for (at, c) in line.char_indices() {
         if at < seen || digit(c).is_none() {
             continue;
         }
         // Only at the start of a number, after the street, as in
-        // `忠孝東路七段 371 號`.
-        match line[..at].trim_end().chars().next_back() {
+        // `忠孝東路七段 371 號`, or after `臨` of a temporary number,
+        // as in `彰興路一段臨528號`, which OSM's import writes as
+        // `臨528號`.
+        let before = line[..at].trim_end();
+        let (start, temporary) = match before.strip_suffix('臨') {
+            Some(street) => (street.len(), true),
+            None => (at, false),
+        };
+        match line[..start].trim_end().chars().next_back() {
             Some(prev) if is_han(prev) => {}
             _ => continue,
         }
@@ -352,19 +378,23 @@ pub(crate) fn taiwanese_address(line: &str) -> Option<TaiwaneseAddress<'_>> {
             continue;
         };
         // `276號之6`, a part of number 276, goes to `addr:unit`, as OSM's
-        // import has it: `276` and `6`.
-        let (housenumber, unit) = match numbers.as_slice() {
-            [one] => match one.split_once("號之") {
-                Some((number, unit)) => (number.to_string(), Some(unit.to_string())),
-                None => (one.clone(), None),
-            },
+        // import has it: `276` and `6`; `52號附1` as `52` and `附1`.
+        let (mut housenumber, unit) = match numbers.as_slice() {
+            [one] => {
+                if let Some((number, unit)) = one.split_once("號之") {
+                    (number.to_string(), Some(unit.to_string()))
+                } else if let Some((number, unit)) = one.split_once("號附") {
+                    (number.to_string(), Some(format!("附{unit}")))
+                } else {
+                    (one.clone(), None)
+                }
+            }
             _ => (numbers.join(";"), None),
         };
-        if found.is_some() {
-            return None;
+        if temporary {
+            housenumber.insert(0, '臨');
         }
         let end = at + len;
-        seen = end;
         let (floor, floor_text, floor_end) = match floors(&line[end..]) {
             Some((floor, floor_len)) => (
                 Some(floor),
@@ -377,17 +407,45 @@ pub(crate) fn taiwanese_address(line: &str) -> Option<TaiwaneseAddress<'_>> {
         // `addr:unit` too; only one unit, and only after one floor.
         let mut unit = unit;
         let mut unit_text = None;
+        let mut last = floor_end;
         if unit.is_none()
             && floor.as_deref().is_some_and(|f| !f.contains(';'))
             && let Some(rest) = line[floor_end..].strip_prefix('之')
             && let Some((n, len)) = number(rest)
         {
             unit = Some(n);
-            unit_text = Some(&line[floor_end..floor_end + '之'.len_utf8() + len]);
+            last = floor_end + '之'.len_utf8() + len;
+            unit_text = Some(&line[floor_end..last]);
         }
-        found = Some(TaiwaneseAddress {
-            head: &line[..at],
-            number_text: &line[at..end],
+        // `48號1樓50號1樓` and `82號84號`, more numbers on the same street
+        // right after the floor: `48;50`, on floor 1 if the floors agree.
+        // Not the digits of a floor or unit, as `2` of `1F2F`.
+        seen = last;
+        if let Some(prev) = found.last_mut()
+            && end_of_last <= start
+            && line[end_of_last..start]
+                .chars()
+                .all(|c| c.is_whitespace() || is_number_separator(c) || matches!(c, '和' | '與'))
+            && prev.unit.is_none()
+            && unit.is_none()
+        {
+            let prev_start = prev.number_text.as_ptr() as usize - line.as_ptr() as usize;
+            prev.number_text = &line[prev_start..end];
+            if !prev.housenumber.split(';').any(|n| n == housenumber) {
+                prev.housenumber.push(';');
+                prev.housenumber.push_str(&housenumber);
+            }
+            if floor.is_some() && floor != prev.floor {
+                prev.floor = None;
+                prev.floor_text = None;
+            }
+            end_of_last = last;
+            continue;
+        }
+        end_of_last = last;
+        found.push(TaiwaneseAddress {
+            head: &line[..start],
+            number_text: &line[start..end],
             housenumber,
             unit,
             unit_text,
@@ -414,19 +472,64 @@ fn fold_char(c: char) -> char {
     SIMPLIFIED.get(&c).copied().unwrap_or(c)
 }
 
-/// The [taiwanese_key] of `s`, each of its characters with its byte
-/// offset in `s`.
+/// The Chinese numeral for `n` from 1 to 99, as `十二` for 12.
+fn chinese_numeral(n: u32) -> Option<String> {
+    let ones = |d: u32| "一二三四五六七八九".chars().nth(d as usize - 1);
+    let (tens, one) = (n / 10, n % 10);
+    let mut out = String::new();
+    match tens {
+        0 => {}
+        1 => out.push('十'),
+        2..=9 => {
+            out.push(ones(tens)?);
+            out.push('十');
+        }
+        _ => return None,
+    }
+    if one > 0 {
+        out.push(ones(one)?);
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// The [taiwanese_key] of `s`, each of its characters with the byte
+/// offset in `s` of the character it comes from.
 fn keyed(s: &str) -> Vec<(char, usize)> {
     let chars: Vec<(usize, char)> = s
         .char_indices()
         .filter(|(_, c)| !c.is_whitespace())
         .collect();
     let mut out = Vec::with_capacity(chars.len());
-    for (i, &(at, c)) in chars.iter().enumerate() {
+    let mut i = 0;
+    while i < chars.len() {
+        let (at, c) = chars[i];
+        let prev = i.checked_sub(1).map(|p| chars[p].1);
+        // `大墩10街` and `東橋5路` are `大墩十街` and `東橋五路`, as OSM
+        // names them; not lanes (`379巷`) or house numbers.
+        if digit(c).is_some() && prev.is_some_and(|p| is_han(p) && p != '臨') {
+            let run = chars[i..]
+                .iter()
+                .take_while(|(_, c)| digit(*c).is_some())
+                .count();
+            let next = chars.get(i + run).map(|&(_, n)| n);
+            let value: Option<u32> = chars[i..i + run]
+                .iter()
+                .filter_map(|&(_, c)| digit(c))
+                .collect::<String>()
+                .parse()
+                .ok();
+            if matches!(next, Some('路' | '街'))
+                && let Some(numeral) = value.and_then(chinese_numeral)
+            {
+                out.extend(numeral.chars().map(|n| (n, at)));
+                i += run;
+                continue;
+            }
+        }
         let mut folded = fold_char(c);
         // `安康路3段` is `安康路三段`.
         let next_is_section = chars.get(i + 1).is_some_and(|&(_, n)| n == '段');
-        let prev_is_digit = i > 0 && digit(chars[i - 1].1).is_some();
+        let prev_is_digit = prev.is_some_and(|p| digit(p).is_some());
         if next_is_section && !prev_is_digit && ('1'..='9').contains(&folded) {
             folded = "一二三四五六七八九"
                 .chars()
@@ -434,6 +537,7 @@ fn keyed(s: &str) -> Vec<(char, usize)> {
                 .unwrap_or(folded);
         }
         out.push((folded, at));
+        i += 1;
     }
     out
 }
@@ -441,10 +545,9 @@ fn keyed(s: &str) -> Vec<(char, usize)> {
 /// `s`, a Taiwanese street or line, in a form to compare by: without
 /// spaces, with full-width digits and letters in ASCII, a section in
 /// Chinese numerals (`三段` for `3段`, also for the Bopomofo `ㄧ段`),
-/// and traditional characters in
-/// their simplified form (`台北市` for `臺北市`, `台湾大道` for
-/// `臺灣大道`). The key has one character for each one of `s` but
-/// spaces.
+/// the number of a numbered street too (`大墩十街` for `大墩10街`),
+/// and traditional characters in their simplified form (`台北市` for
+/// `臺北市`, `台湾大道` for `臺灣大道`).
 pub(crate) fn taiwanese_key(s: &str) -> String {
     keyed(s).into_iter().map(|(c, _)| c).collect()
 }
@@ -466,7 +569,8 @@ fn is_lane(rest: &[char]) -> bool {
 
 /// Whether a street may start right after `c`: after the end of a city
 /// or county, a district, a village or its neighbourhood (`13鄰`), a
-/// postcode (also in parentheses, as in `(24149)`), or a comma.
+/// postcode (also in parentheses, as in `(24149)`), a comma, or another
+/// address (`維新路97號光明路111號`, `光明路258號1樓旭光二路1號`).
 fn is_street_boundary(c: char) -> bool {
     matches!(
         c,
@@ -483,6 +587,10 @@ fn is_street_boundary(c: char) -> bool {
             | '鄰'
             | '邻'
             | '湾'
+            | '號'
+            | '号'
+            | '樓'
+            | '楼'
             | ','
             | '，'
             | '、'
@@ -677,6 +785,50 @@ mod tests {
         assert_eq!(a.housenumber, "63");
         assert_eq!(a.floor.as_deref(), Some("1;2"));
 
+        // Temporary and appended numbers, as OSM's import writes them.
+        let a = taiwanese_address("彰化縣彰化市彰興路一段臨528號").unwrap();
+        assert_eq!(a.head, "彰化縣彰化市彰興路一段");
+        assert_eq!(a.number_text, "臨528號");
+        assert_eq!(a.housenumber, "臨528");
+        let a = taiwanese_address("臺北市大安區新生南路一段 臨12之1號2樓").unwrap();
+        assert_eq!(a.head, "臺北市大安區新生南路一段 ");
+        assert_eq!(a.housenumber, "臨12之1");
+        assert_eq!(a.floor.as_deref(), Some("2"));
+        let a = taiwanese_address("高雄市苓雅區四維路170附1號").unwrap();
+        assert_eq!(a.housenumber, "170附1");
+        assert_eq!(a.unit, None);
+        let a = taiwanese_address("新竹市東區光明路52號附3").unwrap();
+        assert_eq!(a.housenumber, "52");
+        assert_eq!(a.unit.as_deref(), Some("附3"));
+        assert_eq!(a.number_text, "52號附3");
+
+        // More numbers on the same street, after a floor.
+        let a = taiwanese_address("新北市鶯歌區鶯桃路二段48號1樓50號1樓").unwrap();
+        assert_eq!(a.housenumber, "48;50");
+        assert_eq!(a.floor.as_deref(), Some("1"));
+        assert_eq!(a.number_text, "48號1樓50號");
+        let a = taiwanese_address("高雄市大寮區八德路197號1樓2樓199號").unwrap();
+        assert_eq!(a.housenumber, "197;199");
+        assert_eq!(a.floor.as_deref(), Some("1;2"));
+        let a = taiwanese_address("台東縣台東市中華路二段272號1樓274號2樓").unwrap();
+        assert_eq!(a.housenumber, "272;274");
+        assert_eq!(a.floor, None);
+        let a = taiwanese_address("台東縣台東市中華路一段169.171號1樓及169號2樓").unwrap();
+        assert_eq!(a.housenumber, "169;171");
+
+        // `2` of `1F2F` starts no number.
+        let found = taiwanese_addresses("金門縣金城鎮民權路73號1F2F75號1F2F");
+        assert_eq!(found[0].housenumber, "73");
+
+        // Two addresses, for a corner shop.
+        let two = taiwanese_addresses("新竹縣竹東鎮光明路258號1樓旭光二路1號1樓");
+        assert_eq!(two.len(), 2);
+        assert_eq!(two[0].head, "新竹縣竹東鎮光明路");
+        assert_eq!(two[0].housenumber, "258");
+        assert_eq!(two[0].floor.as_deref(), Some("1"));
+        assert_eq!(two[1].head, "新竹縣竹東鎮光明路258號1樓旭光二路");
+        assert_eq!(two[1].housenumber, "1");
+
         // No house number, two, or no Chinese at all.
         assert_eq!(taiwanese_address("新北市新店區安康路三段"), None);
         assert_eq!(taiwanese_address("中山路1號、中正路2號"), None);
@@ -749,6 +901,25 @@ mod tests {
         assert_eq!(taiwanese_key("中山路13段"), "中山路13段");
         assert_eq!(taiwanese_key("建國路ㄧ段"), taiwanese_key("建國路一段"));
         assert_eq!(taiwanese_key("暖暖街３７９巷"), "暖暖街379巷");
+        // Numbered streets.
+        assert_eq!(taiwanese_key("大墩10街"), taiwanese_key("大墩十街"));
+        assert_eq!(taiwanese_key("東橋5路"), taiwanese_key("東橋五路"));
+        assert_eq!(taiwanese_key("工業區７路"), taiwanese_key("工業區七路"));
+        assert_eq!(taiwanese_key("工業區38路"), taiwanese_key("工業區三十八路"));
+        assert_eq!(taiwanese_key("大墩12街"), taiwanese_key("大墩十二街"));
+        assert_eq!(taiwanese_key("大墩20街"), taiwanese_key("大墩二十街"));
+        assert_eq!(taiwanese_key("中山路10號"), "中山路10号");
+    }
+
+    #[test]
+    fn test_chinese_numeral() {
+        assert_eq!(chinese_numeral(7).as_deref(), Some("七"));
+        assert_eq!(chinese_numeral(10).as_deref(), Some("十"));
+        assert_eq!(chinese_numeral(15).as_deref(), Some("十五"));
+        assert_eq!(chinese_numeral(30).as_deref(), Some("三十"));
+        assert_eq!(chinese_numeral(38).as_deref(), Some("三十八"));
+        assert_eq!(chinese_numeral(0), None);
+        assert_eq!(chinese_numeral(100), None);
     }
 
     #[test]
@@ -776,6 +947,15 @@ mod tests {
         assert_eq!(
             taiwanese_street_in("中山路", "中山路"),
             Some((0, String::new()))
+        );
+        assert_eq!(
+            taiwanese_street_in("臺中市南屯區大墩10街", "大墩十街"),
+            Some(("臺中市南屯區".len(), String::new()))
+        );
+        // The second address of a corner shop.
+        assert_eq!(
+            taiwanese_street_in("高雄市鳳山區維新路97號光明路", "光明路"),
+            Some(("高雄市鳳山區維新路97號".len(), String::new()))
         );
         // Not inside another street's name.
         assert_eq!(taiwanese_street_in("新北市新店區安康路", "康路"), None);

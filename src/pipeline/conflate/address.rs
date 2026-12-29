@@ -127,7 +127,7 @@ use crate::matchers::address::{
     without_street_type,
 };
 use crate::matchers::address::{
-    ascii_number, taiwanese_address, taiwanese_neighbourhood, taiwanese_place_in,
+    ascii_number, taiwanese_addresses, taiwanese_neighbourhood, taiwanese_place_in,
     taiwanese_street_in,
 };
 use crate::matchers::address::{
@@ -558,6 +558,9 @@ pub(super) struct Counts {
     /// the lane or alley of the line (`暖暖街379巷`); the others add
     /// it to a street that OSM has without.
     taiwan_lane_added: AtomicU64,
+    /// Found in Taiwan, in the second address of a line with two, whose
+    /// first address names no street that OSM has.
+    taiwan_second_address: AtomicU64,
     /// ... of which an address without a street, with `addr:place`
     /// from OSM's addresses nearby.
     taiwan_place: AtomicU64,
@@ -3324,28 +3327,46 @@ impl<'a> Streets<'a> {
         used: &mut Vec<&'p str>,
     ) -> Option<Lookup> {
         let c = &self.counts;
-        let address = taiwanese_address(line)?;
-        let head = address.head.trim_end();
-        // The street, or else the place of an address without one,
-        // as in `嘉義縣番路鄉公田村龍頭18號`.
-        let (start, key, value) = match self.taiwanese_street(atp, head) {
-            Some((start, street, lane)) => {
+        // The first address whose street OSM knows, for a corner shop
+        // with two, as in `高雄市鳳山區維新路97號光明路111號`; the other
+        // one stays in the line.
+        let mut addresses = taiwanese_addresses(line);
+        let street = addresses.iter().enumerate().find_map(|(i, address)| {
+            let head = address.head.trim_end();
+            let (start, street, lane) = self.taiwanese_street(atp, head)?;
+            Some((i, start, street, lane))
+        });
+        let (address, start, key, value) = match street {
+            Some((i, start, street, lane)) => {
                 if !lane.is_empty() {
                     c.taiwan_lane_added.fetch_add(1, Ordering::Relaxed);
                 }
-                (start, "addr:street", format!("{street}{lane}"))
+                if i > 0 {
+                    c.taiwan_second_address.fetch_add(1, Ordering::Relaxed);
+                }
+                let address = addresses.swap_remove(i);
+                (address, start, "addr:street", format!("{street}{lane}"))
             }
-            None => match self.taiwanese_place(atp, head) {
-                Some((start, place)) => {
-                    c.taiwan_place.fetch_add(1, Ordering::Relaxed);
-                    (start, "addr:place", place.to_string())
+            // The place of an address without a street, as in
+            // `嘉義縣番路鄉公田村龍頭18號`.
+            None => {
+                if addresses.is_empty() {
+                    return None;
                 }
-                None => {
-                    c.taiwan_no_street.fetch_add(1, Ordering::Relaxed);
-                    return Some(Lookup::NoStreet);
+                let address = addresses.swap_remove(0);
+                match self.taiwanese_place(atp, address.head.trim_end()) {
+                    Some((start, place)) => {
+                        c.taiwan_place.fetch_add(1, Ordering::Relaxed);
+                        (address, start, "addr:place", place.to_string())
+                    }
+                    None => {
+                        c.taiwan_no_street.fetch_add(1, Ordering::Relaxed);
+                        return Some(Lookup::NoStreet);
+                    }
                 }
-            },
+            }
         };
+        let head = address.head.trim_end();
         c.taiwan_found.fetch_add(1, Ordering::Relaxed);
         used.extend([&head[start..], address.number_text]);
         // `15鄰`, the neighbourhood of a village, right before the
@@ -3784,6 +3805,7 @@ impl<'a> Streets<'a> {
             japan_found = get(&c.japan_found),
             taiwan_found = get(&c.taiwan_found),
             taiwan_lane_added = get(&c.taiwan_lane_added),
+            taiwan_second_address = get(&c.taiwan_second_address),
             taiwan_place = get(&c.taiwan_place),
             taiwan_no_street = get(&c.taiwan_no_street),
             taiwan_city = get(&c.taiwan_city),
