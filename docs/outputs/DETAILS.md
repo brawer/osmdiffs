@@ -132,8 +132,8 @@ Readers must ignore fields they don't know, so that we can add some.
 * **`address`** is `address` of `conflated.parquet`: `tags`, the
   `addr:*` tags to write, and `context`, what was looked up at the
   place, such as its country, state, city, neighbourhood and postcode, and how
-  OpenStreetMap tags them (`osm_tag`), and its `official_languages`,
-  without null fields. The `names` of the state, city and
+  OpenStreetMap tags them (`osm_tag`), its `official_languages`, and
+  in disputed areas its `claims`, without null fields. The `names` of the state, city and
   neighbourhood are an object by language tag, those of the state only
   in its official languages; `official_languages` is an array. See
   [Address](CONFLATED_PARQUET.md#address).

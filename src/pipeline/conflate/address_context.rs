@@ -60,6 +60,7 @@ use super::neighbourhoods::{self, Neighbourhoods};
 use super::postcodes::{Postcode, Postcodes};
 use super::state_table::{self, OsmTag};
 use crate::matchers::street::match_key;
+use crate::pipeline::osm::{decode_feature_id, osm_type_str};
 use crate::tables::AdminUnit;
 use crate::utils::countries::country;
 use local_official_languages::{IsoCode, Place};
@@ -135,6 +136,35 @@ pub(super) struct AddressContext {
     /// most widely used first, such as `["de-CH", "fr-CH"]` in
     /// Biel/Bienne; see [official_languages].
     pub(super) official_languages: Vec<String>,
+    /// Where OpenStreetMap records claims by several countries, as in
+    /// Crimea, the context under each claim, by country code; then
+    /// `country` and `state` are `None` and `official_languages` is
+    /// empty. See [AddressContext::with_claims].
+    pub(super) claims: Vec<Claim>,
+}
+
+/// The code of the warning on a row in a disputed area, with the
+/// claiming countries' ISO 3166-1 codes as params; see
+/// [AddressContext::with_claims].
+pub(super) const DISPUTED_AREA: &str = "disputed_area";
+
+/// The context of a location under one country's claim, in an
+/// [AddressContext] where OpenStreetMap records several.
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, deepsize::DeepSizeOf, serde::Deserialize, serde::Serialize,
+)]
+pub(super) struct Claim {
+    /// The claiming country.
+    pub(super) country: Region,
+    /// The state, as for an [AddressContext], among the boundaries of
+    /// this claim.
+    pub(super) state: Option<State>,
+    /// The official languages under this claim; see
+    /// [official_languages].
+    pub(super) official_languages: Vec<String>,
+    /// The OpenStreetMap boundaries whose `claimed_by` names the
+    /// country, such as `relation/3788485`.
+    pub(super) boundaries: Vec<String>,
 }
 
 /// A country in an [AddressContext].
@@ -218,7 +248,60 @@ impl AddressContext {
         if let (Some(postcodes), Some(country)) = (learned.postcodes, &context.country) {
             context.postcode = postcodes.at(lat, lng, &country.code, hints.postcode);
         }
-        Some(context)
+        Some(context.with_claims(units, learned, hints))
+    }
+
+    /// This context, or where the boundaries among `units` are claimed
+    /// by several countries (`claimed_by`), the context under each
+    /// claim: OpenStreetMap records the claims of both sides in
+    /// disputed areas such as Crimea, and so do we, without picking
+    /// one. `country`, `state` and `official_languages` then move into
+    /// [Claim]s, ordered by country code; the city, neighbourhood and
+    /// postcode stay. A claim sees the boundaries that no other
+    /// country claims, without the other claimants' countries.
+    fn with_claims(mut self, units: &[AdminUnit], learned: Learned, hints: Hints) -> Self {
+        let mut claimants: Vec<&str> = units.iter().flat_map(|u| u.claimed_by()).collect();
+        claimants.sort_unstable();
+        claimants.dedup();
+        if claimants.len() < 2 {
+            return self;
+        }
+        self.claims = claimants
+            .iter()
+            .filter_map(|&claimant| {
+                let other = |c: &str| c != claimant && claimants.contains(&c);
+                let units: Vec<AdminUnit> = units
+                    .iter()
+                    .filter(|u| {
+                        u.claimed_by().next().is_none() || u.claimed_by().any(|c| c == claimant)
+                    })
+                    .filter(|u| !u.iso3166_1().is_some_and(other))
+                    .copied()
+                    .collect();
+                let hints = Hints {
+                    country: None,
+                    ..hints
+                };
+                let context = AddressContext::new(Some(claimant), &units, learned, hints)?;
+                let state = context.state.or_else(|| claimed_state(claimant, &units));
+                let boundaries = units
+                    .iter()
+                    .filter(|u| u.claimed_by().any(|c| c == claimant))
+                    .filter_map(|u| decode_feature_id(u.feature_id()))
+                    .map(|(t, id)| format!("{}/{id}", osm_type_str(t)))
+                    .collect();
+                Some(Claim {
+                    country: context.country?,
+                    state,
+                    official_languages: context.official_languages,
+                    boundaries,
+                })
+            })
+            .collect();
+        self.country = None;
+        self.state = None;
+        self.official_languages = Vec::new();
+        self
     }
 
     /// The context in the country with the ISO 3166-1 code `code`, if
@@ -273,6 +356,7 @@ impl AddressContext {
             neighbourhood,
             postcode: None,
             official_languages,
+            claims: Vec::new(),
         })
     }
 }
@@ -427,6 +511,36 @@ fn state(code: &str, units: &[AdminUnit], hint: Option<&str>) -> Option<State> {
                 .iter()
                 .filter_map(|u| state_table::osm_tag(country?, u)),
         ),
+    })
+}
+
+/// The state under the claim of the country `code` where [state] finds
+/// none, as where the claimed boundaries have no ISO 3166-2 code: the
+/// boundary among `units` that the country claims (`claimed_by`) at
+/// the lowest `admin_level` above 2, such as the Republic of Crimea
+/// that Russia claims. `None` if there is none, or several different
+/// ones at that level.
+fn claimed_state(code: &str, units: &[AdminUnit]) -> Option<State> {
+    let claimed = || {
+        units.iter().filter_map(|u| {
+            let level = u.admin_level().filter(|l| *l > 2)?;
+            u.claimed_by().any(|c| c == code).then_some((level, u))
+        })
+    };
+    let level = claimed().map(|(level, _)| level).min()?;
+    let found: Vec<&AdminUnit> = claimed()
+        .filter(|(l, _)| *l == level)
+        .map(|(_, u)| u)
+        .collect();
+    let first = *found.first()?;
+    unique(found.iter().map(|u| u.feature_id()))?;
+    let languages = state_languages(code, None, first.wikidata_id());
+    Some(State {
+        code: None,
+        wikidata_id: first.wikidata_id(),
+        near_border: false,
+        names: localized_names(first, |lang| in_languages(lang, languages)),
+        osm_tag: None,
     })
 }
 
@@ -686,6 +800,7 @@ mod tests {
                 wikidata_id: Some(wikidata),
                 iso3166_1: iso.0,
                 iso3166_2: iso.1,
+                claimed_by: &[],
                 geometry: &geometry,
                 covering: &covering,
             })
@@ -763,6 +878,7 @@ mod tests {
                 neighbourhood: None,
                 postcode: None,
                 official_languages: vec!["de-CH".into()],
+                claims: Vec::new(),
             }
         );
         // Where two cantons overlap, no state.
@@ -775,6 +891,7 @@ mod tests {
                 neighbourhood: None,
                 postcode: None,
                 official_languages: vec!["de-CH".into()],
+                claims: Vec::new(),
             }
         );
         // ... unless the feature's tags say which.
@@ -838,6 +955,7 @@ mod tests {
                 neighbourhood: None,
                 postcode: None,
                 official_languages: vec!["de-CH".into()],
+                claims: Vec::new(),
             })
         );
         Ok(())
@@ -867,6 +985,7 @@ mod tests {
                     wikidata_id: Some(i as u64 + 1),
                     iso3166_1: None,
                     iso3166_2: *iso,
+                    claimed_by: &[],
                     geometry: &square(0.0, 0.0, 1.0),
                     covering: &[(CellID::from_face(0), false)],
                 })?;
@@ -959,6 +1078,7 @@ mod tests {
                 wikidata_id,
                 iso3166_1: None,
                 iso3166_2: iso,
+                claimed_by: &[],
                 geometry: &square(0.0, 0.0, 1.0),
                 covering: &[(CellID::from_face(0), false)],
             })?;
@@ -1019,6 +1139,135 @@ mod tests {
             Some("RO-CT"),
         )?;
         assert_eq!(constanta.names, [pair("und", "Constanța")]);
+        Ok(())
+    }
+
+    /// Where OpenStreetMap records the claims of two countries, as in
+    /// Sevastopol, the context under each; where it records one, as
+    /// in Girne, just that.
+    #[test]
+    fn test_claims() -> anyhow::Result<()> {
+        type Unit<'u> = (
+            u64,
+            &'u str,
+            u64,
+            Option<&'u str>,
+            Option<&'u str>,
+            &'u [&'u str],
+        );
+        let table = |dir: &TempDir, units: &[Unit]| -> anyhow::Result<AdminTable<'static>> {
+            let mut writer = AdminTableWriter::create(&dir.path().join("admin.table"), 1)?;
+            let covering: Vec<(CellID, bool)> = (0..6)
+                .map(|face| (CellID::from_face(face), false))
+                .collect();
+            for (relation, kind, wikidata, iso1, iso2, claimed_by) in units {
+                writer.add(&NewAdminUnit {
+                    feature_id: relation * 10 + 3,
+                    kind,
+                    name: "x",
+                    reference: None,
+                    localized: &[],
+                    keys: &[(&match_key("x"), NameKind::Current, "x")],
+                    wikidata_id: Some(*wikidata),
+                    iso3166_1: *iso1,
+                    iso3166_2: *iso2,
+                    claimed_by,
+                    geometry: &square(30.0, 30.0, 20.0),
+                    covering: &covering,
+                })?;
+            }
+            writer.finish()
+        };
+        let dir = TempDir::new()?;
+        let sevastopol = table(
+            &dir,
+            &[
+                (60189, "admin_level=2", 159, Some("RU"), None, &[]),
+                (60199, "admin_level=2", 212, Some("UA"), None, &[]),
+                (1059500, "admin_level=3", 483599, None, None, &[]),
+                (
+                    1574364,
+                    "admin_level=4",
+                    2659239,
+                    None,
+                    Some("UA-40"),
+                    &["UA"],
+                ),
+                (3788485, "admin_level=4", 17436425, None, None, &["RU"]),
+                (3827420, "admin_level=8", 18409303, None, None, &[]),
+            ],
+        )?;
+        let (lat, lng) = (44.6, 33.52);
+        let units = sevastopol.units_at(lat, lng, &mut AdminLookupStats::default());
+        let context = AddressContext::at(lat, lng, &units, Learned::default(), Hints::default())
+            .expect("context");
+        assert_eq!((&context.country, &context.state), (&None, &None));
+        assert!(context.official_languages.is_empty());
+        let claims: Vec<_> = context
+            .claims
+            .iter()
+            .map(|c| {
+                (
+                    c.country.code.as_str(),
+                    c.country.wikidata_id,
+                    c.country.near_border,
+                    c.state.as_ref().map(|s| (s.code.as_deref(), s.wikidata_id)),
+                    c.official_languages.join(","),
+                    c.boundaries.join(","),
+                )
+            })
+            .collect();
+        assert_eq!(
+            claims,
+            [
+                (
+                    "RU",
+                    Some(159),
+                    false,
+                    // Russia's Sevastopol has no ISO 3166-2 code in OSM,
+                    // but is the boundary that Russia claims.
+                    Some((None, Some(17436425))),
+                    "ru-RU".into(),
+                    "relation/3788485".into()
+                ),
+                (
+                    "UA",
+                    Some(212),
+                    false,
+                    Some((Some("UA-40"), Some(2659239))),
+                    "uk-UA".into(),
+                    "relation/1574364".into()
+                ),
+            ]
+        );
+        // The feature's addr:country doesn't pick a claim.
+        let tags = [("addr:country", "RU")];
+        let hinted = AddressContext::at(
+            lat,
+            lng,
+            &units,
+            Learned::default(),
+            Hints::from_tags(&tags),
+        );
+        assert_eq!(hinted.expect("context").claims.len(), 2);
+
+        let dir = TempDir::new()?;
+        let girne = table(
+            &dir,
+            &[
+                (307787, "admin_level=2", 229, Some("CY"), None, &[]),
+                (2514541, "admin_level=3", 23681, None, None, &[]),
+                (3264494, "admin_level=5", 59146, None, Some("CY-06"), &[]),
+                (16272388, "admin_level=8", 206760, None, None, &[]),
+            ],
+        )?;
+        let (lat, lng) = (35.34, 33.32);
+        let units = girne.units_at(lat, lng, &mut AdminLookupStats::default());
+        let context = AddressContext::at(lat, lng, &units, Learned::default(), Hints::default())
+            .expect("context");
+        assert!(context.claims.is_empty());
+        assert_eq!(context.country.map(|c| c.code), Some("CY".to_string()));
+        assert_eq!(context.official_languages, ["tr"]);
         Ok(())
     }
 
@@ -1093,6 +1342,7 @@ mod tests {
                 wikidata_id: *wikidata_id,
                 iso3166_1: *iso3166_1,
                 iso3166_2: *iso3166_2,
+                claimed_by: &[],
                 geometry,
                 covering: &covering,
             })?;
@@ -1181,6 +1431,7 @@ mod tests {
                 wikidata_id: *wikidata_id,
                 iso3166_1: None,
                 iso3166_2: None,
+                claimed_by: &[],
                 geometry,
                 covering: &covering,
             })?;
@@ -1322,6 +1573,7 @@ mod tests {
                 wikidata_id: None,
                 iso3166_1: None,
                 iso3166_2: None,
+                claimed_by: &[],
                 geometry,
                 covering: &covering,
             })?;

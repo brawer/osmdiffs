@@ -374,6 +374,8 @@ pub(super) struct Names {
     iso3166_1: Option<String>,
     /// See [iso3166_2].
     iso3166_2: Option<String>,
+    /// See [claimed_by].
+    claimed_by: Vec<String>,
 }
 
 impl Names {
@@ -400,7 +402,8 @@ impl Names {
             keys: match_keys(&names),
             wikidata_id: wikidata_id(tags.clone()),
             iso3166_1: iso3166_1(tags.clone()).map(String::from),
-            iso3166_2: iso3166_2(tags).map(String::from),
+            iso3166_2: iso3166_2(tags.clone()).map(String::from),
+            claimed_by: claimed_by(tags).map(String::from).collect(),
         })
     }
 }
@@ -430,6 +433,21 @@ pub(super) fn iso3166_2<'t>(mut tags: impl Iterator<Item = (&'t str, &'t str)>) 
             .bytes()
             .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit());
     valid.then_some(value)
+}
+
+/// The ISO 3166-1 codes of the countries that claim the unit, from its
+/// `claimed_by` tag, such as `RU` or, for `UA;RU`, both; values that
+/// are not two capital letters are skipped.
+pub(super) fn claimed_by<'t>(
+    mut tags: impl Iterator<Item = (&'t str, &'t str)>,
+) -> impl Iterator<Item = &'t str> {
+    let value = tags
+        .find(|(k, _)| *k == "claimed_by")
+        .map_or("", |(_, v)| v);
+    value
+        .split(';')
+        .map(str::trim)
+        .filter(|c| c.len() == 2 && c.bytes().all(|b| b.is_ascii_uppercase()))
 }
 
 /// The number of the unit's Wikidata item, such as 39 for
@@ -1043,6 +1061,7 @@ fn write_unit(writer: &mut AdminTableWriter, counts: &mut Counts, unit: Unit) ->
         .iter()
         .map(|(l, v)| (l.as_str(), v.as_str()))
         .collect();
+    let claimed_by: Vec<&str> = n.claimed_by.iter().map(String::as_str).collect();
     let bytes = writer.add(&NewAdminUnit {
         feature_id: unit.feature_id,
         kind: &unit.kind,
@@ -1053,6 +1072,7 @@ fn write_unit(writer: &mut AdminTableWriter, counts: &mut Counts, unit: Unit) ->
         wikidata_id: n.wikidata_id,
         iso3166_1: n.iso3166_1.as_deref(),
         iso3166_2: n.iso3166_2.as_deref(),
+        claimed_by: &claimed_by,
         geometry: &unit.geometry,
         covering: &unit.covering,
     })?;
@@ -1478,6 +1498,13 @@ mod tests {
         assert_eq!(iso3166_1(tags(&[("ISO3166-1", "PR")])), Some("PR"));
         assert_eq!(iso3166_1(tags(&[("ISO3166-1", "che")])), None);
         assert_eq!(iso3166_1(tags(&biel)), None);
+        let claims = |value: &'static str| -> Vec<&str> {
+            claimed_by([("claimed_by", value)].into_iter()).collect()
+        };
+        assert_eq!(claims("RU"), ["RU"]);
+        assert_eq!(claims("UA; RU"), ["UA", "RU"]);
+        assert_eq!(claims("ukr;"), Vec::<&str>::new());
+        assert_eq!(claimed_by(tags(&biel)).count(), 0);
     }
 
     #[test]

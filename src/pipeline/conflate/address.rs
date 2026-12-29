@@ -4607,6 +4607,7 @@ mod tests {
             wikidata_id: None,
             iso3166_1: None,
             iso3166_2: None,
+            claimed_by: &[],
             geometry: &geo::MultiPolygon::new(vec![geo::Polygon::new(
                 geo::LineString::from(vec![
                     (lng - 0.01, lat - 0.01),
@@ -4688,6 +4689,7 @@ mod tests {
             wikidata_id: None,
             iso3166_1: None,
             iso3166_2: None,
+            claimed_by: &[],
             geometry: &geo::MultiPolygon::new(vec![geo::Polygon::new(
                 geo::LineString::from(vec![
                     (glng - 0.01, glat - 0.01),
@@ -4782,6 +4784,7 @@ mod tests {
             wikidata_id: None,
             iso3166_1: None,
             iso3166_2: None,
+            claimed_by: &[],
             geometry: &geo::MultiPolygon::new(vec![geo::Polygon::new(
                 geo::LineString::from(vec![
                     (lng - 0.01, lat - 0.01),
@@ -4942,6 +4945,7 @@ mod tests {
                 wikidata_id: None,
                 iso3166_1: None,
                 iso3166_2: None,
+                claimed_by: &[],
                 geometry: &square,
                 covering: &[(cell, false)],
             })?;
@@ -5900,6 +5904,7 @@ mod tests {
             wikidata_id: None,
             iso3166_1: None,
             iso3166_2: None,
+            claimed_by: &[],
             geometry: &geo::MultiPolygon::new(vec![geo::Polygon::new(
                 geo::LineString::from(vec![
                     (lng - 0.01, lat - 0.01),
@@ -7713,6 +7718,7 @@ mod tests {
             wikidata_id: None,
             iso3166_1: None,
             iso3166_2: None,
+            claimed_by: &[],
             geometry: &geo::MultiPolygon::new(vec![geo::Polygon::new(
                 geo::LineString::from(vec![
                     (lng - 0.01, lat - 0.01),

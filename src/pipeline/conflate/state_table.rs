@@ -365,6 +365,7 @@ mod tests {
                 wikidata_id: None,
                 iso3166_1: None,
                 iso3166_2: None,
+                claimed_by: &[],
                 geometry: &square,
                 covering: &covering,
             })?;
