@@ -365,7 +365,8 @@ pub(super) struct Counts {
     /// `1`), as a corner; see [split_two_streets].
     street_tag_corner: AtomicU64,
     /// Found in France with two house numbers (`19 et 21 rue du Mont
-    /// Valérien`), given as a range; see [several_numbers].
+    /// Valérien`), given as a list (`19;21`) or a range (`7-9` for `7 à
+    /// 9`); see [several_numbers].
     french_several: AtomicU64,
     /// Found in France as a street without a house number (`PLACE DE
     /// LA MAIRIE`); see [street_without_number].
@@ -1731,12 +1732,12 @@ impl<'a> Streets<'a> {
             return Some(found);
         }
         // `19 et 21 rue du Mont Valérien`
-        if let Some((street, first, numbers, range)) = several_numbers(line) {
+        if let Some((street, first, numbers, housenumber)) = several_numbers(line) {
             let lookup = self.lookup_parts(atp, Parts::Street(street, first), used);
             if let Lookup::Found(mut tags) = lookup {
                 for (key, value) in tags.iter_mut() {
                     if key == "addr:housenumber" {
-                        *value = range.clone();
+                        *value = housenumber.clone();
                     }
                 }
                 used.push(numbers);
@@ -8691,6 +8692,10 @@ mod tests {
         );
         assert_eq!(
             lookup(lat, lng, "7 et 9 Rue Jean Mermoz"),
+            found("Rue Jean Mermoz", "7;9")
+        );
+        assert_eq!(
+            lookup(lat, lng, "7 à 9 Rue Jean Mermoz"),
             found("Rue Jean Mermoz", "7-9")
         );
         let street_only = |street: &str| tags(&[("addr:street", street)]);
@@ -8716,7 +8721,7 @@ mod tests {
         assert_eq!(c.french_tail.load(Ordering::Relaxed), 1);
         assert_eq!(c.french_letter.load(Ordering::Relaxed), 1);
         assert_eq!(c.french_inside.load(Ordering::Relaxed), 1);
-        assert_eq!(c.french_several.load(Ordering::Relaxed), 1);
+        assert_eq!(c.french_several.load(Ordering::Relaxed), 2);
         assert_eq!(c.french_no_number.load(Ordering::Relaxed), 1);
         assert_eq!(c.french_untyped.load(Ordering::Relaxed), 1);
         assert_eq!(c.village.load(Ordering::Relaxed), 2);

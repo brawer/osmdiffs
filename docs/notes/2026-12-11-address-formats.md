@@ -3664,14 +3664,30 @@ change:
   Commercial Arcades`, `PARC LANN`). So these are left alone.
 - **Two house numbers** joined with `et`, `à`, `au`, `&`, a comma or
   a space (`19 et 21 rue du Mont Valérien`, `7 à 9 Rue Amélie
-  Evrard`, `20 22 avenue Roger Salengro`) give a range, `19-21`, as
-  `19-21 rue …` already did: 76 lines in Île-de-France and 8 in
-  Brittany. The second number must be larger, by at most 20, and
-  neither may have `bis` or `ter`. Of the nearest OSM addresses
-  within 60 m, 51 of the 63 in Île-de-France are on the same street.
-  Where `19-21` was already split, OSM's addresses nearby mostly have
-  `19` and `21` apart, and a few `19-21`; we kept the range, as
-  before.
+  Evrard`, `20 22 avenue Roger Salengro`) give both numbers: 76 lines
+  in Île-de-France and 8 in Brittany. The second number must be
+  larger, by at most 20, and neither may have `bis` or `ter`. Of the
+  nearest OSM addresses within 60 m, 51 of the 63 in Île-de-France
+  are on the same street. `et`, `&` (*and*) and a comma name both
+  numbers, and give a list, `19;21` and `33;35`, as the Portuguese
+  `828 e 840` gives `828;840`. `à`, `au` (*to*) and a space give a
+  range, `7-9` and `20-22`, as `19-21 rue …` already did. At first,
+  all of them gave a range (#1399). In the ATP run of 26 December, we
+  looked at OSM's addresses within 150 m on the same street for the
+  French lines with two numbers, using OSM's address nodes in France. Where
+  OSM has both numbers in one address, it has a range for 16 of the
+  lines with a space and none of them a list; for `et`, 2 a range
+  and 3 a list; for `&`, 2 a range; for a comma, 1 a list. Mostly,
+  though, OSM has the two numbers apart: for 14 of the 39 `et` lines
+  with an address nearby, and 32 of the 74 space lines. Across
+  France, OSM writes two numbers in one address about as often with
+  `;` as with `-`: 1,706 and 1,949 when they are two apart, 313 and
+  586 when further. So OSM doesn't settle it, and the words do: `19
+  et 21` is two numbers. When they are two apart, as for nearly all
+  of these lines, a list and a range name the same houses. When
+  further apart, as in `2 et 8`, OSM nearby had the numbers in
+  between as addresses of their own for both such lines, which a
+  range would have taken in. Nearly all comma lines are two apart.
 - **A dot after the number** (`632. AVENUE DE PROVENCE`, `98. AVENUE
   DU 18 JUIN 1940`, as Caisse d'Épargne writes them) splits as the
   Greek `96. LAVRIOU Ave.` did, with a French street type after the
