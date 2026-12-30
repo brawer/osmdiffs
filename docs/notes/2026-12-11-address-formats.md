@@ -3760,8 +3760,31 @@ Greece had their street found. AllThePlaces writes them in a few ways:
   & Βικέλα 1`, `Αιόλου 93 & Σοφοκλέους`. Some streets have `&` in
   their name: `Καραολή & Δημητρίου`.
 - **A kilometre on a road**: `5ο χλμ ΕΟ Καρδίτσας - Αθηνών` (5th
-  km of the national road), `2ο ΧΛΜ ΓΙΑΝΝΙΤΣΩΝ-ΘΕΣΣΑΛΟΝΙΚΗ`; see "Not
-  yet handled".
+  km of the national road), `2ο ΧΛΜ ΓΙΑΝΝΙΤΣΩΝ-ΘΕΣΣΑΛΟΝΙΚΗ`, `17o χλμ.
+  Λεωφόρος Λαυρίου`, `Λεωφόρος Κ. Καραμανλή 4ο χλμ.`, `12 Xlm
+  Eth.Odoy Thes/Nikis-Edessas`, `5th Km Nat.Road Karditsas-Athinon`,
+  or the road in `addr:street` and `80ο χλμ` in `addr:housenumber`.
+  The road is a pair of towns, in the genitive, often after `Ε.Ο.`
+  (national road), `Π.Ε.Ο.` (old national road), `Ν.Ε.Ο.` (new
+  national road) or `Επαρχ. Οδός` (provincial road). OSM names such
+  roads by the towns of their section, in either order and often in
+  the nominative (`Θεσσαλονίκη - Νέα Μουδανιά`, `Αθήνα - Θεσσαλονίκη -
+  Εύζωνοι`), and puts the kilometre in many places: of the 333
+  features in the Greece extract below with a kilometre in an `addr:*`
+  tag, 105 have the whole line in `addr:street` (`8ο χλμ ΕΟ Κατερίνης
+  Θεσσαλονίκης`), 84 in `addr:place`, 74 the road in `addr:street` and
+  `4ο χλμ` in `addr:housenumber`, 24 the number in `addr:housenumber`
+  and `χλμ` or `km` in `addr:unit`, and 32 have `addr:milestone`, 22 of
+  them with the whole line in it.
+- **A town after the house number**, without a comma: `ΛΕΡΟΥ 9
+  ΠΕΡΙΣΤΕΡΙ`, `Μητροπόλεως 12 Θεσσαλονίκη 546 24`, mostly from
+  `masoutis_gr`; or **before the street**, with a dash: `ΛΑΜΙΑ -
+  ΛΕΩΝΙΔΟΥ 9`.
+- **Notes in brackets**, often the street's other name: `28ης
+  Οκτωβρίου (Πατησίων) 107`, `Λ ΑΘΗΝΩΝ (ΚΑΒΑΛΑΣ) 292`.
+- **Cyprus** writes its addresses the same way, and OSM Cyprus names
+  many streets in Latin letters: `Leoforos Spyrou Kyprianou` for
+  `Σπύρου Κυπριανού 5`.
 
 ### The rules
 
@@ -3777,8 +3800,8 @@ Greece had their street found. AllThePlaces writes them in a few ways:
   type: `96. LAVRIOU Ave.` gives `LAVRIOU Ave.` and `96`
   (`split_dotted_number_first`). The type must be there, so that
   dates (`1. Mai`) don't pass.
-- **Greek names.** Only in Greece (by `addr:country`, or else by
-  location), if no street of the name is found otherwise,
+- **Greek names.** Only in Greece and Cyprus (by `addr:country`, or
+  else by location), if no street of the name is found otherwise,
   `find_greek` in `src/pipeline/conflate/address.rs` compares names
   word by word (`src/matchers/address/greek.rs`): each word in Latin
   letters, in one spelling for the many (`ου`, `ou` and `u` as `u`;
@@ -3802,7 +3825,7 @@ Greece had their street found. AllThePlaces writes them in a few ways:
   `Λεωφόρος Κηφισίας` and `Κηφισίας`; of these, the spelling of OSM's
   addresses nearby wins, as in "Germany, Austria and Switzerland".
   Counted as `greek` in `conflate.address: street lookups`.
-- **Corners.** Only in Greece, if the street isn't found as a whole,
+- **Corners.** Only in Greece and Cyprus, if the street isn't found as a whole,
   `lookup_greek_corner` splits it at `&` or `και`. With a number on
   both streets, the address is on the first; with one number, on the
   street it follows: `Ηρώων Πολυτεχνείου 59 & Γλάδστωνος 2` gives
@@ -3812,6 +3835,47 @@ Greece had their street found. AllThePlaces writes them in a few ways:
   in the sample below, the nearest OSM address is on our
   `addr:street` for 177 and on our `addr:street:corner` for 41.
   Counted as `greek_corner`.
+
+- **Kilometres** (#1311). In Greece and Cyprus, a number, maybe an
+  ordinal (`5ο`, `17o`, `5th`), then `χλμ`, `χιλ`, `ΧΜ`, `Χιλιόμετρο`,
+  `Xlm` or `km`, gives a road and kilometre (`split_greek_milestone` in
+  `src/matchers/address/milestone.rs`): the road after it, up to a
+  comma or bracket, or else the one before the number. `41, 5 KM`
+  is 41.5, but `10, 2ND KM` is 2. A road with `&` or `και` is a
+  corner, and goes to the rules above. With the road in `addr:street`,
+  an `addr:housenumber` such as `80ο χλμ` or `5th km.` gives the same.
+  The road is looked up as other roads with kilometres are (see
+  "Roads and kilometres"), and then, if not found, by its towns
+  (`find_greek_road`, `greek_road_key` in `greek.rs`): without road
+  types and acronyms (`Ε.Ο.`, `Εθνικής Οδού`, `Επ. Οδ.`, `Λεωφ.`,
+  `N.R.`, `Nat.Road`), each word in Latin letters as for "Greek
+  names" and without its case ending (`Αθηνών` and `Αθήνα` give
+  `athin`, `Ιωαννίνων` and `Ιωάννινα` `ioannin`), in any order. First
+  the roads with the same towns, and both or neither old (`Π.Ε.Ο.`,
+  `Παλαιά`, `Old`); then those with more towns (`Αθηνών -
+  Θεσσαλονίκης` on `Αθήνα - Θεσσαλονίκη - Εύζωνοι`), old or not, since
+  OSM rarely says which is the old road. The tags are the road in
+  `addr:street` and the kilometre in `addr:milestone`, as elsewhere,
+  since OSM Greece has no one way for them (see above). Counted as
+  `greek_road`. The same lookup by towns also serves a street with a
+  dash and a house number (`Ε.Ο. Τρικάλων - Ιωαννίνων 156`).
+- **A town or a corner after the house number.** In Greece and
+  Cyprus, a line that the general rules leave unsplit, with a street,
+  a house number (`9`, `62Α`), and words without digits after it, maybe
+  with a postcode (`546 24`), gives the street and the number
+  (`split_greek_line` in `greek.rs`); the town is left out. If these
+  words start with `&` or `και`, the line goes to the rules of
+  corners: `Αγίου Γεωργίου 9 και Σπάρτης` gives `Αγίου Γεωργίου`, `9`,
+  and `Σπάρτης` as `addr:street:corner`. A number glued to the street,
+  as in `ΚΩΝ/ΝΟΥ ΚΑΡΑΜΑΝΛΗ146`, is split off too.
+- **A town before the street, and notes in brackets.** In Greece and
+  Cyprus, if a street isn't found, the lookup tries its part after a
+  town and a dash (`ΛΕΩΝΙΔΟΥ` for `ΛΑΜΙΑ - ΛΕΩΝΙΔΟΥ`, but not for `Λ.
+  ΑΘΗΝΩΝ - ΚΟΡΙΝΘΟΥ` or `Ε.Ο. Τρικάλων - Ιωαννίνων`, roads between
+  towns), then the street without a note in brackets at its end, then
+  the note (`28ης Οκτωβρίου` and `Πατησίων` for `28ης Οκτωβρίου
+  (Πατησίων)`); see `greek_street_parts`. Counted as `greek_part`.
+- **Cyprus.** All the Greek rules apply in Cyprus too.
 
 ### How we measured
 
@@ -3877,26 +3941,61 @@ comma (`ΛΕΡΟΥ 9 ΠΕΡΙΣΤΕΡΙ`, `ΠΑΥΛΟΥ ΧΑΡΙΣΗ 13 ΚΟΖΑ
 the street (`City Link Panepistimiou 9`), or OSM spells the street
 two ways in as many cells, which leaves our lookup ambiguous.
 
+### Kilometres, towns and Cyprus (#1311)
+
+Pipeline runs of `main` (0.10.2) and of the change, on the Greece and
+Cyprus extracts of geo2day.com with data up to 2026-12-29 and the
+AllThePlaces run `2026-12-19-13-33-01`, in a box around both. The
+sample is drawn as in "How we measured" above, with libpostal left
+out; the reference is OSM's nearest address.
+
+| | Greece `main` | Greece change | Cyprus `main` | Cyprus change |
+|---|---:|---:|---:|---:|
+| one-line addresses | 10,214 | 10,214 | 726 | 726 |
+| with a street found | 5,833 | 6,351 | 177 | 398 |
+| sampled | 2,483 | 2,483 | 131 | 131 |
+| right (street and house number as the reference) | 67.9% | 69.0% | 22.1% | 46.6% |
+| street as the reference | 73.0% | 74.5% | 23.7% | 48.9% |
+| house number as the reference | 82.7% | 84.2% | 36.6% | 71.8% |
+| another street | 15.9% | 16.4% | 14.5% | 26.7% |
+| no address | 9.9% | 7.7% | 61.8% | 24.4% |
+
+In both countries, no sampled line that `main` got right is wrong
+with the change. Of the 1,111 Greek lines with a kilometre, `main`
+found 54 and the change 449, with 395 gained and none lost; the 53
+that `main` had found it took the kilometre for the house number
+(`37 KM ATHINON-SOUNIOU AVE.` gave `37` on `Αθηνών - Σουνίου`), and
+they now have it in `addr:milestone`. The sample counts these lines
+as wrong, since the reference has a house number, but their street
+is mostly the reference's. `greek_road` found 392 roads and
+`greek_part` 12 streets in the whole Greek run.
+
+In Cyprus, most of the gain is from the Greek names, since OSM
+Cyprus names many streets in Latin letters (`Leoforos Spyrou
+Kyprianou`, `Kantaras`) that the lines write in Greek, or the other
+way round. Most lines with another street than the reference have
+the same street in the other script, as OSM Cyprus has both spellings
+in different places (`Θεσσαλονίκης` on the road, `Thessalonikis` on
+the address nearby); a few are wrong, such as `101 Paphos Street`
+on the motorway `Αυτοκινητόδρομος Λεμεσού - Πάφου`. Turkish lines in
+the north (`Ecevit Street 55` for `Ecevit Caddesi`) also gain, as
+`Street` and `Avenue` are dropped from both sides.
+
+Scripts: `address-greece-1311/` in the project files.
+
 ### Not yet handled
 
-- **Kilometres on roads**: `5ο χλμ ΕΟ Καρδίτσας - Αθηνών`, `2ο ΧΛΜ
-  ΓΙΑΝΝΙΤΣΩΝ-ΘΕΣΣΑΛΟΝΙΚΗ`, `17o χλμ. Λεωφόρος Λαυρίου`, about 1,200
-  of the lines not found, mostly fuel stations and car dealers. The
-  kilometre comes before the road, as an ordinal, and `Ε.Ο.` (national
-  road), `Π.Ε.Ο.` (old national road) and town pairs need matching
-  with OSM's road names; how OSM Greece tags these addresses
-  (`addr:milestone`, or the kilometre in `addr:housenumber`, as some
-  do) needs checking first.
-- **A town after the house number** without a comma: `ΛΕΡΟΥ 9
-  ΠΕΡΙΣΤΕΡΙ`, about 125 lines, mostly `masoutis_gr`.
-- **A town before the street** with a dash: `ΛΑΜΙΑ - ΛΕΩΝΙΔΟΥ 9`.
-- **Notes in brackets**: `28ης Οκτωβρίου (Πατησίων) 107`, `Λ ΑΘΗΝΩΝ
-  (ΚΑΒΑΛΑΣ) 292`, the street's other name, and `Ο.Τ. 51`, a city
-  block number.
-- **Cyprus** writes its addresses the same way, but wasn't measured;
-  the rules apply only in Greece for now.
-- Lines without a digit (2,717 of those not found), such as village
-  names or `ΛΙΜΕΝΑΣ ΧΕΡΣΟΝΗΣΟΥ`, have nothing to suggest.
+- **Roads that OSM names by another section**: the national road 5
+  is `Αντιρρίου - Ιωαννίνων` in OSM near Ioannina, where addresses
+  call it `Ε.Ο. Ιωαννίνων - Αθηνών`. Matching by `ref` (`ΕΟ5`) would
+  need a table of which towns each road joins. Of the 1,111 lines with
+  a kilometre in the Greece extract, 662 are still not found, mostly
+  for this reason or because the road has no name in OSM; some name
+  the towns in English (`Old National Road Athens-Thiva`).
+- **City blocks**: `28ης ΟΚΤΩΒΡΙΟΥ (ΟΤ.75)`, `Ο.Τ. 51`.
+- **Malls before the street**: `City Link Panepistimiou 9`.
+- Lines without a digit (village names, `ΛΙΜΕΝΑΣ ΧΕΡΣΟΝΗΣΟΥ`) have
+  nothing to suggest.
 
 ## Finland and Estonia
 
