@@ -49,12 +49,17 @@ pub(crate) use french::{
     without_particles, without_street_type,
 };
 pub(crate) use german::{austrian_door, austrian_doors, compound_key, street_number_head};
-pub(crate) use greek::{greek_key, greek_street_within, same_greek_street};
+pub(crate) use greek::{
+    greek_key, greek_road_key, greek_road_within, greek_street_parts, greek_street_within,
+    same_greek_road, same_greek_street, split_greek_line,
+};
 pub(crate) use highway::highway;
 pub(crate) use japanese::{district_start, explicit_numbers, japanese_key, short_numbers};
 pub(crate) use loose::loose_key;
 pub(crate) use microdistrict::{microdistrict_key, same_microdistrict};
-pub(crate) use milestone::{ref_key, ref_keys, road_names, tidy_milestone};
+pub(crate) use milestone::{
+    greek_km_number, ref_key, ref_keys, road_names, split_greek_milestone, tidy_milestone,
+};
 pub(crate) use nonumber::{NoNumber, split_no_number};
 pub(crate) use parcel::Parcel;
 pub(crate) use pobox::{Found as PostBoxFound, post_boxes};
