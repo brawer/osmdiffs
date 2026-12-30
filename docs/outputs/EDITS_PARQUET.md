@@ -29,8 +29,7 @@ these topics:
   the place rather than its own website. Also `contact:pobox`, the
   bare number of the post office box in AllThePlaces' one-line
   address (`26` for `P.O. Box 26`), only where OpenStreetMap has no
-  box in `contact:pobox`, `addr:postbox` or `addr:pobox`, and not for
-  a box that a spider gives to more than two of its matched places
+  box in `contact:pobox`, `addr:postbox` or `addr:pobox`
   ([#1365](https://github.com/brawer/osmdiffs/issues/1365)).
 - `wikidata`: the Wikidata IDs of `brand`, `operator` and `network`.
   An ID that the name-suggestion-index no longer has becomes

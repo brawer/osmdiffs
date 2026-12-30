@@ -14,10 +14,9 @@
 //!   lose the zone; no French `CS` (*course spéciale*), which is a
 //!   delivery service rather than a box; and no `PMB` in the US or
 //!   Canada, a private mailbox at a shipping store.
-//! - Not a box that a spider gives to more than [MAX_SHARE] of its
-//!   matched features, which is the brand's head office rather than
-//!   the place's own box, as with shared phone numbers; see
-//!   [shared_box_keys].
+//! - Also a box that a spider gives to many of its places, such as
+//!   the head office's: if that is where a branch gets its mail, it
+//!   is still the way to reach the branch by post.
 //! - Every source with a box must give the same one.
 //! - Never pre-approved, for now: a mapper decides
 //!   ([Change::unapproved]). `contact:postcode` isn't suggested yet,
@@ -42,10 +41,6 @@ const OSM_BOX_KEYS: &[&str] = &[
     "addr:post_box",
     "po_box",
 ];
-
-/// How many features of one spider may carry one box before we take
-/// it for the brand's head office.
-const MAX_SHARE: u64 = 2;
 
 /// Whether the rules need OSM's `key`.
 pub(super) fn is_pobox_key(key: &str) -> bool {
@@ -112,28 +107,6 @@ pub(super) fn box_number(line: &str, country: &str) -> Option<String> {
     found.map(str::to_string)
 }
 
-/// The key that [shared_box_keys] counts for the box `number` of a
-/// feature of `spider`.
-fn shared_key(spider: &str, number: &str) -> String {
-    format!("pobox\t{spider}\t{number}")
-}
-
-/// The keys that one source counts for the head-office test: its
-/// spider and box, if it is a business matched as `same` with a box.
-pub(super) fn shared_box_keys(source: &Source) -> Option<String> {
-    if source.relation != "same" || source.service_tags.is_some() {
-        return None;
-    }
-    let number = source.post_box.as_deref()?;
-    Some(shared_key(&source.spider, number))
-}
-
-/// Whether a key of [shared_box_keys], counted `count` times, is a
-/// head-office box.
-pub(super) fn is_shared_count(count: u64) -> bool {
-    count > MAX_SHARE
-}
-
 /// What the rules did, for the run log.
 #[derive(Debug, Default)]
 pub(crate) struct Counts {
@@ -141,8 +114,6 @@ pub(crate) struct Counts {
     suggested: AtomicU64,
     /// ... that already had a box in OSM.
     osm_has_box: AtomicU64,
-    /// ... whose box is a spider's head-office box.
-    shared: AtomicU64,
     /// ... whose sources gave different boxes.
     disagree: AtomicU64,
 }
@@ -153,7 +124,6 @@ impl Counts {
         log::info!(
             suggested = get(&self.suggested),
             osm_has_box = get(&self.osm_has_box),
-            shared = get(&self.shared),
             disagree = get(&self.disagree);
             "make_edits: post office boxes"
         );
@@ -161,24 +131,13 @@ impl Counts {
 }
 
 /// The `contact:pobox` change for `osm`, from the box of the `same`
-/// `sources`, if they agree; `shared` holds the head-office boxes of
-/// [shared_box_keys].
-pub(super) fn pobox_changes(
-    osm: &Tags,
-    sources: &[&Source],
-    is_shared: impl Fn(&str) -> bool,
-    counts: &Counts,
-) -> Vec<Change> {
+/// `sources`, if they agree.
+pub(super) fn pobox_changes(osm: &Tags, sources: &[&Source], counts: &Counts) -> Vec<Change> {
     let mut found: Option<&str> = None;
-    let mut any_shared = false;
     for source in sources {
         let Some(number) = source.post_box.as_deref() else {
             continue;
         };
-        if is_shared(&shared_key(&source.spider, number)) {
-            any_shared = true;
-            continue;
-        }
         match found {
             None => found = Some(number),
             Some(n) if n != number => {
@@ -189,9 +148,6 @@ pub(super) fn pobox_changes(
         }
     }
     let Some(number) = found else {
-        if any_shared {
-            counts.shared.fetch_add(1, Ordering::Relaxed);
-        }
         return Vec::new();
     };
     if osm
@@ -275,10 +231,9 @@ mod tests {
     #[test]
     fn test_pobox_changes() {
         let counts = Counts::default();
-        let none = |_: &str| false;
         let shop = tags(&[("shop", "car")]);
         let ford = source("ford", Some("26"));
-        let c = pobox_changes(&shop, &[&ford], none, &counts);
+        let c = pobox_changes(&shop, &[&ford], &counts);
         assert_eq!(c.len(), 1);
         assert_eq!(c[0].key, "contact:pobox");
         assert_eq!(c[0].new.as_deref(), Some("26"));
@@ -287,35 +242,17 @@ mod tests {
         // OSM already has a box, even in a deprecated key.
         for key in ["contact:pobox", "addr:postbox", "addr:pobox"] {
             let osm = tags(&[("shop", "car"), (key, "12")]);
-            assert!(pobox_changes(&osm, &[&ford], none, &counts).is_empty());
+            assert!(pobox_changes(&osm, &[&ford], &counts).is_empty());
         }
         // Sources must agree; one without a box doesn't count.
         let other = source("ford", Some("27"));
         let without = source("ford", None);
-        assert!(pobox_changes(&shop, &[&ford, &other], none, &counts).is_empty());
-        assert_eq!(
-            pobox_changes(&shop, &[&without, &ford], none, &counts).len(),
-            1
-        );
-        // A head-office box.
-        let shared = |k: &str| k == "pobox\tford\t26";
-        assert!(pobox_changes(&shop, &[&ford], shared, &counts).is_empty());
+        assert!(pobox_changes(&shop, &[&ford, &other], &counts).is_empty());
+        assert_eq!(pobox_changes(&shop, &[&without, &ford], &counts).len(), 1);
         let get = |n: &AtomicU64| n.load(Ordering::Relaxed);
         assert_eq!(get(&counts.suggested), 2);
         assert_eq!(get(&counts.osm_has_box), 3);
         assert_eq!(get(&counts.disagree), 1);
-        assert_eq!(get(&counts.shared), 1);
         counts.log_counts();
-    }
-
-    #[test]
-    fn test_shared_box_keys() {
-        let ford = source("ford", Some("26"));
-        assert_eq!(shared_box_keys(&ford).as_deref(), Some("pobox\tford\t26"));
-        let mut located = ford.clone();
-        located.relation = "located_in".to_string();
-        assert_eq!(shared_box_keys(&located), None);
-        assert!(!is_shared_count(2));
-        assert!(is_shared_count(3));
     }
 }
