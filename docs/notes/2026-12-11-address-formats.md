@@ -2259,10 +2259,28 @@ counts as understood and stays out of `address.unparsed`, and
 - The bare number, as the wiki asks, and only digits (`26`), a
   letter glued to digits (`X5890`), or a code of up to three capitals
   and digits (`AN 5256`). Not `10-1045` or `175R`.
-- Not a box with a two-digit zone before `BP`, as Côte d'Ivoire's `01
-  BP 232`, since the bare number would lose the zone. Not France's
-  `CS`, a delivery service rather than a box, and not `PMB` in the US
-  or Canada, a private mailbox at a shipping store.
+- Two kinds keep more than the number, since the bare number would
+  be another box. A box with a two-digit zone before `BP`, in Côte
+  d'Ivoire, Benin, Burkina Faso and Togo, keeps its zone: `01 BP 232`
+  for `01 BP 232 Abidjan 01`, as the zone names the post office that
+  holds the box ([UPU, Benin](https://www.upu.int/UPU/media/upu/PostalEntitiesFiles/addressingUnit/benEn.pdf)).
+  The recognizer counts the zone as part of the box, so it stays out
+  of `address.unparsed` too. Elsewhere, two digits before `BP` may be
+  a house number, so such a box is left out, except in France. And
+  France's `CS` (*course spéciale*), a box-like service of La Poste
+  for firms, keeps its prefix, `CS 60169`, as all nine uses on
+  taginfo of 2026-12-30 write it; only in France and its overseas
+  departments and collectivities.
+- Not `PMB` in the US, its territories or Canada, which the
+  recognizer counts as `private_mailbox` rather than `private_bag`:
+  a private mailbox rented at a shipping store, which the US Postal
+  Service writes as a unit of the store's street address
+  ([Publication 28](https://pe.usps.com/text/pub28/28c2_040.htm)),
+  not a post office box. OSM has no `PMB` in `contact:pobox` there;
+  its `PMB` values are Ghana's *Private Mail Bags*, which we suggest.
+  Since the street address of such a line is the store's, not the
+  place's, address suggestions in the US will need to skip lines
+  with a private mailbox, once the US gets them.
 - Not where OSM has a box in `contact:pobox`, the deprecated
   `addr:postbox` or `addr:pobox`, or one of their misspellings; these
   are never rewritten.

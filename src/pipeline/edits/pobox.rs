@@ -9,11 +9,24 @@
 //! - The bare number, as
 //!   [Key:contact:pobox](https://wiki.openstreetmap.org/wiki/Key:contact:pobox)
 //!   asks, and only a number or a short letter code with a number
-//!   ([is_plain_number]). No box with a zone before it, as Côte
-//!   d'Ivoire's `01 BP 232 Abidjan 01`, since the bare number would
-//!   lose the zone; no French `CS` (*course spéciale*), which is a
-//!   delivery service rather than a box; and no `PMB` in the US or
-//!   Canada, a private mailbox at a shipping store.
+//!   ([is_plain_number]). Two kinds keep more than the number, since
+//!   the number alone would be another box ([value]):
+//!   - A box with a zone before it, in Côte d'Ivoire, Benin, Burkina
+//!     Faso and Togo, keeps the zone: `01 BP 232` for `01 BP 232
+//!     Abidjan 01`. The zone names the post office that holds the box,
+//!     and box 232 of zone 01 is not box 232 of zone 08. Elsewhere, two
+//!     digits before `BP` may be a house number, so such a box is left
+//!     out, except in France, where `BP` never takes a zone.
+//!   - France's `CS` (*course spéciale*), a box-like service of La
+//!     Poste for firms, keeps its prefix: `CS 60169`, as all its uses
+//!     in OSM write it (taginfo, 2026-12-30), since the bare `60169`
+//!     would read as `BP 60169`. Only in France and the overseas
+//!     departments and collectivities that La Poste serves.
+//! - No `PMB` in the US or Canada ([PostBoxKind::PrivateMailbox]): a
+//!   private mailbox at a shipping store, which the US Postal Service
+//!   counts as a unit of the store's street address, not as a post
+//!   office box. Elsewhere `PMB` is a *Private Mail Bag* of the post
+//!   office, suggested as its number.
 //! - Also a box that a spider gives to more than [MAX_SHARE] of its
 //!   matched features, such as its head office's: if a branch gets its
 //!   mail there, that is still how one reaches it by post. But such a
@@ -26,7 +39,7 @@
 //!   since the box's postcode isn't parsed apart from the place's.
 
 use super::{Change, Reason, Source, Tags};
-use crate::matchers::address::{PostBoxFound, PostBoxKind, post_boxes};
+use crate::matchers::address::{PostBox, PostBoxFound, PostBoxKind, post_boxes};
 use crate::pipeline::warning::Warning;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -79,45 +92,61 @@ fn is_plain_number(number: &str) -> bool {
         && digits.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// The box number to suggest from `line`, the one-line address of a
+/// Where La Poste delivers `CS` boxes: France and its overseas
+/// departments and collectivities.
+const CS_COUNTRIES: &[&str] = &["FR", "GP", "MQ", "GF", "RE", "YT", "PM", "BL", "MF"];
+
+/// The `contact:pobox` value for box `b` in `country`, or `None` if
+/// we don't suggest it: the bare number, but `01 BP 232` with a zone
+/// and `CS 60169` for a *course spéciale*.
+fn value(b: &PostBox, line: &str, country: &str) -> Option<String> {
+    let number = b.number?;
+    if !is_plain_number(number) {
+        return None;
+    }
+    match b.kind {
+        PostBoxKind::PrivateMailbox => None,
+        PostBoxKind::Cs if CS_COUNTRIES.contains(&country) => Some(format!("CS {number}")),
+        PostBoxKind::Cs => None,
+        PostBoxKind::Bp => match b.zone {
+            Some(zone) => Some(format!("{zone} BP {number}")),
+            // `12 BP 82`, outside France and the zone countries: maybe
+            // a zone, maybe a house number.
+            None if country != "FR" && after_two_digits(b, line) => None,
+            None => Some(number.to_string()),
+        },
+        _ => Some(number.to_string()),
+    }
+}
+
+/// Whether the word before box `b` in `line` is two digits.
+fn after_two_digits(b: &PostBox, line: &str) -> bool {
+    let at = (b.text.as_ptr() as usize).wrapping_sub(line.as_ptr() as usize);
+    let before = line.get(..at).unwrap_or_default().trim_end();
+    let last = before
+        .rsplit(char::is_whitespace)
+        .next()
+        .unwrap_or_default();
+    last.len() == 2 && last.bytes().all(|c| c.is_ascii_digit())
+}
+
+/// The box value to suggest from `line`, the one-line address of a
 /// feature in `country` (ISO 3166-1 alpha-2), or `None` if the line
-/// has no box we suggest, or boxes that differ.
+/// has no box we suggest, or boxes that differ. See [value].
 pub(super) fn box_number(line: &str, country: &str) -> Option<String> {
-    let mut found: Option<&str> = None;
+    let mut found: Option<String> = None;
     for f in post_boxes(line, || country.to_string()) {
         let PostBoxFound::Box(b) = f else {
             continue;
         };
-        let number = b.number?;
-        if b.kind == PostBoxKind::Cs || !is_plain_number(number) {
-            return None;
-        }
-        if b.kind == PostBoxKind::PrivateBag
-            && matches!(country, "US" | "CA")
-            && b.text.to_ascii_lowercase().starts_with("pmb")
-        {
-            return None;
-        }
-        // `01 BP 232` in Côte d'Ivoire and its neighbours: a zone before
-        // the box. Not in France, where a house number may come before.
-        if b.kind == PostBoxKind::Bp && country != "FR" {
-            let at = (b.text.as_ptr() as usize).wrapping_sub(line.as_ptr() as usize);
-            let before = line.get(..at).unwrap_or_default().trim_end();
-            let last = before
-                .rsplit(char::is_whitespace)
-                .next()
-                .unwrap_or_default();
-            if last.len() == 2 && last.bytes().all(|c| c.is_ascii_digit()) {
-                return None;
-            }
-        }
-        match found {
+        let number = value(&b, line, country)?;
+        match &found {
             None => found = Some(number),
-            Some(n) if n != number => return None,
+            Some(n) if *n != number => return None,
             Some(_) => {}
         }
     }
-    found.map(str::to_string)
+    found
 }
 
 /// The key that [shared_box_keys] counts for the box `number` of a
@@ -257,12 +286,35 @@ mod tests {
         // No number, no box.
         assert_eq!(n("BADENERSTRASSE 330 POSTFACH", "CH"), None);
         assert_eq!(n("Bahnhofstrasse 1", "CH"), None);
-        // A zone before the box.
-        assert_eq!(n("01 BP 232 Abidjan 01", "CI"), None);
-        // `CS` is a delivery service.
-        assert_eq!(n("1 avenue Foch CS 60169", "FR"), None);
+        // A zone before the box keeps it.
+        assert_eq!(
+            n("01 BP 232 Abidjan 01", "CI").as_deref(),
+            Some("01 BP 232")
+        );
+        assert_eq!(
+            n("Haie Vive, 03 B.P. 1000 Cotonou", "BJ").as_deref(),
+            Some("03 BP 1000")
+        );
+        assert_eq!(n("BP 232 Abidjan", "CI").as_deref(), Some("232"));
+        // Two digits before `BP` elsewhere: a zone or a house number.
+        assert_eq!(n("12 BP 82 Dakar", "SN"), None);
+        assert_eq!(
+            n("Route de Ouakam, BP 82 Dakar", "SN").as_deref(),
+            Some("82")
+        );
+        // `CS` keeps its prefix, only where La Poste delivers.
+        assert_eq!(
+            n("1 avenue Foch CS 60169", "FR").as_deref(),
+            Some("CS 60169")
+        );
+        assert_eq!(n("ZI Nord, CS41037", "RE").as_deref(), Some("CS 41037"));
+        assert_eq!(n("Main St CS 60169", "US"), None);
+        // `BP` and `CS` of one place differ.
+        assert_eq!(n("BP 107 MONTELIMAR Cedex, CS 30667", "FR"), None);
         // `PMB` in the US is a private mailbox.
         assert_eq!(n("123 Main St PMB 36", "US"), None);
+        assert_eq!(n("PMB 263 UU-1 C/39", "PR"), None);
+        assert_eq!(n("PMB456", "CA"), None);
         assert_eq!(n("PMB 36, Kumasi", "GH").as_deref(), Some("36"));
         // Look-alikes: a postcode in Mexico, a stall in Brazil.
         assert_eq!(n("Av. Insurgentes Sur 1, CP 03100", "MX"), None);
