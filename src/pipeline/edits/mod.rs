@@ -5,7 +5,8 @@
 //! `docs/outputs/EDITS_PARQUET.md` for the format.
 //!
 //! So far, the step proposes modifies of OSM features that AllThePlaces
-//! matched: contact tags ([contact]), the Wikidata IDs of brands,
+//! matched: contact tags ([contact]) and post office boxes
+//! ([pobox]), the Wikidata IDs of brands,
 //! operators and networks ([wikidata]), opening hours
 //! ([opening_hours]), the fuels and amenities of fuel stations
 //! ([fuel]), the materials and numbers of fountains
@@ -49,6 +50,7 @@ mod fountain;
 mod fuel;
 mod host_service;
 mod opening_hours;
+mod pobox;
 mod post_partner;
 mod read;
 mod rebrand;
@@ -205,6 +207,10 @@ pub(crate) struct Source {
     /// The `address` column: `addr:street` and `addr:housenumber`, the
     /// street spelled as in OSM; see [address].
     pub address: Option<Tags>,
+    /// The post office box in ATP's one-line address, as the bare
+    /// number for `contact:pobox`; see [pobox].
+    #[serde(default)]
+    pub post_box: Option<String>,
     /// The `warnings` column of `conflated.parquet`, what a reviewer
     /// should check, such as `side_nearby` with `way/123`.
     #[serde(default)]
@@ -293,6 +299,8 @@ pub(crate) struct RuleContext<'a> {
     pub recycling: &'a recycling::Gate,
     /// The countries in which we suggest addresses.
     pub address: &'a address::Gate,
+    /// What the `contact:pobox` rules did, for the run log.
+    pub pobox: &'a pobox::Counts,
 }
 
 /// What [opening_hours::Gate] says about one spider.
@@ -391,6 +399,14 @@ pub(crate) fn decide(element: &mut Element, ctx: &RuleContext) -> Option<Decisio
         osm,
         &registry_pages,
         ctx.shared_osm_values,
+        &mut decision.warnings,
+    ));
+    // The post office box of the place; see [pobox].
+    changes.extend(pobox::pobox_changes(
+        osm,
+        &business,
+        |key| ctx.shared_osm_values.contains(key),
+        ctx.pobox,
         &mut decision.warnings,
     ));
     if !changes.is_empty() {
@@ -688,6 +704,28 @@ fn shared_values(
             .filter(|(_, n)| contact::is_shared_count(*n))
             .map(|(k, _)| k.to_string()),
     );
+    drop(words);
+    drop(emails);
+    let boxes = StringCounts::create(
+        elements()?.flat_map(|g| {
+            g.element
+                .sources
+                .iter()
+                .filter_map(pobox::shared_box_keys)
+                .map(|k| (k, 1))
+                .collect::<Vec<_>>()
+        }),
+        workdir,
+        &scratch.join("post-boxes"),
+        budget,
+    )?;
+    check()?;
+    shared.extend(
+        boxes
+            .iter()
+            .filter(|(_, n)| pobox::is_shared_count(*n))
+            .map(|(k, _)| k.to_string()),
+    );
     Ok(shared)
 }
 
@@ -788,6 +826,7 @@ pub fn make_edits(
     let hours_gate = opening_hours::Gate::open(spider_stats)?;
     let (fuel_gate, collection_gate, recycling_gate) = attribute_gates(&grouped)?;
     let address_gate = address::Gate::new();
+    let pobox_counts = pobox::Counts::default();
     let ctx = RuleContext {
         nondescript: &nondescript,
         nsi: &nsi,
@@ -797,6 +836,7 @@ pub fn make_edits(
         collection_times: &collection_gate,
         recycling: &recycling_gate,
         address: &address_gate,
+        pobox: &pobox_counts,
     };
 
     // The edits, sorted as in the file; see [read::EditKey].
@@ -833,6 +873,7 @@ pub fn make_edits(
     }
     drop(grouped);
     address_gate.log_counts();
+    pobox_counts.log_counts();
     let num_decided = decided.len();
     log_memory("make_edits: decisions");
 
@@ -993,6 +1034,7 @@ mod tests {
                 collection_times: &collection_times::Gate::trusting(&["royal_mail_gb"]),
                 recycling: &recycling::Gate::trusting(&["texcycle_bg"]),
                 address: &address::Gate::trusting(&["CH"]),
+                pobox: &pobox::Counts::default(),
             },
         )
     }

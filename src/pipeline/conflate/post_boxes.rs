@@ -1,8 +1,10 @@
 //! Counts of the post office boxes in ATP's one-line addresses, for
 //! the run log, so that each weekly run measures them on the planet
 //! ([brawer/osmdiffs#1365](https://github.com/brawer/osmdiffs/issues/1365)).
-//! Only counts go to the log, never a box number or a line. Nothing
-//! else changes yet: boxes still show up in `address.unparsed`.
+//! Only counts go to the log, never a box number or a line. The boxes
+//! themselves count as understood, so they stay out of
+//! `address.unparsed`, and `make_edits` suggests them as
+//! `contact:pobox`.
 
 use super::state_conventions::top_string;
 use crate::matchers::address::{PostBoxFound, post_boxes};

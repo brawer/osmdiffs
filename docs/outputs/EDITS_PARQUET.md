@@ -26,7 +26,13 @@ these topics:
 - `contact`: `phone`, `fax`, `email` and `website`, and
   `heritage:website` for the page of an official register, such as
   the US National Register of Historic Places, which is a record about
-  the place rather than its own website.
+  the place rather than its own website. Also `contact:pobox`, the
+  bare number of the post office box in AllThePlaces' one-line
+  address (`26` for `P.O. Box 26`), only where OpenStreetMap has no
+  box in `contact:pobox`, `addr:postbox` or `addr:pobox`. A box that
+  the spider gives to more than two of its places, such as the head
+  office's, comes with the warning `shared_po_box`
+  ([#1365](https://github.com/brawer/osmdiffs/issues/1365)).
 - `wikidata`: the Wikidata IDs of `brand`, `operator` and `network`.
   An ID that the name-suggestion-index no longer has becomes
   AllThePlaces' ID for the same name, if the name-suggestion-index
@@ -262,9 +268,9 @@ editor should start the line as *edited*, with `new` filled in, and
 `false` if it should show the line as *different*, with the change's
 `reason`, for a mapper to decide
 ([#1175](https://github.com/brawer/osmdiffs/issues/1175)). For now,
-every change is approved except `needs_review` and some changes of
-the `address` topic: `object:*` tags outside Germany, and any tag on
-a feature that already has an address:
+every change is approved except `needs_review`, `contact:pobox`, and
+some changes of the `address` topic: `object:*` tags outside Germany,
+and any tag on a feature that already has an address:
 
 ```json
 [{"key": "phone", "old": null, "new": "+49 30 45081234", "reason": "missing_in_osm", "approved": true},

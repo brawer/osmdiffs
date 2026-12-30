@@ -3,10 +3,10 @@
 //! `Caixa Postal 15`, `Postboks 118`. See
 //! [brawer/osmdiffs#1365](https://github.com/brawer/osmdiffs/issues/1365).
 //!
-//! For now, `conflate` only counts them for the run log. OSM puts the
-//! box of a feature in
+//! `conflate` counts them for the run log and keeps them out of
+//! `address.unparsed`. OSM puts the box of a feature in
 //! [`contact:pobox`](https://wiki.openstreetmap.org/wiki/Key:contact:pobox),
-//! as the bare number.
+//! as the bare number, which `make_edits` suggests.
 //!
 //! Some words only look like a box, and are counted apart
 //! ([LookAlike]): `CP 41500` is the postcode (*código postal*) in

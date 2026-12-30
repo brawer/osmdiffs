@@ -148,6 +148,7 @@ use crate::matchers::address::{
     village_key, with_letter, without_city, without_lieu_dit, without_particles,
     without_street_type, without_thousands_dot,
 };
+use crate::matchers::address::{PostBoxFound, post_boxes};
 use crate::matchers::address::{
     ascii_number, taiwanese_addresses, taiwanese_neighbourhood, taiwanese_place_in,
     taiwanese_street_in,
@@ -1270,6 +1271,17 @@ impl<'a> Streets<'a> {
                     place_found |= found;
                     found
                 };
+                // `P.O. Box 26`, `Postfach 115`: understood, though no
+                // `addr:*` tag takes it; `make_edits` suggests it as
+                // `contact:pobox`.
+                used.extend(
+                    post_boxes(line, || country_code(atp))
+                        .into_iter()
+                        .filter_map(|f| match f {
+                            PostBoxFound::Box(b) => Some(b.text),
+                            PostBoxFound::LookAlike(_) => None,
+                        }),
+                );
                 let found = unparsed(line, &used, &known, &mut is_place);
                 if place_found {
                     c.line_place.fetch_add(1, Ordering::Relaxed);
@@ -8117,9 +8129,14 @@ mod tests {
             line(ddorf, "Schadowstrasse 84 40212 Duesseldorf"),
             Some((s("84 Schadowstraße corner="), vec![s("Duesseldorf")]))
         );
+        // A post office box counts as understood.
         assert_eq!(
             line(zh, "WIENER STRASSE 330 POSTFACH"),
-            Some((s("330 Wiener Straße corner="), vec![s("POSTFACH")]))
+            Some((s("330 Wiener Straße corner="), vec![]))
+        );
+        assert_eq!(
+            line(zh, "WIENER STRASSE 330, Postfach 115"),
+            Some((s("330 Wiener Straße corner="), vec![]))
         );
         // Compound names written together or apart.
         assert_eq!(
