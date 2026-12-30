@@ -228,7 +228,7 @@ scores lower than one matched by its ID, even when both are right.
 | `same` | `brand_wikidata` | same `brand:wikidata` |
 | `same` | `former_brand` | OSM `brand:wikidata` is a brand that the ATP brand replaced in that country, such as Idemitsu for apollostation in Japan |
 | `same` | `contact` | same phone number or email address |
-| `same` | `brand_name` | same `brand`, `operator` or `network` name, also by a name from the name-suggestion-index |
+| `same` | `brand_name` | same `brand`, `operator` or `network` name, also by a name from the name-suggestion-index; when both sides have `brand:wikidata` but share no ID, only if the name-suggestion-index has none of OSM's IDs, such as an OSM FamilyMart in Japan still tagged with `Q1191685`, the company, which the name-suggestion-index replaced with `Q11247682`, the brand |
 | `same` | `brand_in_name` | OSM feature without a brand whose `name` begins with the ATP brand, operator or network, such as `ローソン能美寺井店` for Lawson |
 | `same` | `brand_domain` | website on a domain of the brand |
 | `same` | `address` | same street address, with a name that fits |

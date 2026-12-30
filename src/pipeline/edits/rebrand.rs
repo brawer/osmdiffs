@@ -38,7 +38,7 @@ fn get<'a>(tags: &'a Tags, key: &str) -> Option<&'a str> {
 /// The language of a key such as `brand:ja` or `name:zh-Hant`, for
 /// `prefix` `brand` or `name`; `None` for keys such as
 /// `brand:wikidata` or `name:etymology`.
-fn language<'a>(key: &'a str, prefix: &str) -> Option<&'a str> {
+pub(super) fn language<'a>(key: &'a str, prefix: &str) -> Option<&'a str> {
     let lang = key.strip_prefix(prefix)?.strip_prefix(':')?;
     let (base, _) = lang.split_once('-').unwrap_or((lang, ""));
     (base.len() >= 2 && base.len() <= 3 && base.bytes().all(|b| b.is_ascii_lowercase()))

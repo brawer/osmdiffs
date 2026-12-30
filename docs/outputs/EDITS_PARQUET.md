@@ -28,6 +28,11 @@ these topics:
   the US National Register of Historic Places, which is a record about
   the place rather than its own website.
 - `wikidata`: the Wikidata IDs of `brand`, `operator` and `network`.
+  An ID that the name-suggestion-index no longer has becomes
+  AllThePlaces' ID for the same name, if the name-suggestion-index
+  has that one, such as `Q1191685` (FamilyMart Co., Ltd., the
+  company) to `Q11247682` (FamilyMart, the brand) in Japan
+  ([#1391](https://github.com/brawer/osmdiffs/issues/1391)).
 - `opening_hours`: the weekly schedule, keeping OpenStreetMap's rules
   for public and school holidays and fixed dates; see
   [Opening hours](#opening-hours).
