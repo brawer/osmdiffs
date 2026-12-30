@@ -28,7 +28,10 @@ these topics:
   the US National Register of Historic Places, which is a record about
   the place rather than its own website. Also `contact:pobox`, the
   bare number of the post office box in AllThePlaces' one-line
-  address (`26` for `P.O. Box 26`), only where OpenStreetMap has no
+  address (`26` for `P.O. Box 26`), but with its prefix for a French
+  *course spéciale* (`CS 60169`) and with its zone in Côte d'Ivoire,
+  Benin, Burkina Faso and Togo (`01 BP 232`), and never for a private
+  mailbox (`PMB`) in the US or Canada; only where OpenStreetMap has no
   box in `contact:pobox`, `addr:postbox` or `addr:pobox`. A box that
   the spider gives to more than two of its places, such as the head
   office's, comes with the warning `shared_po_box`

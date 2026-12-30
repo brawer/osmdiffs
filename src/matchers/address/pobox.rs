@@ -23,7 +23,13 @@ pub(crate) enum Kind {
     Box,
     /// `Private Bag X5890`, `Private Mail Bag`, `PMB 36`.
     PrivateBag,
-    /// `BP 82`, `B.P. 8229` (*boîte postale*).
+    /// `PMB 36` in the US and Canada: a private mailbox, rented at a
+    /// shipping store, which the US Postal Service writes as a unit of
+    /// the store's street address
+    /// ([Publication 28](https://pe.usps.com/text/pub28/28c2_040.htm)).
+    PrivateMailbox,
+    /// `BP 82`, `B.P. 8229` (*boîte postale*), and `01 BP 232`, with a
+    /// zone, in Côte d'Ivoire, Benin, Burkina Faso and Togo.
     Bp,
     /// `CS 60169` (*course spéciale*), in France.
     Cs,
@@ -53,6 +59,7 @@ impl Kind {
             Kind::PoBox => "po_box",
             Kind::Box => "box",
             Kind::PrivateBag => "private_bag",
+            Kind::PrivateMailbox => "private_mailbox",
             Kind::Bp => "bp",
             Kind::Cs => "cs",
             Kind::Postfach => "postfach",
@@ -100,7 +107,20 @@ pub(crate) struct PostBox<'a> {
     /// The box's number, as written: `26`, `X5890`, `AN 5256`. `None`
     /// for `Postfach` or `Private Bag` alone.
     pub(crate) number: Option<&'a str>,
+    /// The two-digit zone before a `BP` in [ZONE_COUNTRIES]: `01` in
+    /// `01 BP 232 Abidjan 01`, which names the post office that holds
+    /// the box. The box number alone is only unique in its zone.
+    pub(crate) zone: Option<&'a str>,
 }
+
+/// Countries that write a two-digit zone before `BP`, the post office
+/// of the box, as in `01 BP 232 Abidjan 01` or `03 BP 1000 Cotonou`.
+const ZONE_COUNTRIES: &[&str] = &["BF", "BJ", "CI", "TG"];
+
+/// Countries whose `PMB` is a [Kind::PrivateMailbox]: the US, its
+/// territories, and Canada. Elsewhere, as in Nigeria and Ghana, `PMB`
+/// is a *Private Mail Bag*.
+const MAILBOX_COUNTRIES: &[&str] = &["US", "CA", "PR", "VI", "GU", "AS", "MP", "UM"];
 
 /// What [post_boxes] finds.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -247,6 +267,22 @@ impl<'l> Parser<'l, '_> {
         None
     }
 
+    /// The byte range of the two-digit zone right before the `BP` at
+    /// word `i`, as `01` in `01 BP 232`, if `code` is one of
+    /// [ZONE_COUNTRIES].
+    fn zone_before(&self, i: usize, code: &str) -> Option<(usize, usize)> {
+        if !ZONE_COUNTRIES.contains(&code) || i == 0 {
+            return None;
+        }
+        let w = &self.words[i - 1];
+        let between = &self.line[w.end..self.words[i].start];
+        (w.text.len() == 2
+            && w.text.bytes().all(|b| b.is_ascii_digit())
+            && !between.is_empty()
+            && between.chars().all(char::is_whitespace))
+        .then_some((w.start, w.end))
+    }
+
     /// The box word at word `i`, and how many words it has. `None` if
     /// word `i` starts none.
     fn box_word(&self, i: usize) -> Option<(Word2, usize)> {
@@ -286,7 +322,7 @@ impl<'l> Parser<'l, '_> {
             // Not `Pob.` alone, *Población* in the Philippines.
             "pob" => Word2::NeedsNumber(Kind::PoBox),
             "box" => Word2::Box,
-            "pmb" => Word2::Kind(Kind::PrivateBag),
+            "pmb" => Word2::Pmb,
             "bp" => Word2::NeedsNumber(Kind::Bp),
             "cs" => Word2::Cs,
             "postfach" => Word2::Kind(Kind::Postfach),
@@ -340,6 +376,9 @@ enum Word2 {
     /// `AP.149`: an *apartado* with a number in Portugal, else mostly
     /// an apartment.
     Ap,
+    /// `PMB`: a private mailbox in the US and Canada, else a private
+    /// mail bag.
+    Pmb,
 }
 
 /// The post office boxes in `line`, and the words that only look like
@@ -406,6 +445,8 @@ pub(crate) fn post_boxes<'a>(line: &'a str, country: impl FnOnce() -> String) ->
         let digits = |n: Option<(usize, usize, usize)>| n.map(|(s, e, _)| &line[s..e]);
         let kind = match word {
             Word2::Kind(kind) => Ok(kind),
+            Word2::Pmb if MAILBOX_COUNTRIES.contains(&code.as_str()) => Ok(Kind::PrivateMailbox),
+            Word2::Pmb => Ok(Kind::PrivateBag),
             // `BP 82`, but not the brand's `BP A15`.
             Word2::NeedsNumber(kind)
                 if digits(number).is_some_and(|d| d.starts_with(|c: char| c.is_ascii_digit())) =>
@@ -461,10 +502,15 @@ pub(crate) fn post_boxes<'a>(line: &'a str, country: impl FnOnce() -> String) ->
                     words[last_word].start + words[last_word].norm_end(),
                     |(_, e, _)| e,
                 );
+                let zone = (kind == Kind::Bp && number.is_some())
+                    .then(|| parser.zone_before(i, &code))
+                    .flatten();
+                let start = zone.map_or(start, |(s, _)| s);
                 out.push(Found::Box(PostBox {
                     text: &line[start..end],
                     kind,
                     number: digits(number),
+                    zone: zone.map(|(s, e)| &line[s..e]),
                 }));
             }
             Err(look_alike) => out.push(Found::LookAlike(look_alike)),
@@ -671,6 +717,21 @@ mod tests {
             "Private Mail Bag",
         );
         check("KA PMB 36 KIA", "GH", PrivateBag, Some("36"), "PMB 36");
+        check(
+            "123 Main St PMB 36",
+            "US",
+            PrivateMailbox,
+            Some("36"),
+            "PMB 36",
+        );
+        check(
+            "PMB 263 UU-1 C/39",
+            "PR",
+            PrivateMailbox,
+            Some("263"),
+            "PMB 263",
+        );
+        check("PMB456", "CA", PrivateMailbox, Some("456"), "PMB456");
         check("ص.ب 600", "AE", PoBox, Some("600"), "ص.ب 600");
     }
 
@@ -692,7 +753,25 @@ mod tests {
             Some("2470"),
             "BP2470",
         );
-        check("01 BP 232 Abidjan 01", "CI", Bp, Some("232"), "BP 232");
+        check("01 BP 232 Abidjan 01", "CI", Bp, Some("232"), "01 BP 232");
+        check(
+            "Lot 12, 03 BP 1000 Cotonou",
+            "BJ",
+            Bp,
+            Some("1000"),
+            "03 BP 1000",
+        );
+        check(
+            "Rue 12.34, 01 BP1945 Lomé 01",
+            "TG",
+            Bp,
+            Some("1945"),
+            "01 BP1945",
+        );
+        // No zone in France, where a house number may come before.
+        check("12 BP 82, Lyon", "FR", Bp, Some("82"), "BP 82");
+        // Nor after a comma.
+        check("Abidjan 01, BP 232", "CI", Bp, Some("232"), "BP 232");
         check("Le Mas, CS60169", "FR", Cs, Some("60169"), "CS60169");
         check("ZI Nord CS 41037", "FR", Cs, Some("41037"), "CS 41037");
         check(
@@ -837,6 +916,26 @@ mod tests {
             Some("322"),
             "skr. poczt. 322",
         );
+    }
+
+    #[test]
+    fn test_zone() {
+        let zone =
+            |line: &str, country: &str| match post_boxes(line, || country.to_string()).as_slice() {
+                [Found::Box(b)] => b.zone.map(str::to_string),
+                other => panic!("{line}: {other:?}"),
+            };
+        assert_eq!(zone("01 BP 232 Abidjan 01", "CI").as_deref(), Some("01"));
+        assert_eq!(zone("08 B.P. 2032 Abidjan 08", "CI").as_deref(), Some("08"));
+        assert_eq!(
+            zone("01 BP 6000 Ouagadougou 01", "BF").as_deref(),
+            Some("01")
+        );
+        assert_eq!(zone("BP 232 Abidjan", "CI"), None);
+        assert_eq!(zone("12 BP 82", "FR"), None);
+        assert_eq!(zone("12 BP 82", "SN"), None);
+        // A house number of three digits is no zone.
+        assert_eq!(zone("123 BP 82", "CI"), None);
     }
 
     #[test]
