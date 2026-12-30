@@ -30,9 +30,12 @@ use crate::tables::AdminUnit;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Convention {
     pub(super) key: StateKey,
-    /// [Form::Ref] or [Form::Name]; never a form whose value we can't
-    /// know for sure.
+    /// [Form::Ref], [Form::Name] or [Form::Localized]; never a form
+    /// whose value we can't know for sure.
     pub(super) form: Form,
+    /// For [Form::Localized], the language of the unit's `name:<lang>`
+    /// to write, such as `en`; `None` for the other forms.
+    pub(super) lang: Option<&'static str>,
     /// The kind of unit that the key names, such as `admin_level=4`.
     pub(super) kind: &'static str,
     /// Whether an address in OSM usually has the tag. A country can
@@ -44,8 +47,19 @@ const fn convention(key: StateKey, form: Form) -> Convention {
     Convention {
         key,
         form,
+        lang: None,
         kind: "admin_level=4",
         expected: true,
+    }
+}
+
+/// `addr:province` and such by the unit's `name:<lang>`, for units
+/// whose `name` is in several languages, such as New Brunswick's
+/// `New Brunswick / Nouveau-Brunswick`, but whose addresses use one.
+const fn localized(key: StateKey, lang: &'static str) -> Convention {
+    Convention {
+        lang: Some(lang),
+        ..convention(key, Form::Localized)
     }
 }
 
@@ -106,10 +120,14 @@ pub(super) const COUNTRIES: &[([u8; 2], Convention)] = &[
 pub(super) const UNITS: &[([u8; 2], &str, Convention)] = &[
     // `Nova Scotia` on 221,696 of 221,709 features in all of OSM (100%).
     (*b"CA", "NS", PROVINCE_NAME),
-    // `New Brunswick` on 188 of 197 matched features in the release of
-    // 2026-12-21.
-    (*b"CA", "NB", PROVINCE_NAME),
-    // `Prince Edward Island` on 79 of 100.
+    // `New Brunswick`, its `name:en`. Its `name` is bilingual, `New
+    // Brunswick / Nouveau-Brunswick`, and no address in OSM uses that.
+    // In the release of 2026-12-21, OSM's 889 matched features in the
+    // province had a `name:<lang>` on 837 (94%), its code on 41 and
+    // `addr:state` on 10 (#1369).
+    (*b"CA", "NB", localized(StateKey::Province, "en")),
+    // `Prince Edward Island` on 206 of 387 matched features (53%), and
+    // `PE` on 157, in the release of 2026-12-21.
     (*b"CA", "PE", PROVINCE_NAME),
 ];
 
@@ -143,10 +161,17 @@ pub(super) fn kind(country: [u8; 2]) -> Option<&'static str> {
         .map(|(_, conv)| conv.kind)
 }
 
-/// How `conv` writes `unit`; `None` if that is a `ref` and it has none.
+/// How `conv` writes `unit`; `None` if that is a `ref` or a
+/// `name:<lang>`, and the unit has none.
 fn value_of<'t>(conv: &Convention, unit: &AdminUnit<'t>) -> Option<&'t str> {
     match conv.form {
         Form::Ref => unit.reference(),
+        Form::Localized => {
+            let lang = conv.lang?;
+            unit.localized_names()
+                .find(|(l, _)| *l == lang)
+                .map(|(_, name)| name)
+        }
         _ => Some(unit.name()),
     }
 }
@@ -196,6 +221,8 @@ pub(super) enum Outcome {
     OtherLevel,
     /// The convention wants a `ref`, and the unit has none.
     NoRef,
+    /// The convention wants a `name:<lang>`, and the unit has none.
+    NoLocalized,
 }
 
 impl Outcome {
@@ -210,6 +237,7 @@ impl Outcome {
             Outcome::NoConvention => "no_convention",
             Outcome::OtherLevel => "other_level",
             Outcome::NoRef => "no_ref",
+            Outcome::NoLocalized => "no_localized",
         }
     }
 }
@@ -246,7 +274,12 @@ pub(super) fn normalize(
         return (None, Outcome::OtherLevel);
     }
     let Some(to_value) = value_of(&conv, unit) else {
-        return (None, Outcome::NoRef);
+        let outcome = if conv.form == Form::Ref {
+            Outcome::NoRef
+        } else {
+            Outcome::NoLocalized
+        };
+        return (None, outcome);
     };
     let outcome = if conv.key == key && to_value == value {
         Outcome::Same
@@ -335,6 +368,16 @@ mod tests {
         dir: &TempDir,
         units: &[(&str, &str, Option<&str>, &[&str])],
     ) -> anyhow::Result<AdminTable<'static>> {
+        let localized = vec![&[][..]; units.len()];
+        table_localized(dir, units, &localized)
+    }
+
+    /// [table], with each unit's `name:<lang>` as (lang, name).
+    fn table_localized(
+        dir: &TempDir,
+        units: &[(&str, &str, Option<&str>, &[&str])],
+        localized: &[&[(&str, &str)]],
+    ) -> anyhow::Result<AdminTable<'static>> {
         let mut writer = AdminTableWriter::create(&dir.path().join("admin.table"), 1)?;
         let square = MultiPolygon::new(vec![Polygon::new(
             LineString::from(vec![
@@ -360,7 +403,7 @@ mod tests {
                 kind,
                 name,
                 reference: *reference,
-                localized: &[],
+                localized: localized[i],
                 keys: &keys,
                 wikidata_id: None,
                 iso3166_1: None,
@@ -471,6 +514,65 @@ mod tests {
         Ok(())
     }
 
+    /// New Brunswick's `name` is bilingual; its addresses use the
+    /// English name (#1369).
+    #[test]
+    fn test_new_brunswick() -> anyhow::Result<()> {
+        let dir = TempDir::new()?;
+        let bilingual = table_localized(
+            &dir,
+            &[(
+                "admin_level=4",
+                "New Brunswick / Nouveau-Brunswick",
+                Some("NB"),
+                &["new brunswick", "nouveau brunswick", "nb"],
+            )],
+            &[&[("en", "New Brunswick"), ("fr", "Nouveau-Brunswick")]],
+        )?;
+        let ca = b"CA";
+        let new_brunswick = || Some(("addr:province", "New Brunswick".to_string()));
+        assert_eq!(
+            run(&bilingual, ca, StateKey::State, "NB"),
+            (new_brunswick(), Outcome::Rewritten)
+        );
+        assert_eq!(
+            run(&bilingual, ca, StateKey::Province, "Nouveau-Brunswick"),
+            (new_brunswick(), Outcome::Rewritten)
+        );
+        assert_eq!(
+            run(&bilingual, ca, StateKey::Province, "New Brunswick"),
+            (new_brunswick(), Outcome::Same)
+        );
+        let units = bilingual.units_at(0.5, 0.5, &mut AdminLookupStats::default());
+        assert_eq!(
+            osm_tag(*ca, &units[0]),
+            Some(OsmTag {
+                key: "addr:province".into(),
+                value: "New Brunswick".into(),
+                expected: true,
+            })
+        );
+
+        // Without `name:en`, nothing rather than the bilingual `name`.
+        let dir = TempDir::new()?;
+        let no_en = table(
+            &dir,
+            &[(
+                "admin_level=4",
+                "New Brunswick / Nouveau-Brunswick",
+                Some("NB"),
+                &["new brunswick", "nb"],
+            )],
+        )?;
+        assert_eq!(
+            run(&no_en, ca, StateKey::State, "NB"),
+            (None, Outcome::NoLocalized)
+        );
+        let units = no_en.units_at(0.5, 0.5, &mut AdminLookupStats::default());
+        assert_eq!(osm_tag(*ca, &units[0]), None);
+        Ok(())
+    }
+
     #[test]
     fn test_osm_tag() -> anyhow::Result<()> {
         let dir = TempDir::new()?;
@@ -521,8 +623,14 @@ mod tests {
 
     #[test]
     fn test_table_is_well_formed() {
+        // A language exactly for the localized form.
+        let well_formed = |conv: &Convention| match conv.form {
+            Form::Ref | Form::Name => conv.lang.is_none(),
+            Form::Localized => conv.lang.is_some(),
+            _ => false,
+        };
         for (country, conv) in COUNTRIES {
-            assert!(matches!(conv.form, Form::Ref | Form::Name), "{country:?}");
+            assert!(well_formed(conv), "{country:?}");
             assert_eq!(
                 COUNTRIES.iter().filter(|(c, _)| c == country).count(),
                 1,
@@ -530,7 +638,7 @@ mod tests {
             );
         }
         for (country, unit, conv) in UNITS {
-            assert!(matches!(conv.form, Form::Ref | Form::Name), "{unit}");
+            assert!(well_formed(conv), "{unit}");
             assert!(
                 !COUNTRIES.iter().any(|(c, v)| c == country && v == conv),
                 "{unit}: same as for {country:?}"
