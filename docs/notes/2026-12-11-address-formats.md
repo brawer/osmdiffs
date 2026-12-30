@@ -2251,6 +2251,34 @@ finds boxes in 1,846 lines: 961 `po_box`, 184 `box`, 160 `bp`, 68
 and keep a box in `address.unparsed` aren't in these numbers; the
 weekly run will count them too.
 
+The v0.10.1 run of 2026-12-27 counted 6,018 lines with a box on the
+planet, about a quarter of them from `worldcat`. Since then, a box
+counts as understood and stays out of `address.unparsed`, and
+`make_edits` suggests `contact:pobox` on matched (`same`) features:
+
+- The bare number, as the wiki asks, and only digits (`26`), a
+  letter glued to digits (`X5890`), or a code of up to three capitals
+  and digits (`AN 5256`). Not `10-1045` or `175R`.
+- Not a box with a two-digit zone before `BP`, as Côte d'Ivoire's `01
+  BP 232`, since the bare number would lose the zone. Not France's
+  `CS`, a delivery service rather than a box, and not `PMB` in the US
+  or Canada, a private mailbox at a shipping store.
+- Not where OSM has a box in `contact:pobox`, the deprecated
+  `addr:postbox` or `addr:pobox`, or one of their misspellings; these
+  are never rewritten.
+- Not a box that one spider gives to more than two of its matched
+  features, which is the brand's head office rather than the place's
+  own box, as for shared phone numbers.
+- Every source with a box must give the same one.
+- Never pre-approved, for now, so a mapper decides.
+  `contact:postcode` isn't suggested yet, since the box's postcode
+  isn't parsed apart from the place's.
+
+The `make_edits: post office boxes` log line counts the features that
+got a suggestion (`suggested`), and those that didn't because OSM has
+a box (`osm_has_box`), the box is a head-office box (`shared`), or
+the sources disagree (`disagree`).
+
 ## United States
 
 ### The format

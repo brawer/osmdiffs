@@ -1,0 +1,321 @@
+//! Suggests `contact:pobox`, the post office box of a place, from the
+//! box in AllThePlaces' one-line address: `26` for `P.O. Box 26`,
+//! `AN 5256` for Ghana's `P.O. Box AN 5256`. Step 4 of
+//! [brawer/osmdiffs#1365](https://github.com/brawer/osmdiffs/issues/1365).
+//!
+//! - Only for an OSM feature matched as `same`, and only if it has no
+//!   box yet in any of [OSM_BOX_KEYS]. The deprecated `addr:postbox`
+//!   and `addr:pobox` are never rewritten.
+//! - The bare number, as
+//!   [Key:contact:pobox](https://wiki.openstreetmap.org/wiki/Key:contact:pobox)
+//!   asks, and only a number or a short letter code with a number
+//!   ([is_plain_number]). No box with a zone before it, as Côte
+//!   d'Ivoire's `01 BP 232 Abidjan 01`, since the bare number would
+//!   lose the zone; no French `CS` (*course spéciale*), which is a
+//!   delivery service rather than a box; and no `PMB` in the US or
+//!   Canada, a private mailbox at a shipping store.
+//! - Not a box that a spider gives to more than [MAX_SHARE] of its
+//!   matched features, which is the brand's head office rather than
+//!   the place's own box, as with shared phone numbers; see
+//!   [shared_box_keys].
+//! - Every source with a box must give the same one.
+//! - Never pre-approved, for now: a mapper decides
+//!   ([Change::unapproved]). `contact:postcode` isn't suggested yet,
+//!   since the box's postcode isn't parsed apart from the place's.
+
+use super::{Change, Reason, Source, Tags};
+use crate::matchers::address::{PostBoxFound, PostBoxKind, post_boxes};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// The key we suggest.
+pub(super) const KEY: &str = "contact:pobox";
+
+/// Keys in which OSM holds the box of a feature: the documented one,
+/// the deprecated ones, and the misspellings that taginfo lists. A
+/// feature with any of them gets no suggestion.
+const OSM_BOX_KEYS: &[&str] = &[
+    "contact:pobox",
+    "addr:postbox",
+    "addr:pobox",
+    "contact:postbox",
+    "addr:po_box",
+    "addr:post_box",
+    "po_box",
+];
+
+/// How many features of one spider may carry one box before we take
+/// it for the brand's head office.
+const MAX_SHARE: u64 = 2;
+
+/// Whether the rules need OSM's `key`.
+pub(super) fn is_pobox_key(key: &str) -> bool {
+    OSM_BOX_KEYS.contains(&key)
+}
+
+/// Whether `number` is a box number that `contact:pobox` can take as
+/// is: digits (`26`), a letter glued to digits (`X5890`), or a code of
+/// up to three capitals, a space and digits (`AN 5256`).
+fn is_plain_number(number: &str) -> bool {
+    let (code, digits) = match number.split_once(' ') {
+        Some((code, digits)) => (code, digits),
+        None => {
+            let at = number
+                .find(|c: char| !c.is_ascii_uppercase())
+                .unwrap_or(number.len());
+            number.split_at(at)
+        }
+    };
+    code.len() <= 3
+        && code.bytes().all(|b| b.is_ascii_uppercase())
+        && !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// The box number to suggest from `line`, the one-line address of a
+/// feature in `country` (ISO 3166-1 alpha-2), or `None` if the line
+/// has no box we suggest, or boxes that differ.
+pub(super) fn box_number(line: &str, country: &str) -> Option<String> {
+    let mut found: Option<&str> = None;
+    for f in post_boxes(line, || country.to_string()) {
+        let PostBoxFound::Box(b) = f else {
+            continue;
+        };
+        let number = b.number?;
+        if b.kind == PostBoxKind::Cs || !is_plain_number(number) {
+            return None;
+        }
+        if b.kind == PostBoxKind::PrivateBag
+            && matches!(country, "US" | "CA")
+            && b.text.to_ascii_lowercase().starts_with("pmb")
+        {
+            return None;
+        }
+        // `01 BP 232` in Côte d'Ivoire and its neighbours: a zone before
+        // the box. Not in France, where a house number may come before.
+        if b.kind == PostBoxKind::Bp && country != "FR" {
+            let at = (b.text.as_ptr() as usize).wrapping_sub(line.as_ptr() as usize);
+            let before = line.get(..at).unwrap_or_default().trim_end();
+            let last = before
+                .rsplit(char::is_whitespace)
+                .next()
+                .unwrap_or_default();
+            if last.len() == 2 && last.bytes().all(|c| c.is_ascii_digit()) {
+                return None;
+            }
+        }
+        match found {
+            None => found = Some(number),
+            Some(n) if n != number => return None,
+            Some(_) => {}
+        }
+    }
+    found.map(str::to_string)
+}
+
+/// The key that [shared_box_keys] counts for the box `number` of a
+/// feature of `spider`.
+fn shared_key(spider: &str, number: &str) -> String {
+    format!("pobox\t{spider}\t{number}")
+}
+
+/// The keys that one source counts for the head-office test: its
+/// spider and box, if it is a business matched as `same` with a box.
+pub(super) fn shared_box_keys(source: &Source) -> Option<String> {
+    if source.relation != "same" || source.service_tags.is_some() {
+        return None;
+    }
+    let number = source.post_box.as_deref()?;
+    Some(shared_key(&source.spider, number))
+}
+
+/// Whether a key of [shared_box_keys], counted `count` times, is a
+/// head-office box.
+pub(super) fn is_shared_count(count: u64) -> bool {
+    count > MAX_SHARE
+}
+
+/// What the rules did, for the run log.
+#[derive(Debug, Default)]
+pub(crate) struct Counts {
+    /// Features that got a `contact:pobox` suggestion.
+    suggested: AtomicU64,
+    /// ... that already had a box in OSM.
+    osm_has_box: AtomicU64,
+    /// ... whose box is a spider's head-office box.
+    shared: AtomicU64,
+    /// ... whose sources gave different boxes.
+    disagree: AtomicU64,
+}
+
+impl Counts {
+    pub(crate) fn log_counts(&self) {
+        let get = |n: &AtomicU64| n.load(Ordering::Relaxed);
+        log::info!(
+            suggested = get(&self.suggested),
+            osm_has_box = get(&self.osm_has_box),
+            shared = get(&self.shared),
+            disagree = get(&self.disagree);
+            "make_edits: post office boxes"
+        );
+    }
+}
+
+/// The `contact:pobox` change for `osm`, from the box of the `same`
+/// `sources`, if they agree; `shared` holds the head-office boxes of
+/// [shared_box_keys].
+pub(super) fn pobox_changes(
+    osm: &Tags,
+    sources: &[&Source],
+    is_shared: impl Fn(&str) -> bool,
+    counts: &Counts,
+) -> Vec<Change> {
+    let mut found: Option<&str> = None;
+    let mut any_shared = false;
+    for source in sources {
+        let Some(number) = source.post_box.as_deref() else {
+            continue;
+        };
+        if is_shared(&shared_key(&source.spider, number)) {
+            any_shared = true;
+            continue;
+        }
+        match found {
+            None => found = Some(number),
+            Some(n) if n != number => {
+                counts.disagree.fetch_add(1, Ordering::Relaxed);
+                return Vec::new();
+            }
+            Some(_) => {}
+        }
+    }
+    let Some(number) = found else {
+        if any_shared {
+            counts.shared.fetch_add(1, Ordering::Relaxed);
+        }
+        return Vec::new();
+    };
+    if osm
+        .iter()
+        .any(|(k, v)| is_pobox_key(k) && !v.trim().is_empty())
+    {
+        counts.osm_has_box.fetch_add(1, Ordering::Relaxed);
+        return Vec::new();
+    }
+    counts.suggested.fetch_add(1, Ordering::Relaxed);
+    let mut change = Change::new(KEY, None, Some(number.to_string()), Reason::MissingInOsm);
+    change.unapproved = true;
+    vec![change]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tags(t: &[(&str, &str)]) -> Tags {
+        t.iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    fn source(spider: &str, post_box: Option<&str>) -> Source {
+        Source {
+            spider: spider.to_string(),
+            relation: "same".to_string(),
+            post_box: post_box.map(str::to_string),
+            ..Source::default()
+        }
+    }
+
+    #[test]
+    fn test_box_number() {
+        let n = |line: &str, country: &str| box_number(line, country);
+        assert_eq!(n("P.O. Box 26", "CA").as_deref(), Some("26"));
+        assert_eq!(n("1 Main St, PO Box 12", "US").as_deref(), Some("12"));
+        assert_eq!(
+            n("P.O. Box AN 5256, Accra", "GH").as_deref(),
+            Some("AN 5256")
+        );
+        assert_eq!(
+            n("Private Bag X5890, Polokwane", "ZA").as_deref(),
+            Some("X5890")
+        );
+        assert_eq!(
+            n("ERLENSTRASSE 4 POSTFACH 115", "CH").as_deref(),
+            Some("115")
+        );
+        assert_eq!(n("12 rue de la Paix BP 82", "FR").as_deref(), Some("82"));
+        assert_eq!(n("Rua X 5, Caixa Postal 15", "BR").as_deref(), Some("15"));
+        // No number, no box.
+        assert_eq!(n("BADENERSTRASSE 330 POSTFACH", "CH"), None);
+        assert_eq!(n("Bahnhofstrasse 1", "CH"), None);
+        // A zone before the box.
+        assert_eq!(n("01 BP 232 Abidjan 01", "CI"), None);
+        // `CS` is a delivery service.
+        assert_eq!(n("1 avenue Foch CS 60169", "FR"), None);
+        // `PMB` in the US is a private mailbox.
+        assert_eq!(n("123 Main St PMB 36", "US"), None);
+        assert_eq!(n("PMB 36, Kumasi", "GH").as_deref(), Some("36"));
+        // Look-alikes: a postcode in Mexico, a stall in Brazil.
+        assert_eq!(n("Av. Insurgentes Sur 1, CP 03100", "MX"), None);
+        assert_eq!(n("RUA CENTRO COMERCIAL S/N, BOX 09", "BR"), None);
+        // Two different boxes.
+        assert_eq!(n("PO Box 1, PO Box 2", "AU"), None);
+    }
+
+    #[test]
+    fn test_is_plain_number() {
+        for ok in ["26", "X5890", "AN 5256", "AB12"] {
+            assert!(is_plain_number(ok), "{ok}");
+        }
+        for bad in ["10-1045", "175R", "ABCD 12", "AN", "12/3"] {
+            assert!(!is_plain_number(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn test_pobox_changes() {
+        let counts = Counts::default();
+        let none = |_: &str| false;
+        let shop = tags(&[("shop", "car")]);
+        let ford = source("ford", Some("26"));
+        let c = pobox_changes(&shop, &[&ford], none, &counts);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].key, "contact:pobox");
+        assert_eq!(c[0].new.as_deref(), Some("26"));
+        assert_eq!(c[0].reason, Reason::MissingInOsm);
+        assert!(!c[0].approved());
+        // OSM already has a box, even in a deprecated key.
+        for key in ["contact:pobox", "addr:postbox", "addr:pobox"] {
+            let osm = tags(&[("shop", "car"), (key, "12")]);
+            assert!(pobox_changes(&osm, &[&ford], none, &counts).is_empty());
+        }
+        // Sources must agree; one without a box doesn't count.
+        let other = source("ford", Some("27"));
+        let without = source("ford", None);
+        assert!(pobox_changes(&shop, &[&ford, &other], none, &counts).is_empty());
+        assert_eq!(
+            pobox_changes(&shop, &[&without, &ford], none, &counts).len(),
+            1
+        );
+        // A head-office box.
+        let shared = |k: &str| k == "pobox\tford\t26";
+        assert!(pobox_changes(&shop, &[&ford], shared, &counts).is_empty());
+        let get = |n: &AtomicU64| n.load(Ordering::Relaxed);
+        assert_eq!(get(&counts.suggested), 2);
+        assert_eq!(get(&counts.osm_has_box), 3);
+        assert_eq!(get(&counts.disagree), 1);
+        assert_eq!(get(&counts.shared), 1);
+        counts.log_counts();
+    }
+
+    #[test]
+    fn test_shared_box_keys() {
+        let ford = source("ford", Some("26"));
+        assert_eq!(shared_box_keys(&ford).as_deref(), Some("pobox\tford\t26"));
+        let mut located = ford.clone();
+        located.relation = "located_in".to_string();
+        assert_eq!(shared_box_keys(&located), None);
+        assert!(!is_shared_count(2));
+        assert!(is_shared_count(3));
+    }
+}

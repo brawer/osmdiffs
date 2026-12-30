@@ -67,6 +67,7 @@ pub(super) fn is_rule_key(key: &str) -> bool {
         || super::recycling::is_recycling_key(key)
         || super::rebrand::is_rebrand_key(key)
         || super::address::is_address_key(key)
+        || super::pobox::is_pobox_key(key)
 }
 
 fn rule_tags(tags: &[(String, String)]) -> Tags {
@@ -332,12 +333,19 @@ fn first_pass_row(
         tags: rule_tags(&atp_tags),
         service_tags,
         address: address_tags(batch, row)?,
+        post_box: None,
         warnings: crate::pipeline::warning::read_if_present(batch, row)?,
     };
     let country = match (source.relation.as_str(), source.atp_point) {
         ("same", Some(point)) => create::feature_country(&source.tags, point),
         _ => None,
     };
+    let mut source = source;
+    if let Some(country) = country
+        && let Some(line) = get_address_line(atp, row)?
+    {
+        source.post_box = super::pobox::box_number(&line.text, country.code());
+    }
     Ok(Some(FirstPassRow::Modify(Box::new(ModifyRow {
         key: (get_string(osm, "type", row)?, get_u64(osm, "id", row)?),
         osm_tags: rule_tags(&osm_tags),
@@ -443,6 +451,7 @@ fn create_row(
         tags: atp_tags,
         service_tags: None,
         address,
+        post_box: None,
         warnings: crate::pipeline::warning::read_if_present(batch, row)?,
     };
     let (similar_m, similar_name_m) = similar_m(evidence, row)?;

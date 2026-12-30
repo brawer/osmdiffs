@@ -57,7 +57,7 @@ pub(crate) use microdistrict::{microdistrict_key, same_microdistrict};
 pub(crate) use milestone::{ref_key, ref_keys, road_names, tidy_milestone};
 pub(crate) use nonumber::{NoNumber, split_no_number};
 pub(crate) use parcel::Parcel;
-pub(crate) use pobox::{Found as PostBoxFound, post_boxes};
+pub(crate) use pobox::{Found as PostBoxFound, Kind as PostBoxKind, post_boxes};
 pub(crate) use portuguese::{
     PORTUGUESE_BUILDING_WORDS, PORTUGUESE_UNIT_WORDS, PortugueseLine, PortugueseName,
     after_short_postcode, is_town_centre, later_streets, number_after_km,
