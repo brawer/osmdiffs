@@ -336,12 +336,21 @@ pub(crate) fn number_and_street(line: &str) -> Option<(&str, &str)> {
 /// 21`, `7 à 9`, `4 au 8`, `12 & 14`. Lowercase, without accents.
 const BOTH_WORDS: &[&str] = &["a", "au", "et", "&"];
 
+/// Those of [BOTH_WORDS] that mean *and*: `19 et 21` is `19;21`, not
+/// a range.
+const AND_WORDS: &[&str] = &["et", "&"];
+
 /// Two house numbers before a French street, joined in a way that the
 /// general rules don't split: `19 et 21 rue du Mont Valérien`, `7 à 9
 /// Rue Amélie Evrard`, `20 22 avenue Roger Salengro`, `33, 35 Rue Jean
 /// Jaurès`. Gives the street, the first number as written, the part of
-/// the line with both numbers, and the numbers as a range, as the
-/// general rules give `45-47`: `19-21`. Only for numbers of up to
+/// the line with both numbers, and the value of `addr:housenumber`:
+/// both numbers for `et`, `&` (*and*) or a comma, `19;21` and `33;35`,
+/// as the Portuguese `828 e 840` gives `828;840`; a range for `à`,
+/// `au` (*to*) or a space, as the general rules give `45-47`: `7-9`,
+/// `20-22`. Where OSM's addresses nearby have both numbers in one,
+/// they have `20-22` for a space; see "France" in
+/// `docs/notes/2026-12-11-address-formats.md`. Only for numbers of up to
 /// four digits without `bis` or `ter`, the second one larger than the
 /// first, by at most 20; and the street ends at the next comma or
 /// [street_before_tail].
@@ -355,14 +364,19 @@ pub(crate) fn several_numbers(line: &str) -> Option<(&str, &str, &str, String)> 
     let first = &line[..n];
     let mut rest = line[n..].trim_start_matches(' ');
     let mut joined = false;
+    // `19 et 21` and `33, 35` name both numbers, `7 à 9` and `20 22`
+    // the ones in between too.
+    let mut and = false;
     if let Some(after) = rest.strip_prefix(',') {
         rest = after.trim_start();
         joined = true;
+        and = true;
     } else if let Some((word, after)) = rest.split_once(' ')
         && BOTH_WORDS.contains(&plain(word).as_str())
     {
         rest = after.trim_start();
         joined = true;
+        and = AND_WORDS.contains(&plain(word).as_str());
     }
     // `20 22 avenue`: a space alone joins them too.
     if !joined && line[n..].starts_with(' ') {
@@ -391,7 +405,8 @@ pub(crate) fn several_numbers(line: &str) -> Option<(&str, &str, &str, String)> 
         return None;
     }
     let span_end = line.len() - after.len();
-    Some((street, first, &line[..span_end], format!("{a}-{b}")))
+    let sep = if and { ';' } else { '-' };
+    Some((street, first, &line[..span_end], format!("{a}{sep}{b}")))
 }
 
 /// A French street without a house number, as La Poste, schools and
@@ -606,7 +621,7 @@ mod tests {
                 "rue du Mont Valérien",
                 "19",
                 "19 et 21",
-                "19-21".to_string()
+                "19;21".to_string()
             ))
         );
         assert_eq!(
@@ -619,11 +634,19 @@ mod tests {
         );
         assert_eq!(
             s("33, 35 Rue Jean Jaurès, 75019 Paris"),
-            Some(("Rue Jean Jaurès", "33", "33, 35", "33-35".to_string()))
+            Some(("Rue Jean Jaurès", "33", "33, 35", "33;35".to_string()))
         );
         assert_eq!(
             s("2 ET 4 AV Z. GALLOIS"),
-            Some(("AV Z. GALLOIS", "2", "2 ET 4", "2-4".to_string()))
+            Some(("AV Z. GALLOIS", "2", "2 ET 4", "2;4".to_string()))
+        );
+        assert_eq!(
+            s("12 & 16 rue de la Gare"),
+            Some(("rue de la Gare", "12", "12 & 16", "12;16".to_string()))
+        );
+        assert_eq!(
+            s("4 au 8 Place du Marché"),
+            Some(("Place du Marché", "4", "4 au 8", "4-8".to_string()))
         );
         // Left to the general rules, or not two house numbers.
         assert_eq!(s("15-17 RUE ARCHANGE"), None);
