@@ -112,6 +112,16 @@
 //! [Streets::lookup_taiwanese] and
 //! [brawer/osmdiffs#1362](https://github.com/brawer/osmdiffs/issues/1362).
 //!
+//! A Korean road-name address, as in `경기도 안산시 단원구 선부로 223
+//! 1층`, is written from the province down, with spaces, and ends with
+//! the road (`로`, `대로`, `길`, `번길`) and the building number (`223`,
+//! `13-8`). If OSM has the road nearby, the column holds `addr:street`
+//! as OSM spells it, without the space that some lines put before a
+//! side road's number (`효령로55길` for `효령로 55길`), `addr:housenumber`,
+//! and `addr:floor` (`1`, `B1`) for a floor right after the number.
+//! Lot-number addresses (`신천동 712-7`) are left alone; see
+//! [Streets::lookup_korean].
+//!
 //! `conflate` adds `addr:city` to a found address, spelled as OSM's own
 //! addresses spell the city around the feature; see `city_names`.
 
@@ -123,17 +133,19 @@ use crate::matchers::address::{
     Parcel, PortugueseLine, PortugueseName, SplitAddress, TailKind, Unit, after_short_postcode,
     austrian_door, austrian_doors, bare_name, bare_units, block_number, buildings,
     canadian_unit_civic, compound_key, directions, district_start, estate_key, explicit_numbers,
-    floors, floors_with, greek_key, greek_street_within, hash_units, highway, is_town_centre,
-    japanese_key, later_streets, letter_before_street, loose_key, mend_turkish_street,
-    microdistrict_key, named_floors, neighbourhood_base, neighbourhood_key, number_after_km,
-    number_after_street_number, number_and_street, numbered_road, only_directions,
+    floors, floors_with, greek_key, greek_km_number, greek_road_key, greek_road_within,
+    greek_street_parts, greek_street_within, hash_units, highway, host_before_street,
+    is_town_centre, japanese_key, later_streets, letter_before_street, loose_key,
+    mend_turkish_street, microdistrict_key, named_floors, neighbourhood_base, neighbourhood_key,
+    number_after_km, number_after_street_number, number_and_street, numbered_road, only_directions,
     osm_house_number, osm_postcode, osm_unit, portuguese_numbered_road, portuguese_ref_key,
-    postcodes, ref_key, ref_keys, road_names, same_french_street, same_greek_street,
-    same_microdistrict, second_number, several_numbers, short_numbers, split_no_number,
-    split_portuguese, split_street_address, split_two_streets, street_base, street_before_tail,
-    street_number_head, street_side, street_without_number, tail_units, tidy_milestone,
-    turkish_neighbourhood, turkish_title_case, unit_labels, unit_tail, units, units_with, unparsed,
-    untyped_street, village_key, with_letter, without_city, without_lieu_dit, without_particles,
+    postcodes, ref_key, ref_keys, road_names, same_french_street, same_greek_road,
+    same_greek_street, same_microdistrict, second_number, several_numbers, short_numbers,
+    split_greek_line, split_greek_milestone, split_no_number, split_portuguese,
+    split_street_address, split_two_streets, street_base, street_before_tail, street_number_head,
+    street_side, street_without_number, tail_units, tidy_milestone, turkish_neighbourhood,
+    turkish_title_case, unit_labels, unit_tail, units, units_with, unparsed, untyped_street,
+    village_key, with_letter, without_city, without_lieu_dit, without_particles,
     without_street_type, without_thousands_dot,
 };
 use crate::matchers::address::{PostBoxFound, post_boxes};
@@ -147,6 +159,7 @@ use crate::matchers::address::{
 use crate::matchers::address::{
     finnish_apartment, nordic_street_without_number, two_streets, without_estonian_street_type,
 };
+use crate::matchers::address::{has_hangul, korean_addresses};
 use crate::matchers::street::{
     StreetWords, has_shortened_words, is_unspaced, match_key, name_words,
     same_but_trailing_direction, same_shortened_street, same_words, street_key,
@@ -300,6 +313,28 @@ const KNOWN_KEYS: &[&str] = &[
     "addr:suburb",
 ];
 
+/// Codes of Canadian provinces that AllThePlaces' lines write
+/// otherwise than Canada Post, and the codes of today, which OSM's
+/// provinces have as `ref`: `PQ`, Québec's code before Canada Post
+/// changed it to `QC` (`td_bank` still writes it), `NF`, Newfoundland's
+/// before the province became Newfoundland and Labrador in 2001, and
+/// `OT` for Ontario, which is no code at all, but which `gong_cha`
+/// writes. One counts as understood in a line if the province around
+/// the feature has the code of today, or if AllThePlaces gives it in
+/// `addr:state` or `addr:province`; see
+/// [brawer/osmdiffs#1274](https://github.com/brawer/osmdiffs/issues/1274).
+const OLD_PROVINCE_CODES: &[(&str, &str)] = &[("PQ", "QC"), ("NF", "NL"), ("OT", "ON")];
+
+/// The code of today for `name`, if it is one of the
+/// [OLD_PROVINCE_CODES], in any letter case: `QC` for `PQ` and `P.Q.`.
+fn current_province_code(name: &str) -> Option<&'static str> {
+    let code: String = name.chars().filter(|c| *c != '.').collect();
+    OLD_PROVINCE_CODES
+        .iter()
+        .find(|(old, _)| old.eq_ignore_ascii_case(&code))
+        .map(|(_, current)| *current)
+}
+
 /// Counts of [Lookup] outcomes, and of how found addresses compare
 /// with the address of the matched OSM feature, for the run log.
 #[derive(Default)]
@@ -353,7 +388,8 @@ pub(super) struct Counts {
     /// `1`), as a corner; see [split_two_streets].
     street_tag_corner: AtomicU64,
     /// Found in France with two house numbers (`19 et 21 rue du Mont
-    /// Valérien`), given as a range; see [several_numbers].
+    /// Valérien`), given as a list (`19;21`) or a range (`7-9` for `7 à
+    /// 9`); see [several_numbers].
     french_several: AtomicU64,
     /// Found in France as a street without a house number (`PLACE DE
     /// LA MAIRIE`); see [street_without_number].
@@ -386,6 +422,12 @@ pub(super) struct Counts {
     greek: AtomicU64,
     /// Greek corner addresses found; see [Streets::lookup_greek_corner].
     greek_corner: AtomicU64,
+    /// Greek roads between towns found for an address on a road and
+    /// kilometre; see [Streets::find_greek_road].
+    greek_road: AtomicU64,
+    /// Greek streets found as a part of what was written, after a town
+    /// and a dash or without a note in brackets; see [greek_street_parts].
+    greek_part: AtomicU64,
     /// Street lookups that found a street with another type or
     /// direction, or without one; see [Streets::find_loose].
     loose: AtomicU64,
@@ -606,6 +648,17 @@ pub(super) struct Counts {
     taiwan_hamlet: AtomicU64,
     /// ... and the neighbourhood (`鄰`) right after the village.
     taiwan_neighbourhood: AtomicU64,
+    /// Found in Korea from a road-name address in Hangul; see
+    /// [Streets::lookup_korean].
+    korea_found: AtomicU64,
+    /// ... of which with `addr:floor` from the line.
+    korea_floor: AtomicU64,
+    /// A Korean line with a road and building number, but OSM has none
+    /// of its roads nearby.
+    korea_no_street: AtomicU64,
+    /// A Korean line in Hangul without a road and building number, such
+    /// as a lot-number address (`신천동 712-7`).
+    korea_unsplit: AtomicU64,
     /// A neighbourhood was found, and the matched OSM feature has the
     /// same `addr:neighbourhood`.
     osm_same_neighbourhood: AtomicU64,
@@ -1172,11 +1225,26 @@ impl<'a> Streets<'a> {
         }
         let unparsed = match line {
             Some(line) => {
-                let known: Vec<&str> = KNOWN_KEYS
+                let mut known: Vec<&str> = KNOWN_KEYS
                     .iter()
                     .filter_map(|key| atp.tags.iter().find(|(k, _)| k == key))
                     .map(|(_, v)| v.as_str())
                     .collect();
+                // `ROUYN NORANDA, PQ` with `addr:state=QC`.
+                if code == "CA" {
+                    for (old, current) in OLD_PROVINCE_CODES {
+                        if known.iter().any(|k| k.trim().eq_ignore_ascii_case(current)) {
+                            known.push(old);
+                        }
+                    }
+                }
+                // `Staples, 89 Union St`: the store that the feature
+                // is in, which goes to `located_in`.
+                if matches!(code, "US" | "CA")
+                    && let Some(host) = host_before_street(line)
+                {
+                    known.push(host);
+                }
                 let mut around: Option<PlacesAround> = None;
                 let mut place_found = false;
                 let mut is_place = |name: &str| {
@@ -1186,6 +1254,11 @@ impl<'a> Streets<'a> {
                     // `4460 Custóias`
                     let name = match after_short_postcode(name) {
                         Some(place) if code == "PT" => place,
+                        _ => name,
+                    };
+                    // `ROUYN NORANDA, PQ, J9X4P5`
+                    let name = match current_province_code(name) {
+                        Some(current) if code == "CA" => current,
                         _ => name,
                     };
                     let key = match_key(name);
@@ -1435,6 +1508,11 @@ impl<'a> Streets<'a> {
             && let Some(found) = self.lookup_taiwanese(line, atp, used)
         {
             return (found, Some(line), Vec::new());
+        }
+        if in_country(atp, "KR")
+            && let Some(found) = self.lookup_korean(one_line(atp), atp, used)
+        {
+            return (found, one_line(atp), Vec::new());
         }
         let (parts, line) = match split(atp) {
             Ok(split) => split,
@@ -1708,12 +1786,12 @@ impl<'a> Streets<'a> {
             return Some(found);
         }
         // `19 et 21 rue du Mont Valérien`
-        if let Some((street, first, numbers, range)) = several_numbers(line) {
+        if let Some((street, first, numbers, housenumber)) = several_numbers(line) {
             let lookup = self.lookup_parts(atp, Parts::Street(street, first), used);
             if let Lookup::Found(mut tags) = lookup {
                 for (key, value) in tags.iter_mut() {
                     if key == "addr:housenumber" {
-                        *value = range.clone();
+                        *value = housenumber.clone();
                     }
                 }
                 used.push(numbers);
@@ -1988,6 +2066,23 @@ impl<'a> Streets<'a> {
             used.extend([street, housenumber]);
             return lookup;
         }
+        // `ΛΑΜΙΑ - ΛΕΩΝΙΔΟΥ 9`, `28ης Οκτωβρίου (Πατησίων) 107`
+        // `Ε.Ο. Τρικάλων - Ιωαννίνων 156`, a road between two towns.
+        if matches!(found, Err(Lookup::NoStreet))
+            && street.contains(['-', '–'])
+            && let Ok(name) = self.find_greek_road(atp, street)
+        {
+            found = Ok(name);
+        }
+        if matches!(found, Err(Lookup::NoStreet)) && greek_rules(atp) {
+            for part in greek_street_parts(street) {
+                if let Ok(name) = self.find_street(atp, part) {
+                    self.counts.greek_part.fetch_add(1, Ordering::Relaxed);
+                    (found, street) = (Ok(name), part);
+                    break;
+                }
+            }
+        }
         // `401 Main St 200`, `2424 Main St SUITE`: a unit or floor
         // after the street, in the US and Canada; see [unit_tail].
         if matches!(found, Err(Lookup::NoStreet))
@@ -2123,7 +2218,7 @@ impl<'a> Streets<'a> {
     /// no such street nearby. Tried only once the whole name isn't a
     /// street, since some are, such as `Καραολή και Δημητρίου`.
     fn lookup_greek_corner(&self, atp: &Place, street: &str, housenumber: &str) -> Option<Lookup> {
-        if !in_country(atp, "GR") {
+        if !greek_rules(atp) {
             return None;
         }
         let (left, right) = [
@@ -2882,7 +2977,7 @@ impl<'a> Streets<'a> {
     /// First among the roads, then among OSM's addresses. See "Greece"
     /// in `docs/notes/2026-12-11-address-formats.md`.
     fn find_greek(&self, atp: &Place, street: &str) -> Result<&'a str, Lookup> {
-        if !in_country(atp, "GR") {
+        if !greek_rules(atp) {
             return Err(Lookup::NoStreet);
         }
         let Some(wanted) = greek_key(street) else {
@@ -2909,6 +3004,55 @@ impl<'a> Streets<'a> {
                 match Self::find_in_by(table, cell, same, alike, addresses) {
                     Ok(name) => {
                         self.counts.greek.fetch_add(1, Ordering::Relaxed);
+                        return Ok(name);
+                    }
+                    Err(Lookup::Ambiguous) => result = Err(Lookup::Ambiguous),
+                    Err(_) => {}
+                }
+            }
+            if result.is_err() && !matches!(result, Err(Lookup::NoStreet)) {
+                return result;
+            }
+        }
+        Err(Lookup::NoStreet)
+    }
+
+    /// The OSM name of the one road near `atp` in Greece that `road`, a
+    /// road between towns as an address on a road and kilometre names
+    /// it, is: `ΕΟ Καρδίτσας - Αθηνών` for `Εθνική Οδός Καρδίτσας -
+    /// Αθήνας`, `ΑΘΗΝΩΝ-ΘΕΣΣΑΛΟΝΙΚΗΣ` for `Αθήνα - Θεσσαλονίκη -
+    /// Εύζωνοι`, `Π.Ε.Ο. Κορίνθου - Πατρών` for `Παλαιά Εθνική Οδός
+    /// Πατρών - Κορίνθου`; see [greek_road_key]. As in
+    /// [Self::find_greek], first the names with the same towns, then
+    /// those with more; first among the roads, then among OSM's
+    /// addresses.
+    fn find_greek_road(&self, atp: &Place, road: &str) -> Result<&'a str, Lookup> {
+        if !greek_rules(atp) {
+            return Err(Lookup::NoStreet);
+        }
+        let Some(wanted) = greek_road_key(road) else {
+            return Err(Lookup::NoStreet);
+        };
+        let cell = CellID(atp.s2_cell_id);
+        let alike = |a: &str, b: &str| match (greek_road_key(a), greek_road_key(b)) {
+            (Some(a), Some(b)) => same_greek_road(&a, &b),
+            _ => false,
+        };
+        let strict =
+            |name: &str| greek_road_key(name).is_some_and(|k| same_greek_road(&wanted, &k));
+        let within =
+            |name: &str| greek_road_key(name).is_some_and(|k| greek_road_within(&wanted, &k));
+        let tiers: [&dyn Fn(&str) -> bool; 2] = [&strict, &within];
+        for same in tiers {
+            let mut result = Err(Lookup::NoStreet);
+            for (table, addresses) in [
+                (self.table.as_ref(), self.addr_streets.as_ref()),
+                (self.addr_streets.as_ref(), None),
+            ] {
+                let Some(table) = table else { continue };
+                match Self::find_in_by(table, cell, same, alike, addresses) {
+                    Ok(name) => {
+                        self.counts.greek_road.fetch_add(1, Ordering::Relaxed);
                         return Ok(name);
                     }
                     Err(Lookup::Ambiguous) => result = Err(Lookup::Ambiguous),
@@ -3537,12 +3681,15 @@ impl<'a> Streets<'a> {
             by_name = Some(candidate.name);
         }
         let is_ref = |name: &str| wanted_refs.contains(&ref_key(name));
-        let road = by_name.or_else(|| {
-            by_ref
-                .into_iter()
-                .max_by(|(a, m), (b, n)| (!is_ref(a), m, b).cmp(&(!is_ref(b), n, a)))
-                .map(|(name, _)| name)
-        });
+        let written = road;
+        let road = by_name
+            .or_else(|| {
+                by_ref
+                    .into_iter()
+                    .max_by(|(a, m), (b, n)| (!is_ref(a), m, b).cmp(&(!is_ref(b), n, a)))
+                    .map(|(name, _)| name)
+            })
+            .or_else(|| self.find_greek_road(atp, written).ok());
         match road {
             Some(name) => {
                 // `Carretera de Cádiz` also gets `addr:street:ref=N-340`,
@@ -3803,6 +3950,104 @@ impl<'a> Streets<'a> {
                     used.push(text);
                     tags.push(("addr:floor".to_string(), floor));
                 }
+            }
+        }
+        tags.sort();
+        Some(Lookup::Found(tags))
+    }
+
+    /// The address of `atp` in Korea from its one-line address `line`,
+    /// if written in Hangul, as in `경기도 안산시 단원구 선부로 223 101호`:
+    /// `addr:street` as OSM spells the road (`선부로`), `addr:housenumber`
+    /// as the building number (`223`, `13-8`), and `addr:floor` (`1`,
+    /// `B1`) for a floor right after it, unless ATP gives one; see
+    /// [korean_addresses]. Of several roads with a number in the line,
+    /// the first that OSM has nearby. Without `line`, the road in ATP's
+    /// own `addr:street`, as in `서초구 효령로 55길` and `65`.
+    /// [Lookup::NoStreet] if OSM has none of the roads nearby,
+    /// [Lookup::Unsplit] if the line has no road with a number, as a
+    /// lot-number address (`신천동 712-7`); `None` if the line isn't in
+    /// Hangul, so that English lines (`86, Sindo 3-gil`) are split as
+    /// elsewhere.
+    fn lookup_korean<'p>(
+        &self,
+        line: Option<&'p str>,
+        atp: &'p Place,
+        used: &mut Vec<&'p str>,
+    ) -> Option<Lookup> {
+        let c = &self.counts;
+        let tag = |key: &str| {
+            atp.tags
+                .iter()
+                .find(|(k, v)| k == key && !v.trim().is_empty())
+                .map(|(_, v)| v.trim())
+        };
+        // `서초구 효령로 55길` and `65`, apart.
+        let joined;
+        let (text, from_line) = match line {
+            Some(line) => (line, true),
+            None => {
+                let (street, number) = (tag("addr:street")?, tag("addr:housenumber")?);
+                joined = format!("{street} {number}");
+                (joined.as_str(), false)
+            }
+        };
+        if !has_hangul(text) {
+            return None;
+        }
+        let addresses = korean_addresses(text);
+        if addresses.is_empty() {
+            c.korea_unsplit.fetch_add(1, Ordering::Relaxed);
+            return Some(Lookup::Unsplit);
+        }
+        let mut ambiguous = false;
+        let found = addresses.iter().find_map(|address| {
+            let mut names = vec![address.road.as_str()];
+            if address.road_text != address.road {
+                names.push(address.road_text);
+            }
+            names
+                .into_iter()
+                .find_map(|name| match self.find_street(atp, name) {
+                    Ok(street) => Some((address, street)),
+                    Err(Lookup::Ambiguous) => {
+                        ambiguous = true;
+                        None
+                    }
+                    Err(_) => None,
+                })
+        });
+        let Some((address, street)) = found else {
+            if ambiguous {
+                return Some(Lookup::Ambiguous);
+            }
+            c.korea_no_street.fetch_add(1, Ordering::Relaxed);
+            return Some(Lookup::NoStreet);
+        };
+        c.korea_found.fetch_add(1, Ordering::Relaxed);
+        let mut tags = vec![
+            ("addr:housenumber".to_string(), address.housenumber.clone()),
+            ("addr:street".to_string(), street.to_string()),
+        ];
+        let mut parts = vec![address.road_text, address.number_text];
+        if let (Some(floor), Some(floor_text)) = (&address.floor, address.floor_text) {
+            match tag("addr:floor") {
+                Some(given) if given.eq_ignore_ascii_case(floor) => parts.push(floor_text),
+                Some(_) => {}
+                None => {
+                    c.korea_floor.fetch_add(1, Ordering::Relaxed);
+                    parts.push(floor_text);
+                    tags.push(("addr:floor".to_string(), floor.clone()));
+                }
+            }
+        }
+        if from_line && let Some(line) = line {
+            // The parts are slices of `line`; take them again with its
+            // lifetime.
+            let base = text.as_ptr() as usize;
+            for part in parts {
+                let at = part.as_ptr() as usize - base;
+                used.push(&line[at..at + part.len()]);
             }
         }
         tags.sort();
@@ -4101,6 +4346,8 @@ impl<'a> Streets<'a> {
             portuguese_road = get(&c.portuguese_road),
             greek = get(&c.greek),
             greek_corner = get(&c.greek_corner),
+            greek_road = get(&c.greek_road),
+            greek_part = get(&c.greek_part),
             loose = get(&c.loose),
             unit_tail = get(&c.unit_tail),
             direction_differs = get(&c.direction_differs),
@@ -4174,6 +4421,10 @@ impl<'a> Streets<'a> {
             taiwan_district = get(&c.taiwan_district),
             taiwan_hamlet = get(&c.taiwan_hamlet),
             taiwan_neighbourhood = get(&c.taiwan_neighbourhood),
+            korea_found = get(&c.korea_found),
+            korea_floor = get(&c.korea_floor),
+            korea_no_street = get(&c.korea_no_street),
+            korea_unsplit = get(&c.korea_unsplit),
             japan_no_numbers = get(&c.japan_no_numbers),
             japan_no_district = get(&c.japan_no_district),
             japan_found_short = get(&c.japan_found_short),
@@ -4349,6 +4600,12 @@ fn split(atp: &Place) -> Result<(Parts<'_>, Option<&str>), Lookup> {
         {
             return Ok((Parts::Street(s, housenumber), None));
         }
+        // `Ν.Ε.Ο Αθηνών - Πατρών` and `80ο χλμ`: a road and kilometre.
+        if greek_rules(atp)
+            && let Some(km) = greek_km_number(housenumber)
+        {
+            return Ok((Parts::Milestone(street, km, false, None, None), None));
+        }
         return Ok((Parts::Street(street, housenumber), None));
     }
     let line = one_line(atp).ok_or(Lookup::NoAddress)?;
@@ -4372,6 +4629,26 @@ fn split(atp: &Place) -> Result<(Parts<'_>, Option<&str>), Lookup> {
         && let Some((road, housenumber)) = numbered_road(line)
     {
         return Ok((Parts::Street(road, housenumber), Some(line)));
+    }
+    // `5ο χλμ ΕΟ Καρδίτσας - Αθηνών`, which would otherwise split as
+    // the street `ο χλμ ΕΟ Καρδίτσας - Αθηνών` and the house number `5`.
+    if greek_rules(atp)
+        && let Some((road, km)) = split_greek_milestone(line)
+    {
+        return Ok((Parts::Milestone(road, km, false, None, None), Some(line)));
+    }
+    // `ΛΕΡΟΥ 9 ΠΕΡΙΣΤΕΡΙ`, `Αγίου Γεωργίου 9 και Σπάρτης`, `ΚΑΡΑΜΑΝΛΗ146`,
+    // which the general rules leave unsplit or take for a corner.
+    if greek_rules(atp)
+        && let Some((street, housenumber)) = split_greek_line(line)
+    {
+        let general = split_street_address(line);
+        let glued = street.len() + housenumber.len() == line.trim().len();
+        if matches!(general, SplitAddress::Unsplit)
+            || (glued && matches!(general, SplitAddress::Crossing(_)))
+        {
+            return Ok((Parts::Street(street, housenumber), Some(line)));
+        }
     }
     let mut parts = split_line(line)?;
     // `RODOVIA BR 101 KM 116, N. 3200`
@@ -4482,6 +4759,13 @@ fn in_country(atp: &Place, code: &str) -> bool {
             country(ll.lng.deg(), ll.lat.deg()).is_some_and(|c| c.code() == code)
         }
     }
+}
+
+/// Whether the rules for Greek addresses apply to `atp`: whether it is
+/// in Greece, by its `addr:country` or else by its location. See
+/// "Greece" in `docs/notes/2026-12-11-address-formats.md`.
+fn greek_rules(atp: &Place) -> bool {
+    in_country(atp, "GR") || in_country(atp, "CY")
 }
 
 /// Whether `atp` is in Brazil or Portugal, by its `addr:country` or
@@ -5772,6 +6056,24 @@ mod tests {
                     (lat, lng, "Σοφοκλέους", "Σοφοκλέους"),
                     (lat, lng, "Βικέλα", "Βικέλα"),
                     (lat, lng, "Πάροδος Ούλαφ Πάλμε", "Πάροδος Ούλαφ Πάλμε"),
+                    (lat, lng, "Λέρου", "Λέρου"),
+                    (lat, lng, "Αγίου Γεωργίου", "Αγίου Γεωργίου"),
+                    (lat, lng, "Σπάρτης", "Σπάρτης"),
+                    (lat, lng, "Λεωνίδου", "Λεωνίδου"),
+                    (lat, lng, "Πατησίων", "Πατησίων"),
+                    (lat, lng, "Κωνσταντίνου Καραμανλή", "Κωνσταντίνου Καραμανλή"),
+                    (
+                        lat,
+                        lng,
+                        "Εθνική Οδός Καρδίτσας - Αθήνας",
+                        "Εθνική Οδός Καρδίτσας - Αθήνας",
+                    ),
+                    (
+                        lat,
+                        lng,
+                        "Αθήνα - Θεσσαλονίκη - Εύζωνοι",
+                        "Αθήνα - Θεσσαλονίκη - Εύζωνοι",
+                    ),
                 ],
             )),
             None,
@@ -5821,13 +6123,67 @@ mod tests {
             ])
         );
         assert_eq!(streets.counts.greek_corner.load(Ordering::Relaxed), 2);
-        // Not outside Greece.
-        let elsewhere = streets.lookup(&place(
+
+        // https://github.com/brawer/osmdiffs/issues/1311
+        let milestone =
+            |km: &str, street: &str| tags(&[("addr:milestone", km), ("addr:street", street)]);
+        assert_eq!(
+            lookup("5ο χλμ ΕΟ Καρδίτσας - Αθηνών"),
+            milestone("5", "Εθνική Οδός Καρδίτσας - Αθήνας")
+        );
+        assert_eq!(
+            lookup("110 ΧΛΜ ΑΘΗΝΩΝ-ΘΕΣΣΑΛΟΝΙΚΗΣ"),
+            milestone("110", "Αθήνα - Θεσσαλονίκη - Εύζωνοι")
+        );
+        assert_eq!(
+            lookup("Nat.Road Karditsas-Athinon 5th km."),
+            milestone("5", "Εθνική Οδός Καρδίτσας - Αθήνας")
+        );
+        assert_eq!(streets.counts.greek_road.load(Ordering::Relaxed), 3);
+        // `addr:street` and `addr:housenumber` apart.
+        let apart = streets.lookup(&place(
             lat,
             lng,
-            &[("addr:street", "Εγνατίας 156"), ("addr:country", "CY")],
+            &[
+                ("addr:street", "Ε.Ο. Καρδίτσας - Αθηνών"),
+                ("addr:housenumber", "4,5 χλμ"),
+                ("addr:country", "GR"),
+            ],
         ));
-        assert_eq!(elsewhere, Lookup::NoStreet);
+        assert_eq!(apart, milestone("4.5", "Εθνική Οδός Καρδίτσας - Αθήνας"));
+        // A town after the house number, a corner after it, and a
+        // number glued to the street.
+        assert_eq!(lookup("ΛΕΡΟΥ 9 ΠΕΡΙΣΤΕΡΙ"), found("9", "Λέρου"));
+        assert_eq!(
+            lookup("Αγίου Γεωργίου 9 και Σπάρτης"),
+            tags(&[
+                ("addr:housenumber", "9"),
+                ("addr:street", "Αγίου Γεωργίου"),
+                ("addr:street:corner", "Σπάρτης"),
+            ])
+        );
+        assert_eq!(
+            lookup("ΚΩΝ/ΝΟΥ ΚΑΡΑΜΑΝΛΗ146"),
+            found("146", "Κωνσταντίνου Καραμανλή")
+        );
+        // A town before the street, and the street's other name in
+        // brackets.
+        assert_eq!(lookup("ΛΑΜΙΑ - ΛΕΩΝΙΔΟΥ 9"), found("9", "Λεωνίδου"));
+        assert_eq!(
+            lookup("28ης Οκτωβρίου (Πατησίων) 107"),
+            found("107", "Πατησίων")
+        );
+
+        // Cyprus writes its addresses the same way, but Turkey doesn't.
+        let lookup_in = |country: &str| {
+            streets.lookup(&place(
+                lat,
+                lng,
+                &[("addr:street", "Εγνατίας 156"), ("addr:country", country)],
+            ))
+        };
+        assert_eq!(lookup_in("CY"), found("156", "Εγνατία"));
+        assert_eq!(lookup_in("TR"), Lookup::NoStreet);
     }
 
     #[test]
@@ -6040,6 +6396,115 @@ mod tests {
         assert_eq!(get(&c.neighbourhood_unknown), 1);
         assert_eq!(get(&c.osm_same_neighbourhood), 1);
         assert_eq!(get(&c.osm_other_neighbourhood), 1);
+    }
+
+    #[test]
+    fn test_korean() {
+        let dir = tempfile::tempdir().unwrap();
+        // Gangnam, Seoul.
+        let (lat, lng) = (37.50, 127.03);
+        let streets = Streets::new(
+            Some(table_at(
+                dir.path(),
+                "streets.table",
+                &[
+                    (lat, lng, "선부로", "선부로"),
+                    (lat, lng, "효령로55길", "효령로55길"),
+                    (lat, lng, "고양시청로", "고양시청로"),
+                    (lat, lng, "1100로", "1100로"),
+                    // Too far away.
+                    (lat + 0.1, lng, "반포대로", "반포대로"),
+                ],
+            )),
+            None,
+        );
+        let address = |atp: &[(&str, &str)]| {
+            let mut tags = vec![("addr:country", "KR")];
+            tags.extend_from_slice(atp);
+            let p = place(lat, lng, &tags);
+            streets
+                .address(&p, None::<std::iter::Empty<(&str, &str)>>)
+                .map(|a| {
+                    (
+                        a.tags,
+                        a.unparsed.into_iter().map(|u| u.text).collect::<Vec<_>>(),
+                    )
+                })
+        };
+        let tags = |found: &[(&str, &str)]| {
+            found
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect::<Vec<_>>()
+        };
+        let (found, unparsed) =
+            address(&[("addr:full", "경기도 안산시 단원구 선부로 223 1층 101호")]).unwrap();
+        assert_eq!(
+            found,
+            tags(&[
+                ("addr:floor", "1"),
+                ("addr:housenumber", "223"),
+                ("addr:street", "선부로"),
+            ])
+        );
+        // Without admin units nearby in this test, the province, city
+        // and district stay unparsed, and so does the unit.
+        assert_eq!(unparsed, ["경기도 안산시 단원구", "101호"]);
+        // A space before the side road's number.
+        let (found, _) = address(&[("addr:full", "서울특별시 서초구 효령로 55길 65")]).unwrap();
+        assert_eq!(
+            found,
+            tags(&[("addr:housenumber", "65"), ("addr:street", "효령로55길")])
+        );
+        // The same apart, as Mercedes-Benz gives it.
+        let (found, _) = address(&[
+            ("addr:street", "서초구 효령로 55길"),
+            ("addr:housenumber", "65"),
+        ])
+        .unwrap();
+        assert_eq!(
+            found,
+            tags(&[("addr:housenumber", "65"), ("addr:street", "효령로55길")])
+        );
+        let (found, unparsed) = address(&[(
+            "addr:full",
+            "경기 고양시 덕양구 고양시청로 13-8 (주교동, 원광빌딩)",
+        )])
+        .unwrap();
+        assert_eq!(
+            found,
+            tags(&[("addr:housenumber", "13-8"), ("addr:street", "고양시청로")])
+        );
+        assert_eq!(unparsed, ["경기 고양시 덕양구", "주교동", "원광빌딩"]);
+        // ATP's own floor wins.
+        let (found, _) = address(&[
+            ("addr:full", "제주특별자치도 제주시 1100로 3348 지하1층"),
+            ("addr:floor", "2"),
+        ])
+        .unwrap();
+        assert_eq!(
+            found,
+            tags(&[("addr:housenumber", "3348"), ("addr:street", "1100로")])
+        );
+        // Not nearby, a lot number, and a fused floor.
+        assert_eq!(
+            address(&[("addr:full", "서울특별시 서초구 반포대로 58")]),
+            None
+        );
+        assert_eq!(
+            address(&[("addr:full", "경기도 시흥시 신천동 712-7")]),
+            None
+        );
+        assert_eq!(
+            address(&[("addr:full", "경기도 안산시 단원구 선부로 2231층")]),
+            None
+        );
+        let c = &streets.counts;
+        let get = |a: &AtomicU64| a.load(Ordering::Relaxed);
+        assert_eq!(get(&c.korea_found), 5);
+        assert_eq!(get(&c.korea_floor), 1);
+        assert_eq!(get(&c.korea_no_street), 1);
+        assert_eq!(get(&c.korea_unsplit), 2);
     }
 
     #[test]
@@ -6955,6 +7420,100 @@ mod tests {
         assert_eq!(c.line_clean.load(Ordering::Relaxed), 6);
         assert_eq!(c.line_unparsed.load(Ordering::Relaxed), 6);
         assert_eq!(c.unit.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn test_unparsed_old_province_codes() -> anyhow::Result<()> {
+        use crate::tables::{AdminTableWriter, NameKind, NewAdminUnit};
+        let dir = tempfile::tempdir()?;
+        // Rouyn-Noranda, Québec; and Oslo for a feature outside Canada.
+        let (lat, lng) = (48.24, -79.02);
+        let (olat, olng) = (59.91, 10.75);
+        let path = dir.path().join("admin.table");
+        let mut writer = AdminTableWriter::create(&path, MATCH_KEY_VERSION)?;
+        for (id, lat, lng, name, code) in [
+            (1, lat, lng, "Québec", "QC"),
+            (2, olat, olng, "Quebec", "QC"),
+        ] {
+            let cell = CellID::from(s2::latlng::LatLng::from_degrees(lat, lng)).parent(10);
+            writer.add(&NewAdminUnit {
+                feature_id: id,
+                kind: "admin_level=4",
+                name,
+                reference: Some(code),
+                localized: &[],
+                keys: &[
+                    (&match_key(name), NameKind::Current, name),
+                    (&match_key(code), NameKind::Current, code),
+                ],
+                wikidata_id: None,
+                iso3166_1: None,
+                iso3166_2: None,
+                claimed_by: &[],
+                geometry: &geo::MultiPolygon::new(vec![geo::Polygon::new(
+                    geo::LineString::from(vec![
+                        (lng - 0.01, lat - 0.01),
+                        (lng + 0.01, lat - 0.01),
+                        (lng + 0.01, lat + 0.01),
+                        (lng - 0.01, lat + 0.01),
+                        (lng - 0.01, lat - 0.01),
+                    ]),
+                    vec![],
+                )]),
+                covering: &[(cell, false)],
+            })?;
+        }
+        let streets = Streets::new(
+            Some(table(
+                dir.path(),
+                &[
+                    (lat, lng, "Avenue Principale", "Avenue Principale"),
+                    (olat, olng, "Avenue Principale", "Avenue Principale"),
+                ],
+            )),
+            None,
+        )
+        .with_admin(Some(writer.finish()?));
+        let unparsed = |lat, lng, line| {
+            let address = streets.address(
+                &place(lat, lng, &[("addr:full", line)]),
+                None::<std::iter::Empty<_>>,
+            );
+            address
+                .expect("found")
+                .unparsed
+                .into_iter()
+                .map(|u| u.text)
+                .collect::<Vec<_>>()
+        };
+        let none: Vec<String> = Vec::new();
+        // As `td_bank` writes its lines in Québec.
+        assert_eq!(
+            unparsed(lat, lng, "130 AV PRINCIPALE, ROUYN NORANDA, QC"),
+            ["ROUYN NORANDA"]
+        );
+        assert_eq!(unparsed(lat, lng, "130 AV PRINCIPALE, PQ"), none);
+        assert_eq!(unparsed(lat, lng, "130 AV PRINCIPALE, P.Q."), none);
+        // Not outside Canada, and not for another province.
+        assert_eq!(unparsed(olat, olng, "130 AV PRINCIPALE, PQ"), ["PQ"]);
+        assert_eq!(unparsed(lat, lng, "130 AV PRINCIPALE, OT"), ["OT"]);
+        // With the code of today in ATP's own tags, as `gong_cha` gives
+        // `addr:state=ON`.
+        let with_state = |line, state| {
+            streets
+                .address(
+                    &place(lat, lng, &[("addr:full", line), ("addr:state", state)]),
+                    None::<std::iter::Empty<_>>,
+                )
+                .expect("found")
+                .unparsed
+                .into_iter()
+                .map(|u| u.text)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(with_state("130 AV PRINCIPALE, OT", "ON"), none);
+        assert_eq!(with_state("130 AV PRINCIPALE, OT", "QC"), ["OT"]);
+        Ok(())
     }
 
     #[test]
@@ -8286,6 +8845,10 @@ mod tests {
         );
         assert_eq!(
             lookup(lat, lng, "7 et 9 Rue Jean Mermoz"),
+            found("Rue Jean Mermoz", "7;9")
+        );
+        assert_eq!(
+            lookup(lat, lng, "7 à 9 Rue Jean Mermoz"),
             found("Rue Jean Mermoz", "7-9")
         );
         let street_only = |street: &str| tags(&[("addr:street", street)]);
@@ -8311,7 +8874,7 @@ mod tests {
         assert_eq!(c.french_tail.load(Ordering::Relaxed), 1);
         assert_eq!(c.french_letter.load(Ordering::Relaxed), 1);
         assert_eq!(c.french_inside.load(Ordering::Relaxed), 1);
-        assert_eq!(c.french_several.load(Ordering::Relaxed), 1);
+        assert_eq!(c.french_several.load(Ordering::Relaxed), 2);
         assert_eq!(c.french_no_number.load(Ordering::Relaxed), 1);
         assert_eq!(c.french_untyped.load(Ordering::Relaxed), 1);
         assert_eq!(c.village.load(Ordering::Relaxed), 2);

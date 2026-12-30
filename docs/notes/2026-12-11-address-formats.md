@@ -2649,10 +2649,71 @@ Merrick Mall` (`Merrick Mall`, where the feature is on `Johnston
 Place`). Of the unflagged ones, 74 agree, and the 17 that don't are
 OSM's own spellings (`Madison`, `West 45th`, `Ridge Road West`).
 
-### Not yet handled
+### Hosts before the street (#1274)
 
-- **Mall and host-store names**, which could help `located_in`
-  rather than the address ([#1274](https://github.com/brawer/osmdiffs/issues/1274)).
+Many spiders write the store, mall or building that a business is in
+before the street: `amazon_locker_us` for the 8,801 of its 14,013
+lockers that it gives no `located_in` for (`Staples, 1129 Riverdale
+St`, `Fastrac 288, 4200 W HENRIETTA RD`), and mall tenants such as
+`spencers_ca_us`, `shoe_show_mega_us` and `talbots_ca_us` (`Oakdale
+Mall, 601-635 Harry L Drive, Suite 74`). In AllThePlaces' run of
+2026-12-26, about 8,700 lines of `amazon_locker_us` and 300 of
+`amazon_locker_ca` start this way, and about 4,000 lines of other
+spiders.
+
+#### The rule
+
+- A line in the US or Canada names a host before the street if its
+  first comma part is followed by a part that starts with a house
+  number and a word (`89 Union St`, `6-1440 Bank St`), and the first
+  part has a letter, doesn't start with a digit or `#`, and is no
+  unit, building, floor or post office box (`Unit 5, 1140 Richmond
+  Ave` is none) (`host_before_street` in `host.rs`). That part counts
+  as understood for `address.unparsed`.
+- If AllThePlaces gives no `located_in` or `located_in:wikidata`, and
+  the feature has no other host, the conflation looks for that host
+  in OSM as it does for `located_in`, within 300 m, under the new rule
+  `address_host` (`address_host` in `located_in.rs`). A store number
+  at the end is left out (`Fastrac 288`, `Family Dollar - 22398`).
+  The host must be a store or mall of a category that `located_in`
+  takes by name, and its `name` or `brand` must be the same as the
+  line's, but for a trailing `Market`, `Supermarket`, `Store` or
+  `Mall` on either side (`Whole Foods` is `Whole Foods Market`,
+  `Queens Center Mall` is `Queens Center`). Unlike `located_in`, no
+  other words may follow: a tax office in `Tops Plaza` is not in the
+  Tops supermarket, and an ice cream shop in `Great Neck` is not in
+  the `Great Neck Value Store`. A name that is the feature's own name
+  or brand, as in `Walgreens, 123 Main St` for a Walgreens, names no
+  host.
+
+#### Results
+
+We ran the pipeline before and after on New York (as for #1268) and
+Québec (both `download.openstreetmap.fr`, 30 December 2026), with the
+ATP features of run 2026-12-26 in their bounding boxes:
+
+| | New York before | after | Québec before | after |
+|---|---:|---:|---:|---:|
+| `located_in` | 6,908 | 6,988 | 1,295 | 1,298 |
+| `missing_in_osm` | 120,005 | 119,925 | 18,828 | 18,825 |
+| `same` | 28,174 | 28,174 | 9,625 | 9,625 |
+| lines with something unparsed | 1,546 | 922 | 386 | 272 |
+
+In New York, 80 features that were `missing_in_osm` are now
+`located_in` their host, most of them Amazon lockers in Staples,
+Family Dollar, Fastrac and Cumberland Farms stores, and mall tenants
+in their mall; 16 features that the `mall` rule had put in the mall
+around them have the same host by `address_host` now. We checked all
+96 by hand, and each host is the one the line names. No `same` match
+changed. An earlier version that compared names as `located_in` does
+gave 10 more, which were wrong: `Tops Plaza` in `Tops`, `Price
+Chopper Plaza` in `Price Chopper`, `Great Neck` in `Great Neck Value
+Store`.
+
+Most of the New York lines that are now clean have a host that OSM
+doesn't have nearby, or a host that is no store: universities, public
+housing (`NYCHA, 3547 NOSTRAND AVENUE`), libraries (`worldcat`), and
+shopping centres that OSM doesn't map as `shop=mall`.
 
 ### Units without a unit word, buildings and floor names (#1272)
 
@@ -2848,9 +2909,23 @@ Saint-Catherine Est`, a misspelling; and `5005 Jean Talon Est` is
 found, as `Buffalo Run` for `Buffalo Run Boulevard` and `St Albert
 Road` for `St. Albert Trail`, whose `name:fr` is `Chemin St. Albert`.
 
+### Old province codes (#1274)
+
+`td_bank` writes Québec's old code `PQ` in 123 lines (`130 AV
+PRINCIPALE, ROUYN NORANDA, PQ, J9X4P5`), and `gong_cha` writes `OT`
+for Ontario in 36 (`1918 Queen street E, Toronto, M4L1H5, Toronto, OT
+M4L1H5, Canada`). In Canada, `PQ`, `NF` (Newfoundland's code before
+2001) and `OT` now count as understood if the province around the
+feature has the code of today (`QC`, `NL`, `ON`) as its `ref`, or if
+AllThePlaces gives that code in `addr:state` or `addr:province`. On
+Québec, the `td_bank` lines with `PQ` that have something unparsed
+went from 109 to 23; what is left are city names that OSM writes
+otherwise (`STE-FOY`, `ST HUBERT`). Three `td_bank` branches in
+Gatineau, Aylmer and Buckingham give `addr:state=ON`, but are in
+Québec.
+
 ### Not yet handled
 
-- **`PQ`** for `QC` ([#1274](https://github.com/brawer/osmdiffs/issues/1274)).
 - **Post boxes** (`Box 300`, `P.O. Box 26`), which aren't for OSM but
   could count as understood ([#1274](https://github.com/brawer/osmdiffs/issues/1274)).
 - Streets that only OSM's own `addr:street` names are now found, as
@@ -3692,14 +3767,30 @@ change:
   Commercial Arcades`, `PARC LANN`). So these are left alone.
 - **Two house numbers** joined with `et`, `à`, `au`, `&`, a comma or
   a space (`19 et 21 rue du Mont Valérien`, `7 à 9 Rue Amélie
-  Evrard`, `20 22 avenue Roger Salengro`) give a range, `19-21`, as
-  `19-21 rue …` already did: 76 lines in Île-de-France and 8 in
-  Brittany. The second number must be larger, by at most 20, and
-  neither may have `bis` or `ter`. Of the nearest OSM addresses
-  within 60 m, 51 of the 63 in Île-de-France are on the same street.
-  Where `19-21` was already split, OSM's addresses nearby mostly have
-  `19` and `21` apart, and a few `19-21`; we kept the range, as
-  before.
+  Evrard`, `20 22 avenue Roger Salengro`) give both numbers: 76 lines
+  in Île-de-France and 8 in Brittany. The second number must be
+  larger, by at most 20, and neither may have `bis` or `ter`. Of the
+  nearest OSM addresses within 60 m, 51 of the 63 in Île-de-France
+  are on the same street. `et`, `&` (*and*) and a comma name both
+  numbers, and give a list, `19;21` and `33;35`, as the Portuguese
+  `828 e 840` gives `828;840`. `à`, `au` (*to*) and a space give a
+  range, `7-9` and `20-22`, as `19-21 rue …` already did. At first,
+  all of them gave a range (#1399). In the ATP run of 26 December, we
+  looked at OSM's addresses within 150 m on the same street for the
+  French lines with two numbers, using OSM's address nodes in France. Where
+  OSM has both numbers in one address, it has a range for 16 of the
+  lines with a space and none of them a list; for `et`, 2 a range
+  and 3 a list; for `&`, 2 a range; for a comma, 1 a list. Mostly,
+  though, OSM has the two numbers apart: for 14 of the 39 `et` lines
+  with an address nearby, and 32 of the 74 space lines. Across
+  France, OSM writes two numbers in one address about as often with
+  `;` as with `-`: 1,706 and 1,949 when they are two apart, 313 and
+  586 when further. So OSM doesn't settle it, and the words do: `19
+  et 21` is two numbers. When they are two apart, as for nearly all
+  of these lines, a list and a range name the same houses. When
+  further apart, as in `2 et 8`, OSM nearby had the numbers in
+  between as addresses of their own for both such lines, which a
+  range would have taken in. Nearly all comma lines are two apart.
 - **A dot after the number** (`632. AVENUE DE PROVENCE`, `98. AVENUE
   DU 18 JUIN 1940`, as Caisse d'Épargne writes them) splits as the
   Greek `96. LAVRIOU Ave.` did, with a French street type after the
@@ -3788,8 +3879,31 @@ Greece had their street found. AllThePlaces writes them in a few ways:
   & Βικέλα 1`, `Αιόλου 93 & Σοφοκλέους`. Some streets have `&` in
   their name: `Καραολή & Δημητρίου`.
 - **A kilometre on a road**: `5ο χλμ ΕΟ Καρδίτσας - Αθηνών` (5th
-  km of the national road), `2ο ΧΛΜ ΓΙΑΝΝΙΤΣΩΝ-ΘΕΣΣΑΛΟΝΙΚΗ`; see "Not
-  yet handled".
+  km of the national road), `2ο ΧΛΜ ΓΙΑΝΝΙΤΣΩΝ-ΘΕΣΣΑΛΟΝΙΚΗ`, `17o χλμ.
+  Λεωφόρος Λαυρίου`, `Λεωφόρος Κ. Καραμανλή 4ο χλμ.`, `12 Xlm
+  Eth.Odoy Thes/Nikis-Edessas`, `5th Km Nat.Road Karditsas-Athinon`,
+  or the road in `addr:street` and `80ο χλμ` in `addr:housenumber`.
+  The road is a pair of towns, in the genitive, often after `Ε.Ο.`
+  (national road), `Π.Ε.Ο.` (old national road), `Ν.Ε.Ο.` (new
+  national road) or `Επαρχ. Οδός` (provincial road). OSM names such
+  roads by the towns of their section, in either order and often in
+  the nominative (`Θεσσαλονίκη - Νέα Μουδανιά`, `Αθήνα - Θεσσαλονίκη -
+  Εύζωνοι`), and puts the kilometre in many places: of the 333
+  features in the Greece extract below with a kilometre in an `addr:*`
+  tag, 105 have the whole line in `addr:street` (`8ο χλμ ΕΟ Κατερίνης
+  Θεσσαλονίκης`), 84 in `addr:place`, 74 the road in `addr:street` and
+  `4ο χλμ` in `addr:housenumber`, 24 the number in `addr:housenumber`
+  and `χλμ` or `km` in `addr:unit`, and 32 have `addr:milestone`, 22 of
+  them with the whole line in it.
+- **A town after the house number**, without a comma: `ΛΕΡΟΥ 9
+  ΠΕΡΙΣΤΕΡΙ`, `Μητροπόλεως 12 Θεσσαλονίκη 546 24`, mostly from
+  `masoutis_gr`; or **before the street**, with a dash: `ΛΑΜΙΑ -
+  ΛΕΩΝΙΔΟΥ 9`.
+- **Notes in brackets**, often the street's other name: `28ης
+  Οκτωβρίου (Πατησίων) 107`, `Λ ΑΘΗΝΩΝ (ΚΑΒΑΛΑΣ) 292`.
+- **Cyprus** writes its addresses the same way, and OSM Cyprus names
+  many streets in Latin letters: `Leoforos Spyrou Kyprianou` for
+  `Σπύρου Κυπριανού 5`.
 
 ### The rules
 
@@ -3805,8 +3919,8 @@ Greece had their street found. AllThePlaces writes them in a few ways:
   type: `96. LAVRIOU Ave.` gives `LAVRIOU Ave.` and `96`
   (`split_dotted_number_first`). The type must be there, so that
   dates (`1. Mai`) don't pass.
-- **Greek names.** Only in Greece (by `addr:country`, or else by
-  location), if no street of the name is found otherwise,
+- **Greek names.** Only in Greece and Cyprus (by `addr:country`, or
+  else by location), if no street of the name is found otherwise,
   `find_greek` in `src/pipeline/conflate/address.rs` compares names
   word by word (`src/matchers/address/greek.rs`): each word in Latin
   letters, in one spelling for the many (`ου`, `ou` and `u` as `u`;
@@ -3830,7 +3944,7 @@ Greece had their street found. AllThePlaces writes them in a few ways:
   `Λεωφόρος Κηφισίας` and `Κηφισίας`; of these, the spelling of OSM's
   addresses nearby wins, as in "Germany, Austria and Switzerland".
   Counted as `greek` in `conflate.address: street lookups`.
-- **Corners.** Only in Greece, if the street isn't found as a whole,
+- **Corners.** Only in Greece and Cyprus, if the street isn't found as a whole,
   `lookup_greek_corner` splits it at `&` or `και`. With a number on
   both streets, the address is on the first; with one number, on the
   street it follows: `Ηρώων Πολυτεχνείου 59 & Γλάδστωνος 2` gives
@@ -3840,6 +3954,47 @@ Greece had their street found. AllThePlaces writes them in a few ways:
   in the sample below, the nearest OSM address is on our
   `addr:street` for 177 and on our `addr:street:corner` for 41.
   Counted as `greek_corner`.
+
+- **Kilometres** (#1311). In Greece and Cyprus, a number, maybe an
+  ordinal (`5ο`, `17o`, `5th`), then `χλμ`, `χιλ`, `ΧΜ`, `Χιλιόμετρο`,
+  `Xlm` or `km`, gives a road and kilometre (`split_greek_milestone` in
+  `src/matchers/address/milestone.rs`): the road after it, up to a
+  comma or bracket, or else the one before the number. `41, 5 KM`
+  is 41.5, but `10, 2ND KM` is 2. A road with `&` or `και` is a
+  corner, and goes to the rules above. With the road in `addr:street`,
+  an `addr:housenumber` such as `80ο χλμ` or `5th km.` gives the same.
+  The road is looked up as other roads with kilometres are (see
+  "Roads and kilometres"), and then, if not found, by its towns
+  (`find_greek_road`, `greek_road_key` in `greek.rs`): without road
+  types and acronyms (`Ε.Ο.`, `Εθνικής Οδού`, `Επ. Οδ.`, `Λεωφ.`,
+  `N.R.`, `Nat.Road`), each word in Latin letters as for "Greek
+  names" and without its case ending (`Αθηνών` and `Αθήνα` give
+  `athin`, `Ιωαννίνων` and `Ιωάννινα` `ioannin`), in any order. First
+  the roads with the same towns, and both or neither old (`Π.Ε.Ο.`,
+  `Παλαιά`, `Old`); then those with more towns (`Αθηνών -
+  Θεσσαλονίκης` on `Αθήνα - Θεσσαλονίκη - Εύζωνοι`), old or not, since
+  OSM rarely says which is the old road. The tags are the road in
+  `addr:street` and the kilometre in `addr:milestone`, as elsewhere,
+  since OSM Greece has no one way for them (see above). Counted as
+  `greek_road`. The same lookup by towns also serves a street with a
+  dash and a house number (`Ε.Ο. Τρικάλων - Ιωαννίνων 156`).
+- **A town or a corner after the house number.** In Greece and
+  Cyprus, a line that the general rules leave unsplit, with a street,
+  a house number (`9`, `62Α`), and words without digits after it, maybe
+  with a postcode (`546 24`), gives the street and the number
+  (`split_greek_line` in `greek.rs`); the town is left out. If these
+  words start with `&` or `και`, the line goes to the rules of
+  corners: `Αγίου Γεωργίου 9 και Σπάρτης` gives `Αγίου Γεωργίου`, `9`,
+  and `Σπάρτης` as `addr:street:corner`. A number glued to the street,
+  as in `ΚΩΝ/ΝΟΥ ΚΑΡΑΜΑΝΛΗ146`, is split off too.
+- **A town before the street, and notes in brackets.** In Greece and
+  Cyprus, if a street isn't found, the lookup tries its part after a
+  town and a dash (`ΛΕΩΝΙΔΟΥ` for `ΛΑΜΙΑ - ΛΕΩΝΙΔΟΥ`, but not for `Λ.
+  ΑΘΗΝΩΝ - ΚΟΡΙΝΘΟΥ` or `Ε.Ο. Τρικάλων - Ιωαννίνων`, roads between
+  towns), then the street without a note in brackets at its end, then
+  the note (`28ης Οκτωβρίου` and `Πατησίων` for `28ης Οκτωβρίου
+  (Πατησίων)`); see `greek_street_parts`. Counted as `greek_part`.
+- **Cyprus.** All the Greek rules apply in Cyprus too.
 
 ### How we measured
 
@@ -3905,26 +4060,61 @@ comma (`ΛΕΡΟΥ 9 ΠΕΡΙΣΤΕΡΙ`, `ΠΑΥΛΟΥ ΧΑΡΙΣΗ 13 ΚΟΖΑ
 the street (`City Link Panepistimiou 9`), or OSM spells the street
 two ways in as many cells, which leaves our lookup ambiguous.
 
+### Kilometres, towns and Cyprus (#1311)
+
+Pipeline runs of `main` (0.10.2) and of the change, on the Greece and
+Cyprus extracts of geo2day.com with data up to 2026-12-29 and the
+AllThePlaces run `2026-12-19-13-33-01`, in a box around both. The
+sample is drawn as in "How we measured" above, with libpostal left
+out; the reference is OSM's nearest address.
+
+| | Greece `main` | Greece change | Cyprus `main` | Cyprus change |
+|---|---:|---:|---:|---:|
+| one-line addresses | 10,214 | 10,214 | 726 | 726 |
+| with a street found | 5,833 | 6,351 | 177 | 398 |
+| sampled | 2,483 | 2,483 | 131 | 131 |
+| right (street and house number as the reference) | 67.9% | 69.0% | 22.1% | 46.6% |
+| street as the reference | 73.0% | 74.5% | 23.7% | 48.9% |
+| house number as the reference | 82.7% | 84.2% | 36.6% | 71.8% |
+| another street | 15.9% | 16.4% | 14.5% | 26.7% |
+| no address | 9.9% | 7.7% | 61.8% | 24.4% |
+
+In both countries, no sampled line that `main` got right is wrong
+with the change. Of the 1,111 Greek lines with a kilometre, `main`
+found 54 and the change 449, with 395 gained and none lost; the 53
+that `main` had found it took the kilometre for the house number
+(`37 KM ATHINON-SOUNIOU AVE.` gave `37` on `Αθηνών - Σουνίου`), and
+they now have it in `addr:milestone`. The sample counts these lines
+as wrong, since the reference has a house number, but their street
+is mostly the reference's. `greek_road` found 392 roads and
+`greek_part` 12 streets in the whole Greek run.
+
+In Cyprus, most of the gain is from the Greek names, since OSM
+Cyprus names many streets in Latin letters (`Leoforos Spyrou
+Kyprianou`, `Kantaras`) that the lines write in Greek, or the other
+way round. Most lines with another street than the reference have
+the same street in the other script, as OSM Cyprus has both spellings
+in different places (`Θεσσαλονίκης` on the road, `Thessalonikis` on
+the address nearby); a few are wrong, such as `101 Paphos Street`
+on the motorway `Αυτοκινητόδρομος Λεμεσού - Πάφου`. Turkish lines in
+the north (`Ecevit Street 55` for `Ecevit Caddesi`) also gain, as
+`Street` and `Avenue` are dropped from both sides.
+
+Scripts: `address-greece-1311/` in the project files.
+
 ### Not yet handled
 
-- **Kilometres on roads**: `5ο χλμ ΕΟ Καρδίτσας - Αθηνών`, `2ο ΧΛΜ
-  ΓΙΑΝΝΙΤΣΩΝ-ΘΕΣΣΑΛΟΝΙΚΗ`, `17o χλμ. Λεωφόρος Λαυρίου`, about 1,200
-  of the lines not found, mostly fuel stations and car dealers. The
-  kilometre comes before the road, as an ordinal, and `Ε.Ο.` (national
-  road), `Π.Ε.Ο.` (old national road) and town pairs need matching
-  with OSM's road names; how OSM Greece tags these addresses
-  (`addr:milestone`, or the kilometre in `addr:housenumber`, as some
-  do) needs checking first.
-- **A town after the house number** without a comma: `ΛΕΡΟΥ 9
-  ΠΕΡΙΣΤΕΡΙ`, about 125 lines, mostly `masoutis_gr`.
-- **A town before the street** with a dash: `ΛΑΜΙΑ - ΛΕΩΝΙΔΟΥ 9`.
-- **Notes in brackets**: `28ης Οκτωβρίου (Πατησίων) 107`, `Λ ΑΘΗΝΩΝ
-  (ΚΑΒΑΛΑΣ) 292`, the street's other name, and `Ο.Τ. 51`, a city
-  block number.
-- **Cyprus** writes its addresses the same way, but wasn't measured;
-  the rules apply only in Greece for now.
-- Lines without a digit (2,717 of those not found), such as village
-  names or `ΛΙΜΕΝΑΣ ΧΕΡΣΟΝΗΣΟΥ`, have nothing to suggest.
+- **Roads that OSM names by another section**: the national road 5
+  is `Αντιρρίου - Ιωαννίνων` in OSM near Ioannina, where addresses
+  call it `Ε.Ο. Ιωαννίνων - Αθηνών`. Matching by `ref` (`ΕΟ5`) would
+  need a table of which towns each road joins. Of the 1,111 lines with
+  a kilometre in the Greece extract, 662 are still not found, mostly
+  for this reason or because the road has no name in OSM; some name
+  the towns in English (`Old National Road Athens-Thiva`).
+- **City blocks**: `28ης ΟΚΤΩΒΡΙΟΥ (ΟΤ.75)`, `Ο.Τ. 51`.
+- **Malls before the street**: `City Link Panepistimiou 9`.
+- Lines without a digit (village names, `ΛΙΜΕΝΑΣ ΧΕΡΣΟΝΗΣΟΥ`) have
+  nothing to suggest.
 
 ## Finland and Estonia
 
