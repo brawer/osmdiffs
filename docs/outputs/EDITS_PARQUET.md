@@ -32,7 +32,11 @@ these topics:
   *course spéciale* (`CS 60169`) and with its zone in Côte d'Ivoire,
   Benin, Burkina Faso and Togo (`01 BP 232`), and never for a private
   mailbox (`PMB`) in the US or Canada; only where OpenStreetMap has no
-  box in `contact:pobox`, `addr:postbox` or `addr:pobox`. A box that
+  box in `contact:pobox`, `addr:postbox` or `addr:pobox`. With the
+  box, the box's own `contact:postcode` where it differs from the
+  place's, such as a French CEDEX postcode, and for CEDEX the
+  `contact:city`, as `Aurillac Cedex`
+  ([#1414](https://github.com/brawer/osmdiffs/issues/1414)). A box that
   the spider gives to more than two of its places, such as the head
   office's, comes with the warning `shared_po_box`
   ([#1365](https://github.com/brawer/osmdiffs/issues/1365)).
@@ -278,7 +282,7 @@ editor should start the line as *edited*, with `new` filled in, and
 `false` if it should show the line as *different*, with the change's
 `reason`, for a mapper to decide
 ([#1175](https://github.com/brawer/osmdiffs/issues/1175)). For now,
-every change is approved except `needs_review`, `contact:pobox`, and
+every change is approved except `needs_review`, `contact:pobox` with the box's `contact:postcode` and `contact:city`, and
 some changes of the `address` topic: `object:*` tags outside Germany,
 and any tag on a feature that already has an address:
 
