@@ -1,5 +1,49 @@
 # Changelog
 
+## [0.10.2](https://github.com/brawer/osmdiffs/compare/v0.10.1...v0.10.2) (2026-12-30)
+
+
+### 🆕 Enhancements
+
+* **address:** add addr:city and addr:district to Taiwanese addresses ([#1379](https://github.com/brawer/osmdiffs/issues/1379)) ([a2ecd75](https://github.com/brawer/osmdiffs/commit/a2ecd758d79a58ca87e780ae81fc465302f36b52))
+* **address:** add addr:hamlet and addr:neighbourhood to Taiwanese addresses ([#1387](https://github.com/brawer/osmdiffs/issues/1387)) ([defc5e1](https://github.com/brawer/osmdiffs/commit/defc5e182f520de9950f014d8d533c71d47fbed3))
+* **address:** give the state's names, and recognize Japanese prefectures ([#1374](https://github.com/brawer/osmdiffs/issues/1374)) ([4d4605f](https://github.com/brawer/osmdiffs/commit/4d4605f5b32431fdd5fb98f1f0879733cc68ac87))
+* **address:** parse Finnish and Estonian addresses ([#1385](https://github.com/brawer/osmdiffs/issues/1385)) ([86452f5](https://github.com/brawer/osmdiffs/commit/86452f56f22787b8d4360c1bf28ae4747c9ba5a6))
+* **address:** parse more Brazilian and Portuguese address lines ([#1397](https://github.com/brawer/osmdiffs/issues/1397)) ([ca5c75f](https://github.com/brawer/osmdiffs/commit/ca5c75fdea963e229473061ba66a451e5f9cf70f))
+* **address:** parse more Brazilian and Portuguese addresses ([#1393](https://github.com/brawer/osmdiffs/issues/1393)) ([b294d77](https://github.com/brawer/osmdiffs/commit/b294d77451155a11251bee1aab2e10b6c9f86733))
+* **address:** pass on every claim that OSM records in disputed areas ([#1392](https://github.com/brawer/osmdiffs/issues/1392)) ([086cc5e](https://github.com/brawer/osmdiffs/commit/086cc5e956dbae760c164b488ab29ef6346c56db))
+* **address:** put Austria's Top numbers into addr:door ([#1386](https://github.com/brawer/osmdiffs/issues/1386)) ([cb50cba](https://github.com/brawer/osmdiffs/commit/cb50cbafe9bf4feb74b89423cb57acfd89242fb7))
+* **address:** split more Taiwanese address lines ([#1388](https://github.com/brawer/osmdiffs/issues/1388)) ([5b9153a](https://github.com/brawer/osmdiffs/commit/5b9153ab4ee143a583d3b1eba94d6a351f0d1828))
+* **address:** split Taiwanese addresses written in Chinese order ([#1378](https://github.com/brawer/osmdiffs/issues/1378)) ([aad9d85](https://github.com/brawer/osmdiffs/commit/aad9d852112d2ee871729900b6929cdfc948ee4e))
+* **address:** split Taiwanese village addresses without a street ([#1384](https://github.com/brawer/osmdiffs/issues/1384)) ([7835fb7](https://github.com/brawer/osmdiffs/commit/7835fb7f330f453b5ad61efcd635c6c3a1a2bf53))
+* **address:** text after the number, compound names, and two streets in addr:street ([#1377](https://github.com/brawer/osmdiffs/issues/1377)) ([115500b](https://github.com/brawer/osmdiffs/commit/115500b686bf84ebcc4954ee1be0e5e18ceae9a8))
+* **address:** use local official languages for the address context ([#1390](https://github.com/brawer/osmdiffs/issues/1390)) ([5ad6566](https://github.com/brawer/osmdiffs/commit/5ad6566c78c1a01adb02798afeebef8e2b38f6f3))
+* **conflate:** count a corner shop's other street as agreeing ([#1389](https://github.com/brawer/osmdiffs/issues/1389)) ([67d2e38](https://github.com/brawer/osmdiffs/commit/67d2e38e805ce79e7569302eeb13c73de3a219c4))
+* **conflate:** keep the unit word in addr:unit outside the US and Canada ([#1376](https://github.com/brawer/osmdiffs/issues/1376)) ([3b57906](https://github.com/brawer/osmdiffs/commit/3b57906e36797bd81560d49f7860a482eb75fb20))
+* leave places without an edit out of edits.pmtiles ([#1341](https://github.com/brawer/osmdiffs/issues/1341)) ([5209cde](https://github.com/brawer/osmdiffs/commit/5209cde22f770e8524a0e97813edbc7e6c6421f9))
+
+
+### 🐞 Bug Fixes
+
+* match brands whose brand:wikidata NSI no longer has ([#1391](https://github.com/brawer/osmdiffs/issues/1391)) ([610befc](https://github.com/brawer/osmdiffs/commit/610befcecc97408b54e0829db11540b40ec29d11))
+* match brands whose brand:wikidata NSI no longer has ([#1396](https://github.com/brawer/osmdiffs/issues/1396)) ([610befc](https://github.com/brawer/osmdiffs/commit/610befcecc97408b54e0829db11540b40ec29d11))
+
+
+### ⚡ Performance
+
+* use mimalloc instead of musl's malloc ([#1373](https://github.com/brawer/osmdiffs/issues/1373)) ([f12e826](https://github.com/brawer/osmdiffs/commit/f12e826439a77653989c7c098a8e45f4336ae41e))
+
+
+### 📚 Documentation
+
+* measurements from the v0.10.1 planet run ([#1370](https://github.com/brawer/osmdiffs/issues/1370)) ([62f53ee](https://github.com/brawer/osmdiffs/commit/62f53ee1400c3587e0bd422b8fecb7fb5a4f1c47)), refs [#1324](https://github.com/brawer/osmdiffs/issues/1324)
+* say where to fetch the logs and outputs of production runs ([#1372](https://github.com/brawer/osmdiffs/issues/1372)) ([784567f](https://github.com/brawer/osmdiffs/commit/784567f95caea005c6534720cd54d4a7be9edc0f))
+
+
+### 🚧 Maintenance
+
+* **ci:** Bump taiki-e/install-action from 2.91.5 to 2.91.10 ([#1398](https://github.com/brawer/osmdiffs/issues/1398)) ([ecbfe90](https://github.com/brawer/osmdiffs/commit/ecbfe905d25b73a71499644075823ed89c04823c))
+
 ## [0.10.1](https://github.com/brawer/osmdiffs/compare/v0.10.0...v0.10.1) (2026-12-27)
 
 
