@@ -245,6 +245,13 @@ and their tags form a hand-made table:
   is store-specific (not a brand hotline, central address or brand homepage replacing a store page). A generic OSM
   website, such as the brand's homepage or one that Nondescript flags as shared by many places, gets replaced by ATP's
   store-specific page, for human reviewers.
+- **Shared values** (decided 2026-12-30, in [#1411](https://github.com/brawer/osmdiffs/issues/1411)). A phone number,
+  fax number or website that Nondescript flags as shared by places far apart, such as a brand hotline or home page,
+  never replaces a value and never makes sources disagree: a specific value from another `same` source wins. But where
+  OSM has no value of the family (`phone`/`contact:phone`, `fax`/`contact:fax`, `website`/`contact:website`/`url`), and
+  no source gives a specific one, we suggest the shared value, unapproved, with the warning `shared_contact`, as for
+  `shared_po_box`. New places get it too, with the same warning. Email keeps its own rules. Matching still ignores
+  shared values. `pipeline.log` counts them per family under `make_edits: shared contacts`, with the top spiders.
 - **Multiple values** (`;`-separated) compare as sets; we add ATP's value to OSM's set rather than replacing the set
   when OSM has more than one.
 - **No per-spider gate** (decided 2026-11-29, in [#1042](https://github.com/brawer/osmdiffs/issues/1042) and

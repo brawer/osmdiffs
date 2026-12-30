@@ -999,6 +999,8 @@ fn brand_ids(tags: &[(String, String)]) -> Vec<&str> {
 pub(crate) struct CreateContext<'a> {
     pub nondescript: &'a Nondescript,
     pub shared_osm_values: &'a HashSet<String>,
+    /// What the contact rules did with shared values, for the run log.
+    pub contact: &'a contact::Counts,
     pub opening_hours: &'a opening_hours::Gate,
     pub fuel: &'a fuel::Gate,
     pub spiders: &'a SpiderGate,
@@ -1950,6 +1952,7 @@ fn create(members: &[&Candidate], ctx: &CreateContext) -> std::result::Result<Ed
     let contacts: Vec<contact::ContactSource> = members
         .iter()
         .map(|c| contact::ContactSource {
+            spider: &c.source.spider,
             tags: &c.source.tags,
         })
         .collect();
@@ -1959,6 +1962,7 @@ fn create(members: &[&Candidate], ctx: &CreateContext) -> std::result::Result<Ed
         ctx.nondescript,
         ctx.shared_osm_values,
         Some(point),
+        ctx.contact,
         &mut warnings,
     ) {
         if let Some(value) = change.new {
@@ -2084,7 +2088,14 @@ mod tests {
     }
 
     fn run(candidates: Vec<Candidate>, deletions: &DeletionCandidates) -> (Vec<Edit>, CreateStats) {
-        let nondescript = Nondescript::none();
+        run_with(candidates, deletions, &Nondescript::none())
+    }
+
+    fn run_with(
+        candidates: Vec<Candidate>,
+        deletions: &DeletionCandidates,
+        nondescript: &Nondescript,
+    ) -> (Vec<Edit>, CreateStats) {
         let mut positions = Positions::default();
         for c in &candidates {
             positions.add(&c.source.spider, c.point, c.source.unique_ref());
@@ -2096,8 +2107,9 @@ mod tests {
         make_creates(
             candidates.clone(),
             &CreateContext {
-                nondescript: &nondescript,
+                nondescript,
                 shared_osm_values: &HashSet::new(),
+                contact: &contact::Counts::default(),
                 opening_hours: &opening_hours::Gate::trusting(&["bakery"]),
                 fuel: &fuel::Gate::default(),
                 spiders: &SpiderGate::trusting(&spiders),
@@ -2124,6 +2136,7 @@ mod tests {
         let ctx = CreateContext {
             nondescript: &nondescript,
             shared_osm_values: &HashSet::new(),
+            contact: &contact::Counts::default(),
             opening_hours: &opening_hours::Gate::trusting(&["bakery"]),
             fuel: &fuel::Gate::default(),
             spiders: &SpiderGate::trusting(&spiders),
@@ -2381,6 +2394,33 @@ mod tests {
     }
 
     #[test]
+    fn creates_with_shared_phone_and_warning() {
+        let c = candidate(
+            "bakery",
+            "17",
+            ZURICH,
+            &[
+                ("shop", "bakery"),
+                ("name", "Beck"),
+                ("phone", "+41848111222"),
+            ],
+        );
+        let nondescript = Nondescript::from_values(&["+41 848 111 222"], &[], &[]);
+        let (edits, _) = run_with(vec![c], &DeletionCandidates::default(), &nondescript);
+        let [edit] = edits.as_slice() else {
+            panic!("one create, got {edits:?}");
+        };
+        assert_eq!(
+            new_tags(edit),
+            ["name=Beck", "phone=+41 848 111 222", "shop=bakery"]
+        );
+        assert_eq!(
+            edit.warnings,
+            [Warning::with_param(contact::SHARED_CONTACT, "phone")]
+        );
+    }
+
+    #[test]
     fn skips_places_that_osm_likely_has() {
         let mut near = candidate("a", "1", ZURICH, &[("shop", "bakery"), ("name", "A")]);
         near.similar_m = Some(40.0);
@@ -2498,6 +2538,7 @@ mod tests {
             &CreateContext {
                 nondescript: &nondescript,
                 shared_osm_values: &HashSet::new(),
+                contact: &contact::Counts::default(),
                 opening_hours: &opening_hours::Gate::default(),
                 fuel: &fuel::Gate::default(),
                 spiders: &SpiderGate::default(),
@@ -2803,6 +2844,7 @@ mod tests {
             &CreateContext {
                 nondescript: &nondescript,
                 shared_osm_values: &HashSet::new(),
+                contact: &contact::Counts::default(),
                 opening_hours: &opening_hours::Gate::trusting(&["starbucks"]),
                 fuel: &fuel::Gate::default(),
                 spiders: &SpiderGate::trusting(&["starbucks"]),
@@ -2841,6 +2883,7 @@ mod tests {
             &CreateContext {
                 nondescript: &nondescript,
                 shared_osm_values: &HashSet::new(),
+                contact: &contact::Counts::default(),
                 opening_hours: &opening_hours::Gate::default(),
                 fuel: &fuel::Gate::trusting(&[("eni", "IT", "fuel:lpg")]),
                 spiders: &SpiderGate::trusting(&["eni"]),
@@ -3064,6 +3107,7 @@ mod tests {
             &CreateContext {
                 nondescript: &nondescript,
                 shared_osm_values: &HashSet::new(),
+                contact: &contact::Counts::default(),
                 opening_hours: &opening_hours::Gate::default(),
                 fuel: &fuel::Gate::default(),
                 spiders: &spiders,

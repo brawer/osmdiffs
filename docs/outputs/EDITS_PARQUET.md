@@ -33,6 +33,13 @@ these topics:
   the spider gives to more than two of its places, such as the head
   office's, comes with the warning `shared_po_box`
   ([#1365](https://github.com/brawer/osmdiffs/issues/1365)).
+  Likewise, a phone number, fax number or website that AllThePlaces
+  gives for many places far apart, such as a brand hotline or home
+  page, is suggested only where OpenStreetMap has none of that kind
+  and no source gives one of the place's own. It comes unapproved,
+  with the warning `shared_contact`, on modifies and on new places
+  alike, and never replaces a value
+  ([#1411](https://github.com/brawer/osmdiffs/issues/1411)).
 - `wikidata`: the Wikidata IDs of `brand`, `operator` and `network`.
   An ID that the name-suggestion-index no longer has becomes
   AllThePlaces' ID for the same name, if the name-suggestion-index
