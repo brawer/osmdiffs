@@ -402,7 +402,13 @@ pub(crate) fn decide(element: &mut Element, ctx: &RuleContext) -> Option<Decisio
         &mut decision.warnings,
     ));
     // The post office box of the place; see [pobox].
-    changes.extend(pobox::pobox_changes(osm, &business, ctx.pobox));
+    changes.extend(pobox::pobox_changes(
+        osm,
+        &business,
+        |key| ctx.shared_osm_values.contains(key),
+        ctx.pobox,
+        &mut decision.warnings,
+    ));
     if !changes.is_empty() {
         decision.topics.push("contact");
         decision.changes.extend(changes);
@@ -696,6 +702,28 @@ fn shared_values(
         words
             .iter()
             .filter(|(_, n)| contact::is_shared_count(*n))
+            .map(|(k, _)| k.to_string()),
+    );
+    drop(words);
+    drop(emails);
+    let boxes = StringCounts::create(
+        elements()?.flat_map(|g| {
+            g.element
+                .sources
+                .iter()
+                .filter_map(pobox::shared_box_keys)
+                .map(|k| (k, 1))
+                .collect::<Vec<_>>()
+        }),
+        workdir,
+        &scratch.join("post-boxes"),
+        budget,
+    )?;
+    check()?;
+    shared.extend(
+        boxes
+            .iter()
+            .filter(|(_, n)| pobox::is_shared_count(*n))
             .map(|(k, _)| k.to_string()),
     );
     Ok(shared)

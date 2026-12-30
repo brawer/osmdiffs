@@ -2266,12 +2266,14 @@ counts as understood and stays out of `address.unparsed`, and
 - Not where OSM has a box in `contact:pobox`, the deprecated
   `addr:postbox` or `addr:pobox`, or one of their misspellings; these
   are never rewritten.
-- Also a box that one spider gives to many places, such as the head
-  office's. Unlike a shared phone number, which says nothing about one
-  place, a head office's box is still how one reaches the branch by
-  post, so it belongs in the branch's `contact:pobox`. An earlier
-  draft left out boxes that a spider gives to more than two matched
-  features; we dropped that rule.
+- Also a box that one spider gives to more than two of its matched
+  features, such as the head office's. Unlike a shared phone number,
+  which says nothing about one place, a head office's box is still how
+  one reaches the branch by post, so it belongs in the branch's
+  `contact:pobox`. An earlier draft left such boxes out. Instead, the
+  edit carries the warning `shared_po_box`, so that a mapper checks
+  that the branch has no box or other contact of its own. The boxes
+  are counted per spider on disk, next to the shared contact values.
 - Every source with a box must give the same one.
 - Never pre-approved, for now, so a mapper decides.
   `contact:postcode` isn't suggested yet, since the box's postcode
@@ -2279,7 +2281,8 @@ counts as understood and stays out of `address.unparsed`, and
 
 The `make_edits: post office boxes` log line counts the features that
 got a suggestion (`suggested`), and those that didn't because OSM has
-a box (`osm_has_box`) or the sources disagree (`disagree`).
+a box (`osm_has_box`) or the sources disagree (`disagree`), and of
+the suggestions, those with `shared_po_box` (`shared`).
 
 ## United States
 
