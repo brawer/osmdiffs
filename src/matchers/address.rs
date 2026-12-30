@@ -17,6 +17,7 @@ mod german;
 mod greek;
 mod highway;
 mod japanese;
+mod korean;
 mod loose;
 mod microdistrict;
 mod milestone;
@@ -52,6 +53,7 @@ pub(crate) use german::{austrian_door, austrian_doors, compound_key, street_numb
 pub(crate) use greek::{greek_key, greek_street_within, same_greek_street};
 pub(crate) use highway::highway;
 pub(crate) use japanese::{district_start, explicit_numbers, japanese_key, short_numbers};
+pub(crate) use korean::{has_hangul, korean_addresses};
 pub(crate) use loose::loose_key;
 pub(crate) use microdistrict::{microdistrict_key, same_microdistrict};
 pub(crate) use milestone::{ref_key, ref_keys, road_names, tidy_milestone};
