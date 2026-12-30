@@ -277,6 +277,142 @@ fn find_km(line: &str) -> Option<(usize, usize, usize)> {
     None
 }
 
+/// Words for a kilometre in Greek lines, lowercase, without a
+/// trailing dot: `χλμ`, `χιλ.`, `ΧΜ`, and in Latin letters `Xlm` and
+/// `km`.
+const GREEK_KM_WORDS: &[&str] = &[
+    "χιλιόμετρο",
+    "χιλιομετρο",
+    "χιλιόμετρου",
+    "χιλιομέτρου",
+    "χιλ",
+    "χλμ",
+    "χμ",
+    "k.m",
+    "klm",
+    "km",
+    "xlm",
+];
+
+/// Ordinal endings after the number of a kilometre, lowercase: `5ο`,
+/// `17o`, `1ου`, `2ης`, `5th`, `1st`, `2nd`, `3rd`, `4°`. The longest
+/// first.
+const GREEK_ORDINALS: &[&str] = &[
+    "ου", "ος", "ης", "th", "st", "nd", "rd", "ο", "o", "η", "°", "º",
+];
+
+/// The road and the kilometre of a Greek line, both as written: `ΕΟ
+/// Καρδίτσας - Αθηνών` and `5` for `5ο χλμ ΕΟ Καρδίτσας - Αθηνών`,
+/// `Λεωφόρος Κ. Καραμανλή` and `4` for `Λεωφόρος Κ. Καραμανλή 4ο
+/// χλμ.`, `Nat.Road Karditsas-Athinon` and `5` for `5th Km Nat.Road
+/// Karditsas-Athinon`. Greek addresses give the kilometre as an
+/// ordinal before `χλμ` (or `χιλ`, `km`, see [GREEK_KM_WORDS]), and
+/// the road after it, up to a comma or a bracket, or else before the
+/// number, from the comma before it. `None` if the line has no such
+/// kilometre, or no road with three letters or more. Called only for
+/// lines in Greece and Cyprus, where `2 km` before a road is a
+/// kilometre, not a distance.
+pub(crate) fn split_greek_milestone(line: &str) -> Option<(&str, &str)> {
+    let (start, number_end, word_end) = find_greek_km(line)?;
+    let after = line[word_end..].trim_start_matches(['.', ' ']);
+    let after = &after[..after.find([',', '(', ';']).unwrap_or(after.len())];
+    let after = greek_road_trim(after);
+    let road = if has_letters(after) {
+        after
+    } else {
+        let before = &line[..start];
+        let before = &before[before.rfind([',', ';']).map_or(0, |i| i + 1)..];
+        greek_road_trim(before)
+    };
+    // `15ο χλμ Αθηνών-Λαμίας & Θηβαίδος 3` is at a corner, with a
+    // house number on the other street.
+    let corner = road.contains('&')
+        || road
+            .split_whitespace()
+            .any(|w| w.eq_ignore_ascii_case("και"));
+    (has_letters(road) && !corner).then_some((road, &line[start..number_end]))
+}
+
+/// The number of a kilometre that `housenumber` is, as Greek addresses
+/// with the road in `addr:street` give it: `5` for `80ο χλμ`, `5th
+/// km.` or `23,1 χλμ.`. `None` if `housenumber` has more than that.
+pub(crate) fn greek_km_number(housenumber: &str) -> Option<&str> {
+    let s = housenumber.trim();
+    let (start, number_end, word_end) = find_greek_km(s)?;
+    (start == 0 && s[word_end..].trim_matches(['.', ' ']).is_empty()).then(|| &s[..number_end])
+}
+
+/// Where the first kilometre of a Greek line starts, where its number
+/// ends, and where the word for a kilometre after it ends: an ordinal
+/// or a number, then `χλμ` or another of [GREEK_KM_WORDS].
+fn find_greek_km(line: &str) -> Option<(usize, usize, usize)> {
+    let digits = |from: usize| from + line[from..].bytes().take_while(u8::is_ascii_digit).count();
+    for (start, c) in line.char_indices() {
+        if !c.is_ascii_digit() || line[..start].ends_with(char::is_alphanumeric) {
+            continue;
+        }
+        // `5.5 KM`, `23,1 χλμ.`, and `41, 5 KM` but not `10, 2ND KM`.
+        let whole_end = digits(start);
+        let mut number_end = whole_end;
+        for sep in [".", ",", ", "] {
+            if !line[whole_end..].starts_with(sep) {
+                continue;
+            }
+            let from = whole_end + sep.len();
+            let frac_end = digits(from);
+            if frac_end > from
+                && frac_end - from <= 3
+                && (sep != ", " || starts_with_any(&line[frac_end..], GREEK_ORDINALS).is_none())
+            {
+                number_end = frac_end;
+                break;
+            }
+        }
+        let mut i = number_end;
+        if let Some(ordinal) = starts_with_any(&line[i..], GREEK_ORDINALS) {
+            i += ordinal;
+        }
+        // `2-χλμ`, `16οΧΛΜ`, `5th. km`
+        let rest = &line[i..];
+        i += rest.len() - rest.trim_start_matches(['-', ' ', '.']).len();
+        let Some(word) = starts_with_any(&line[i..], GREEK_KM_WORDS) else {
+            continue;
+        };
+        let word_end = i + word;
+        if line[word_end..].starts_with(char::is_alphanumeric) {
+            continue;
+        }
+        return Some((start, number_end, word_end));
+    }
+    None
+}
+
+/// `road` without punctuation at its ends: `ΕΟ Καρδίτσας - Αθηνών.`
+/// gives `ΕΟ Καρδίτσας - Αθηνών`.
+fn greek_road_trim(road: &str) -> &str {
+    road.trim_matches(|c: char| {
+        c.is_whitespace() || matches!(c, '.' | ',' | ';' | ':' | '-' | '–' | '(' | ')')
+    })
+}
+
+/// Whether `s` has three letters or more.
+fn has_letters(s: &str) -> bool {
+    s.chars().filter(|c| c.is_alphabetic()).count() >= 3
+}
+
+/// The length in bytes of the start of `s` that is one of `words`,
+/// ignoring case, the longest if several are.
+fn starts_with_any(s: &str, words: &[&str]) -> Option<usize> {
+    words
+        .iter()
+        .filter_map(|w| {
+            let n = w.chars().count();
+            let len: usize = s.chars().take(n).map(char::len_utf8).sum();
+            (s[..len].to_lowercase() == *w).then_some(len)
+        })
+        .max()
+}
+
 /// The house number after the road and kilometre of a Cyrillic line,
 /// as `split_milestone` gave them: `1` in `МКАД, 106-й километр, 1`.
 /// `None` for lines in other scripts, whose kilometre is their number.
@@ -1084,6 +1220,73 @@ fn ref_letter(c: char) -> Option<char> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn greek_milestones() {
+        let s = split_greek_milestone;
+        assert_eq!(
+            s("5ο χλμ ΕΟ Καρδίτσας - Αθηνών"),
+            Some(("ΕΟ Καρδίτσας - Αθηνών", "5"))
+        );
+        assert_eq!(
+            s("2ο ΧΛΜ ΓΙΑΝΝΙΤΣΩΝ-ΘΕΣΣΑΛΟΝΙΚΗ"),
+            Some(("ΓΙΑΝΝΙΤΣΩΝ-ΘΕΣΣΑΛΟΝΙΚΗ", "2"))
+        );
+        assert_eq!(
+            s("17o χλμ. Λεωφόρος Λαυρίου"),
+            Some(("Λεωφόρος Λαυρίου", "17"))
+        );
+        assert_eq!(
+            s("Λεωφόρος Κ. Καραμανλή 4ο χλμ."),
+            Some(("Λεωφόρος Κ. Καραμανλή", "4"))
+        );
+        assert_eq!(
+            s("12 Xlm Eth.Odoy Thes/Nikis-Edessas"),
+            Some(("Eth.Odoy Thes/Nikis-Edessas", "12"))
+        );
+        assert_eq!(
+            s("16οΧΛΜ ΘΕΣΣΑΛΟΝΙΚΗΣ-ΠΟΛΥΓΥΡΟΥ"),
+            Some(("ΘΕΣΣΑΛΟΝΙΚΗΣ-ΠΟΛΥΓΥΡΟΥ", "16"))
+        );
+        assert_eq!(
+            s("5th Km Nat.Road Karditsas-Athinon"),
+            Some(("Nat.Road Karditsas-Athinon", "5"))
+        );
+        assert_eq!(
+            s("5.5 KM N.R.LARISSA-TRIKALA"),
+            Some(("N.R.LARISSA-TRIKALA", "5.5"))
+        );
+        assert_eq!(
+            s("Ε.Ο. Αθηνών-Λαμίας 14ο χλμ, Μεταμόρφωση, 14452"),
+            Some(("Ε.Ο. Αθηνών-Λαμίας", "14"))
+        );
+        assert_eq!(
+            s("62ο χλμ Αθηνών - Λαμίας (Αριστερός Παράδρομος), Σχηματάρι, 32009"),
+            Some(("Αθηνών - Λαμίας", "62"))
+        );
+        assert_eq!(
+            s("δρόμος Μεγάρων-Αλεποχωρίου 2-χλμ, Μέγαρα"),
+            Some(("δρόμος Μεγάρων-Αλεποχωρίου", "2"))
+        );
+        assert_eq!(
+            s("40,5 χλμ ΝΕΟ Αθηνών-Κορίνθου"),
+            Some(("ΝΕΟ Αθηνών-Κορίνθου", "40,5"))
+        );
+        assert_eq!(
+            s("41, 5 KM N.N.R.PATRAS-PIRGOS (LEFT)"),
+            Some(("N.N.R.PATRAS-PIRGOS", "41, 5"))
+        );
+        assert_eq!(s("10, 2ND KM ATTIKI ODOS"), Some(("ATTIKI ODOS", "2")));
+        assert_eq!(s("15ο χλμ Αθηνών-Λαμίας & Θηβαίδος 3"), None);
+        assert_eq!(s("ΚΑΡΑΜΑΝΛΗ 146"), None);
+        assert_eq!(s("Kmart 5"), None);
+        assert_eq!(s("5ο χλμ"), None);
+        assert_eq!(greek_km_number("80ο χλμ"), Some("80"));
+        assert_eq!(greek_km_number("5th km."), Some("5"));
+        assert_eq!(greek_km_number("23,1 χλμ."), Some("23,1"));
+        assert_eq!(greek_km_number("15km Marathonos"), None);
+        assert_eq!(greek_km_number("12"), None);
+    }
 
     #[test]
     fn milestones() {
