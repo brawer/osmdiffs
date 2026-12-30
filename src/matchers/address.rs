@@ -16,6 +16,7 @@ mod french;
 mod german;
 mod greek;
 mod highway;
+mod host;
 mod japanese;
 mod korean;
 mod loose;
@@ -55,6 +56,7 @@ pub(crate) use greek::{
     same_greek_road, same_greek_street, split_greek_line,
 };
 pub(crate) use highway::highway;
+pub(crate) use host::host_before_street;
 pub(crate) use japanese::{district_start, explicit_numbers, japanese_key, short_numbers};
 pub(crate) use korean::{has_hangul, korean_addresses};
 pub(crate) use loose::loose_key;
