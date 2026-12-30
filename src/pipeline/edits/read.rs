@@ -9,6 +9,7 @@ use super::post_partner::{PostPartnerEditSuggester, has_partner_edits};
 use super::spill::Spill;
 use super::writer::{Edit, OsmSide, RelationMember};
 use super::{Decision, Element, Source, Tags};
+use crate::matchers::address::osm_postcode;
 use crate::pipeline::spider_stats::RepeatedRefs;
 use crate::tables::{RecordReader, RecordWriter};
 use crate::utils::countries::Country;
@@ -334,6 +335,7 @@ fn first_pass_row(
         service_tags,
         address: address_tags(batch, row)?,
         post_box: None,
+        post_box_address: None,
         warnings: crate::pipeline::warning::read_if_present(batch, row)?,
     };
     let country = match (source.relation.as_str(), source.atp_point) {
@@ -344,7 +346,29 @@ fn first_pass_row(
     if let Some(country) = country
         && let Some(line) = get_address_line(atp, row)?
     {
-        source.post_box = super::pobox::box_number(&line.text, country.code());
+        let code = country.code();
+        source.post_box = super::pobox::box_number(&line.text, code);
+        if source.post_box.is_some() {
+            let context_postcode = context_value(batch, "postcode", row)?;
+            let context_city = context_value(batch, "city", row)?;
+            let canonical = |p: &str| osm_postcode(p, code).unwrap_or_else(|| p.trim().to_string());
+            let place_postcode = get_tag(&osm_tags, "addr:postcode")
+                .or(context_postcode.as_deref())
+                .map(canonical);
+            let place_cities: Vec<&str> = get_tag(&osm_tags, "addr:city")
+                .into_iter()
+                .chain(context_city.as_deref())
+                .collect();
+            let atp_postcode = get_tag(&atp_tags, "addr:postcode").map(canonical);
+            source.post_box_address = super::pobox::box_address(
+                &line.text,
+                code,
+                atp_postcode.as_deref(),
+                get_tag(&atp_tags, "addr:city"),
+                place_postcode.as_deref(),
+                &place_cities,
+            );
+        }
     }
     Ok(Some(FirstPassRow::Modify(Box::new(ModifyRow {
         key: (get_string(osm, "type", row)?, get_u64(osm, "id", row)?),
@@ -353,6 +377,34 @@ fn first_pass_row(
         source,
         country,
     }))))
+}
+
+/// `address.context.<part>.osm_tag.value` of `row`, such as the
+/// postcode or the city as the OSM addresses around write it, or
+/// `None` if any of it is missing or null.
+fn context_value(batch: &RecordBatch, part: &str, row: usize) -> Result<Option<String>> {
+    let Some(mut src) = batch
+        .column_by_name("address")
+        .and_then(|c| c.as_any().downcast_ref::<StructArray>())
+    else {
+        return Ok(None);
+    };
+    for name in ["context", part, "osm_tag"] {
+        if src.is_null(row) {
+            return Ok(None);
+        }
+        let Some(next) = src
+            .column_by_name(name)
+            .and_then(|c| c.as_any().downcast_ref::<StructArray>())
+        else {
+            return Ok(None);
+        };
+        src = next;
+    }
+    if src.is_null(row) {
+        return Ok(None);
+    }
+    get_string_if_present(src, "value", row)
 }
 
 /// The `address.tags` of `row`, or `None` if the row has no address
@@ -452,6 +504,7 @@ fn create_row(
         service_tags: None,
         address,
         post_box: None,
+        post_box_address: None,
         warnings: crate::pipeline::warning::read_if_present(batch, row)?,
     };
     let (similar_m, similar_name_m) = similar_m(evidence, row)?;
