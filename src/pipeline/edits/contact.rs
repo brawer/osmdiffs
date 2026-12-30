@@ -1,13 +1,22 @@
 //! Modifies of `phone`, `fax`, `email` and `website`; see "Modify:
 //! contact tags" in `docs/notes/2026-11-23-edits-parquet.md`.
+//!
+//! A phone number, fax number or website that AllThePlaces gives for
+//! places far apart, such as a brand hotline or home page, is shared
+//! ([Nondescript::is_shared_value]). It never replaces a value and
+//! never counts against a specific one, but where OSM has no value of
+//! its family, it is suggested with the warning [SHARED_CONTACT], since
+//! it is still how one reaches a branch that has nothing more specific
+//! ([brawer/osmdiffs#1411](https://github.com/brawer/osmdiffs/issues/1411)).
 
 use super::agreement::values_agree;
 use super::{Change, Reason, Tags};
 use crate::matchers::contact::{Nondescript, normalize_email, normalize_url, registrable_domain};
 use crate::pipeline::warning::Warning;
 use crate::utils::phone;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::str::FromStr;
+use std::sync::Mutex;
 
 /// How many OSM features may carry one value of a family before we
 /// take it for a value that says nothing about one place, such as
@@ -20,6 +29,7 @@ pub(super) const FAMILIES: [&str; 4] = ["phone", "fax", "email", "website"];
 
 /// What one AllThePlaces source says about a place's contacts.
 pub(super) struct ContactSource<'a> {
+    pub spider: &'a str,
     pub tags: &'a [(String, String)],
 }
 
@@ -131,7 +141,7 @@ pub(super) fn shared_osm_values<'a>(osm: impl Iterator<Item = &'a Tags>) -> Hash
 /// The normalized email addresses of one AllThePlaces source, for
 /// [shared_email_words].
 pub(super) fn email_addresses(tags: &Tags) -> Vec<String> {
-    let source = ContactSource { tags };
+    let source = ContactSource { spider: "", tags };
     let Some(value) = source.value("email") else {
         return Vec::new();
     };
@@ -389,6 +399,30 @@ fn is_placeholder(family: &str, value: &str) -> bool {
     })
 }
 
+/// Whether two shared values of `family` are the same: the same
+/// numbers, or the same web addresses once normalized. Shared values
+/// lie far apart, so [values_agree] with its tests of place doesn't
+/// fit.
+fn same_shared_value(family: &str, a: &str, b: &str) -> bool {
+    if family == "website" {
+        let urls = |v: &str| -> Vec<String> {
+            let mut u: Vec<String> = v.split(';').filter_map(normalize_url).collect();
+            u.sort();
+            u.dedup();
+            u
+        };
+        urls(a) == urls(b)
+    } else {
+        let numbers = |v: &str| -> Vec<String> {
+            let mut n = valid_numbers(v).unwrap_or_default();
+            n.sort();
+            n.dedup();
+            n
+        };
+        numbers(a) == numbers(b)
+    }
+}
+
 /// Phone numbers in international format, grouped as is usual in the
 /// country, such as `+41 44 123 45 67` for `+41441234567`. Parts that
 /// don't parse stay as they are.
@@ -405,47 +439,167 @@ pub(super) fn format_phone(value: &str) -> String {
         .join(";")
 }
 
+/// Warning: the suggested phone number, fax number or website is one
+/// that AllThePlaces gives for many places far apart, such as a brand
+/// hotline or home page. Its param is the family: `phone`, `fax` or
+/// `website`.
+pub(super) const SHARED_CONTACT: &str = "shared_contact";
+
+/// The families whose shared values we suggest where OSM has none.
+/// Email has rules of its own, see [is_personal_email].
+const SHARED_FAMILIES: [&str; 3] = ["phone", "fax", "website"];
+
+/// What the rules did with shared values of one family and spider.
+#[derive(Debug, Default, Clone, Copy)]
+struct Tally {
+    /// Suggested with [SHARED_CONTACT].
+    suggested: u64,
+    /// Not suggested, since OSM has a value of the family.
+    osm_has_value: u64,
+    /// Not suggested, since another source gave a specific value.
+    specific: u64,
+}
+
+/// What the rules did with shared values, for the run log.
+#[derive(Debug, Default)]
+pub(crate) struct Counts {
+    /// By family and spider.
+    tallies: Mutex<BTreeMap<(&'static str, String), Tally>>,
+}
+
+impl Counts {
+    fn count(&self, family: &'static str, spider: &str, f: impl Fn(&mut Tally)) {
+        let mut tallies = self.tallies.lock().unwrap_or_else(|e| e.into_inner());
+        f(tallies.entry((family, spider.to_string())).or_default());
+    }
+
+    /// Logs, for each family, how many features got a shared value
+    /// and why others didn't, and the spiders with most suggestions.
+    /// `what` tells modifies from creates.
+    pub(crate) fn log_counts(&self, what: &str) {
+        let tallies = self.tallies.lock().unwrap_or_else(|e| e.into_inner());
+        for family in SHARED_FAMILIES {
+            let mut total = Tally::default();
+            let mut spiders: Vec<(&str, u64)> = Vec::new();
+            for ((f, spider), t) in tallies.iter() {
+                if *f != family {
+                    continue;
+                }
+                total.suggested += t.suggested;
+                total.osm_has_value += t.osm_has_value;
+                total.specific += t.specific;
+                if t.suggested > 0 {
+                    spiders.push((spider.as_str(), t.suggested));
+                }
+            }
+            spiders.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+            let top: Vec<String> = spiders
+                .iter()
+                .take(10)
+                .map(|(s, n)| format!("{s}={n}"))
+                .collect();
+            log::info!(
+                what = what,
+                family = family,
+                suggested = total.suggested,
+                osm_has_value = total.osm_has_value,
+                specific = total.specific,
+                top_spiders = top.join(",");
+                "make_edits: shared contacts"
+            );
+        }
+    }
+}
+
 /// The contact changes for an OSM feature with tags `osm` at
 /// `position`, given what the AllThePlaces `sources` that matched it as
 /// `same` say, in their fixed order. Adds to `warnings` the families
 /// whose sources disagree, and the phone or fax numbers that aren't
-/// valid.
+/// valid. Where only shared values remain, see [SHARED_CONTACT];
+/// `counts` tallies what happened to them.
 pub(super) fn contact_changes(
     osm: &Tags,
     sources: &[ContactSource],
     nondescript: &Nondescript,
     shared: &HashSet<String>,
     position: Option<(f64, f64)>,
+    counts: &Counts,
     warnings: &mut Vec<Warning>,
 ) -> Vec<Change> {
     let mut changes = Vec::new();
     let contact_form = uses_contact_form(osm);
     for family in FAMILIES {
-        // The values that say something about this one place.
-        let values: Vec<(&str, Option<&str>)> = sources
+        let values: Vec<(&str, Option<&str>, &str)> = sources
             .iter()
-            .filter_map(|s| Some((s.value(family)?, s.country())))
-            .filter(|(v, _)| !is_placeholder(family, v))
+            .filter_map(|s| Some((s.value(family)?, s.country(), s.spider)))
+            .filter(|(v, _, _)| !is_placeholder(family, v))
             .collect();
         // A number that doesn't validate gives no change, but a warning
         // that says why (#1177). Before the nondescript filter, which
         // drops values without any number it can parse.
         if family == "phone" || family == "fax" {
-            for (v, country) in &values {
+            for (v, country, _) in &values {
                 warnings.extend(invalid_number_warnings(family, v, *country));
             }
         }
-        let values: Vec<(&str, Option<&str>)> = values
+        let values: Vec<(&str, Option<&str>, &str)> = values
             .into_iter()
-            .filter(|(v, _)| !nondescript.is_nondescript_value(family, v))
-            .filter(|(v, _)| (family != "phone" && family != "fax") || valid_numbers(v).is_some())
+            .filter(|(v, _, _)| {
+                (family != "phone" && family != "fax") || valid_numbers(v).is_some()
+            })
             .collect();
-        let Some(&(atp, country)) = values.first() else {
+        // The values that say something about this one place, and the
+        // shared ones that we may still suggest (#1411).
+        let (values, shared_values): (Vec<_>, Vec<_>) = values
+            .into_iter()
+            .filter(|(v, _, _)| {
+                !nondescript.is_nondescript_value(family, v)
+                    || nondescript.is_shared_value(family, v)
+            })
+            .partition(|(v, _, _)| !nondescript.is_nondescript_value(family, v));
+        let shared_family = SHARED_FAMILIES.iter().find(|f| **f == family);
+        if let Some(&shared_family) = shared_family
+            && let Some(&(first, _, spider)) = shared_values.first()
+        {
+            if !values.is_empty() {
+                // A specific value wins over a shared one.
+                counts.count(shared_family, spider, |t| t.specific += 1);
+            } else if osm_value(osm, family).is_some() {
+                // A shared value never replaces anything.
+                counts.count(shared_family, spider, |t| t.osm_has_value += 1);
+                continue;
+            } else {
+                if shared_values[1..]
+                    .iter()
+                    .any(|(other, _, _)| !same_shared_value(family, other, first))
+                {
+                    warnings.push(Warning::with_param("sources_disagree", family));
+                    continue;
+                }
+                counts.count(shared_family, spider, |t| t.suggested += 1);
+                warnings.push(Warning::with_param(SHARED_CONTACT, family));
+                let new_value = if family == "website" {
+                    first.to_string()
+                } else {
+                    format_phone(first)
+                };
+                let key = if contact_form {
+                    format!("contact:{family}")
+                } else {
+                    family.to_string()
+                };
+                let mut change = Change::new(&key, None, Some(new_value), Reason::MissingInOsm);
+                change.unapproved = true;
+                changes.push(change);
+                continue;
+            }
+        }
+        let Some(&(atp, country, _)) = values.first() else {
             continue;
         };
         if values[1..]
             .iter()
-            .any(|(other, _)| !agrees(family, other, atp, country, position))
+            .any(|(other, _, _)| !agrees(family, other, atp, country, position))
         {
             warnings.push(Warning::with_param("sources_disagree", family));
             continue;
@@ -630,7 +784,13 @@ mod tests {
         atp: &[&[(&str, &str)]],
     ) -> Vec<(String, Option<String>, Option<String>, &'static str)> {
         let atp: Vec<Vec<(String, String)>> = atp.iter().map(|t| tags(t)).collect();
-        let sources: Vec<ContactSource> = atp.iter().map(|t| ContactSource { tags: t }).collect();
+        let sources: Vec<ContactSource> = atp
+            .iter()
+            .map(|t| ContactSource {
+                spider: "test",
+                tags: t,
+            })
+            .collect();
         let mut warnings = Vec::new();
         contact_changes(
             &tags(osm),
@@ -638,6 +798,7 @@ mod tests {
             &Nondescript::none(),
             &HashSet::new(),
             None,
+            &Counts::default(),
             &mut warnings,
         )
         .into_iter()
@@ -851,10 +1012,14 @@ mod tests {
         let atp = tags(&[("phone", "1800 PARKING"), ("email", "info@example.com")]);
         let changes = contact_changes(
             &Tags::new(),
-            &[ContactSource { tags: &atp }],
+            &[ContactSource {
+                spider: "test",
+                tags: &atp,
+            }],
             &Nondescript::none(),
             &HashSet::new(),
             None,
+            &Counts::default(),
             &mut warnings,
         );
         assert_eq!(changes.len(), 1);
@@ -933,10 +1098,14 @@ mod tests {
         let mut warnings = Vec::new();
         let got: Vec<_> = contact_changes(
             &a,
-            &[ContactSource { tags: &atp }],
+            &[ContactSource {
+                spider: "test",
+                tags: &atp,
+            }],
             &Nondescript::none(),
             &shared,
             None,
+            &Counts::default(),
             &mut warnings,
         )
         .into_iter()
@@ -952,10 +1121,14 @@ mod tests {
             let mut warnings = Vec::new();
             let changes = contact_changes(
                 &osm,
-                &[ContactSource { tags: &atp }],
+                &[ContactSource {
+                    spider: "test",
+                    tags: &atp,
+                }],
                 &Nondescript::none(),
                 &HashSet::new(),
                 None,
+                &Counts::default(),
                 &mut warnings,
             );
             (changes.len(), warnings)
@@ -1061,5 +1234,175 @@ mod tests {
             "+1 919-932-7773;+41 44 123 45 67"
         );
         assert_eq!(format_phone("1800 PARKING"), "1800 PARKING");
+    }
+
+    /// Key, old and new value, reason, and whether approved.
+    type SharedChange = (String, Option<String>, Option<String>, &'static str, bool);
+
+    /// The changes and warnings for `osm` from `atp`, where the hotline
+    /// `+41 848 111 222`, the fax `+41 848 111 223` and the home page
+    /// `https://www.example.ch/` are shared.
+    fn shared_run(
+        osm: &[(&str, &str)],
+        atp: &[&[(&str, &str)]],
+        counts: &Counts,
+    ) -> (Vec<SharedChange>, Vec<Warning>) {
+        let nondescript = Nondescript::from_values(
+            &["+41 848 111 222", "+41 848 111 223"],
+            &["info@example.ch"],
+            &["https://www.example.ch/"],
+        );
+        let atp: Vec<Vec<(String, String)>> = atp.iter().map(|t| tags(t)).collect();
+        let sources: Vec<ContactSource> = atp
+            .iter()
+            .map(|t| ContactSource {
+                spider: "example",
+                tags: t,
+            })
+            .collect();
+        let mut warnings = Vec::new();
+        let changes = contact_changes(
+            &tags(osm),
+            &sources,
+            &nondescript,
+            &HashSet::new(),
+            None,
+            counts,
+            &mut warnings,
+        )
+        .into_iter()
+        .map(|c| {
+            let approved = c.approved();
+            (c.key, c.old, c.new, c.reason.as_str(), approved)
+        })
+        .collect();
+        (changes, warnings)
+    }
+
+    #[test]
+    fn suggests_shared_values_where_osm_has_none() {
+        let counts = Counts::default();
+        let atp: &[(&str, &str)] = &[
+            ("phone", "+41848111222"),
+            ("fax", "+41 848 111 223"),
+            ("website", "https://www.example.ch/"),
+            ("email", "info@example.ch"),
+        ];
+        let (changes, warnings) = shared_run(&[("shop", "bakery")], &[atp], &counts);
+        let s = |k: &str, v: &str| {
+            (
+                k.to_string(),
+                None,
+                Some(v.to_string()),
+                "missing_in_osm",
+                false,
+            )
+        };
+        assert_eq!(
+            changes,
+            [
+                s("phone", "+41 848 111 222"),
+                s("fax", "+41 848 111 223"),
+                s("website", "https://www.example.ch/"),
+            ]
+        );
+        assert_eq!(
+            warnings,
+            [
+                Warning::with_param(SHARED_CONTACT, "phone"),
+                Warning::with_param(SHARED_CONTACT, "fax"),
+                Warning::with_param(SHARED_CONTACT, "website"),
+            ]
+        );
+        // In the `contact:*` form where OSM uses it.
+        let (changes, _) = shared_run(
+            &[("contact:email", "a@b.ch")],
+            &[&[("phone", "+41848111222")]],
+            &counts,
+        );
+        assert_eq!(changes[0].0, "contact:phone");
+        counts.log_counts("test");
+    }
+
+    #[test]
+    fn shared_values_never_replace() {
+        let counts = Counts::default();
+        for osm in [
+            ("phone", "+41 44 123 45 67"),
+            ("contact:phone", "+41 44 123 45 67"),
+        ] {
+            let (changes, warnings) = shared_run(&[osm], &[&[("phone", "+41848111222")]], &counts);
+            assert!(changes.is_empty(), "{osm:?}");
+            assert!(warnings.is_empty());
+        }
+        // An old `url` counts as OSM's website.
+        let (changes, _) = shared_run(
+            &[("url", "https://bakery.ch/")],
+            &[&[("website", "https://www.example.ch/")]],
+            &counts,
+        );
+        assert!(changes.is_empty());
+        let t = counts.tallies.lock().unwrap();
+        assert_eq!(t[&("phone", "example".to_string())].osm_has_value, 2);
+        assert_eq!(t[&("website", "example".to_string())].osm_has_value, 1);
+    }
+
+    #[test]
+    fn specific_value_wins_over_shared() {
+        let counts = Counts::default();
+        let hotline: &[(&str, &str)] = &[("phone", "+41 848 111 222")];
+        let own: &[(&str, &str)] = &[("phone", "+41 44 123 45 67")];
+        for atp in [[hotline, own], [own, hotline]] {
+            let (changes, warnings) = shared_run(&[], &atp, &counts);
+            assert_eq!(
+                changes,
+                [(
+                    "phone".to_string(),
+                    None,
+                    Some("+41 44 123 45 67".to_string()),
+                    "missing_in_osm",
+                    true
+                )]
+            );
+            assert!(warnings.is_empty());
+        }
+        let t = counts.tallies.lock().unwrap();
+        assert_eq!(t[&("phone", "example".to_string())].specific, 2);
+        assert_eq!(t[&("phone", "example".to_string())].suggested, 0);
+    }
+
+    #[test]
+    fn shared_values_that_differ_disagree() {
+        let counts = Counts::default();
+        let (changes, warnings) = shared_run(
+            &[],
+            &[
+                &[("phone", "+41 848 111 222")],
+                &[("phone", "+41 848 111 223")],
+            ],
+            &counts,
+        );
+        assert!(changes.is_empty());
+        assert_eq!(warnings, [Warning::with_param("sources_disagree", "phone")]);
+        // The same value in another notation agrees.
+        let (changes, _) = shared_run(
+            &[],
+            &[
+                &[("website", "https://www.example.ch/")],
+                &[("website", "http://example.ch")],
+            ],
+            &counts,
+        );
+        assert_eq!(changes.len(), 1);
+    }
+
+    #[test]
+    fn unparseable_values_are_not_shared() {
+        let nondescript = Nondescript::from_values(&["+41 848 111 222"], &[], &[]);
+        assert!(nondescript.is_shared_value("phone", "+41 848 111 222"));
+        assert!(!nondescript.is_shared_value("phone", "+41 848 111 333"));
+        assert!(!nondescript.is_shared_value("phone", "0800 FLOWERS"));
+        assert!(nondescript.is_nondescript_value("phone", "0800 FLOWERS"));
+        assert!(!nondescript.is_shared_value("phone", "+41 848 111 222;+41 44 123 45 67"));
     }
 }

@@ -86,6 +86,63 @@ impl Nondescript {
         }
     }
 
+    /// Whether `value` of the contact tag `key` has at least one phone
+    /// number, email address or website that parses, and every one of
+    /// them is in the sets of `import_atp`: a value that many places
+    /// far apart share, such as a brand hotline or home page. Unlike
+    /// [Nondescript::is_nondescript_value], a value that doesn't parse
+    /// at all is not shared.
+    pub(crate) fn is_shared_value(&self, key: &str, value: &str) -> bool {
+        fn all_some(mut it: impl Iterator<Item = bool>) -> bool {
+            match it.next() {
+                None => false,
+                Some(first) => first && it.all(|b| b),
+            }
+        }
+        if is_phone_key(key) {
+            all_some(parse_phone_numbers(value).map(|n| self.is_phone(n)))
+        } else if is_email_key(key) {
+            all_some(parse_emails(value).map(|h| self.is_email(h)))
+        } else if is_website_key(key) {
+            all_some(parse_urls(value).map(|h| self.is_website(h)))
+        } else {
+            false
+        }
+    }
+
+    /// The nondescript values in `phones`, `emails` and `websites`, for
+    /// tests. The sets stay mapped after their files are gone.
+    #[cfg(test)]
+    pub(crate) fn from_values(phones: &[&str], emails: &[&str], websites: &[&str]) -> Nondescript {
+        let dir = tempfile::TempDir::new().unwrap();
+        let set = |name: &str, hashes: Vec<u64>| {
+            let out = dir.path().join(name);
+            Some(
+                U64Set::create(
+                    hashes.into_iter(),
+                    dir.path(),
+                    &out,
+                    crate::pipeline::EXTERNAL_SORT_CHUNK_BYTES,
+                )
+                .unwrap(),
+            )
+        };
+        Nondescript {
+            phones: set(
+                "phones",
+                phones.iter().flat_map(|v| parse_phone_numbers(v)).collect(),
+            ),
+            emails: set(
+                "emails",
+                emails.iter().flat_map(|v| parse_emails(v)).collect(),
+            ),
+            websites: set(
+                "websites",
+                websites.iter().flat_map(|v| parse_urls(v)).collect(),
+            ),
+        }
+    }
+
     fn is_phone(&self, number: u64) -> bool {
         self.phones.as_ref().is_some_and(|s| s.contains(number))
     }

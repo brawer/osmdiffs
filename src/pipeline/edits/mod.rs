@@ -301,6 +301,8 @@ pub(crate) struct RuleContext<'a> {
     pub address: &'a address::Gate,
     /// What the `contact:pobox` rules did, for the run log.
     pub pobox: &'a pobox::Counts,
+    /// What the contact rules did with shared values, for the run log.
+    pub contact: &'a contact::Counts,
 }
 
 /// What [opening_hours::Gate] says about one spider.
@@ -362,28 +364,33 @@ pub(crate) fn decide(element: &mut Element, ctx: &RuleContext) -> Option<Decisio
     // [contact::heritage_changes].
     let mut registry_pages: Vec<&str> = Vec::new();
     let is_page = |k: &str| k == "website" || k == "contact:website";
-    let registry_tags: Vec<Tags> = business
+    let registry_tags: Vec<(&str, Tags)> = business
         .iter()
         .filter(|s| contact::is_registry(&s.spider))
         .map(|s| {
             if let Some((_, v)) = s.tags.iter().find(|(k, _)| is_page(k)) {
                 registry_pages.push(v.as_str());
             }
-            s.tags
+            let tags = s
+                .tags
                 .iter()
                 .filter(|(k, _)| !is_page(k))
                 .cloned()
-                .collect()
+                .collect();
+            (s.spider.as_str(), tags)
         })
         .collect();
     let contacts: Vec<contact::ContactSource> = business
         .iter()
         .filter(|s| !contact::is_registry(&s.spider))
-        .map(|s| contact::ContactSource { tags: &s.tags })
+        .map(|s| contact::ContactSource {
+            spider: &s.spider,
+            tags: &s.tags,
+        })
         .chain(
             registry_tags
                 .iter()
-                .map(|tags| contact::ContactSource { tags }),
+                .map(|(spider, tags)| contact::ContactSource { spider, tags }),
         )
         .collect();
     let changes = contact::contact_changes(
@@ -392,6 +399,7 @@ pub(crate) fn decide(element: &mut Element, ctx: &RuleContext) -> Option<Decisio
         ctx.nondescript,
         ctx.shared_osm_values,
         element.position,
+        ctx.contact,
         &mut decision.warnings,
     );
     let mut changes = changes;
@@ -827,6 +835,7 @@ pub fn make_edits(
     let (fuel_gate, collection_gate, recycling_gate) = attribute_gates(&grouped)?;
     let address_gate = address::Gate::new();
     let pobox_counts = pobox::Counts::default();
+    let contact_counts = contact::Counts::default();
     let ctx = RuleContext {
         nondescript: &nondescript,
         nsi: &nsi,
@@ -837,6 +846,7 @@ pub fn make_edits(
         recycling: &recycling_gate,
         address: &address_gate,
         pobox: &pobox_counts,
+        contact: &contact_counts,
     };
 
     // The edits, sorted as in the file; see [read::EditKey].
@@ -874,12 +884,14 @@ pub fn make_edits(
     drop(grouped);
     address_gate.log_counts();
     pobox_counts.log_counts();
+    contact_counts.log_counts("modify");
     let num_decided = decided.len();
     log_memory("make_edits: decisions");
 
     let mut spider_gate = create::SpiderGate::open(spider_stats)?;
     spider_gate.set_countries(country_positions);
     let mut num_creates = 0u64;
+    let contact_counts_create = contact::Counts::default();
     let mut create_stats = create::make_creates_sorted(
         candidates
             .sorted()?
@@ -887,6 +899,7 @@ pub fn make_edits(
         &create::CreateContext {
             nondescript: &nondescript,
             shared_osm_values: &shared_osm_values,
+            contact: &contact_counts_create,
             opening_hours: &hours_gate,
             fuel: &fuel_gate,
             spiders: &spider_gate,
@@ -907,6 +920,7 @@ pub fn make_edits(
         .context("could not write create outcomes")?;
     drop(outcomes);
     create_stats.add(&early_skips);
+    contact_counts_create.log_counts("create");
     log_memory("make_edits: creates");
     let skipped = |skip: create::Skip| create_stats.skipped(skip);
     log::info!(
@@ -1035,6 +1049,7 @@ mod tests {
                 recycling: &recycling::Gate::trusting(&["texcycle_bg"]),
                 address: &address::Gate::trusting(&["CH"]),
                 pobox: &pobox::Counts::default(),
+                contact: &contact::Counts::default(),
             },
         )
     }
