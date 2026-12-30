@@ -168,7 +168,9 @@ const NUMBER_WORDS: &[&str] = &["n", "no", "nº", "n°", "nr", "num", "number"];
 
 /// Words that a box number may be glued to: `BP126`, `CS60169`,
 /// `P.O.Box12`, `Box190`, `PF1403`, `CP3861`, `PMB36`.
-const GLUED: &[&str] = &["pobox", "box", "bp", "cs", "pf", "cp", "pmb", "pl", "cxp"];
+const GLUED: &[&str] = &[
+    "pobox", "box", "bp", "cs", "pf", "cp", "pmb", "pl", "cxp", "ap",
+];
 
 /// Whether `s` is a box number: digits, maybe with letters, `-` or
 /// `/`, as in `26`, `X5890`, `10-1045`, `175R`, but with at most two
@@ -292,6 +294,7 @@ impl<'l> Parser<'l, '_> {
             "casilla" => Word2::NeedsNumber(Kind::CasePostale),
             "cp" => Word2::Cp,
             "apartado" | "apdo" => Word2::NeedsNumber(Kind::Apartado),
+            "ap" => Word2::Ap,
             "cxp" => Word2::NeedsNumber(Kind::CaixaPostal),
             "postboks" => Word2::Kind(Kind::Postboks),
             "postbus" => Word2::Kind(Kind::Postbus),
@@ -334,6 +337,9 @@ enum Word2 {
     Pl,
     /// `P.O`: a box before a number, else a post office.
     Po,
+    /// `AP.149`: an *apartado* with a number in Portugal, else mostly
+    /// an apartment.
+    Ap,
 }
 
 /// The post office boxes in `line`, and the words that only look like
@@ -429,6 +435,12 @@ pub(crate) fn post_boxes<'a>(line: &'a str, country: impl FnOnce() -> String) ->
                 }
             },
             Word2::Pl if number.is_some() && code == "FI" => Ok(Kind::Postilokero),
+            Word2::Ap
+                if code == "PT"
+                    && digits(number).is_some_and(|d| d.bytes().all(|b| b.is_ascii_digit())) =>
+            {
+                Ok(Kind::Apartado)
+            }
             Word2::Po if number.is_some() => Ok(Kind::PoBox),
             // `Perumpilly P.O`, at the end of a part.
             Word2::Po
@@ -465,6 +477,7 @@ pub(crate) fn post_boxes<'a>(line: &'a str, country: impl FnOnce() -> String) ->
 /// Parts of the words of [Parser::box_word] and [GLUED], in
 /// lowercase: a line without any of them has no box.
 const NEEDLES: &[&str] = &[
+    "ap",
     "apartado",
     "apdo",
     "b.p",
@@ -753,6 +766,28 @@ mod tests {
             "Apartado 366",
         );
         check("Apdo. 12", "CR", Apartado, Some("12"), "Apdo. 12");
+        // `AP.` for *apartado*, only in Portugal.
+        check(
+            "AV.ESTREMADURA ESPANHOLA - AP.149",
+            "PT",
+            Apartado,
+            Some("149"),
+            "AP.149",
+        );
+        check(
+            "SITIO DOS SALGADOS AP. 426",
+            "PT",
+            Apartado,
+            Some("426"),
+            "AP. 426",
+        );
+        check(
+            "R. da Calçada, Lugar de Mariz Ap591",
+            "PT",
+            Apartado,
+            Some("591"),
+            "Ap591",
+        );
         check(
             "Apartado Postal 5",
             "MX",
@@ -830,6 +865,10 @@ mod tests {
                 "IN",
             ),
             ("Postfachanlage", "CH"),
+            // An apartment outside Portugal.
+            ("Rua Augusta 12, AP 31", "BR"),
+            ("Calle Mayor 5, Ap. 3", "ES"),
+            ("Rua Augusta 12, AP. B", "PT"),
         ] {
             assert_eq!(boxes(line, country), [], "{line}");
             assert_eq!(look_alikes(line, country), [], "{line}");
