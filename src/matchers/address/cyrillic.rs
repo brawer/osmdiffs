@@ -849,6 +849,7 @@ fn block_in(s: &str) -> Option<(usize, &str)> {
         let mut chars = spaced.chars();
         if let Some(c) = chars.next()
             && c.is_alphabetic()
+            && !(spaced.len() < rest.len() && c == 'и')
             && !chars.next().is_some_and(|n| {
                 n.is_alphabetic() || (n == '.' && !chars.as_str().trim().is_empty())
             })
@@ -860,10 +861,25 @@ fn block_in(s: &str) -> Option<(usize, &str)> {
         if tail.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '-' | '/')) {
             return None;
         }
+        // `бл.38 и 39`, `БЛ. 5 И 6`: two blocks, not block `38и`.
+        if is_and_number(&after[digits..]) {
+            return None;
+        }
         let end = s.len() - after.len() + end;
         return Some((at, &s[at..end]));
     }
     None
+}
+
+/// Whether `s`, what follows the digits of a block, joins another
+/// number with "and": ` и 39` in `бл.38 и 39`, ` И 6` in `БЛ. 5 И 6`.
+fn is_and_number(s: &str) -> bool {
+    let mut words = s.split_whitespace();
+    s.starts_with(char::is_whitespace)
+        && words.next().is_some_and(|w| w == "и" || w == "И")
+        && words
+            .next()
+            .is_some_and(|w| w.starts_with(|c: char| c.is_ascii_digit()))
 }
 
 /// The number of a block as [split_estate_block] gives it: `417` for
@@ -1700,6 +1716,14 @@ mod tests {
             Some(("ЖК СУХА РЕКА", "бл. 23 А"))
         );
         assert_eq!(s("жк. Изгрев, бл. 5 вх. А"), Some(("жк. Изгрев", "бл. 5")));
+        assert_eq!(s("жк. Орфей, бл.38 и 39"), None, "blocks 38 and 39");
+        assert_eq!(s("ЖК ОРФЕЙ, БЛ. 38 И 39"), None, "blocks 38 and 39");
+        assert_eq!(
+            s("жк. Орфей, бл.38 и магазин"),
+            Some(("жк. Орфей", "бл.38")),
+            "`и` after a space is a word, not a block letter"
+        );
+        assert_eq!(s("жк. Орфей, бл.38и"), Some(("жк. Орфей", "бл.38и")));
         assert_eq!(block_number("бл. 417"), "417");
         assert_eq!(block_number("блок.64"), "64");
         assert_eq!(block_number("бл. №16"), "16");
@@ -1753,6 +1777,7 @@ mod tests {
         assert_eq!(s("ул. Антим1 бл.131"), None);
         assert_eq!(s("ул. Бригадирска и ул. Млада гвардия, бл.214"), None);
         assert_eq!(s("ул. Бели мел бл. 46 и бл.44"), None);
+        assert_eq!(s("ул. Бели мел бл. 46 и 44"), None);
         assert_eq!(s("ул. Петрохан до бл.87"), None);
         assert_eq!(s("ул. Сливница, Срещу бл. №22"), None);
         assert_eq!(s("ул. Изворите, розовия блок"), None);
