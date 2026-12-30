@@ -134,10 +134,10 @@ use crate::matchers::address::{
     austrian_door, austrian_doors, bare_name, bare_units, block_number, buildings,
     canadian_unit_civic, compound_key, directions, district_start, estate_key, explicit_numbers,
     floors, floors_with, greek_key, greek_km_number, greek_road_key, greek_road_within,
-    greek_street_parts, greek_street_within, hash_units, highway, is_town_centre, japanese_key,
-    later_streets, letter_before_street, loose_key, mend_turkish_street, microdistrict_key,
-    named_floors, neighbourhood_base, neighbourhood_key, number_after_km,
-    number_after_street_number, number_and_street, numbered_road, only_directions,
+    greek_street_parts, greek_street_within, hash_units, highway, host_before_street,
+    is_town_centre, japanese_key, later_streets, letter_before_street, loose_key,
+    mend_turkish_street, microdistrict_key, named_floors, neighbourhood_base, neighbourhood_key,
+    number_after_km, number_after_street_number, number_and_street, numbered_road, only_directions,
     osm_house_number, osm_postcode, osm_unit, portuguese_numbered_road, portuguese_ref_key,
     postcodes, ref_key, ref_keys, road_names, same_french_street, same_greek_road,
     same_greek_street, same_microdistrict, second_number, several_numbers, short_numbers,
@@ -311,6 +311,28 @@ const KNOWN_KEYS: &[&str] = &[
     "addr:state",
     "addr:suburb",
 ];
+
+/// Codes of Canadian provinces that AllThePlaces' lines write
+/// otherwise than Canada Post, and the codes of today, which OSM's
+/// provinces have as `ref`: `PQ`, Québec's code before Canada Post
+/// changed it to `QC` (`td_bank` still writes it), `NF`, Newfoundland's
+/// before the province became Newfoundland and Labrador in 2001, and
+/// `OT` for Ontario, which is no code at all, but which `gong_cha`
+/// writes. One counts as understood in a line if the province around
+/// the feature has the code of today, or if AllThePlaces gives it in
+/// `addr:state` or `addr:province`; see
+/// [brawer/osmdiffs#1274](https://github.com/brawer/osmdiffs/issues/1274).
+const OLD_PROVINCE_CODES: &[(&str, &str)] = &[("PQ", "QC"), ("NF", "NL"), ("OT", "ON")];
+
+/// The code of today for `name`, if it is one of the
+/// [OLD_PROVINCE_CODES], in any letter case: `QC` for `PQ` and `P.Q.`.
+fn current_province_code(name: &str) -> Option<&'static str> {
+    let code: String = name.chars().filter(|c| *c != '.').collect();
+    OLD_PROVINCE_CODES
+        .iter()
+        .find(|(old, _)| old.eq_ignore_ascii_case(&code))
+        .map(|(_, current)| *current)
+}
 
 /// Counts of [Lookup] outcomes, and of how found addresses compare
 /// with the address of the matched OSM feature, for the run log.
@@ -1202,11 +1224,26 @@ impl<'a> Streets<'a> {
         }
         let unparsed = match line {
             Some(line) => {
-                let known: Vec<&str> = KNOWN_KEYS
+                let mut known: Vec<&str> = KNOWN_KEYS
                     .iter()
                     .filter_map(|key| atp.tags.iter().find(|(k, _)| k == key))
                     .map(|(_, v)| v.as_str())
                     .collect();
+                // `ROUYN NORANDA, PQ` with `addr:state=QC`.
+                if code == "CA" {
+                    for (old, current) in OLD_PROVINCE_CODES {
+                        if known.iter().any(|k| k.trim().eq_ignore_ascii_case(current)) {
+                            known.push(old);
+                        }
+                    }
+                }
+                // `Staples, 89 Union St`: the store that the feature
+                // is in, which goes to `located_in`.
+                if matches!(code, "US" | "CA")
+                    && let Some(host) = host_before_street(line)
+                {
+                    known.push(host);
+                }
                 let mut around: Option<PlacesAround> = None;
                 let mut place_found = false;
                 let mut is_place = |name: &str| {
@@ -1216,6 +1253,11 @@ impl<'a> Streets<'a> {
                     // `4460 Custóias`
                     let name = match after_short_postcode(name) {
                         Some(place) if code == "PT" => place,
+                        _ => name,
+                    };
+                    // `ROUYN NORANDA, PQ, J9X4P5`
+                    let name = match current_province_code(name) {
+                        Some(current) if code == "CA" => current,
                         _ => name,
                     };
                     let key = match_key(name);
@@ -7366,6 +7408,100 @@ mod tests {
         assert_eq!(c.line_clean.load(Ordering::Relaxed), 6);
         assert_eq!(c.line_unparsed.load(Ordering::Relaxed), 6);
         assert_eq!(c.unit.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn test_unparsed_old_province_codes() -> anyhow::Result<()> {
+        use crate::tables::{AdminTableWriter, NameKind, NewAdminUnit};
+        let dir = tempfile::tempdir()?;
+        // Rouyn-Noranda, Québec; and Oslo for a feature outside Canada.
+        let (lat, lng) = (48.24, -79.02);
+        let (olat, olng) = (59.91, 10.75);
+        let path = dir.path().join("admin.table");
+        let mut writer = AdminTableWriter::create(&path, MATCH_KEY_VERSION)?;
+        for (id, lat, lng, name, code) in [
+            (1, lat, lng, "Québec", "QC"),
+            (2, olat, olng, "Quebec", "QC"),
+        ] {
+            let cell = CellID::from(s2::latlng::LatLng::from_degrees(lat, lng)).parent(10);
+            writer.add(&NewAdminUnit {
+                feature_id: id,
+                kind: "admin_level=4",
+                name,
+                reference: Some(code),
+                localized: &[],
+                keys: &[
+                    (&match_key(name), NameKind::Current, name),
+                    (&match_key(code), NameKind::Current, code),
+                ],
+                wikidata_id: None,
+                iso3166_1: None,
+                iso3166_2: None,
+                claimed_by: &[],
+                geometry: &geo::MultiPolygon::new(vec![geo::Polygon::new(
+                    geo::LineString::from(vec![
+                        (lng - 0.01, lat - 0.01),
+                        (lng + 0.01, lat - 0.01),
+                        (lng + 0.01, lat + 0.01),
+                        (lng - 0.01, lat + 0.01),
+                        (lng - 0.01, lat - 0.01),
+                    ]),
+                    vec![],
+                )]),
+                covering: &[(cell, false)],
+            })?;
+        }
+        let streets = Streets::new(
+            Some(table(
+                dir.path(),
+                &[
+                    (lat, lng, "Avenue Principale", "Avenue Principale"),
+                    (olat, olng, "Avenue Principale", "Avenue Principale"),
+                ],
+            )),
+            None,
+        )
+        .with_admin(Some(writer.finish()?));
+        let unparsed = |lat, lng, line| {
+            let address = streets.address(
+                &place(lat, lng, &[("addr:full", line)]),
+                None::<std::iter::Empty<_>>,
+            );
+            address
+                .expect("found")
+                .unparsed
+                .into_iter()
+                .map(|u| u.text)
+                .collect::<Vec<_>>()
+        };
+        let none: Vec<String> = Vec::new();
+        // As `td_bank` writes its lines in Québec.
+        assert_eq!(
+            unparsed(lat, lng, "130 AV PRINCIPALE, ROUYN NORANDA, QC"),
+            ["ROUYN NORANDA"]
+        );
+        assert_eq!(unparsed(lat, lng, "130 AV PRINCIPALE, PQ"), none);
+        assert_eq!(unparsed(lat, lng, "130 AV PRINCIPALE, P.Q."), none);
+        // Not outside Canada, and not for another province.
+        assert_eq!(unparsed(olat, olng, "130 AV PRINCIPALE, PQ"), ["PQ"]);
+        assert_eq!(unparsed(lat, lng, "130 AV PRINCIPALE, OT"), ["OT"]);
+        // With the code of today in ATP's own tags, as `gong_cha` gives
+        // `addr:state=ON`.
+        let with_state = |line, state| {
+            streets
+                .address(
+                    &place(lat, lng, &[("addr:full", line), ("addr:state", state)]),
+                    None::<std::iter::Empty<_>>,
+                )
+                .expect("found")
+                .unparsed
+                .into_iter()
+                .map(|u| u.text)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(with_state("130 AV PRINCIPALE, OT", "ON"), none);
+        assert_eq!(with_state("130 AV PRINCIPALE, OT", "QC"), ["OT"]);
+        Ok(())
     }
 
     #[test]

@@ -52,6 +52,8 @@
 //! `docs/notes/2026-11-28-mall-tenants.md` and
 //! `docs/notes/2026-12-05-department-store-tenants.md`.
 
+use super::address::address_line;
+use crate::matchers::address::host_before_street;
 use crate::matchers::category::{categories, categories_agree, main_category};
 use crate::matchers::host_service::{self, Service, ServiceBrand, ServiceHost};
 use crate::matchers::post_partner::{self, PartnerHost, PostalBrand};
@@ -258,6 +260,12 @@ pub(super) enum Host {
         name: Option<String>,
         own: Option<String>,
     },
+    /// A store or mall whose `brand` or `name` is this normalized name,
+    /// as a feature in the US or Canada without `located_in` names it
+    /// before the street of its one-line address (`Staples, 89 Union
+    /// St`); see [address_host] and [same_host_name]. Never a feature of
+    /// main category `own`, the category of the ATP feature itself.
+    Address { name: String, own: Option<String> },
     /// The charging station of a charge point, whatever its operator:
     /// a station's operator often differs from the network that lists
     /// the charge point.
@@ -310,6 +318,7 @@ impl Host {
         match self {
             Host::Department { .. } => "department",
             Host::LocatedIn { .. } => "located_in",
+            Host::Address { .. } => "address_host",
             Host::ChargingStation => "charging_station",
             Host::PostPartner(_) => "post_partner",
             Host::Service(_) => "service",
@@ -332,7 +341,10 @@ impl Host {
                 mask
             }
             // The host may be anything, such as a fuel station.
-            Host::LocatedIn { .. } | Host::PostPartner(_) | Host::Service(_) => MatchMask(u16::MAX),
+            Host::LocatedIn { .. }
+            | Host::Address { .. }
+            | Host::PostPartner(_)
+            | Host::Service(_) => MatchMask(u16::MAX),
             Host::AtmBank(_) => {
                 let mut mask = MatchMask::default();
                 mask.add_tag("amenity", "bank");
@@ -498,6 +510,16 @@ impl Host {
                 tags.filter(|(k, _)| *k == "brand" || *k == "name")
                     .any(|(_, v)| same_business_name(&normalize_name(v), name))
             }
+            Host::Address { name, own } => {
+                let category = main_category(tags.clone());
+                if own.is_some() && category == *own {
+                    return false;
+                }
+                category.as_deref().is_some_and(is_named_host_category)
+                    && tags
+                        .filter(|(k, _)| *k == "brand" || *k == "name")
+                        .any(|(_, v)| same_host_name(&normalize_name(v), name))
+            }
             Host::ChargingStation => main_category(tags)
                 .is_some_and(|c| category_values(&c).any(|c| c == "amenity=charging_station")),
             Host::PostPartner(host) => {
@@ -569,7 +591,7 @@ impl Host {
                     c == *own || (FOOD_CATEGORIES.contains(&c) && FOOD_CATEGORIES.contains(own));
                 !same_kind && (HOST_CATEGORIES.contains(&c) || DEPARTMENT_CATEGORIES.contains(&c))
             }),
-            Host::LocatedIn { .. } => self.is_host(tags),
+            Host::LocatedIn { .. } | Host::Address { .. } => self.is_host(tags),
             // The charge point matcher only takes charge points anyway.
             Host::ChargingStation => false,
             // The partner matcher only takes OSM partners of its brand,
@@ -795,6 +817,89 @@ pub(super) fn located_in_tag(place: &Place) -> Option<Host> {
         .filter(|n| !n.is_empty());
     let own = main_category(place.tags.iter().map(|(k, v)| (k.as_str(), v.as_str())));
     (!ids.is_empty() || name.is_some()).then_some(Host::LocatedIn { ids, name, own })
+}
+
+/// The host that a feature in the US or Canada names in front of the
+/// street of its one-line address, as `amazon_locker_us` does for the
+/// lockers it gives no `located_in` for (`Staples, 89 Union St`), and
+/// mall tenants for their mall (`Oakdale Mall, 601 Harry L Drive`); see
+/// [crate::matchers::address::host_before_street]. A store number at
+/// the end of the name is left out (`Fastrac 288`, `Family Dollar -
+/// 22398`, `Wal-Mart #1866`). `None` if the name is the feature's own,
+/// as in `Walgreens, 123 Main St` for a Walgreens. Tried after
+/// [located_in_tag], so ATP's own `located_in` wins.
+pub(super) fn address_host(place: &Place) -> Option<Host> {
+    let tag = |key: &str| {
+        place
+            .tags
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+    };
+    if !matches!(tag("addr:country"), Some("US" | "CA")) {
+        return None;
+    }
+    let host = address_line(&place.tags).and_then(host_before_street)?;
+    if is_own_name(place, host) {
+        return None;
+    }
+    let name = without_store_number(&normalize_name(host));
+    if name.is_empty() {
+        return None;
+    }
+    let own = main_category(place.tags.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+    Some(Host::Address { name, own })
+}
+
+/// A normalized name without the store number at its end: `fastrac`
+/// for `fastrac 288`, `family dollar` for `family dollar - 22398`. The name of a
+/// store can't be a number alone.
+fn without_store_number(name: &str) -> String {
+    let mut words: Vec<&str> = name.split_whitespace().collect();
+    // `family dollar - 22398`: the number, then the dash.
+    while words.len() > 1
+        && words.last().is_some_and(|w| {
+            w.chars().any(|c| c.is_ascii_digit()) || !w.chars().any(char::is_alphanumeric)
+        })
+    {
+        words.pop();
+    }
+    words.join(" ")
+}
+
+/// Words that end the name of a store or mall, but that a line or OSM
+/// may leave out: `Whole Foods` is `Whole Foods Market`, and `Queens
+/// Center Mall` is `Queens Center`. Normalized.
+const HOST_NAME_ENDS: &[&str] = &["market", "supermarket", "store", "mall"];
+
+/// Whether the normalized names of an OSM feature and of an
+/// [Host::Address] are the same, but for one of the
+/// [HOST_NAME_ENDS] at the end of either. Unlike [same_business_name],
+/// other words after the name make another place: a shop in `Tops
+/// Plaza` is not in the Tops supermarket, and `Great Neck` is not
+/// `Great Neck Value Store`.
+fn same_host_name(osm: &str, host: &str) -> bool {
+    let base = |name: &str| -> String {
+        match name.rsplit_once(' ') {
+            Some((head, last)) if HOST_NAME_ENDS.contains(&last) => head.to_string(),
+            _ => name.to_string(),
+        }
+    };
+    !host.is_empty() && (osm == host || base(osm) == base(host))
+}
+
+/// Whether `name` is the `name` or `brand` of `place` itself, or one
+/// of them followed by more words, as in `Walgreens, 123 Main St` for a
+/// Walgreens or `Starbucks Coffee` for a Starbucks: then the line names
+/// the business, not its host.
+fn is_own_name(place: &Place, name: &str) -> bool {
+    let name = normalize_name(name);
+    place
+        .tags
+        .iter()
+        .filter(|(k, _)| k == "name" || k == "brand")
+        .map(|(_, v)| normalize_name(v))
+        .any(|own| same_business_name(&own, &name))
 }
 
 /// The departments among the ATP features in `reader`, by their
@@ -1247,6 +1352,102 @@ mod tests {
                 name: Some("tesco".into()),
                 own: Some("shop=keys".into()),
             })
+        );
+    }
+
+    #[test]
+    fn test_address_host() {
+        let host = |tags: &[(&str, &str)]| {
+            let coord = geo::Coord { x: -72.6, y: 42.1 };
+            let place = Place::new(
+                &coord,
+                "amazon_locker_us".to_string(),
+                MatchMask::SHOP,
+                tags.iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
+                &geo::Point::from(coord).into(),
+                crate::utils::UtcTimestamp(
+                    time::UtcDateTime::from_unix_timestamp(1_770_000_000).unwrap(),
+                ),
+            )
+            .unwrap();
+            address_host(&place)
+        };
+        let locker = |line| {
+            vec![
+                ("amenity", "parcel_locker"),
+                ("name", "Amazon Locker - Yaiza"),
+                ("brand", "Amazon Locker"),
+                ("addr:street_address", line),
+                ("addr:country", "US"),
+            ]
+        };
+        let named = |name: &str| {
+            Some(Host::Address {
+                name: name.into(),
+                own: Some("amenity=parcel_locker".into()),
+            })
+        };
+        assert_eq!(
+            host(&locker("Staples, 1129 Riverdale St")),
+            named("staples")
+        );
+        assert_eq!(
+            host(&locker("Fastrac 288, 4200 W HENRIETTA RD")),
+            named("fastrac")
+        );
+        assert_eq!(
+            host(&locker("Family Dollar - 22398, 300 WEST MANLIUS ST.")),
+            named("family dollar")
+        );
+        assert_eq!(host(&locker("1129 Riverdale St")), None);
+        assert_eq!(host(&locker("Suite 5, 1129 Riverdale St")), None);
+        // Not outside the US and Canada.
+        let mut abroad = locker("Staples, 1129 Riverdale St");
+        abroad[4] = ("addr:country", "GB");
+        assert_eq!(host(&abroad), None);
+        // Not the feature's own name.
+        assert_eq!(host(&locker("Amazon Locker Hub, 1129 Riverdale St")), None);
+        let walgreens = [
+            ("amenity", "pharmacy"),
+            ("name", "Walgreens"),
+            ("addr:street_address", "Walgreens, 1 Main St"),
+            ("addr:country", "US"),
+        ];
+        assert_eq!(host(&walgreens), None);
+
+        let staples = named("staples").unwrap();
+        assert_eq!(staples.rule(), "address_host");
+        assert!(staples.is_host([("shop", "stationery"), ("name", "Staples")].into_iter()));
+        assert!(staples.excludes([("shop", "stationery"), ("brand", "Staples")].into_iter()));
+        assert!(!staples.is_host([("amenity", "parking"), ("name", "Staples")].into_iter()));
+        assert!(!staples.is_host([("shop", "stationery"), ("name", "Staples Plaza")].into_iter()));
+        // A store or mall's name may end in a word that the other
+        // leaves out, but no other words may follow it.
+        let host_named = |name: &str| Host::Address {
+            name: name.into(),
+            own: Some("shop=clothes".into()),
+        };
+        let tops = host_named("tops plaza");
+        assert!(!tops.is_host([("shop", "supermarket"), ("name", "Tops")].into_iter()));
+        assert!(tops.is_host([("shop", "mall"), ("name", "Tops Plaza")].into_iter()));
+        let whole_foods = host_named("whole foods");
+        assert!(
+            whole_foods
+                .is_host([("shop", "supermarket"), ("name", "Whole Foods Market")].into_iter())
+        );
+        let queens = host_named("queens center mall");
+        assert!(queens.is_host([("shop", "mall"), ("name", "Queens Center")].into_iter()));
+        let great_neck = host_named("great neck");
+        assert!(
+            !great_neck.is_host(
+                [
+                    ("shop", "variety_store"),
+                    ("name", "Great Neck Value Store")
+                ]
+                .into_iter()
+            )
         );
     }
 

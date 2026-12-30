@@ -2621,10 +2621,71 @@ Merrick Mall` (`Merrick Mall`, where the feature is on `Johnston
 Place`). Of the unflagged ones, 74 agree, and the 17 that don't are
 OSM's own spellings (`Madison`, `West 45th`, `Ridge Road West`).
 
-### Not yet handled
+### Hosts before the street (#1274)
 
-- **Mall and host-store names**, which could help `located_in`
-  rather than the address ([#1274](https://github.com/brawer/osmdiffs/issues/1274)).
+Many spiders write the store, mall or building that a business is in
+before the street: `amazon_locker_us` for the 8,801 of its 14,013
+lockers that it gives no `located_in` for (`Staples, 1129 Riverdale
+St`, `Fastrac 288, 4200 W HENRIETTA RD`), and mall tenants such as
+`spencers_ca_us`, `shoe_show_mega_us` and `talbots_ca_us` (`Oakdale
+Mall, 601-635 Harry L Drive, Suite 74`). In AllThePlaces' run of
+2026-12-26, about 8,700 lines of `amazon_locker_us` and 300 of
+`amazon_locker_ca` start this way, and about 4,000 lines of other
+spiders.
+
+#### The rule
+
+- A line in the US or Canada names a host before the street if its
+  first comma part is followed by a part that starts with a house
+  number and a word (`89 Union St`, `6-1440 Bank St`), and the first
+  part has a letter, doesn't start with a digit or `#`, and is no
+  unit, building, floor or post office box (`Unit 5, 1140 Richmond
+  Ave` is none) (`host_before_street` in `host.rs`). That part counts
+  as understood for `address.unparsed`.
+- If AllThePlaces gives no `located_in` or `located_in:wikidata`, and
+  the feature has no other host, the conflation looks for that host
+  in OSM as it does for `located_in`, within 300 m, under the new rule
+  `address_host` (`address_host` in `located_in.rs`). A store number
+  at the end is left out (`Fastrac 288`, `Family Dollar - 22398`).
+  The host must be a store or mall of a category that `located_in`
+  takes by name, and its `name` or `brand` must be the same as the
+  line's, but for a trailing `Market`, `Supermarket`, `Store` or
+  `Mall` on either side (`Whole Foods` is `Whole Foods Market`,
+  `Queens Center Mall` is `Queens Center`). Unlike `located_in`, no
+  other words may follow: a tax office in `Tops Plaza` is not in the
+  Tops supermarket, and an ice cream shop in `Great Neck` is not in
+  the `Great Neck Value Store`. A name that is the feature's own name
+  or brand, as in `Walgreens, 123 Main St` for a Walgreens, names no
+  host.
+
+#### Results
+
+We ran the pipeline before and after on New York (as for #1268) and
+Québec (both `download.openstreetmap.fr`, 30 December 2026), with the
+ATP features of run 2026-12-26 in their bounding boxes:
+
+| | New York before | after | Québec before | after |
+|---|---:|---:|---:|---:|
+| `located_in` | 6,908 | 6,988 | 1,295 | 1,298 |
+| `missing_in_osm` | 120,005 | 119,925 | 18,828 | 18,825 |
+| `same` | 28,174 | 28,174 | 9,625 | 9,625 |
+| lines with something unparsed | 1,546 | 922 | 386 | 272 |
+
+In New York, 80 features that were `missing_in_osm` are now
+`located_in` their host, most of them Amazon lockers in Staples,
+Family Dollar, Fastrac and Cumberland Farms stores, and mall tenants
+in their mall; 16 features that the `mall` rule had put in the mall
+around them have the same host by `address_host` now. We checked all
+96 by hand, and each host is the one the line names. No `same` match
+changed. An earlier version that compared names as `located_in` does
+gave 10 more, which were wrong: `Tops Plaza` in `Tops`, `Price
+Chopper Plaza` in `Price Chopper`, `Great Neck` in `Great Neck Value
+Store`.
+
+Most of the New York lines that are now clean have a host that OSM
+doesn't have nearby, or a host that is no store: universities, public
+housing (`NYCHA, 3547 NOSTRAND AVENUE`), libraries (`worldcat`), and
+shopping centres that OSM doesn't map as `shop=mall`.
 
 ### Units without a unit word, buildings and floor names (#1272)
 
@@ -2820,9 +2881,23 @@ Saint-Catherine Est`, a misspelling; and `5005 Jean Talon Est` is
 found, as `Buffalo Run` for `Buffalo Run Boulevard` and `St Albert
 Road` for `St. Albert Trail`, whose `name:fr` is `Chemin St. Albert`.
 
+### Old province codes (#1274)
+
+`td_bank` writes Québec's old code `PQ` in 123 lines (`130 AV
+PRINCIPALE, ROUYN NORANDA, PQ, J9X4P5`), and `gong_cha` writes `OT`
+for Ontario in 36 (`1918 Queen street E, Toronto, M4L1H5, Toronto, OT
+M4L1H5, Canada`). In Canada, `PQ`, `NF` (Newfoundland's code before
+2001) and `OT` now count as understood if the province around the
+feature has the code of today (`QC`, `NL`, `ON`) as its `ref`, or if
+AllThePlaces gives that code in `addr:state` or `addr:province`. On
+Québec, the `td_bank` lines with `PQ` that have something unparsed
+went from 109 to 23; what is left are city names that OSM writes
+otherwise (`STE-FOY`, `ST HUBERT`). Three `td_bank` branches in
+Gatineau, Aylmer and Buckingham give `addr:state=ON`, but are in
+Québec.
+
 ### Not yet handled
 
-- **`PQ`** for `QC` ([#1274](https://github.com/brawer/osmdiffs/issues/1274)).
 - **Post boxes** (`Box 300`, `P.O. Box 26`), which aren't for OSM but
   could count as understood ([#1274](https://github.com/brawer/osmdiffs/issues/1274)).
 - Streets that only OSM's own `addr:street` names are now found, as

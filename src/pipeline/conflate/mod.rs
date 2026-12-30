@@ -87,7 +87,7 @@ use deletion::{AtpCoverage, Candidate, Reason, deletion_reason, local_keys, plac
 use diagnostics::{Diagnostics, Missing};
 use local_coverage::{LocalCoverage, LocalKey, MIN_LOCAL_SHARE};
 use located_in::{
-    Host, atm_bank_host, charging_station_host, counter_host, department_brands,
+    Host, address_host, atm_bank_host, charging_station_host, counter_host, department_brands,
     department_store_host, enclosing_host, find_departments, located_in_tag, mall_host, mapped_atm,
     post_partner_host, service_host,
 };
@@ -498,6 +498,8 @@ fn produce_rows(
                     .cloned()
             })
             .or_else(|| charging_station_host(atp))
+            // `Staples, 89 Union St`
+            .or_else(|| address_host(atp))
     };
     let located_in_rows = AtomicU64::new(0);
     let mapped_atms = AtomicU64::new(0);
