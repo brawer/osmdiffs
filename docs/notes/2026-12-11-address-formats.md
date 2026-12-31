@@ -5080,3 +5080,190 @@ de Novembro`, which we find as `Rua 15 de Novembro`). Scripts:
   `QNO 05`) and Goiânia (`Rua C-149`) name streets in their own ways.
 - **Villages without streets** in Portugal, and addresses further than
   about 1 km from their street.
+
+## The Netherlands, Belgium and Luxembourg
+
+### The format
+
+Dutch and Flemish addresses put the house number after the street
+(`Kalverstraat 92`), and so do most French ones in Belgium and
+Luxembourg (`Rue Neuve 123`), though Luxembourg also writes it first
+(`12, rue de la Gare`). The general rules split most of these lines:
+on `main`, 89% of the one-line addresses in the Netherlands got a
+street and house number with nothing left over, 80% in Belgium and
+44% in Luxembourg. What they missed falls into a few kinds.
+
+How OSM writes the house number: in the Netherlands, from the BAG
+import, a letter joins the number (`69A`, 810,000 addresses) and an
+addition follows a dash (`41C-1`, `116-H`, `75-HS`); in Belgium the
+letter joins too (`14B`), and a box number (*bus*, *boîte*) is rarely
+mapped. In the openstreetmap.fr extracts of 7 to 31 December 2026,
+only 895 Dutch and 6,186 Belgian addresses have `addr:unit`. Brussels
+names its streets in both languages, in one `name`: `Rue Neuve -
+Nieuwstraat`, `Wezembeeklaan - Avenue de Wezembeek`.
+
+What AllThePlaces writes otherwise:
+
+- A Belgian box after the number: `Luikersteenweg 151 bus 25`,
+  `Luikersteenweg 151/bus 27`, `Route de Florenville 1 Bte 1`. The
+  general rules read `Luikersteenweg 151 bus` as the street.
+- The number twice, the second time in full, as Zeeman writes its
+  shops: `Dorpsstraat 37 37`, `Walstraat 3 3-7`, `Hoofdstraat 230
+  230 A`.
+- A street with a number in its name, before the house number, as
+  for the service areas on motorways: `Rijksweg A2 75`, `RIJKSWEG A59
+  NR. 5`, `Plein 1969 1`, `1e Middellandstraat 115` (which the
+  general rules read as number `1e` on `Middellandstraat 115`).
+- The number joined to the street: `Stationsplein-138`,
+  `Henegouwenlaan-2-A` (Statiegeld), `Zandberg14`.
+- Text after the number: `Acaciastraat 44 Zwart`, `Zijlstraat 68 ZW`.
+  Geldmaat and ABN AMRO write `NABIJ`, `BIJ` or `T.O.` (*near*, *at*,
+  *opposite*) after the number of a cash machine that stands near it.
+- The street spelled otherwise than OSM spells it:
+  - titles cut short or left out: `Burg. Keyzerweg` for `Burgemeester
+    Keijzerweg`, `Kapt. Nemostraat` for `Kapitein Nemostraat`,
+    `Colijnstraat` for `Burgemeester Colijnstraat`, `Troelstralaan` for
+    `Mr. P.J. Troelstralaan`, `Place Albert` for `Place Roi Albert`;
+  - ordinals in figures: `2e Nassaustraat` for `Tweede Nassaustraat`;
+  - `ij` as `y`: `Quinten Matsijslaan` for `Quinten Matsyslaan`,
+    `EIJKEREIND` for `Eykereind`, and Frisian `Bitgumerdijk` for
+    `Bitgumerdyk`;
+  - articles and prepositions added or left out: `De Markt` for
+    `Markt`, `Het Loo` for `'t Loo`, `Beethovenlaan` for `Van
+    Beethovenlaan`, `Rue De Bailli` for `Rue du Bailli`;
+  - compounds written apart or together: `Zevenkampsering` for
+    `Zevenkampse Ring`, `24 Oktober Plein` for `24 Oktoberplein`;
+  - a joining `s` or `e` before the street type, mostly in Flanders:
+    `Stationstraat` for `Stationsstraat`, `Olsenesteenweg` for
+    `Olsensesteenweg`;
+  - a first name left out on either side: `Dansaertlaan` for `Robert
+    Dansaertlaan`, `Chaussée Winston Churchill` for `Chaussée
+    Churchill`;
+  - one half of a Brussels name: `Avenue de Wezembeek` for
+    `Wezembeeklaan - Avenue de Wezembeek`.
+
+### The rule
+
+In `benelux.rs` and `conflate`, only where the feature is in the
+Netherlands, Belgium or Luxembourg (by `addr:country`, or else by its
+location), and only once the general rules have found no address:
+
+- The first comma-separated part of the line is split in these ways,
+  in this order, and the first whose street is found wins: before a
+  box word (`bus`, `bte`, `boîte`, `bt`); at the number given twice,
+  where the second starts with the first and is the house number; at
+  the last word, a house number, after a street with a digit in its
+  name (with `nr`, `no` or `nummer` between them understood); at the
+  number joined to a street of three letters or more (so that
+  `Rijksweg A2` stays whole); and at the first number after a street
+  without digits, with the text after it left unparsed. Not after a
+  single letter (`RIJKSWEG A 58 NZ`), and not before a road number
+  (`RIJKSWEG 7 E10`).
+- A line with `nabij`, `bij`, `naast`, `tegenover`, `t.o.`, `thv`,
+  `achter`, `face` or `devant` after its first word gives no address
+  here: the place is near that number, not at it.
+- In Belgium and Luxembourg, `bus 25`, `Bte 1` and `boîte 2` are
+  units, and give `addr:unit` with the box alone (`25`), as other
+  units do.
+- A house number with a space before its letter gets none:
+  `Hoofdweg 164 A` gives `164A`, `13 - 15` gives `13-15`. A suffix
+  after a dash stays (`116-H`).
+- If no street of the line's name is found, the streets nearby are
+  compared by a key that folds case and accents, writes `ij` as `y`,
+  turns ordinals into numbers (`2e`, `2de`, `Tweede`), writes out
+  abbreviations (`Burg.`, `Bgm.`, `Weth.`, `Kapt.`, `Nw.`, `St.`, ...)
+  and leaves out articles and prepositions (`de`, `het`, `'t`, `van`,
+  `der`, `du`, `la`, ...), titles (`Burgemeester`, `Prins`, `Mr.`,
+  `Roi`, ...) and initials (`P.J.`, `Th.`), and joins the words, so
+  that compounds written apart match. In three steps, each only if
+  just one street nearby fits, first among the roads and then among
+  OSM's addresses: the same key; the same key but for `s`, `e`, `n`,
+  `c` and `h` before a final Dutch street type (`straat`, `steenweg`,
+  `laan`, `weg`, ...); and that, with one word more on either side,
+  which may not be the last word, a street type, a letter, a number, a
+  street of its own (`Kontichstraat` in `Kontichstraat-Boniverlei`) or
+  a word such as `Nieuwe`, `Oude`, `Korte` or `Grote` that makes
+  another street of the name (`Kerkstraat` is not `Nieuwe
+  Kerkstraat`). A single word must end in a Dutch street type there,
+  so that `Gasperich` isn't `Rue de Gasperich`. An OSM name with ` - `
+  fits if either half does. A name with `/` names two streets and
+  gets no key, and a letter without a dot at the start of the street
+  (`97 a Route d'Esch`) or `I`, `V` and `X` (`Rue Philippe II`) count
+  as words.
+- In Belgium, a line that joins two names of one street with ` / ` or
+  ` - ` is read as in Finland (`Chau. de la Hulpe 191 /
+  Terhulpsesteenweg 191`).
+
+The Dutch abbreviations stay out of the street-abbreviation table
+that every lookup uses. With them there, `Burg. de Kockstraat` found
+the road `Burgemeester de Kockstraat` instead of OSM's addresses there,
+which say `Burg de Kockstraat`, and 10 lines in the Netherlands that
+were right on `main` weren't any more. libpostal's dictionary spells
+`burg` as `burgermeester`, so the general lookup never found
+`Burgemeester` from it anyway.
+
+### How we measured
+
+Pipeline runs of `main` (d0d994e) and of the change, stopped after
+`conflate`, on the openstreetmap.fr extracts of the Netherlands (29
+December 2026), Belgium (7 December) and Luxembourg (31 December), and
+the AllThePlaces features of run 2026-12-26-13-32-33 in a box around
+each country. All one-line addresses of features in the country, by
+the address context: 47,026 in the Netherlands, 30,079 in Belgium and
+2,665 in Luxembourg. A line is *fully parsed* if it got an address and
+nothing of it was left unparsed. Against the matched OSM feature, for
+the lines whose feature has `addr:street` and `addr:housenumber`
+(23,481, 9,106 and 518): *street* and *number* are the same after
+folding case, accents and punctuation. Scripts: `address-benelux/` in
+the project files.
+
+### Results
+
+| | NL main | NL change | BE main | BE change | LU main | LU change |
+|---|---:|---:|---:|---:|---:|---:|
+| fully parsed | 89.0% | 91.9% | 80.0% | 83.2% | 44.1% | 45.0% |
+| no address | 10.3% | 7.0% | 18.7% | 14.6% | 53.8% | 52.8% |
+| with street and number | 42,168 | 43,733 | 24,421 | 25,638 | 1,212 | 1,240 |
+| with `addr:unit` | 33 | 39 | 55 | 200 | 3 | 4 |
+| street as OSM | 88.8% | 91.7% | 85.2% | 88.6% | 64.5% | 65.3% |
+| number as OSM | 82.0% | 84.3% | 76.5% | 79.5% | 60.6% | 62.2% |
+| street and number as OSM | 80.9% | 83.2% | 75.2% | 78.1% | 58.5% | 59.3% |
+| another street than OSM | 1.9% | 2.0% | 2.5% | 2.7% | 2.9% | 3.7% |
+
+- **Nothing that was right got worse.** Of the lines whose street and
+  number were OSM's on `main`, all still are, in all three countries;
+  537 lines in the Netherlands, 261 in Belgium and 4 in Luxembourg
+  became right.
+- **The new addresses mostly agree.** Of the new addresses whose OSM
+  feature has a street, 677 of 701 have that street in the
+  Netherlands (97%) and 318 of 335 in Belgium (95%). Most of the
+  others are features matched to a neighbour, or ATP lines with
+  another street than OSM's (`Poolsterplein 161 161` on
+  `Poolsterstraat`).
+- **The house numbers with a space** make most of the changed
+  addresses: 1,359 in the Netherlands, nearly all `164 A` becoming
+  `164A`.
+- **Luxembourg gains little.** Its lines are mostly without a number
+  (Chargy's `Waistrooss, L-5440 Schengen`, POST's `ROUTE DU VIN`), or
+  name a street in French where OSM has Luxembourgish (`Route du Vin`
+  for `Wäistrooss`, which has `name:fr` on some of its ways only) or
+  another type (`Rue de Bastogne` for `Bastnicherstrooss`).
+
+### Not yet handled
+
+- **Two numbers that differ**: `Kapelstraat 100 127`, `Bergstraat 57
+  59`, `Bosstraat 51 53`, which may be a range or a list
+  (`addr:housenumber=51-53` or `51;53` in OSM).
+- **A letter before the street** in Belgium and Luxembourg (`24 A
+  avenue de la Porte Neuve`), as France has it.
+- **Another French type**: `Route de Mons` for `Rue de Mons`, `Route de
+  Neufchâteau` for `Rue de Neufchâteau`, frequent in maes_dkv's and
+  TotalEnergies' lines.
+- **Motorway service areas without a number** (`Rijksweg A7 OZ`,
+  `A 28 / E 232 NZ`, Fastned's `Jutphaas A2`), and sides (`OZ`, `WZ`,
+  `Noordzijde`) that OSM puts in the house number (`1-NZ`).
+- **Luxembourgish names** for French ones, and German ones in
+  East Belgium (`Route de Herbesthal` for `Herbesthaler Straße`).
+- **Additions after the number** (`Zijlstraat 68 ZW`, `Tongerseweg 57
+  A02`) stay unparsed, since OSM writes them as `68-ZW` or `57A-02`
+  and ATP's spelling doesn't say which.
