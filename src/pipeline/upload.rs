@@ -520,6 +520,29 @@ pub fn upload_spider_stats(
     publish(&SPIDER_STATS, stats, date, progress)
 }
 
+/// Uploads the metrics cube to `metrics/cube-<date>-<hash8>.parquet` on
+/// the internal bucket, where it is kept for good: garbage collection
+/// only cleans `data/` in the public bucket. Returns the key.
+pub fn upload_metrics(cube: &Path, date: &str, progress: &MultiProgress) -> Result<String> {
+    let digest = crate::utils::hash_file(cube, progress, "hash.metrics", false)?;
+    let key = metrics_key(date, &digest.sha256);
+    upload_file(
+        Bucket::Internal,
+        cube,
+        &key,
+        "application/vnd.apache.parquet",
+        "upload.metrics",
+        progress,
+    )?;
+    Ok(key)
+}
+
+/// The key of the metrics cube of the release of `date` (`YYYYMMDD`)
+/// whose SHA-256 is `sha256`, in hex.
+fn metrics_key(date: &str, sha256: &str) -> String {
+    format!("metrics/cube-{date}-{}.parquet", &sha256[..8])
+}
+
 /// Writes the standalone CycloneDX BOM sidecar for `conflated.parquet`
 /// -- `data/conflated-<date>-<parquet-hash8>.cdx.json` -- and uploads
 /// it. Same document as the copy embedded in the Parquet, plus the
@@ -760,6 +783,14 @@ mod tests {
 
     fn hidden_progress() -> MultiProgress {
         MultiProgress::with_draw_target(ProgressDrawTarget::hidden())
+    }
+
+    #[test]
+    fn test_metrics_key() {
+        assert_eq!(
+            metrics_key("20261230", "0123456789abcdef"),
+            "metrics/cube-20261230-01234567.parquet"
+        );
     }
 
     #[test]

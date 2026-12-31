@@ -1,6 +1,8 @@
+use super::atp::breakdown::Classifier;
 use super::atp::camera;
 use super::atp::nondescript::Signal;
 use super::atp::spider_counts;
+use super::id_presets::Presets;
 use super::importance::{Quantiles, Signals};
 use super::last_modified;
 use crate::{
@@ -164,11 +166,20 @@ pub fn conflate(
     if admin_units_path.exists() {
         inputs.push(&admin_units_path);
     }
+    // The classes of the breakdown of missing features, as in
+    // `import_atp`; without the presets, as in some tests, every feature
+    // is classless.
+    let presets_path = super::id_presets::path(workdir);
+    if presets_path.exists() {
+        inputs.push(&presets_path);
+    }
     let input_modified = last_modified(&inputs)?.max(osm.modified()?);
     let out_path = workdir.join("conflated.parquet");
     let diagnostics_path = diagnostics::path(workdir);
+    let missing_breakdown_path = diagnostics::missing_breakdown_path(workdir);
     if out_path.exists()
         && diagnostics_path.exists()
+        && missing_breakdown_path.exists()
         && last_modified(&[&out_path])? >= input_modified
     {
         return Ok(out_path);
@@ -239,6 +250,11 @@ pub fn conflate(
         admin_units.set_neighbourhoods(learned.neighbourhoods);
         admin_units.set_postcodes(learned.postcodes);
     }
+    let presets = if presets_path.exists() {
+        Some(Presets::open(&presets_path)?)
+    } else {
+        None
+    };
     let atp_reader = PlaceReader::open(atp)?;
     let num_atp_features = atp_reader.total_rows() as u64;
     let producer_progress =
@@ -258,6 +274,7 @@ pub fn conflate(
                     brand_domains: &brand_domains,
                     nsi: &nsi,
                     camera_spiders: &camera_spiders,
+                    presets: presets.as_ref(),
                 },
                 &RowInputs {
                     signals: &signals,
@@ -276,7 +293,9 @@ pub fn conflate(
     writer_result?;
     streets.log_counts();
     admin_units.log_counts();
-    producer_result?.write(&diagnostics_path)?;
+    let diagnostics = producer_result?;
+    diagnostics.write(&diagnostics_path)?;
+    diagnostics.write_missing_breakdown(&missing_breakdown_path)?;
 
     Ok(out_path)
 }
@@ -411,6 +430,8 @@ struct Lookups<'a> {
     /// Spiders whose positions look like Google Maps camera centers,
     /// with their median offset; see [read_camera_spiders].
     camera_spiders: &'a HashMap<String, f64>,
+    /// iD's presets, to class missing features for the metrics.
+    presets: Option<&'a Presets>,
 }
 
 /// Matches every ATP feature, in two passes. The first pass matches
@@ -435,7 +456,9 @@ fn produce_rows(
         brand_domains,
         nsi,
         camera_spiders,
+        presets,
     } = lookups;
+    let mut classifier = Classifier::new(presets);
     let coverer = s2::region::RegionCoverer {
         max_cells: 16,
         min_level: 12,
@@ -833,7 +856,7 @@ fn produce_rows(
         }
         for (atp, why) in batch.iter().zip(missing) {
             if let Some(why) = why.into_inner() {
-                diagnostics.add_missing(&atp.spider, why);
+                diagnostics.add_missing_place(atp, why, &mut classifier);
             }
         }
         batch_start += batch.len() as u64;
@@ -907,7 +930,7 @@ fn produce_rows(
                     None => {
                         let report_missing = !missing_silenced.contains(&ordinal);
                         if send_unmatched(&atp, host_of(ordinal, &atp).as_ref(), report_missing)? {
-                            diagnostics.add_missing(&atp.spider, Missing::Taken);
+                            diagnostics.add_missing_place(&atp, Missing::Taken, &mut classifier);
                         }
                     }
                 }

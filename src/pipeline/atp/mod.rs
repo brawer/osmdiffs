@@ -25,7 +25,7 @@ use crate::places::{ParquetWriter, Place};
 use crate::tables::OsmFeatures;
 use crate::{PROGRESS_BAR_STYLE, matchers::MatchMask};
 
-pub(super) mod breakdown;
+pub(in crate::pipeline) mod breakdown;
 pub(super) mod camera;
 mod datum;
 pub(super) mod fallback;

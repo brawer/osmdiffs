@@ -49,6 +49,7 @@ mod importance;
 mod inputs;
 mod logging;
 mod memstats;
+mod metrics;
 mod no_edit;
 mod npm;
 mod nsi;
@@ -311,6 +312,24 @@ fn run_pipeline_steps(
     let spider_stats = run_step("compute_spider_stats", || {
         spider_stats::compute_spider_stats(&conflated, previous_spider_stats, progress, workdir)
     })?;
+    // The weekly record of the project metrics, by country, class,
+    // spider and Wikidata ID, kept for good in the internal bucket
+    // (#1437). The dashboard's history is rebuilt from these cubes, but
+    // a release doesn't depend on them, so a failure here is logged (by
+    // `run_step`) and the run goes on.
+    let release = metrics::Release {
+        date: anchor.date().to_string(),
+        atp_run: inputs.atp.metadata.start_time.date().to_string(),
+        planet: inputs.osm.metadata.replication_timestamp.date().to_string(),
+        pipeline_version: env!("CARGO_PKG_VERSION").to_string(),
+    };
+    if let std::result::Result::Ok(cube) = run_step("compute_metrics", || {
+        metrics::compute_metrics(&conflated, &spider_stats, &release, progress, workdir)
+    }) {
+        let _ = run_step("upload_metrics", || {
+            upload::upload_metrics(&cube, &date, progress)
+        });
+    }
     // What changed since last week, for whoever reviews the run (#1020).
     run_step("summarize_spider_churn", || {
         spider_churn::summarize(&spider_stats, previous_spider_stats, workdir);
