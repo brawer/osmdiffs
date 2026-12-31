@@ -217,6 +217,8 @@ graph TD
     IMPORT_ATP --> BRAND_DOMAINS[alltheplaces.brand-domains.tsv]
     ATP_STATS --> IMPORT_ATP
     IMPORT_ATP --> SPIDER_COUNTS[alltheplaces.spider-counts.tsv]
+    PRESETS_JSON --> IMPORT_ATP
+    IMPORT_ATP --> BREAKDOWN[alltheplaces.breakdown.tsv]
     ATP_PARQUET --> OSMVIEWS_RANKS(compute_osmviews_ranks)
     OSMVIEWS_TIFF --> OSMVIEWS_RANKS
     OSMVIEWS_RANKS --> OSMVIEWS_R[osmviews-ranks]
@@ -436,6 +438,11 @@ fetch away.
   each spider how many features its file had, and how many were left
   out for their license or for having no usable geometry, or had their
   datum converted ([`spider_counts.rs`](../src/pipeline/atp/spider_counts.rs)).
+  Next to it, `alltheplaces.breakdown.tsv` has the same counts by
+  spider, country, class (from iD's presets) and brand, operator or
+  network Wikidata ID, for the project metrics
+  ([`breakdown.rs`](../src/pipeline/atp/breakdown.rs)). This parses
+  every feature of the dump, also the ones left out for their license.
   It logs the totals, compared with AllThePlaces' own statistics for
   the run (`alltheplaces.stats.json`, fetched along with the zip from
   the `stats_url` in `history.json`; like any other input, the run

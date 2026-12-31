@@ -104,6 +104,11 @@ pub(in crate::pipeline) struct SpiderCounts {
     /// ATP position minus the OSM feature's, so negative. `conflate`
     /// corrects by it. `None` without hits.
     pub google_camera_coords_offset: Option<f64>,
+
+    /// The same counts by country, class and Wikidata ID. Not in the
+    /// file that [write] writes, but in [super::breakdown]'s, and empty
+    /// after [read].
+    pub breakdown: super::breakdown::Breakdown,
 }
 
 impl SpiderCounts {
@@ -227,6 +232,7 @@ pub(in crate::pipeline) fn read(path: &Path) -> Result<Vec<SpiderCounts>> {
                 ),
             },
             held_back: camera(11)?,
+            breakdown: Default::default(),
         });
     }
     Ok(counts)
@@ -414,6 +420,7 @@ mod tests {
                 google_camera_coords_hits: 2,
                 google_camera_coords_control: 1,
                 google_camera_coords_offset: Some(-0.0022),
+                breakdown: Default::default(),
             },
             counts("crashed", 0),
         ];
