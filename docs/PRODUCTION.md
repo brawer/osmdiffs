@@ -453,21 +453,21 @@ used the same UpCloud setup as above (6 CPUs, `--memory=8g`), with a
 250GiB scratch volume until v0.9.6 and 300GiB from v0.9.7 on. v0.9.2
 and v0.9.3 used the planet of 2026-11-23, v0.9.5 to v0.9.8 that of
 2026-11-30, v0.9.9 and v0.9.10 that of 2026-12-07, v0.10.0 that of
-2026-12-14, and v0.10.1 that of 2026-12-21. Per step, in minutes:
+2026-12-14, and v0.10.1 and v0.10.2 that of 2026-12-21. Per step, in minutes:
 
-| Step | v0.9.2 (11-28) | v0.9.3 (12-02) | v0.9.5 (12-05) | v0.9.6 (12-06) | v0.9.7 (12-08) | v0.9.8 (12-10) | v0.9.9 (12-14) | v0.9.10 (12-17) | v0.10.0 (12-23) | v0.10.1 (12-27) |
-|---|---|---|---|---|---|---|---|---|---|---|
-| `fetch_inputs` | 16 | 16 | 16 | 16 | 16 | 16 | 16 | 16 | 16 | 16 |
-| `import_osm` (`.prune` / `.assemble` / `.index`) | 73 | 68 (29 / 22 / 17) | 84 (38 / 29 / 18) | 86 (38 / 31 / 18) | 92 (38 / 28 / 17) | 81 (32 / 23 / 19) | 189 (50 / 25 / 17) | 129 (57 / 27 / 19) | 112 (46 / 22 / 19) | 122 (47 / 23 / 18) |
-| `import_atp` | 10 | 10 | 11 | 12 | 10 | 13 | 11 | 11 | 12 | 11 |
-| `conflate` | 74 | 68 | 135 | 147 | 118 | 119 | 140 | 181 | 141 | 187 |
-| `render_conflated_overview` / `_detail` | 25 / 34 | 24 / 42 | 44 / 61 | 41 / 50 | 29 / 45 | 35 / 61 | 38 / 42 | 42 / 57 | 33 / 53 | – |
-| `join_conflated_tiles` | 38 | 30 | 48 | 45 | 42 | 37 | 44 | 45 | 38 | – |
-| `make_edits` | 35 | 36 | 30 | 29 | 29 | 42 | 39 | 36 | 56 | 12 |
-| edits tiles (`extract_`, `render_`, `join_edits_tiles`) | – | 48 | 89 | 85 | 95 | 86 | 83 | 96 | 76 | 74 |
-| `write_details` | – | – | – | – | – | – | – | – | 3 | 6 |
-| `build_edits_by_key` | – | 2 | 8 | 7 | 13 | 14 | 16 | 14 | 14 | 13 |
-| **Total** | **5h25m** | **6h02m** | **9h29m** | **9h18m** | **8h43m** | **9h08m** | **10h56m** | **11h11m** | **9h40m** | **7h35m** |
+| Step | v0.9.2 (11-28) | v0.9.3 (12-02) | v0.9.5 (12-05) | v0.9.6 (12-06) | v0.9.7 (12-08) | v0.9.8 (12-10) | v0.9.9 (12-14) | v0.9.10 (12-17) | v0.10.0 (12-23) | v0.10.1 (12-27) | v0.10.2 (12-30) |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| `fetch_inputs` | 16 | 16 | 16 | 16 | 16 | 16 | 16 | 16 | 16 | 16 | 16 |
+| `import_osm` (`.prune` / `.assemble` / `.index`) | 73 | 68 (29 / 22 / 17) | 84 (38 / 29 / 18) | 86 (38 / 31 / 18) | 92 (38 / 28 / 17) | 81 (32 / 23 / 19) | 189 (50 / 25 / 17) | 129 (57 / 27 / 19) | 112 (46 / 22 / 19) | 122 (47 / 23 / 18) | 62 (23 / 14 / 13) |
+| `import_atp` | 10 | 10 | 11 | 12 | 10 | 13 | 11 | 11 | 12 | 11 | 12 |
+| `conflate` | 74 | 68 | 135 | 147 | 118 | 119 | 140 | 181 | 141 | 187 | 46 |
+| `render_conflated_overview` / `_detail` | 25 / 34 | 24 / 42 | 44 / 61 | 41 / 50 | 29 / 45 | 35 / 61 | 38 / 42 | 42 / 57 | 33 / 53 | – | – |
+| `join_conflated_tiles` | 38 | 30 | 48 | 45 | 42 | 37 | 44 | 45 | 38 | – | – |
+| `make_edits` | 35 | 36 | 30 | 29 | 29 | 42 | 39 | 36 | 56 | 12 | 8 |
+| edits tiles (`extract_`, `render_`, `join_edits_tiles`) | – | 48 | 89 | 85 | 95 | 86 | 83 | 96 | 76 | 74 | 45 |
+| `write_details` | – | – | – | – | – | – | – | – | 3 | 6 | 2 |
+| `build_edits_by_key` | – | 2 | 8 | 7 | 13 | 14 | 16 | 14 | 14 | 13 | 15 |
+| **Total** | **5h25m** | **6h02m** | **9h29m** | **9h18m** | **8h43m** | **9h08m** | **10h56m** | **11h11m** | **9h40m** | **7h35m** | **3h31m** |
 
 From v0.9.7 on, `import_osm` also builds the street-name index
 (`.streets`, 8–9 minutes; 14–17 from v0.9.9 on), and from v0.9.9 on the
@@ -663,6 +663,47 @@ Steal stayed under 1.5% in every step.
 
 The workdir peaked at 214.1GB (212.6GB in v0.10.0). The largest
 `rss_anon_bytes` was 1.8GiB, in `conflate.deletion_candidates`.
+
+**v0.10.2 took 3h31m, 4h04m less than v0.10.1**, on the same planet
+(2026-12-21) and a newer AllThePlaces run (2026-12-26 for most
+spiders), so the release is `2026-12-30`. Unlike v0.10.1, it
+compared its spiders with last week's (`compared_with_last_week:
+true`), and `make_edits` left out 29 unhealthy spiders. The run did more work, not less: 8.00 million ATP
+features against 7.55, 2,218,727 edits against 2,098,934 (+5.7%), all
+with distinct ids. Steal stayed under 2.2% in every step.
+
+- `conflate` took **46 minutes** instead of 187, with 84 minutes of
+  CPU time instead of 759
+  ([#1373](https://github.com/brawer/osmdiffs/pull/1373), fixing
+  [#1368](https://github.com/brawer/osmdiffs/issues/1368)). With
+  mimalloc, its `cpu_system_seconds` fell from 26,990 to 203, and
+  `cpu_user_seconds` from 18,550 to 4,859. Matching, from
+  `conflate.departments: done` to `conflate.match: ATP features
+  without a matcher`, took **9 minutes** against 137, about the ratio
+  measured on Île-de-France (249 → 28 seconds). Writing took 19
+  minutes, as before, and is now the largest part.
+- Every step of our own code got faster: `import_osm` 122 → 62
+  minutes (system time 9,653 → 1,749 seconds), `import_osm.streets`
+  24 → 9, `make_edits` 12 → 8, `write_details` 6 → 2,
+  `collect_wikidata_ids` 5 → 1, `compute_spider_stats` 4 → 1. Steps
+  that run tippecanoe, which doesn't link our allocator, didn't:
+  `render_edits_overview` 11 → 13, `render_edits_detail` 10 → 11.
+- The edits tiles took 45 minutes instead of 74, since `edits.pmtiles`
+  lost its `context` layer
+  ([#1341](https://github.com/brawer/osmdiffs/pull/1341)): no
+  `render_edits_context_overview` and `_detail` (19 minutes), and
+  `join_edits_tiles` took 14 minutes against 22. `edits.pmtiles` is
+  0.56GB, against 0.91GB, and has only the `edits` and
+  `edit_count_cells` layers. `build_edits_by_key` took 15 minutes
+  against 13, as it now writes the context points of a key at z12 in
+  a pass of their own.
+- `details.zip` grew from 1.26 to 1.38GB and from 194,920 to 207,280
+  blocks, for 6% more rows. About 9% of its rows now have
+  `atp.position` ([#1343](https://github.com/brawer/osmdiffs/issues/1343)).
+
+The workdir peaked at 206.7GB. The largest `rss_anon_bytes` was
+1.9GiB, in `conflate.deletion_candidates`, so mimalloc's heap is about
+as large as musl's.
 
 **Memory:** the cgroup sits at its 8GiB limit with page cache in every
 run. The largest `rss_anon_bytes`, seen in `conflate.match`'s progress
