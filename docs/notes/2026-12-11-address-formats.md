@@ -5456,3 +5456,150 @@ house number `550114`).
   staircases, floors and flats (`Sc. A`, `Parter`, `Ap. 2`).
 - **English and malls before the street**: `13 University Street`,
   `Iulius Mall Timisoara, Sp. T 10 Dimetriade Street`.
+
+## Poland
+
+### The format
+
+Polish addresses put the house number after the street: `ul.
+Floriańska 20`. OSM names streets without `ulica` (`Floriańska`), but
+keeps the other types: `Aleja Wojska Polskiego`, `Plac Wolności`,
+`Osiedle Jagiellońskie`, `Rondo Grunwaldzkie`. A street named after a
+person has the full name in OSM, with the title: `Henryka
+Sienkiewicza`, `Generała Władysława Sikorskiego`, `Kardynała Stefana
+Wyszyńskiego`, `Konstytucji 3 Maja`. A village without streets numbers
+its houses by the village, and OSM tags them with `addr:place`
+(`addr:place=Kamionka Wielka`, `addr:housenumber=714`): 35% of the
+8.7 million addresses in the openstreetmap.fr extract of Poland of
+31 December 2026 have `addr:place` and no `addr:street`
+([Pl:Key:addr](https://wiki.openstreetmap.org/wiki/Pl:Key:addr)).
+
+AllThePlaces writes them in a few ways:
+
+- The surname alone, in the genitive, as people say it: `ul.
+  Sienkiewicza 14`, `Wyszyńskiego 7`, `3 Maja 9` for `Konstytucji 3
+  Maja`; with a title cut short (`Gen. Sikorskiego`, `Ks. Jerzego II
+  Piasta`, `ABP.BARANIAKA`), other words cut short (`al.
+  Powst.Wielkopolskich`, `ul. Boh. Warszawy`), and ordinals (`1-go
+  Maja`, `ul. 3Maja`).
+- With or without the street type, on either side: `Wojska Polskiego
+  86` for `Aleja Wojska Polskiego`, `Al. Jerozolimskie` for `Aleje
+  Jerozolimskie`, `ul. Grunwaldzka` for `Aleja Grunwaldzka`.
+- Villages as a street: `Kamionka Wielka 714`, InPost's `Skarszyn 14,
+  Skarszyn 55-100`.
+- A flat or shop after a slash: `ul. Poniatowskiego 14/1`, `9F/1`.
+  A slash also joins the numbers of a house on two lots or a corner
+  (`Fordońska 48/50`, `Linki 3/4`), which OSM's addresses keep.
+- Odido gives the town after the number, without a comma: `Legnicka
+  49 Chorzów`.
+- Żabka ends many lines with ` .` and writes its shops in many ways:
+  `UL. ZIEMOWITA 75 .`, `Grochowska 304 lok.65`, `Ul. Karłowicza 14
+  lok. użytk. 1 .`, `Jana Kazimierza 11 lok. LU 6`, `UL. STAROWIEJSKA
+  93 LOK 2 I 1 .`.
+- A postcode where the house number would be: `Nakomiady b/n,
+  Nakomiady 11-400`.
+
+### The rule
+
+In `polish.rs` and `conflate`, only where the feature is in Poland (by
+`addr:country`, or else by its location, as for the villages):
+
+- If the usual matching finds no street, a street type at the start
+  (`ul.`, `al.`, `aleja`, `aleje`, `pl.`, `plac`, `os.`, `osiedle`,
+  `rondo`, `skwer`) and titles (`gen.`, `ks.`, `abp`, `prof.`,
+  `marsz.`, `św.`, ...) may be missing on either side, words may be cut
+  short as elsewhere (`same_shortened_words`), and the shorter name
+  may be the end of the longer one: `Sienkiewicza` of `Henryka
+  Sienkiewicza`, `3 Maja` of `Konstytucji 3 Maja`. Both must end in the
+  same word of four letters or more, not cut short; an OSM name cut so
+  must have no street type, so that `Walki Młodych` isn't `Osiedle
+  Młodych`; and just one street nearby may fit, so that `Mickiewicza`
+  finds nothing where `Adama Mickiewicza` and `Aleja Adama
+  Mickiewicza` are both nearby. Not if the name is the feature's
+  `addr:city` (`Mrągowo 11-700`).
+- A village is an address with `addr:place` as in Germany, Austria and
+  Switzerland (see there): if no street of the name is
+  nearby, but OSM's addresses nearby, a place node or an admin unit
+  that contains the feature give the name.
+- `20/4` is house 20 with flat 4, `addr:housenumber=20` and
+  `addr:unit=4`, unless ATP or the line names a unit already: if the
+  house number has a letter (`9F/1`), if the second number isn't
+  larger (`20/4`, `1/1`), or if it is more than twelve larger or of the
+  other parity, but not just one larger (`17/115`, `2/7`). `48/50`,
+  `11/17` and `3/4` stay whole.
+- Two digits, a hyphen and three, where the second number is smaller
+  or more than fifty larger (`11-400`, `10-088`), is a postcode, and
+  gives no address; `99-101` and `71-105` are ranges.
+- `Legnicka 49 Chorzów`: the street and number at the start of the
+  first comma-separated part, if one to four words without digits
+  follow; these stay unparsed.
+
+In `split.rs`, everywhere: a line may end in ` .`; `lok.65` (with the
+number glued to it), `lok. użytk. 1`, `lok. uż. 1` and `lok. usł. 2`
+are units; a line is cut before `lok.` (or `lok` and `lokal` before a
+number) whatever follows (`lok. LU 6`, `lok. niem. 1`); and the last
+number of a line is no house number if `lok.` comes before it (`93 LOK 2
+I 1`). On the 15.9 million distinct one-line addresses of the
+AllThePlaces run of 26 December 2026, this changes how 772 lines
+split, all with `lok` or a final ` .`.
+
+### How we measured
+
+Pipeline runs of `main` (d0d994e) and of the change, on the
+openstreetmap.fr extract of Poland of 31 December 2026 and the
+AllThePlaces features of run 2026-12-26-13-32-33 in a box around
+Poland. Of the 102,325 features in Poland with a one-line address,
+82,238 have an OSM address within 60 m whose house number's digits
+appear in the line and which has `addr:street` or `addr:place`; the
+nearest such address is the reference. It is sometimes another
+building with the same number, so even a right address can count as
+wrong. Scripts: `address-pl/` in the project files.
+
+- *name right*: `addr:street` is the reference's, or, for a reference
+  without a street, `addr:place` is.
+- *number as OSM*: `addr:housenumber` is the reference's, after
+  folding case and spaces.
+- *right*: both.
+- *other name*: a street or place that isn't the reference's.
+
+### Results
+
+| | `main` | change |
+|---|---:|---:|
+| references with a street | 72,955 | |
+| references with only a place | 9,283 | |
+| name right | 63.2% | 90.5% |
+| number as OSM | 62.8% | 91.0% |
+| right | 60.5% | 87.9% |
+| right, street references | 68.1% | 90.4% |
+| right, place references | 0% | 68.2% |
+| other name | 2.6% | 3.5% |
+| no address | 34.3% | 6.1% |
+
+Over all 102,325 features, 92,815 get a street or place and a house
+number, against 64,708 on `main`, and 10,984 lines keep unparsed text,
+against 38,438. Of the features that are right on `main`, 109 aren't
+with the change, all of them a flat after a slash that OSM's address
+there keeps (`Żabia 9/1`); without the flat rule, about 1,000 fewer
+numbers would be as OSM's. Of the 16,588 streets that the change
+finds where `main` found none or another, 16,037 are the reference's;
+of the other 455, most are a neighbour with the same house number on
+another street, as far as we looked. Of 8,718 `addr:place` addresses,
+6,451 have the reference's place, 179 another place or a reference on
+a street, and 2,088 no reference.
+
+### Not yet handled
+
+- **Moje Sklepy without a street** (`- 38D`, 1,081 lines with a
+  reference): the line gives no name at all.
+- **Surnames that several streets nearby share** (`Dąbrowskiego` for
+  `Jana Henryka Dąbrowskiego` or `Generała Jarosława Dąbrowskiego`):
+  the house numbers of OSM's addresses would tell them apart.
+- **`os.` for an `addr:place`** (`os. Willowe 28` for `addr:place=
+  Osiedle Willowe`), and villages written with `ul.` (`ul.
+  Targowisko 474`).
+- **Names that differ more** (`NMP` for `Najświętszej Maryi Panny`,
+  `Grzymały-Sokołowskiego`, `28 Czerwca 1956r.` for `28 Czerwca 1956
+  roku`) and typos (`Odalonowska`).
+- **Two numbers or a range and a unit** (`Kaliska 93 lok.1 i 93B
+  lok.2`, `5A-H`), and units with Roman numerals (`LOK. II`).

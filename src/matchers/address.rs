@@ -28,6 +28,7 @@ mod milestone;
 mod nonumber;
 mod parcel;
 mod pobox;
+mod polish;
 mod portuguese;
 mod postcode;
 mod quebec;
@@ -80,6 +81,7 @@ pub(crate) use milestone::{
 pub(crate) use nonumber::{NoNumber, split_no_number};
 pub(crate) use parcel::Parcel;
 pub(crate) use pobox::{Found as PostBoxFound, Kind as PostBoxKind, PostBox, post_boxes};
+pub(crate) use polish::{polish_flat, polish_postcode, polish_street_head, same_polish_street};
 pub(crate) use portuguese::{
     PORTUGUESE_BLOCK_WORDS, PORTUGUESE_BUILDING_WORDS, PORTUGUESE_PLOT_WORDS,
     PORTUGUESE_UNIT_WORDS, PortugueseLine, PortugueseName, after_short_postcode, is_town_centre,
