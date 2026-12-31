@@ -23,6 +23,7 @@ mod icelandic;
 mod japanese;
 mod korean;
 mod loose;
+mod malay;
 mod microdistrict;
 mod milestone;
 mod nonumber;
@@ -74,6 +75,7 @@ pub(crate) use icelandic::{icelandic_dative, icelandic_street_part};
 pub(crate) use japanese::{district_start, explicit_numbers, japanese_key, short_numbers};
 pub(crate) use korean::{has_hangul, korean_addresses};
 pub(crate) use loose::loose_key;
+pub(crate) use malay::{malay_splits, same_malay_street};
 pub(crate) use microdistrict::{microdistrict_key, same_microdistrict};
 pub(crate) use milestone::{
     greek_km_number, ref_key, ref_keys, road_names, split_greek_milestone, tidy_milestone,

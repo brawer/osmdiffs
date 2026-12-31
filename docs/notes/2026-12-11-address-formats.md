@@ -5603,3 +5603,149 @@ a street, and 2,088 no reference.
   roku`) and typos (`Odalonowska`).
 - **Two numbers or a range and a unit** (`Kaliska 93 lok.1 i 93B
   lok.2`, `5A-H`), and units with Roman numerals (`LOK. II`).
+
+## Malaysia, Singapore and Indonesia
+
+### The format
+
+Malaysian and Singaporean addresses put the house number before the
+street, and AllThePlaces often gives it a comma-separated part of its
+own, with the unit, the floor, the building and the neighbourhood
+(*taman*) before or after: `No. 5, Jalan Sejambak 14, Taman Bukit
+Dahlia, 81700, Johor`, `Lot G-01, Ground Floor, Wisma Lim Foo Yong, 86,
+Jalan Raja Chulan, 50200 Kuala Lumpur`. Many Malaysian streets end in a
+number of their own (`Jalan Sejambak 14`, `Jalan SS 2/24`, `Jalan PU
+7/2`), which the general rules take for the house number. Singapore's
+public housing writes the block, which OSM Singapore tags as
+`addr:housenumber`, with `Blk` and the unit after a `#`: `Blk 26 Teck
+Whye Lane, #01-180`, `BLK 871 WOODLANDS STREET 81 #01-292`.
+
+Indonesian addresses put the number after the street, after `No.`
+(*nomor*), and go on with the neighbourhood (`RT.5/RW.1`), the village
+(`Kel.`, `Desa`), the district (`Kec.`), the regency (`Kab.`) and the
+town (`Kota`): `Jl. Wijaya II No. 3, RT.5/RW.1, Pulo, Kby. Baru, Kota
+Jakarta Selatan`. The general rules read most of these when the street
+comes first and the line has few parts, but not `JL. VETERAN RT. 21
+NO.393` or `Jl. Sunset Road, No. 99X Kuta`. Many lines in all three
+countries name a street and no number at all (`Jalan Sambu, Pandau
+Hilir, Medan Timur, Kota Medan`, OYO's hotels; `JALAN KOTA TINGGI`,
+Shell's stations), or a land lot instead (`LOT 5211 JALAN TUN FATIMAH`,
+`PT 313 Jalan Pantai Kok`).
+
+Indonesian streets are named after people, with titles that addresses
+and OSM give or leave out, and spell in full or not: `JL. A. YANI` for
+`Jalan Jenderal Ahmad Yani`, `Jl. K.H. Wahid Hasyim` for `Jalan Kyai Haji
+Wahid Hasyim`, `Jl. Ir H. Juanda` for `Jalan Insinyur Haji Juanda`; and
+in the spelling before 1972, `Soekarno` for `Sukarno`, `Tjokroaminoto`
+for `Cokroaminoto`.
+
+### The rule
+
+In `malay.rs` and `conflate`, only where the feature is in Malaysia,
+Singapore, Brunei or Indonesia (by `addr:country`, or else by its
+location), and only once the general rules have found no address:
+
+- The line is read in these ways, in this order, and the first whose
+  street OSM has nearby wins. First those with a house number, part by
+  part from the left: a number and the street in one part (`No. 128
+  Jalan Suria 2`, `Blk 26 Teck Whye Lane`); a number as a part of its
+  own and the street in the next part, or the one after a floor such
+  as `Ground Floor` (`No 45, Ground Floor, Jalan Molek 3/10`); the
+  street, `No.` and the number in one part (`JL. VETERAN RT. 21
+  NO.393`); and a street with `No.` and the number in the next part
+  (`Jl. Sunset Road, No. 99X Kuta`). Then a part that is a street
+  alone, which starts with a Malay street word (`Jalan`, `Jln`, `Jl.`,
+  `Lorong`, `Gang`, `Persiaran`, `Lebuh`, ...) or ends in an English
+  street type (`Bishan St 13`, `Toh Yi Dr`), also after a land lot
+  (`Lot`, `PT`, `PTD`), which counts as understood but isn't taken for
+  the house number. A street alone gives `addr:street` only.
+- The street ends before a unit (`#01-180`), a postcode, the country,
+  `off` (`2 JALAN TARA OFF JALAN TAMPOI`), a car park's `DECK` (`187
+  MARSILING ROAD DECK 3B`, as Shell writes it in Singapore), and
+  Indonesia's `RT`, `RW`, `KM`, `Kav.`, `Blok`, `Kel.`, `Desa`, `Kec.`,
+  `Kab.` and `Kota`. A number at the end of the street stays.
+- A house number is a number with a letter or more parts after a dash
+  or slash (`3A`, `95-G`, `49-B-G`, `612/620`), but not an ordinal
+  (`1st Floor`) and not a postcode.
+- If no street of the line's name is found, nor one with initials or
+  words cut short, the streets nearby are compared by a key that
+  writes the street word in full (`Jl.` as `Jalan`), runs single
+  letters together (`M.H.` as `MH`), leaves out titles (`Jenderal`,
+  `Jend.`, `Letjen`, `KH`, `H.`, `Ir.`, `Dr.`, `Prof.`, `Raden`, `Tun`,
+  `Datuk`, ...) and `Raya` (*main*), and writes `oe`, `dj` and `tj` as
+  `u`, `j` and `c`. A word of initials may then stand for words that
+  start with them (`A. Yani` for `Ahmad Yani`), but the last word must
+  be the same and have three letters or more. Only if one street
+  nearby fits, or several names of one street (`Jalan KH Wahid Hasyim`
+  and `Jalan Kyai Haji Wahid Hasyim`).
+
+### How we measured
+
+Pipeline runs of `main` (e6793c0) and of the change, stopped after
+`conflate`, on the openstreetmap.fr extracts of Indonesia (31 December
+2026) and of Malaysia (31 December) merged with Singapore's (23
+December), whose own extract lacks many of the newer addresses in
+Woodlands, and the AllThePlaces features of run 2026-12-26-13-32-33 in
+a box around each. All one-line addresses of features in the country,
+by the address context: 8,897 in Malaysia, 2,690 in Singapore and 6,766
+in Indonesia. Brunei has 68, but no OSM data in these extracts. A line
+is *fully parsed* if it got an address and nothing of it was left
+unparsed. Against the matched OSM feature, for the lines whose feature
+has `addr:street` and `addr:housenumber` (688, 715 and 362): *street*
+and *number* are the same after folding case, accents and punctuation.
+Scripts: `address-my-sg-id/` in the project files.
+
+### Results
+
+| | MY main | MY change | SG main | SG change | ID main | ID change |
+|---|---:|---:|---:|---:|---:|---:|
+| fully parsed | 8.3% | 13.8% | 37.7% | 40.4% | 10.9% | 20.1% |
+| no address | 85.5% | 58.9% | 24.1% | 12.1% | 77.8% | 47.5% |
+| with street and number | 1,246 | 1,908 | 2,041 | 2,232 | 1,378 | 2,209 |
+| with a street only | 44 | 1,749 | 1 | 132 | 122 | 1,340 |
+| street as OSM | 18.5% | 48.4% | 61.0% | 68.4% | 24.0% | 37.8% |
+| number as OSM | 17.6% | 33.3% | 64.9% | 72.4% | 28.7% | 42.0% |
+| street and number as OSM | 15.8% | 29.7% | 55.8% | 62.7% | 19.6% | 27.6% |
+| another street than OSM | 3.2% | 9.9% | 19.3% | 20.1% | 15.7% | 33.4% |
+
+- **Nothing that had an address changed.** In all three countries, the
+  lines that got an address on `main` get the same one; 2,367 lines
+  in Malaysia, 322 in Singapore and 2,049 in Indonesia got one.
+- **Most of the new addresses are a street alone**, as the lines
+  give no number: Shell's and Caltex's stations in Malaysia, OYO's
+  hotels in Indonesia. Few lines are *fully parsed* even so, since the
+  neighbourhood, town and state after the street stay unparsed.
+- **The new streets mostly agree in Malaysia and Singapore.** Of the
+  new addresses whose OSM feature has a street, 335 of 448 have that
+  street in Malaysia (75%) and 56 of 65 in Singapore (86%). Most of
+  the others are shops in malls, whose OSM feature is the mall, with
+  the mall's street (`Lebuh Bandar Utama` for 1 Utama's `Dataran Bandar
+  Utama`).
+- **In Indonesia, OSM's own addresses differ.** Only 120 of 257 have
+  the street of the matched OSM feature, but in a review of the 63
+  lines among them whose feature also has a house number, about 50
+  have the same street in another spelling: OSM's `addr:street` often
+  isn't the name of the road (`Jl. MH. Thamrin` for `Jalan M.H.
+  Thamrin`, `Jalan Casablanca Raya Kavling 88`, `Sudirman Central
+  Business District (SCBD), Jl. Jendral Sudirman Kav. 52-53`). The rest
+  mostly follow the street that the line names (`10 RAYA PASAR MINGGU`
+  where OSM says `Jalan Kyai Haji Guru Amin`).
+
+### Not yet handled
+
+- **Plot numbers in Indonesia** (`Kav. 52-53`, *kavling*): OSM writes
+  them as `addr:housenumber=52-53`, as `Kav. 52-53`, or in the street,
+  so the street is taken and the plot left unparsed.
+- **Land lots in Malaysia** (`Lot 1401`, `PT 2308`, `PTD 66311`), which
+  OSM Malaysia sometimes tags as `addr:housenumber=Lot 1401` (2,204 of
+  215,094 addresses): the street is taken, the lot isn't.
+- **Lines without a street word** that name a building, a mall or a
+  village (`Kompleks Karamunsing`, `Kg. Beluru, Nenasi Pekan`,
+  `DESA TERAS KAROMBASAN`), and roads with a kilometre and a number
+  (`JL. MEDAN SIANTAR KM.6 NO.53`).
+- **Two numbers and ranges** (`33 35 Sembawang Cres`, `No 11 and 13,
+  Jalan Intan 1`, `Jl. R.Suprapto No.141- 143`), glued types (`CHOA CHU
+  KANG AVE1`), typos (`Anchorvale Cresent`, `Woodland Ave 6`,
+  `Harbour Front Walk`), and Singapore's units (`#01-180`), which stay
+  unparsed.
+- **Brunei**, which we couldn't measure without its OSM data.
