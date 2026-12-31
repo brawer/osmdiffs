@@ -4341,6 +4341,106 @@ are new with the change, where the matched OSM feature has an
 - **A house number range with a letter**: `Tehtaankatu 27-29 A`, 13
   lines, still doesn't split.
 
+## Iceland
+
+### The format
+
+In the production run of 30 December 2026 (`conflated-20261230`),
+AllThePlaces gave 401 one-line addresses in Iceland by `addr:country`
+or location, and 42.1% of them split into no address at all. Sorted
+by why:
+
+- **Streets in the dative case.** Icelandic declines street names,
+  and an address often gives the street as in "at the street", in the
+  dative: `Kringlunni 4-12` for OSM's `Kringlan`, `Bjarkargötu 4` for
+  `Bjarkargata`, `Hagasmára 1` for `Hagasmári`, `Dalvegi 18` for
+  `Dalvegur`, `Kauptúni 6` for `Kauptún`. OSM Iceland names streets in
+  the nominative, as the national address register (Staðfangaskrá)
+  does. Pósturinn (`posturinn_is`), Toyota, Nissan, H&M and others
+  write the dative, also in ASCII: `Saevarhofda 2` for `Sævarhöfði`.
+  About 70 lines.
+- **The postcode after the town.** Icelandic postcodes have three
+  digits, and some spiders put them last: `Hunabraut 2, Blonduos, 540`,
+  `Hallgrímstorg 1, Reykjavík, 101`. The general rules took the town
+  and the postcode for a street and its house number, as in `Via Roma,
+  6`. 24 lines, 21 of them from InstaVolt (`insta_volt_gb`), which also
+  gives `addr:country=GB` for its chargers in Iceland.
+- **No address**: airports (`Keflavik International Airport`), malls
+  (`Kringlan Mall`, `Glerártorg`), farms and sights (`Gullfoss`,
+  `Skaftafell`, `Þingvellir`), mostly from car rentals and Pósturinn's
+  letter boxes. About 60 lines.
+- **Misspelt streets**: `Bankastreati 14`, `Vatsmyrarvegur 10`,
+  `Bildhofda 6` for `Bíldshöfða` (dative of `Bíldshöfði`), `Eyrarvegur
+  2` for `Eyravegur`.
+- **Positions far from the street**: some of Pósturinn's letter boxes
+  lie kilometres away from the street they name (`Iðndalur 2`,
+  `Brákarbraut 13-15`, `Túnbraut 1-3`), and one at latitude 0.
+
+### The rule
+
+In `icelandic.rs` and `conflate`, for places in Iceland by
+`addr:country` or by location, whatever their `addr:country` says:
+
+- A street that isn't found as written is tried in the nominative: if
+  its last word is the dative of the last word of a street nearby, by
+  the ending of OSM's name, and the words before are the same, it is
+  that street. `-gata` gives `-götu`, another `-a` gives `-u`, `-an`
+  and `-in` (a feminine noun with its article) give `-unni` and
+  `-inni`, `-i` gives `-a`, `-ur` gives the stem with or without
+  `-i`, `-ar` and `-ir` give `-um` (`-vellir` gives `-völlum`), and
+  another consonant gives `-i`. The names are compared as
+  `match_key` folds them, so ASCII spellings count too. Only one
+  street nearby may fit; first among the roads, then among OSM's
+  addresses.
+- A line of three or more comma-separated parts gives the street and
+  house number of its first part that is a street and a house number,
+  skipping parts of a postcode and a town (`101 Reykjavik`), so that
+  `Hunabraut 2, Blonduos, 540` is `Hunabraut 2`. Doing this
+  everywhere, in `split.rs`, would have helped 2,500 lines of malls and
+  postcodes worldwide (`Złota 59, Warszawa, 00-120`, `Beijing Rd 1109,
+  Fortune Center, 1`), but broken about 130 that name a shop with a
+  number first (`ENI Station pv.9495, Via Borremans, 15`, `Gulliver
+  VOGHERA 2, Via C.Emanuele, 28`), so it is left to Iceland for now.
+
+### How we measured
+
+Pipeline runs of `main` (d0d994e) and of the change, on the movisda.io
+extract of Iceland of 30 December 2026 and the AllThePlaces features
+of run 2026-12-26-13-32-33 in a box around Iceland, with
+`posturinn_is` from run 2026-12-05-13-32-33, as production used it.
+Rows count for Iceland by location, so InstaVolt's count too. Each row
+whose address changed was compared with the OSM feature it matched,
+where that feature has an `addr:street`. Scripts: `address-iceland/`
+in the project files.
+
+### Results
+
+| | main | change |
+|---|---:|---:|
+| one-line addresses | 418 | 418 |
+| parsed fully | 54.3% | 71.5% |
+| parsed partly | 0.7% | 1.7% |
+| not parsed | 45.0% | 26.8% |
+
+77 addresses are new; 13 of their matched OSM features have an
+`addr:street`, and all 13 have the same street, 11 the same house
+number (OSM has `Laugavegur 66` for ATP's `66-68`, and `Kringlan`
+without a number). Two addresses that `main` found were wrong and
+changed: `Kaupvangur 9-11, Egilsstadir, 700` was the street
+`Egilsstaðir` and the house number `700`, and is `Kaupvangur 9-11`
+now; `Myvatn, Hraunsvegur 8, Reykjahlid, 660` was `Reykjahlíð 660`, and
+now gives nothing, since no `Hraunsvegur` is near InstaVolt's point.
+
+### Not yet handled
+
+- **Adjectives declined before the street**: `Breiðumörk 21` for
+  `Breiðamörk`, where the first part of the compound declines too.
+- **The house number twice**: `Dalshraun 13 13`, `Grófinni 14a 14a`.
+  Worldwide, 686 lines that end so split into nothing, mostly Zeeman
+  in the Netherlands and Spain.
+- **Malls and places without a street**, such as `Kringlan Mall` or
+  `Smáralind 2`, and the misspellings above.
+
 ## Brazil and Portugal
 
 ### The format
