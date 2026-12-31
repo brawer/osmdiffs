@@ -145,18 +145,18 @@ use crate::matchers::address::{
     district_start, estate_key, explicit_numbers, floors, floors_with, greek_key, greek_km_number,
     greek_road_key, greek_road_within, greek_street_parts, greek_street_within, hash_units,
     highway, host_before_street, icelandic_dative, icelandic_street_part, is_town_centre,
-    japanese_key, later_streets, letter_before_street, loose_key, mend_turkish_street,
-    microdistrict_key, named_floors, neighbourhood_base, neighbourhood_key, number_after_km,
-    number_after_street_number, number_and_street, numbered, numbered_road, only_directions,
-    osm_house_number, osm_postcode, osm_unit, portuguese_numbered_road, portuguese_ref_key,
-    postcodes, ref_key, ref_keys, road_names, same_french_street, same_greek_road,
-    same_greek_street, same_microdistrict, second_number, several_numbers, short_numbers,
-    split_greek_line, split_greek_milestone, split_no_number, split_portuguese,
-    split_street_address, split_two_streets, street_base, street_before_tail, street_number_head,
-    street_side, street_without_number, tail_units, tidy_milestone, turkish_neighbourhood,
-    turkish_title_case, unit_labels, unit_tail, units, units_in_sequence, units_with, unparsed,
-    untyped_street, village_key, with_letter, without_city, without_lieu_dit, without_particles,
-    without_street_type, without_thousands_dot,
+    japanese_key, later_streets, letter_before_street, loose_key, malay_splits,
+    mend_turkish_street, microdistrict_key, named_floors, neighbourhood_base, neighbourhood_key,
+    number_after_km, number_after_street_number, number_and_street, numbered, numbered_road,
+    only_directions, osm_house_number, osm_postcode, osm_unit, portuguese_numbered_road,
+    portuguese_ref_key, postcodes, ref_key, ref_keys, road_names, same_french_street,
+    same_greek_road, same_greek_street, same_malay_street, same_microdistrict, second_number,
+    several_numbers, short_numbers, split_greek_line, split_greek_milestone, split_no_number,
+    split_portuguese, split_street_address, split_two_streets, street_base, street_before_tail,
+    street_number_head, street_side, street_without_number, tail_units, tidy_milestone,
+    turkish_neighbourhood, turkish_title_case, unit_labels, unit_tail, units, units_in_sequence,
+    units_with, unparsed, untyped_street, village_key, with_letter, without_city, without_lieu_dit,
+    without_particles, without_street_type, without_thousands_dot,
 };
 use crate::matchers::address::{
     HUNGARIAN_EXTRA_WORDS, czech_numbers, hungarian_tails, number_then_village,
@@ -402,6 +402,15 @@ pub(super) struct Counts {
     /// that the general rules don't take apart (`Luikersteenweg 151 bus
     /// 25`, `Dorpsstraat 37 37`, `Rijksweg A2 75`); see [benelux_splits].
     benelux_split: AtomicU64,
+    /// Found in Malaysia, Singapore, Brunei or Indonesia from a line
+    /// that the general rules don't take apart (`No. 5, Jalan Sejambak
+    /// 14`, `Blk 26 Teck Whye Lane, #01-180`, `Jalan Sambu, Pandau
+    /// Hilir`); see [malay_splits].
+    malay: AtomicU64,
+    /// Found in Malaysia, Singapore, Brunei or Indonesia with a street
+    /// that OSM names with other titles or initials (`Jl. A. Yani` for
+    /// `Jalan Jenderal Ahmad Yani`); see [same_malay_street].
+    malay_street: AtomicU64,
     /// Found in the Netherlands, Belgium or Luxembourg with a street
     /// that OSM spells otherwise (`Burg. Keyzerweg` for `Burgemeester
     /// Keijzerweg`); see [Streets::find_benelux_street].
@@ -1687,6 +1696,10 @@ impl<'a> Streets<'a> {
                 if let Some(found) = self.lookup_polish_head(atp, one_line(atp), used) {
                     return (found, one_line(atp), Vec::new());
                 }
+                // `No. 5, Jalan Sejambak 14`, `Jalan Sambu, Pandau Hilir`
+                if let Some(found) = self.lookup_malay(atp, one_line(atp), used) {
+                    return (found, one_line(atp), Vec::new());
+                }
                 // `McDonald's 116 Boulevard Victor Bordier`
                 if let Some(found) = self.lookup_french_rest(atp, one_line(atp), used) {
                     return (found, one_line(atp), Vec::new());
@@ -1805,6 +1818,12 @@ impl<'a> Streets<'a> {
         if !matches!(lookup, Lookup::Found(_)) {
             used.clear();
             if let Some(found) = self.lookup_polish_head(atp, line, used) {
+                lookup = found;
+            }
+        }
+        if !matches!(lookup, Lookup::Found(_)) {
+            used.clear();
+            if let Some(found) = self.lookup_malay(atp, line, used) {
                 lookup = found;
             }
         }
@@ -1949,6 +1968,38 @@ impl<'a> Streets<'a> {
             if matches!(lookup, Lookup::Found(_)) {
                 used.extend(split.understood);
                 self.counts.benelux_split.fetch_add(1, Ordering::Relaxed);
+                return Some(lookup);
+            }
+        }
+        used.clear();
+        None
+    }
+
+    /// The address of `atp` in Malaysia, Singapore, Brunei or Indonesia
+    /// from the first of [malay_splits] of `line` whose street is found:
+    /// a street and house number, or a street alone. The text that the
+    /// split understood besides them (`No.`, `Blk`) is understood too.
+    /// `None` otherwise, with `used` left empty.
+    fn lookup_malay<'p>(
+        &self,
+        atp: &Place,
+        line: Option<&'p str>,
+        used: &mut Vec<&'p str>,
+    ) -> Option<Lookup> {
+        let line = line?;
+        if !in_malay_country(atp) {
+            return None;
+        }
+        for split in malay_splits(line) {
+            used.clear();
+            let parts = match split.housenumber {
+                Some(housenumber) => Parts::Street(split.street, housenumber),
+                None => Parts::StreetOnly(split.street),
+            };
+            let lookup = self.lookup_parts(atp, parts, used);
+            if matches!(lookup, Lookup::Found(_)) {
+                used.extend(split.understood);
+                self.counts.malay.fetch_add(1, Ordering::Relaxed);
                 return Some(lookup);
             }
         }
@@ -2273,7 +2324,11 @@ impl<'a> Streets<'a> {
             // `Cumhuriyet Mh. Karlıdere Cd.`
             Parts::StreetOnly(street) => {
                 used.push(street);
-                return match self.find_street(atp, street) {
+                let found = match self.find_street(atp, street) {
+                    Err(Lookup::NoStreet) => self.find_malay_street(atp, street),
+                    found => found,
+                };
+                return match found {
                     Ok(name) => Lookup::Found(vec![("addr:street".to_string(), name.to_string())]),
                     Err(lookup) => lookup,
                 };
@@ -2326,6 +2381,10 @@ impl<'a> Streets<'a> {
             found = self.find_czech_street(atp, street);
         } else if matches!(found, Err(Lookup::NoStreet)) {
             found = self.find_shortened_street(atp, street);
+        }
+        // `JL. A. YANI` for `Jalan Jenderal Ahmad Yani`.
+        if matches!(found, Err(Lookup::NoStreet)) {
+            found = self.find_malay_street(atp, street);
         }
         // `Petőfi u.`, which the usual matching takes for `Petőfi út`
         // as well as `Petőfi utca`; `u.` is `utca`.
@@ -3270,6 +3329,39 @@ impl<'a> Streets<'a> {
             match Self::find_in(table, cell, same, None) {
                 Ok(name) => {
                     self.counts.shortened.fetch_add(1, Ordering::Relaxed);
+                    return Ok(name);
+                }
+                Err(Lookup::Ambiguous) => result = Err(Lookup::Ambiguous),
+                Err(_) => {}
+            }
+        }
+        result
+    }
+
+    /// The OSM name of the one street near `atp` in Malaysia, Singapore,
+    /// Brunei or Indonesia that `street` names with other titles or
+    /// initials, or in the spelling before 1972, as [same_malay_street]
+    /// allows: `Jalan Jenderal Ahmad Yani` for `JL. A. YANI`. Only if
+    /// just one street nearby fits, or several spellings of one; first
+    /// among the roads, then among OSM's addresses. Only once the usual
+    /// matching and [Self::find_shortened_street] found none.
+    fn find_malay_street(&self, atp: &Place, street: &str) -> Result<&'a str, Lookup> {
+        if !in_malay_country(atp) {
+            return Err(Lookup::NoStreet);
+        }
+        let cell = CellID(atp.s2_cell_id);
+        let same = |name: &str| same_malay_street(street, name);
+        // `Jalan KH Wahid Hasyim` and `Jalan Kyai Haji Wahid Hasyim`,
+        // two spellings of one street nearby, are one.
+        let alike = |a: &str, b: &str| same_malay_street(a, b) || same_malay_street(b, a);
+        let mut result = Err(Lookup::NoStreet);
+        for table in [self.table.as_ref(), self.addr_streets.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            match Self::find_in_by(table, cell, same, alike, None) {
+                Ok(name) => {
+                    self.counts.malay_street.fetch_add(1, Ordering::Relaxed);
                     return Ok(name);
                 }
                 Err(Lookup::Ambiguous) => result = Err(Lookup::Ambiguous),
@@ -5113,6 +5205,8 @@ impl<'a> Streets<'a> {
             french_inside = get(&c.french_inside),
             german_head = get(&c.german_head),
             benelux_split = get(&c.benelux_split),
+            malay = get(&c.malay),
+            malay_street = get(&c.malay_street),
             benelux_street = get(&c.benelux_street),
             compound = get(&c.compound),
             street_tag_corner = get(&c.street_tag_corner),
@@ -5608,6 +5702,14 @@ fn in_sweden_or_norway(atp: &Place) -> bool {
 /// streets with `/`.
 fn in_nordic_country(atp: &Place) -> bool {
     in_finland(atp) || in_country(atp, "EE") || in_sweden_or_norway(atp)
+}
+
+/// Whether `atp` is in Malaysia, Singapore, Brunei or Indonesia: by
+/// its `addr:country`, or else by where it lies.
+fn in_malay_country(atp: &Place) -> bool {
+    ["MY", "SG", "BN", "ID"]
+        .iter()
+        .any(|code| in_country(atp, code))
 }
 
 /// Whether `atp` is in the Netherlands, Belgium or Luxembourg: by its
@@ -9406,6 +9508,104 @@ mod tests {
         let c = &streets.counts;
         assert_eq!(c.benelux_street.load(Ordering::Relaxed), 6);
         assert_eq!(c.benelux_split.load(Ordering::Relaxed), 8);
+    }
+
+    #[test]
+    fn test_malay() {
+        let dir = tempfile::tempdir().unwrap();
+        // Johor Bahru, Singapore, Jakarta, and Munich for a place
+        // outside the four countries.
+        let (jb, sg, jkt, muc) = (
+            (1.49, 103.76),
+            (1.35, 103.94),
+            (-6.2, 106.82),
+            (48.14, 11.58),
+        );
+        let mut rows = Vec::new();
+        for (lat, lng) in [jb, muc] {
+            for name in ["Jalan Sejambak 14", "Jalan Molek 3/10", "Jalan Tun Fatimah"] {
+                rows.push((lat, lng, name, name));
+            }
+        }
+        for name in ["Teck Whye Lane", "Woodlands Street 81", "Toh Yi Drive"] {
+            rows.push((sg.0, sg.1, name, name));
+        }
+        for name in [
+            "Jalan Veteran",
+            "Jalan Sambu",
+            "Jalan Jenderal Ahmad Yani",
+            "Jalan KH Wahid Hasyim",
+            "Jalan Kyai Haji Wahid Hasyim",
+        ] {
+            rows.push((jkt.0, jkt.1, name, name));
+        }
+        let streets = Streets::new(Some(table(dir.path(), &rows)), None);
+        let address = |at: (f64, f64), line: &str| {
+            let Some(a) = streets.address(
+                &place(at.0, at.1, &[("addr:street_address", line)]),
+                None::<std::iter::Empty<_>>,
+            ) else {
+                return (String::new(), Vec::new());
+            };
+            let tag = |key: &str| {
+                a.tags
+                    .iter()
+                    .find(|(k, _)| k == key)
+                    .map(|(_, v)| v.clone())
+                    .unwrap_or_default()
+            };
+            let unparsed: Vec<String> = a.unparsed.iter().map(|u| u.text.clone()).collect();
+            (
+                format!("{} {}", tag("addr:street"), tag("addr:housenumber"))
+                    .trim()
+                    .to_string(),
+                unparsed,
+            )
+        };
+        let s = |v: &str| (v.to_string(), Vec::<String>::new());
+        assert_eq!(
+            address(jb, "No. 5, Jalan Sejambak 14, Taman Bukit Dahlia").0,
+            "Jalan Sejambak 14 5"
+        );
+        assert_eq!(
+            address(jb, "No 45, Ground Floor, Jalan Molek 3/10").0,
+            "Jalan Molek 3/10 45"
+        );
+        assert_eq!(
+            address(jb, "LOT 5211 JALAN TUN FATIMAH"),
+            s("Jalan Tun Fatimah")
+        );
+        assert_eq!(
+            address(sg, "Blk 26 Teck Whye Lane, #01-180").0,
+            "Teck Whye Lane 26"
+        );
+        assert_eq!(
+            address(sg, "BLK 871 WOODLANDS STREET 81 #01-292").0,
+            "Woodlands Street 81 871"
+        );
+        assert_eq!(address(sg, "Toh Yi Dr, Hdb").0, "Toh Yi Drive");
+        assert_eq!(
+            address(jkt, "JL. VETERAN RT. 21 NO.393").0,
+            "Jalan Veteran 393"
+        );
+        assert_eq!(
+            address(jkt, "Jalan Sambu, Pandau Hilir, Medan Timur").0,
+            "Jalan Sambu"
+        );
+        assert_eq!(
+            address(jkt, "JL. A. YANI NO. 221, UWA-UWA").0,
+            "Jalan Jenderal Ahmad Yani 221"
+        );
+        assert_eq!(
+            address(jkt, "Jl. K.H. Wahid Hasyim, Menteng").0,
+            "Jalan KH Wahid Hasyim"
+        );
+        // Not outside the four countries.
+        assert_eq!(address(muc, "No 45, Ground Floor, Jalan Molek 3/10").0, "");
+        assert_eq!(address(muc, "LOT 5211 JALAN TUN FATIMAH").0, "");
+        let c = &streets.counts;
+        assert_eq!(c.malay.load(Ordering::Relaxed), 8);
+        assert_eq!(c.malay_street.load(Ordering::Relaxed), 2);
     }
 
     #[test]
