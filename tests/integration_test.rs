@@ -213,7 +213,87 @@ fn test_pipeline() -> Result<()> {
     assert_spider_stats(&workdir.path().join("spider-stats.parquet"))?;
     assert_spider_churn(workdir.path())?;
     assert_metrics_cube(workdir.path())?;
+    assert_metrics_history(workdir.path())?;
 
+    Ok(())
+}
+
+/// Checks `metrics-history.zip` the way the app reads it (#1438): the
+/// index from the start of the file, and the other entries at the
+/// offsets it gives. Without an internal bucket, the history has this
+/// run's release only, and its world adds up to the cube's.
+fn assert_metrics_history(workdir: &Path) -> Result<()> {
+    use std::io::Read;
+
+    assert_eq!(
+        log_records(workdir, "build_metrics_history: done")?.len(),
+        1
+    );
+    let zip = std::fs::read(workdir.join("metrics-history.zip"))?;
+    let inflate = |data: &[u8]| -> Result<serde_json::Value> {
+        let mut text = Vec::new();
+        flate2::read::DeflateDecoder::new(data).read_to_end(&mut text)?;
+        Ok(serde_json::from_slice(&text)?)
+    };
+    let u16_at = |at: usize| usize::from(u16::from_le_bytes([zip[at], zip[at + 1]]));
+    let len = u32::from_le_bytes(zip[18..22].try_into()?) as usize;
+    let start = 30 + u16_at(26) + u16_at(28);
+    assert_eq!(&zip[30..30 + u16_at(26)], b"index.json");
+    let index = inflate(&zip[start..start + len])?;
+    let at = |location: &serde_json::Value| -> Result<serde_json::Value> {
+        let offset = location["offset"].as_u64().context("offset")? as usize;
+        let length = location["length"].as_u64().context("length")? as usize;
+        inflate(&zip[offset..offset + length])
+    };
+
+    let releases = index["releases"].as_array().context("releases")?;
+    assert_eq!(releases.len(), 1);
+    assert!(releases[0]["pipeline_version"].is_string());
+    let world_features = index["world"]["dump_features"][0]
+        .as_u64()
+        .context("world dump_features")?;
+    assert!(world_features > 0);
+    let countries: u64 = index["countries"]
+        .as_object()
+        .context("countries")?
+        .values()
+        .map(|s| s["dump_features"][0].as_u64().unwrap_or(0))
+        .sum();
+    assert_eq!(countries, world_features);
+
+    let spiders = at(&index["files"]["spider.json"])?;
+    let spiders = spiders.as_object().context("spider.json")?;
+    assert!(!spiders.is_empty());
+    let mut total = 0;
+    for entry in spiders.values() {
+        let slice = at(entry)?;
+        for s in slice["series"].as_array().context("series")? {
+            if s["wikidata"].is_null() {
+                total += s["dump_features"][0].as_u64().context("dump_features")?;
+            }
+        }
+    }
+    assert_eq!(total, world_features);
+    let wikidata = at(&index["files"]["wikidata.json"])?;
+    assert!(!wikidata.as_object().context("wikidata.json")?.is_empty());
+    let country_files = index["files"]
+        .as_object()
+        .context("files")?
+        .keys()
+        .filter(|k| k.starts_with("country/"))
+        .count();
+    assert!(country_files > 0);
+    if let std::result::Result::Ok(output) = std::process::Command::new("unzip")
+        .arg("-t")
+        .arg(workdir.join("metrics-history.zip"))
+        .output()
+    {
+        assert!(
+            output.status.success(),
+            "unzip -t: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+    }
     Ok(())
 }
 
@@ -335,8 +415,8 @@ fn assert_publish_artifacts(workdir: &Path) -> Result<()> {
 
     let resources = manifest["resources"].as_array().context("no resources")?;
     // conflated + bom + spider-stats + edits + edits-tiles + edits-by-key
-    // + details
-    assert_eq!(resources.len(), 7, "manifest resources: {resources:#?}");
+    // + details + metrics-history
+    assert_eq!(resources.len(), 8, "manifest resources: {resources:#?}");
     // Resource name -> the workdir file it was uploaded from (the local
     // copies keep their undated names; only the S3 key and the manifest
     // path carry the date+hash).
@@ -348,6 +428,7 @@ fn assert_publish_artifacts(workdir: &Path) -> Result<()> {
         "edits-tiles" => "edits.pmtiles",
         "edits-by-key" => "edits-by-key.zip",
         "details" => "details.zip",
+        "metrics-history" => "metrics-history.zip",
         "bom" => "", // exists under its manifest path
         other => panic!("unexpected resource {other}"),
     };
@@ -749,6 +830,8 @@ fn test_kept_workdir_rebuilds_after_newer_osm() -> Result<()> {
         "edits-by-key.zip",
         "details.zip",
         "details.blocks",
+        "metrics-cube.parquet",
+        "metrics-history.zip",
     ] {
         assert!(first.contains_key(name), "{name} was not produced");
     }

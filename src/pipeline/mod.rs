@@ -50,6 +50,7 @@ mod inputs;
 mod logging;
 mod memstats;
 mod metrics;
+mod metrics_history;
 mod no_edit;
 mod npm;
 mod nsi;
@@ -323,12 +324,32 @@ fn run_pipeline_steps(
         planet: inputs.osm.metadata.replication_timestamp.date().to_string(),
         pipeline_version: env!("CARGO_PKG_VERSION").to_string(),
     };
-    if let std::result::Result::Ok(cube) = run_step("compute_metrics", || {
+    let cube = run_step("compute_metrics", || {
         metrics::compute_metrics(&conflated, &spider_stats, &release, progress, workdir)
-    }) {
+    })
+    .ok();
+    if let Some(cube) = &cube {
         let _ = run_step("upload_metrics", || {
-            upload::upload_metrics(&cube, &date, progress)
+            upload::upload_metrics(cube, &date, progress)
         });
+    }
+    // The history of the metrics for the dashboard, rebuilt from every
+    // cube in the internal bucket and this run's (#1438). Like the
+    // cube, a release doesn't depend on it: if it fails, the release
+    // goes out without it, and the next one has it again.
+    if let std::result::Result::Ok(history) = run_step("build_metrics_history", || {
+        let cubes = upload::fetch_metrics_cubes(&workdir.join("metrics-cubes"))?;
+        metrics_history::build_metrics_history(
+            &cubes,
+            cube.as_deref(),
+            &spider_stats,
+            anchor,
+            workdir,
+        )
+    }) && let std::result::Result::Ok(file) = run_step("upload_metrics_history", || {
+        upload::upload_metrics_history(&history, &date, progress)
+    }) {
+        published.push(file);
     }
     // What changed since last week, for whoever reviews the run (#1020).
     run_step("summarize_spider_churn", || {

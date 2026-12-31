@@ -27,6 +27,9 @@ pipeline’s code, not for people using its output.)
   the weekly record of the project metrics by country, class, spider
   and Wikidata ID. Internal: kept in the pipeline's own bucket, not
   published.
+- [`METRICS_HISTORY.md`](METRICS_HISTORY.md) — `metrics-history.zip`,
+  the project metrics of every release so far, rebuilt from the cubes,
+  for the dashboard.
 
 ## Downloading the current output
 
@@ -97,7 +100,9 @@ instead. The same goes for
 [`edits-by-key`](EDITS_TILES.md#edits-by-keyzip), the edits of each
 spider and Wikidata ID as GeoJSON (or, for the largest, PMTiles) in a
 ZIP, for the map. And for [`details`](DETAILS.md), what the map shows after a click
-on a place, in blocks of neighbours in a ZIP.
+on a place, in blocks of neighbours in a ZIP. And for
+[`metrics-history`](METRICS_HISTORY.md), the project metrics of every
+release so far, for the dashboard.
 
 Releases up to 2026-12-21 also had `conflated-tiles`, a map of every
 row of `conflated.parquet`; see [`CONFLATED_TILES.md`](CONFLATED_TILES.md)

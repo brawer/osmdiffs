@@ -266,6 +266,12 @@ graph TD
     SPIDER_STATS_PARQUET --> COMPUTE_METRICS
     COMPUTE_METRICS --> METRICS_CUBE[metrics-cube.parquet]
     METRICS_CUBE --> UPLOAD_METRICS(upload_metrics) --> S3I[("internal S3")]
+    S3I --> BUILD_METRICS_HISTORY(build_metrics_history)
+    METRICS_CUBE --> BUILD_METRICS_HISTORY
+    SPIDER_STATS_PARQUET --> BUILD_METRICS_HISTORY
+    BRAND_NAMES --> BUILD_METRICS_HISTORY
+    BUILD_METRICS_HISTORY --> METRICS_HISTORY[metrics-history.zip]
+    METRICS_HISTORY --> UPLOAD_METRICS_HISTORY(upload_metrics_history) --> S3A
 
     CONFLATED --> MAKE_EDITS(make_edits)
     SPIDER_STATS_PARQUET --> MAKE_EDITS
@@ -304,7 +310,7 @@ graph TD
     UPLOAD_BOM --> UPLOAD_DATAPACKAGE(upload_datapackage<br/>data/datapackage.json) --> S3A
 
     classDef process fill:#fce4ec,stroke:#ad1457,stroke-width:2px,color:#4a0e28,font-weight:bold;
-    class FETCH_INPUTS,IMPORT_ATP,OSMVIEWS_RANKS,COLLECT_WIKI,QRANK_QUANTILES,IMPORT_OSM,CONFLATE,UPLOAD_CONFLATED,EXTRACT_EDITS_LAYERS,RENDER_EDITS_OVERVIEW,RENDER_EDITS_DETAIL,JOIN_EDITS_TILES,UPLOAD_EDITS_TILES,BUILD_EDITS_BY_KEY,UPLOAD_EDITS_BY_KEY,WRITE_DETAILS,UPLOAD_DETAILS,SPIDER_STATS,UPLOAD_SPIDER_STATS,COMPUTE_METRICS,UPLOAD_METRICS,UPLOAD_BOM,UPLOAD_DATAPACKAGE process;
+    class FETCH_INPUTS,IMPORT_ATP,OSMVIEWS_RANKS,COLLECT_WIKI,QRANK_QUANTILES,IMPORT_OSM,CONFLATE,UPLOAD_CONFLATED,EXTRACT_EDITS_LAYERS,RENDER_EDITS_OVERVIEW,RENDER_EDITS_DETAIL,JOIN_EDITS_TILES,UPLOAD_EDITS_TILES,BUILD_EDITS_BY_KEY,UPLOAD_EDITS_BY_KEY,WRITE_DETAILS,UPLOAD_DETAILS,SPIDER_STATS,UPLOAD_SPIDER_STATS,COMPUTE_METRICS,UPLOAD_METRICS,BUILD_METRICS_HISTORY,UPLOAD_METRICS_HISTORY,UPLOAD_BOM,UPLOAD_DATAPACKAGE process;
 ```
 
 (Pink boxes are processing steps; plain rectangles are the files they
@@ -573,6 +579,19 @@ fetch away.
   doesn't depend on the cube, so a failure of either step is logged
   and the run goes on. See
   [`docs/outputs/METRICS_CUBE.md`](outputs/METRICS_CUBE.md).
+- **`build_metrics_history`**
+  ([`src/pipeline/metrics_history.rs`](../src/pipeline/metrics_history.rs))
+  — downloads the cubes of the internal bucket that the workdir doesn't
+  have yet into `metrics-cubes/`, and rebuilds `metrics-history.zip`
+  from all of them and this run's, for the dashboard
+  ([#1438](https://github.com/brawer/osmdiffs/issues/1438)): the
+  series for the world, every country and every class, directories of
+  the spiders and Wikidata IDs, and each key's slice, in entries that
+  the app fetches with range requests. That takes seconds.
+  `upload_metrics_history` publishes it like the files below. Like the
+  cube, a release doesn't depend on it, so if either step fails, the
+  release goes out without it. See
+  [`docs/outputs/METRICS_HISTORY.md`](outputs/METRICS_HISTORY.md).
 - **`summarize_spider_churn`**
   ([`src/pipeline/spider_churn.rs`](../src/pipeline/spider_churn.rs))
   — compares `spider-stats.parquet` with last week's and logs what

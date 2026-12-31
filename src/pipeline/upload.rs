@@ -7,7 +7,8 @@
 //!   `conflated.parquet` and the PMTiles archives. Intended for a
 //!   Bunny.net S3 instance so objects replicate to the edge.
 //! - **`INTERNAL_S3_*`** -- in-datacenter storage that never needs CDN
-//!   replication: `pipeline.log`, and any future intermediates. Intended
+//!   replication: `pipeline.log`, the metrics cubes, and any future
+//!   intermediates. Intended
 //!   for something like Hetzner Object Storage.
 //!
 //! Every upload goes through [upload_file], which decides between a
@@ -443,6 +444,19 @@ const SPIDER_STATS: Publish = Publish {
     sha512: false,
 };
 
+const METRICS_HISTORY: Publish = Publish {
+    name: "metrics-history",
+    stem: "metrics-history",
+    ext: "zip",
+    title: "metrics-history.zip \u{2014} the project metrics of every release, for the dashboard",
+    description: "Visualization aid for the project metrics dashboard. Not a data product; \
+        structure may change, or production may stop, without notice.",
+    format: "zip",
+    mediatype: "application/zip",
+    describes: None,
+    sha512: false,
+};
+
 /// Hashes `local`, uploads it to `data/<stem>-<date>-<hash8>.<ext>` on
 /// the public bucket, and returns its manifest entry.
 fn publish(
@@ -541,6 +555,83 @@ pub fn upload_metrics(cube: &Path, date: &str, progress: &MultiProgress) -> Resu
 /// whose SHA-256 is `sha256`, in hex.
 fn metrics_key(date: &str, sha256: &str) -> String {
     format!("metrics/cube-{date}-{}.parquet", &sha256[..8])
+}
+
+/// Where [upload_metrics] puts the cubes in the internal bucket.
+const METRICS_PREFIX: &str = "metrics/";
+
+/// Publishes `metrics-history.zip`, for the dashboard.
+pub fn upload_metrics_history(
+    archive: &Path,
+    date: &str,
+    progress: &MultiProgress,
+) -> Result<PublishedFile> {
+    publish(&METRICS_HISTORY, archive, date, progress)
+}
+
+/// Downloads into `dir` every metrics cube of the internal bucket that
+/// isn't there yet, and returns the paths of all of them, oldest upload
+/// first. The cubes never change once uploaded, since their names carry
+/// their hash, so a cube already in `dir` isn't fetched again. Without
+/// `INTERNAL_S3_ENDPOINT`, there are none.
+pub fn fetch_metrics_cubes(dir: &Path) -> Result<Vec<std::path::PathBuf>> {
+    let Some(config) = S3Config::from_env(Bucket::Internal)? else {
+        log::warn!("INTERNAL_S3_ENDPOINT not set, so the metrics history has this run only");
+        return Ok(Vec::new());
+    };
+    fetch_metrics_cubes_with(&config.client()?, &config.bucket, dir)
+}
+
+fn fetch_metrics_cubes_with(
+    client: &s3::BlockingClient,
+    bucket: &str,
+    dir: &Path,
+) -> Result<Vec<std::path::PathBuf>> {
+    let mut objects: Vec<gc::Object> = gc::list(client, bucket, METRICS_PREFIX)?
+        .into_iter()
+        .filter(|o| is_cube_name(&o.key[METRICS_PREFIX.len().min(o.key.len())..]))
+        .collect();
+    objects.sort_by(|a, b| (a.last_modified, &a.key).cmp(&(b.last_modified, &b.key)));
+    std::fs::create_dir_all(dir).with_context(|| format!("could not create {dir:?}"))?;
+    let mut paths = Vec::with_capacity(objects.len());
+    let mut fetched = 0;
+    for o in &objects {
+        let path = dir.join(&o.key[METRICS_PREFIX.len()..]);
+        if !path.metadata().is_ok_and(|m| m.len() == o.bytes) {
+            let body = gc::get_object(client, bucket, &o.key)?
+                .with_context(|| format!("s3://{bucket}/{} went away", o.key))?;
+            let mut tmp = path.clone();
+            tmp.add_extension("tmp");
+            std::fs::write(&tmp, &body).with_context(|| format!("could not write {tmp:?}"))?;
+            std::fs::rename(&tmp, &path).with_context(|| format!("could not rename {tmp:?}"))?;
+            fetched += 1;
+        }
+        paths.push(path);
+    }
+    log::info!(
+        cubes = paths.len(),
+        fetched = fetched;
+        "fetch_metrics_cubes: done"
+    );
+    Ok(paths)
+}
+
+/// Whether `name` is the name of a cube that [upload_metrics] writes,
+/// `cube-<YYYYMMDD>-<hash8>.parquet`, and so safe as a file name.
+fn is_cube_name(name: &str) -> bool {
+    let Some(rest) = name
+        .strip_prefix("cube-")
+        .and_then(|r| r.strip_suffix(".parquet"))
+    else {
+        return false;
+    };
+    let Some((date, hash)) = rest.split_once('-') else {
+        return false;
+    };
+    date.len() == 8
+        && date.bytes().all(|b| b.is_ascii_digit())
+        && hash.len() == 8
+        && hash.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// Writes the standalone CycloneDX BOM sidecar for `conflated.parquet`
@@ -791,6 +882,91 @@ mod tests {
             metrics_key("20261230", "0123456789abcdef"),
             "metrics/cube-20261230-01234567.parquet"
         );
+    }
+
+    #[test]
+    fn test_is_cube_name() {
+        assert!(is_cube_name("cube-20261230-0123abcd.parquet"));
+        assert!(!is_cube_name("cube-20261230-0123abcd.parquet.tmp"));
+        assert!(!is_cube_name("cube-2026123-0123abcd.parquet"));
+        assert!(!is_cube_name("cube-20261230-../../x.parquet"));
+        assert!(!is_cube_name("other.parquet"));
+    }
+
+    #[test]
+    fn fetches_metrics_cubes() -> Result<()> {
+        let mut server = Server::new();
+        let config = test_config(&server);
+        let listing = |keys: &[(&str, &str, usize)]| {
+            let contents: String = keys
+                .iter()
+                .map(|(key, modified, size)| {
+                    format!(
+                        "<Contents><Key>{key}</Key><LastModified>{modified}</LastModified>\
+                         <Size>{size}</Size></Contents>"
+                    )
+                })
+                .collect();
+            format!(
+                r#"<?xml version="1.0" encoding="UTF-8"?>
+<ListBucketResult><Name>test-bucket</Name><EncodingType>url</EncodingType><IsTruncated>false</IsTruncated>{contents}</ListBucketResult>"#
+            )
+        };
+        let list = server
+            .mock("GET", "/test-bucket")
+            .match_query(mockito::Matcher::UrlEncoded(
+                "prefix".into(),
+                "metrics/".into(),
+            ))
+            .with_body(listing(&[
+                (
+                    "metrics/cube-20261230-bbbbbbbb.parquet",
+                    "2026-12-30T10:00:00.000Z",
+                    3,
+                ),
+                (
+                    "metrics/cube-20261223-aaaaaaaa.parquet",
+                    "2026-12-23T10:00:00.000Z",
+                    3,
+                ),
+                ("metrics/notes.txt", "2026-12-01T10:00:00.000Z", 1),
+            ]))
+            .expect(2)
+            .create();
+        let get_old = server
+            .mock("GET", "/test-bucket/metrics/cube-20261223-aaaaaaaa.parquet")
+            .with_body("old")
+            .expect(1)
+            .create();
+        let get_new = server
+            .mock("GET", "/test-bucket/metrics/cube-20261230-bbbbbbbb.parquet")
+            .with_body("new")
+            .expect(1)
+            .create();
+        let dir = TempDir::new()?;
+        let client = config.client()?;
+        let paths = fetch_metrics_cubes_with(&client, &config.bucket, dir.path())?;
+        let names: Vec<_> = paths
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "cube-20261223-aaaaaaaa.parquet",
+                "cube-20261230-bbbbbbbb.parquet"
+            ]
+        );
+        assert_eq!(std::fs::read_to_string(&paths[0])?, "old");
+        // A second time, nothing is fetched again.
+        assert_eq!(
+            fetch_metrics_cubes_with(&client, &config.bucket, dir.path())?,
+            paths
+        );
+        list.assert();
+        get_old.assert();
+        get_new.assert();
+        Ok(())
     }
 
     #[test]

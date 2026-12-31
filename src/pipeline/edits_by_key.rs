@@ -77,7 +77,7 @@ const INDEX_NAME: &str = "index.json";
 
 /// The ID of the local extra field that pads the header of
 /// `index.json`. ZIP readers skip extra fields they don't know.
-const PADDING_EXTRA_ID: u16 = 0x6450;
+pub(super) const PADDING_EXTRA_ID: u16 = 0x6450;
 
 /// When an entry was last modified, in the MS-DOS form of ZIP headers:
 /// local time, which we take as UTC, to two seconds.
@@ -1001,7 +1001,7 @@ fn index_json(keys: &[IndexedKey], stored: &[StoredEntry], offsets: &[usize]) ->
     json!({"spider": spiders, "wikidata": wikidata}).to_string()
 }
 
-fn deflate(data: &[u8]) -> Result<Vec<u8>> {
+pub(super) fn deflate(data: &[u8]) -> Result<Vec<u8>> {
     let mut encoder = DeflateEncoder::new(Vec::new(), Compression::best());
     encoder.write_all(data)?;
     Ok(encoder.finish()?)
@@ -1153,7 +1153,7 @@ fn write_archive(
 
 /// The fields that local and central headers share, from "version
 /// needed" to the file name length.
-fn common_header(
+pub(super) fn common_header(
     buf: &mut Vec<u8>,
     method: u16,
     modified: DosDateTime,
