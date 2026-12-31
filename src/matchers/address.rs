@@ -20,6 +20,7 @@ mod highway;
 mod host;
 mod hungarian;
 mod icelandic;
+mod indian;
 mod japanese;
 mod korean;
 mod loose;
@@ -72,6 +73,7 @@ pub(crate) use hungarian::{
     same_hungarian_street, same_hungarian_type,
 };
 pub(crate) use icelandic::{icelandic_dative, icelandic_street_part};
+pub(crate) use indian::{indian_streets, is_indian_postcode};
 pub(crate) use japanese::{district_start, explicit_numbers, japanese_key, short_numbers};
 pub(crate) use korean::{has_hangul, korean_addresses};
 pub(crate) use loose::loose_key;

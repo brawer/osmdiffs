@@ -1,0 +1,448 @@
+//! Streets in the one-line addresses of India, which mostly give no
+//! house number, and put the street among a shop, a building, a
+//! landmark, a locality and the town, in any order: `Ground Floor,
+//! Navalgund Ron Road`, `Shop No. 1, Espee Tower, Dattapada Road,
+//! Borivali East`, `485, Sri Krishna Complex, Amruthahalli Main Road,
+//! Betrayanapura`. See "India" in `docs/notes/2026-12-11-address-formats.md`.
+
+/// The last words of Indian street names, lowercase and without a dot:
+/// `Tilak Road`, `LBS Marg`, `Anna Salai`, `Gali No 9` is left out
+/// since its number ends it. A locality, such as `Lohia Nagar`,
+/// `Sector 43` or `Civil Lines`, never ends so, although OSM India has
+/// many of them in `addr:street`. `Chowk` and `Circle` name a square or
+/// a junction, and `Bazar` a market, so they aren't here either.
+const STREET_WORDS: &[&str] = &[
+    "avenue",
+    "ave",
+    "bypass",
+    "cross",
+    "expressway",
+    "gali",
+    "highway",
+    "hwy",
+    "lane",
+    "ln",
+    "main",
+    "marg",
+    "path",
+    "rd",
+    "road",
+    "salai",
+    "sarak",
+    "sarani",
+    "st",
+    "street",
+];
+
+/// Words that start a landmark that the place is near, opposite or
+/// behind, lowercase: `Near Lazarus Hospital`, `Opp. Matunga Railway
+/// Station`, `Off Sindhu Bhavan Road`. A street after them is not the
+/// place's own.
+const LANDMARK_WORDS: &[&str] = &[
+    "above",
+    "adj",
+    "adjacent",
+    "adjoining",
+    "behind",
+    "beside",
+    "besides",
+    "facing",
+    "near",
+    "next",
+    "nr",
+    "off",
+    "opp",
+    "opposite",
+];
+
+/// Words before a number that make it something other than a house
+/// number, lowercase: `Shop No. 5`, `Plot No 44`, `Survey No 28/A`,
+/// `Khasra No 707`, `Ward No 1`.
+const NOT_HOUSE_WORDS: &[&str] = &[
+    "block", "counter", "cts", "flat", "gat", "gut", "holding", "khasra", "khata", "khesra", "kh",
+    "office", "plot", "s", "sector", "shop", "showroom", "sn", "sr", "survey", "sy", "unit",
+    "ward",
+];
+
+/// A street that an Indian one-line address names, as slices of the
+/// line, for [indian_streets].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct IndianStreet<'a> {
+    /// The street, as written: `Dattapada Road`, `16th Main`.
+    pub(crate) street: &'a str,
+    /// The house number, as written, if the line gives one with the
+    /// street: `126` in `126 Senapati Bapat Marg`, `96/3` in `No
+    /// 96/3, Bangalore Mysore Road`.
+    pub(crate) housenumber: Option<&'a str>,
+    /// Whether the street ends in `Main` or `Cross`, as Bengaluru
+    /// writes its numbered roads (`16th Main`, `2nd Cross`), which OSM
+    /// names `16th Main Road` and `2nd Cross Road`.
+    pub(crate) needs_road: bool,
+}
+
+/// The streets that the Indian one-line address `line` may name, in
+/// the order they come: each part between commas, semicolons or `|`
+/// whose last word is a street word ([STREET_WORDS]), with a house
+/// number in front of it or alone in the part before, and a postcode
+/// after it left out. Where the line gives several numbers, as in
+/// `112, 113, Commercial Street`, the street comes without one. Parts that start with a landmark word
+/// ([LANDMARK_WORDS]) are skipped, since `Near Bus Stand Road` isn't
+/// on that road. The caller takes the first that OSM has nearby.
+pub(crate) fn indian_streets(line: &str) -> Vec<IndianStreet<'_>> {
+    let parts: Vec<&str> = line
+        .split([',', ';', '|'])
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect();
+    let mut found = Vec::new();
+    for (i, part) in parts.iter().enumerate() {
+        if starts_with_landmark(part) {
+            continue;
+        }
+        let part = without_postcode(part);
+        let (housenumber, street) = match number_head(part) {
+            Some((number, rest)) => (Some(number), rest),
+            None => (None, part),
+        };
+        let Some(last) = last_word(street) else {
+            continue;
+        };
+        if !STREET_WORDS.contains(&last.as_str()) || !has_name(street) {
+            continue;
+        }
+        // `112, 113, Commercial Street` and `No 49, 50 Whites Road`
+        // give several numbers, which we leave alone.
+        let number_at = |back: usize| {
+            i.checked_sub(back)
+                .and_then(|j| bare_house_number(parts[j]))
+        };
+        let housenumber = match housenumber {
+            Some(number) => number_at(1).is_none().then_some(number),
+            None => number_at(1).filter(|_| number_at(2).is_none()),
+        };
+        found.push(IndianStreet {
+            street,
+            housenumber,
+            needs_road: last == "main" || last == "cross",
+        });
+    }
+    found
+}
+
+/// Whether `housenumber`, as a split gave it from an Indian line, is
+/// really the postcode, or a part of it: `682011` in `M.G.Road,
+/// Ernakulam - 682011`, `678 092` or a postcode cut short, as some
+/// spiders give it (`Palakkad - 67`). Indian house numbers never
+/// follow a dash at the end of the line.
+pub(crate) fn is_indian_postcode(line: &str, housenumber: &str) -> bool {
+    let digits = housenumber.replace(' ', "");
+    if digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_digit()) {
+        return true;
+    }
+    let line = line.trim_end().trim_end_matches('.');
+    line.ends_with(housenumber)
+        && housenumber.bytes().all(|b| b.is_ascii_digit())
+        && line[..line.len() - housenumber.len()]
+            .trim_end()
+            .ends_with(['-', '–', ':'])
+}
+
+/// Whether `part` starts with a landmark word, such as `Near`, `Opp.`
+/// or `B/H` (*behind*).
+fn starts_with_landmark(part: &str) -> bool {
+    let lower = part.to_lowercase();
+    if lower.starts_with("b/h ") || lower.starts_with("in front of ") {
+        return true;
+    }
+    let first: String = lower.chars().take_while(|c| c.is_alphabetic()).collect();
+    LANDMARK_WORDS.contains(&first.as_str())
+}
+
+/// `part` without a postcode at its end: `Kamarajar Salai` for
+/// `Kamarajar Salai -625009`, `Rajpur Road` for `Rajpur Road 248001`.
+fn without_postcode(part: &str) -> &str {
+    let trimmed = part.trim_end_matches(['.', ' ']);
+    let digits: Vec<(usize, char)> = trimmed
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| c.is_ascii_digit() || *c == ' ')
+        .collect();
+    let Some(&(start, _)) = digits.last() else {
+        return part;
+    };
+    let number: String = trimmed[start..].chars().filter(|c| *c != ' ').collect();
+    if number.len() != 6 {
+        return part;
+    }
+    trimmed[..start].trim_end_matches(['-', '–', ' ', ':'])
+}
+
+/// The house number at the start of `part` and the rest, as slices of
+/// it: `126` and `Senapati Bapat Marg` for `126 Senapati Bapat Marg`,
+/// `14A` and `Netaji Subhash Chandra Bose Rd` for `No 14A, …`. An
+/// ordinal (`16th Main`) or a width (`80 Feet Road`) is part of the
+/// name, so neither gives a number.
+fn number_head(part: &str) -> Option<(&str, &str)> {
+    let rest = without_number_word(part);
+    let end = rest.find(char::is_whitespace)?;
+    let (number, name) = (&rest[..end], rest[end..].trim_start());
+    if !is_house_number(number) {
+        return None;
+    }
+    let next = name
+        .split_whitespace()
+        .next()?
+        .trim_end_matches('.')
+        .to_lowercase();
+    if matches!(next.as_str(), "feet" | "ft" | "foot") {
+        return None;
+    }
+    Some((number, name))
+}
+
+/// `part` when it is a house number alone, with `No.`, `Door No.` or
+/// `#` in front or not: `485`, `No. 12`, `Door No 4/48`, `10-50-83`.
+/// Not a shop or plot number (`Shop No. 1`), which starts with a word
+/// of [NOT_HOUSE_WORDS].
+fn bare_house_number(part: &str) -> Option<&str> {
+    let number = without_number_word(part).trim();
+    is_house_number(number).then_some(number)
+}
+
+/// `part` without `No.`, `No:`, `Door No.`, `D.No.`, `H.No.`, `New
+/// No` or `#` at its start, if it has one. A word of
+/// [NOT_HOUSE_WORDS] before `No` keeps it, so that the number isn't
+/// taken.
+fn without_number_word(part: &str) -> &str {
+    let lower = part.to_ascii_lowercase();
+    if let Some(rest) = part.strip_prefix('#') {
+        return rest.trim_start();
+    }
+    let Some(at) = lower.find("no") else {
+        return part;
+    };
+    let before = &lower[..at];
+    let words: Vec<&str> = before
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let allowed = |w: &&str| matches!(*w, "door" | "d" | "h" | "house" | "new");
+    if !words.iter().all(allowed) || before.chars().any(|c| c.is_ascii_digit()) {
+        return part;
+    }
+    let after = &part[at + 2..];
+    // `No.`, `No:`, `No -`, `No` followed by a space or digit.
+    let after = after.strip_prefix(['.', ':']).unwrap_or(after);
+    let after = after.trim_start();
+    let after = after
+        .strip_prefix(['-', ':', '.'])
+        .unwrap_or(after)
+        .trim_start();
+    if !after.starts_with(|c: char| c.is_ascii_alphanumeric()) || after.len() == part.len() {
+        return part;
+    }
+    // `North Street` must not lose its `No`.
+    if !part[at + 2..].starts_with(|c: char| !c.is_alphabetic()) {
+        return part;
+    }
+    after
+}
+
+/// Whether `number` is written as an Indian house number: digits, with
+/// letters, `/` and `-` among or after them (`485`, `55/2`, `102-B`,
+/// `10-50-83`, `1/1268-A1`), or one or two letters and a dash before
+/// them (`C-6`, `B-6/22`). Not an ordinal, such as `16th`, nor a
+/// postcode of six digits.
+fn is_house_number(number: &str) -> bool {
+    let number = number.trim_end_matches(['.', ':']);
+    let Some(first) = number.chars().next() else {
+        return false;
+    };
+    if !number
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '/' || c == '-')
+    {
+        return false;
+    }
+    if first.is_ascii_alphabetic() {
+        let letters = number.chars().take_while(char::is_ascii_alphabetic).count();
+        return letters <= 2
+            && number[letters..].starts_with('-')
+            && number[letters + 1..].starts_with(|c: char| c.is_ascii_digit());
+    }
+    let lower = number.to_ascii_lowercase();
+    let digits = lower.trim_start_matches(|c: char| c.is_ascii_digit());
+    if matches!(digits, "st" | "nd" | "rd" | "th") {
+        return false;
+    }
+    !(number.len() == 6 && number.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The last word of `street`, lowercase, without dots: `road` for
+/// `M.G.Road`, `rd` for `Lowther Rd.`.
+fn last_word(street: &str) -> Option<String> {
+    let word = street
+        .rsplit(|c: char| !c.is_alphabetic())
+        .find(|w| !w.is_empty())?;
+    street
+        .trim_end_matches(|c: char| !c.is_alphabetic())
+        .ends_with(word)
+        .then(|| word.to_lowercase())
+}
+
+/// Whether `street` has a name besides its street words, so that
+/// `Road` or `Main Road` alone doesn't pass, and doesn't start with a
+/// word for a shop or plot, as `Shop No 1 Main Road` does.
+fn has_name(street: &str) -> bool {
+    let words: Vec<String> = street
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    let Some(first) = words.first() else {
+        return false;
+    };
+    !NOT_HOUSE_WORDS.contains(&first.as_str())
+        && first != "no"
+        && words.iter().any(|w| !STREET_WORDS.contains(&w.as_str()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn streets(line: &str) -> Vec<(&str, Option<&str>)> {
+        indian_streets(line)
+            .into_iter()
+            .map(|s| (s.street, s.housenumber))
+            .collect()
+    }
+
+    #[test]
+    fn test_indian_streets() {
+        assert_eq!(
+            streets("Ground Floor, Navalgund Ron Road"),
+            [("Navalgund Ron Road", None)]
+        );
+        assert_eq!(
+            streets("Shop No. 1, Espee Tower, Dattapada Road, Borivali East"),
+            [("Dattapada Road", None)]
+        );
+        assert_eq!(
+            streets("485, Sri Krishna Complex, Amruthahalli Main Road, Betrayanapura"),
+            [("Amruthahalli Main Road", None)]
+        );
+        assert_eq!(
+            streets("No 96/3, Bangalore Mysore Road"),
+            [("Bangalore Mysore Road", Some("96/3"))]
+        );
+        assert_eq!(
+            streets("Door No 4/48, Kumarapuram, Annur Road, Mettupalayam"),
+            [("Annur Road", None)]
+        );
+        assert_eq!(
+            streets("10-50-83, Waltair Main Road, Near Lazarus Hospital"),
+            [("Waltair Main Road", Some("10-50-83"))]
+        );
+        assert_eq!(
+            streets("HDFC Bank, 126 Senapati Bapat Marg, Opp. Matunga Railway Station"),
+            [("Senapati Bapat Marg", Some("126"))]
+        );
+        assert_eq!(
+            streets("KARTHIK COMPLEX, KAMARAJAR SALAI -625009"),
+            [("KAMARAJAR SALAI", None)]
+        );
+        assert_eq!(
+            streets("Cosmo Hotel, M.G.Road, Ernakulam - 682011"),
+            [("M.G.Road", None)]
+        );
+        assert_eq!(
+            streets("953, 16th Main, BTM, 2nd Stage"),
+            [("16th Main", Some("953"))]
+        );
+        assert_eq!(
+            streets("No. 13, 80 Feet Road, Koramangala"),
+            [("80 Feet Road", Some("13"))]
+        );
+        assert_eq!(
+            streets("#577, Link Road, Model Town"),
+            [("Link Road", Some("577"))]
+        );
+        // Several numbers.
+        assert_eq!(
+            streets("112, 113, Commercial Street"),
+            [("Commercial Street", None)]
+        );
+        assert_eq!(
+            streets("Express Avenue Mall, NO 49, 50 WHITES ROAD, ROYAPETTAH"),
+            [("WHITES ROAD", None)]
+        );
+    }
+
+    #[test]
+    fn test_indian_streets_skipped() {
+        // Landmarks.
+        assert_eq!(streets("Ground Floor, Near Bus Stand Road, Kollam"), []);
+        assert_eq!(streets("Opp. Sindhu Bhavan Road, Thaltej"), []);
+        assert_eq!(streets("B/H Station Road, Vapi"), []);
+        assert_eq!(streets("Off Sindhu Bhavan Road, Thaltej"), []);
+        // Localities and squares.
+        assert_eq!(streets("C-6, Lohia Nagar"), []);
+        assert_eq!(
+            streets("Hdfc Bank Ltd, Karan Market, Indira Chowk, Jammu"),
+            []
+        );
+        // No name before the street word.
+        assert_eq!(streets("Ground Floor, Main Road, Kollam"), []);
+        assert_eq!(streets("Shop No 1 Main Road"), []);
+        // A shop or plot number is no house number.
+        assert_eq!(
+            streets("Shop No. 5, Porwal Road, Lohegaon"),
+            [("Porwal Road", None)]
+        );
+        assert_eq!(
+            streets("Plot No 44, Hadapsar Road"),
+            [("Hadapsar Road", None)]
+        );
+        assert_eq!(
+            streets("Survey No 28/A, Inner Ring Road, Attapur"),
+            [("Inner Ring Road", None)]
+        );
+    }
+
+    #[test]
+    fn test_needs_road() {
+        let found = indian_streets("953, 16th Main, BTM");
+        assert!(found[0].needs_road);
+        let found = indian_streets("Tilak Road, Ghatkopar East");
+        assert!(!found[0].needs_road);
+    }
+
+    #[test]
+    fn test_is_indian_postcode() {
+        assert!(is_indian_postcode("M.G.Road, Ernakulam - 682011", "682011"));
+        assert!(is_indian_postcode(
+            "Koramangala, Bangalore 560095",
+            "560095"
+        ));
+        assert!(is_indian_postcode("Hospital Road, Palakkad - 67", "67"));
+        assert!(!is_indian_postcode("No 28, Bukkathurai Road", "28"));
+        assert!(!is_indian_postcode("Lavelle Road 55/2", "55/2"));
+    }
+
+    #[test]
+    fn test_number_words() {
+        assert_eq!(without_number_word("No. 12"), "12");
+        assert_eq!(without_number_word("No:12"), "12");
+        assert_eq!(without_number_word("No -315"), "315");
+        assert_eq!(without_number_word("Door No. 196"), "196");
+        assert_eq!(without_number_word("D.No. 2-17/1"), "2-17/1");
+        assert_eq!(without_number_word("North Street"), "North Street");
+        assert_eq!(without_number_word("Shop No. 1"), "Shop No. 1");
+        assert_eq!(bare_house_number("Shop No. 1"), None);
+        assert_eq!(bare_house_number("Plot No: 7"), None);
+        assert_eq!(bare_house_number("B-6/22"), Some("B-6/22"));
+        assert_eq!(bare_house_number("16th"), None);
+        assert_eq!(bare_house_number("400076"), None);
+    }
+}

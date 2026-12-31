@@ -5749,3 +5749,134 @@ Scripts: `address-my-sg-id/` in the project files.
   `Harbour Front Walk`), and Singapore's units (`#01-180`), which stay
   unparsed.
 - **Brunei**, which we couldn't measure without its OSM data.
+
+## India
+
+### The format
+
+Indian one-line addresses seldom give a house number on a street.
+They list a shop or floor, a building, a landmark, the street, the
+locality and the town, in any order and mostly between commas:
+
+```
+Ground Floor, Navalgund Ron Road
+Shop No. 1, Espee Tower, Dattapada Road, Borivali East
+485, Sri Krishna Complex, Amruthahalli Main Road, Betrayanapura
+Door No 4/48, Kumarapuram, Annur Road, Mettupalayam
+Gupkar Road, Next to United Nation Head Office, Sonwar
+953, 16th Main, BTM, 2nd Stage
+```
+
+The general rules want a number next to the street, so they found
+an address for only 1,120 of the 84,671 Indian lines (1.3%), mostly
+`No 28, Bukkathurai Uthiramerur Road` and `55/2 Lavelle Road`. A
+number before the street often belongs to a shop, plot or survey
+(`Shop No. 5`, `Plot No 44`, `Survey No 28/A`, `Khasra No 707`) or to
+a door in a locality (`10-50-83`, as Andhra Pradesh numbers them),
+not to the street. And 50 of the 1,120 took the postcode for the
+house number and the town for the street: `M.G.Road, Ernakulam -
+682011` gave `addr:street=Ernakulam` and `addr:housenumber=682011`.
+
+OSM India has many localities in `addr:street` (`Lohia Nagar`,
+`Civil Lines`, `Sector 43`, `Safdarjung Enclave`), which the
+address-street index takes for streets. So a part of the line needs
+a street word to be taken for one.
+
+### The rules
+
+`src/matchers/address/indian.rs`, for lines in India only:
+
+- **A street is a comma part that ends in a street word**: `Road`,
+  `Rd`, `Marg`, `Street`, `St`, `Salai`, `Lane`, `Gali`, `Path`,
+  `Highway`, `Expressway`, `Avenue`, `Bypass`, `Sarak`, `Sarani`, and
+  `Main` and `Cross` as Bengaluru writes `16th Main` and `2nd Cross`,
+  which OSM names `16th Main Road` and `2nd Cross Road`. It needs a
+  word besides these, so `Main Road` alone isn't one. `Chowk`,
+  `Circle` and `Bazar` name squares, junctions and markets, and
+  `Nagar` and `Colony` localities, so none of them is a street word.
+- **Landmarks are skipped**: a part that starts with `Near`, `Nr`,
+  `Opp`, `Opposite`, `Off`, `Behind`, `B/H`, `Beside`, `Next to`,
+  `Adj`, `Facing` or `Above` names a street the place isn't on.
+- **The first street that OSM has nearby wins**, as the other rules
+  look for streets. Corners and two roads are rare, and the first
+  part is mostly the more specific road.
+- **A house number** comes with the street when it is written in
+  front of it (`126 Senapati Bapat Marg`), or alone in the part
+  before (`No 96/3, Bangalore Mysore Road`, `#577, Link Road`), with
+  or without `No.`, `Door No.` or `H.No.`. Not after `Shop No`, `Plot
+  No`, `Survey No`, `Khasra No`, `Ward No` and the like, nor when the
+  line gives several numbers (`112, 113, Commercial Street`). An
+  ordinal (`16th Main`) or a width (`80 Feet Road`) is part of the
+  name.
+- **A postcode is no house number**: six digits, or digits after a
+  dash at the end of the line (`Palakkad - 67`, cut short by the
+  spider). Such a split is dropped, and the line goes to the rule
+  above. A postcode after the street (`Kamarajar Salai -625009`) is
+  left out of it.
+
+The rest of the line stays unparsed, as elsewhere, apart from what
+the general rules already take: floors, units, town, state and
+postcode.
+
+### How we measured
+
+Pipeline runs of `main` (d0d994e) and of the change, on the
+openstreetmap.fr extract of India of 31 December 2026 and the
+AllThePlaces features of run 2026-12-26-13-32-33 in the box 68–98°
+E, 6–37.5° N. Rows count for India by their `addr:country`, or else
+by `address.context`. Each new address whose matched OSM feature has
+`addr:street` was compared with it, and 100 new addresses drawn at
+random were checked by hand. Scripts: `address-india/` in the
+project files.
+
+### Results
+
+| | main | change |
+|---|---:|---:|
+| one-line addresses | 84,671 | 84,671 |
+| with an address found | 1,120 (1.3%) | 8,386 (9.9%) |
+| parsed fully | 0.5% | 1.2% |
+| parsed partly | 0.8% | 8.7% |
+| not parsed | 98.7% | 90.1% |
+| with a house number | 1,117 | 2,043 |
+
+- **7,299 addresses are new**, 976 of them with a house number.
+- **33 are lost, all rightly**: each had the postcode as its house
+  number and the town as its street.
+- **17 changed for the better**: `College Road` for `Pathanamthitta`
+  and `682011`, and the like.
+- **Of 100 new addresses drawn at random**, 99 have the street the
+  line names. One house number is doubtful: `516` in `Khasara No. 454
+  & 454, 516, Tonk Rd`.
+- **Where the matched OSM feature has an `addr:street`**, ours agrees
+  369 times of 544 (68%), as often as on `main` (66 of 96). Most
+  disagreements are OSM's: a whole address in `addr:street` (`Door
+  No.40-1-151, M.G.Road (Bandar Road, …`), a locality (`Piplod`,
+  `Gouthami Enclave`), another name of the road (`Lal Bahadur Shastri
+  Marg` for `LBS Marg`, `NH275` for `Bangalore Mysore Road`) or the
+  next road of a mall.
+
+Most of the new addresses come from banks (`icici_bank_in`,
+`hdfc_bank_in`, `bank_of_baroda_in`, `kotak_mahindra_bank_in`), from
+`hindustan_petroleum_in`, whose lines are mostly `Ground Floor,
+<road>`, and from shops in malls.
+
+### Not yet handled
+
+Of the 76,285 lines still without an address:
+
+- **41,538 name no street word at all**: a village, locality or
+  landmark (`Sagardighi`, `Village Kuthipara, Post Office Bagula,
+  Police Station Hanskhali`, `C-6, Lohia Nagar`). OSM India would put
+  these in `addr:place`, `addr:suburb` or `addr:city`, which needs a
+  rule of its own and checks against OSM's places.
+- **29,655 have a street that OSM doesn't have nearby** by that name:
+  `Gudhan Road`, `Shevgoan Road`, or a name that differs, such as
+  `Hisar Tosham Road` for OSM's `Tosham Road` or `Main Batala Road`
+  for `Batala Road`.
+- **4,779 have the street inside a part without commas**: `Opp. J.K.
+  Palace Hoshiarpur Road Kaki Pind Rama Mandi`, `GARHWA Ranka Road
+  Near Tiwary Guest House Garhwa Jharkhand Pin- 822114`.
+- **313 name streets only after a landmark word**.
+- National and state highways by number (`NH 53`, `SH 17`) are left
+  to the milestone and highway rules.
