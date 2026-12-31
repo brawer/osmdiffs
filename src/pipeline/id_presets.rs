@@ -154,6 +154,8 @@ pub(crate) struct Presets {
     presets: Vec<Preset>,
     /// For each key, the presets whose `tags` have it.
     by_key: HashMap<String, Vec<usize>>,
+    /// The keys of `addTags` that no preset's `tags` have.
+    add_keys: std::collections::HashSet<String>,
 }
 
 /// Whether `icon` is from one of the icon sets we draw.
@@ -201,7 +203,7 @@ fn drawn_icon(icon: &str) -> Option<&str> {
 /// conventions of consumer maps such as Google's and Apple's, where
 /// food is orange, shopping blue, lodging pink, health red and leisure
 /// green, while street furniture recedes. See [`class_of`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum Class {
     /// Restaurants, cafés, bars, fast food, ice cream, bakeries.
     Food,
@@ -242,6 +244,24 @@ impl Class {
             Class::Tree => "tree",
             Class::None => "",
         }
+    }
+
+    /// The class whose [`Class::as_str`] is `s`, if any.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn parse(s: &str) -> Option<Class> {
+        [
+            Class::Food,
+            Class::Shopping,
+            Class::Lodging,
+            Class::Health,
+            Class::Leisure,
+            Class::Services,
+            Class::Infrastructure,
+            Class::Tree,
+            Class::None,
+        ]
+        .into_iter()
+        .find(|c| c.as_str() == s)
     }
 }
 
@@ -466,7 +486,24 @@ impl Presets {
                 class: class_of(id),
             });
         }
-        Ok(Presets { presets, by_key })
+        let add_keys = presets
+            .iter()
+            .flat_map(|p| p.add_tags.iter().map(|(k, _)| k))
+            .filter(|k| !by_key.contains_key(k.as_str()))
+            .cloned()
+            .collect();
+        Ok(Presets {
+            presets,
+            by_key,
+            add_keys,
+        })
+    }
+
+    /// Whether the tag with `key` can change what [`Presets::place`]
+    /// returns: the result for some tags is the same as for those of
+    /// them whose key is relevant.
+    pub(crate) fn is_relevant_key(&self, key: &str) -> bool {
+        self.by_key.contains_key(key) || self.add_keys.contains(key)
     }
 
     /// The icon and class of the preset that best matches an element
@@ -590,6 +627,44 @@ mod tests {
         );
         assert_eq!(class(&[("natural", "tree")], Geometry::Point), Class::Tree);
         assert_eq!(class(&[("name", "Foo")], Geometry::Point), Class::None);
+    }
+
+    #[test]
+    fn relevant_keys_decide_the_place() {
+        let presets = Presets::parse(PRESETS.as_bytes()).expect("valid presets");
+        assert!(presets.is_relevant_key("amenity"));
+        assert!(presets.is_relevant_key("cuisine"));
+        // Only in the `addTags` of `shop/convenience`.
+        assert!(presets.is_relevant_key("fuel"));
+        assert!(!presets.is_relevant_key("name"));
+        for pairs in [
+            &[
+                ("amenity", "fast_food"),
+                ("cuisine", "burger"),
+                ("name", "X"),
+            ][..],
+            &[("shop", "convenience"), ("fuel", "yes"), ("ref", "7")],
+            &[("name", "Foo")],
+        ] {
+            let all = tags(pairs);
+            let relevant: Vec<(String, String)> = all
+                .iter()
+                .filter(|(k, _)| presets.is_relevant_key(k))
+                .cloned()
+                .collect();
+            assert_eq!(
+                presets.place(&all, Geometry::Point),
+                presets.place(&relevant, Geometry::Point)
+            );
+        }
+    }
+
+    #[test]
+    fn class_parse() {
+        for class in [Class::Food, Class::Tree, Class::None] {
+            assert_eq!(Class::parse(class.as_str()), Some(class));
+        }
+        assert_eq!(Class::parse("bogus"), None);
     }
 
     #[test]

@@ -18,12 +18,14 @@ use time::{
     format_description::well_known::{Iso8601, Rfc3339},
 };
 
+use super::id_presets::{self, Presets};
 use super::inputs::Input;
 use crate::matchers::brand_domains::{self, BrandDomainsBuilder};
 use crate::places::{ParquetWriter, Place};
 use crate::tables::OsmFeatures;
 use crate::{PROGRESS_BAR_STYLE, matchers::MatchMask};
 
+pub(super) mod breakdown;
 pub(super) mod camera;
 mod datum;
 pub(super) mod fallback;
@@ -133,8 +135,12 @@ pub fn import_atp(
             let counts = spider_counts::path(workdir);
             // Counts from a version without dataset attributes count
             // as missing.
-            let counts_missing =
-                !counts.exists() || is_stale(&counts)? || !spider_counts::is_current(&counts)?;
+            let breakdown = breakdown::path(workdir);
+            let counts_missing = !counts.exists()
+                || is_stale(&counts)?
+                || !spider_counts::is_current(&counts)?
+                || !breakdown.exists()
+                || is_stale(&breakdown)?;
             if !counts_missing || zip_modified.is_none() {
                 if counts_missing {
                     log::warn!("import_atp: no spider counts, and no zip to count from");
@@ -167,18 +173,37 @@ pub fn import_atp(
         "fetched AllThePlaces dump"
     );
 
+    // The classes of the breakdown come from iD's presets, which
+    // `fetch_inputs` fetched; without them, as in some tests, every
+    // feature is classless.
+    let presets_path = id_presets::path(workdir);
+    let presets = if presets_path.exists() {
+        Some(Presets::open(&presets_path)?)
+    } else {
+        log::warn!("import_atp: no iD presets, so the breakdown has no classes");
+        None
+    };
+    let presets = presets.as_ref();
+
     // To avoid deadlock, we must not use Rayon threads here.
     // https://dev.to/sgchris/scoped-threads-with-stdthreadscope-in-rust-163-48f9
     super::held_back::log();
     let (tx, rx) = sync_channel(50_000);
     let (ra, rb) = std::thread::scope(|s| {
         let r1 = s.spawn(|| process_places(rx, progress, workdir, &out));
-        let r2 = s.spawn(|| process_zip(input_zip, &fallbacks, workdir, osm, progress, tx));
+        let r2 =
+            s.spawn(|| process_zip(input_zip, &fallbacks, workdir, osm, presets, progress, tx));
         (r1.join().unwrap(), r2.join().unwrap())
     });
     ra?;
     let mut counts = rb?;
     spider_counts::write(&mut counts, &spider_counts::path(workdir))?;
+    for c in &counts {
+        if c.breakdown.total() != breakdown::Counts::of_spider(c) {
+            anyhow::bail!("import_atp: breakdown of {} doesn't add up", c.spider);
+        }
+    }
+    breakdown::write(&counts, &breakdown::path(workdir))?;
     let run_stats = run_stats::read(workdir)
         .unwrap_or_else(|err| {
             log::warn!(error = format!("{err:#}").as_str(); "import_atp: could not read run stats");
@@ -365,6 +390,7 @@ fn process_zip(
     fallbacks: &[fallback::Fallback],
     workdir: &Path,
     osm: Option<&OsmFeatures>,
+    presets: Option<&Presets>,
     progress: &MultiProgress,
     channel: SyncSender<Place>,
 ) -> Result<Vec<spider_counts::SpiderCounts>> {
@@ -388,7 +414,7 @@ fn process_zip(
         let is_replaced = spider_of_entry(path).is_some_and(|s| replaced.contains(s));
         if path.ends_with(".geojson") && !is_replaced {
             let reader = archive.read(entry)?;
-            let c = process_geojson(reader, path, osm, Some(channel.clone()))?;
+            let c = process_geojson(reader, path, osm, presets, Some(channel.clone()))?;
             counts.lock().expect("counts lock").push(c);
         }
         bar.inc(1);
@@ -398,7 +424,7 @@ fn process_zip(
         let path = f.path(workdir);
         let reader = File::open(&path).with_context(|| format!("could not open {path:?}"))?;
         let name = path.to_string_lossy();
-        let c = process_geojson(reader, &name, osm, Some(channel.clone()))
+        let c = process_geojson(reader, &name, osm, presets, Some(channel.clone()))
             .with_context(|| format!("could not read {name}"))?;
         counts.lock().expect("counts lock").push(c);
         bar.inc(1);
@@ -409,11 +435,13 @@ fn process_zip(
 }
 
 /// Sends the features of one spider's file to `channel`, and returns
-/// what happened to them.
+/// what happened to them, also broken down by country, class (from
+/// `presets`) and Wikidata ID.
 fn process_geojson<T: Read>(
     reader: T,
     path: &str,
     osm: Option<&OsmFeatures>,
+    presets: Option<&Presets>,
     channel: Option<SyncSender<Place>>,
 ) -> Result<spider_counts::SpiderCounts> {
     let buffer = BufReader::new(reader);
@@ -425,6 +453,11 @@ fn process_geojson<T: Read>(
         ..Default::default()
     };
     let is_feature = |line: &str| !line.is_empty() && line != "]}";
+    let mut classifier = breakdown::Classifier::new(presets);
+    // Removes any trailing comma.
+    fn trim(line: &str) -> &str {
+        line.strip_suffix(',').unwrap_or(line)
+    }
 
     let collection_time: Option<UtcDateTime>;
     if let Some(first_line) = lines.next() {
@@ -448,18 +481,24 @@ fn process_geojson<T: Read>(
             // Ignore FeatureCollections that can't be conflated with OSM
             // according to the AllThePlaces metadata.
             for line in lines {
-                if is_feature(&line?) {
+                let line = line?;
+                if is_feature(&line) {
                     counts.features += 1;
                     counts.not_for_osm += 1;
+                    let dims = breakdown::Dims::of_line(trim(&line), &mut classifier);
+                    counts.breakdown.add(&dims, breakdown::Fate::NotForOsm);
                 }
             }
             return Ok(counts);
         }
         if super::held_back::is_held_back(&counts.spider) {
             for line in lines {
-                if is_feature(&line?) {
+                let line = line?;
+                if is_feature(&line) {
                     counts.features += 1;
                     counts.held_back += 1;
+                    let dims = breakdown::Dims::of_line(trim(&line), &mut classifier);
+                    counts.breakdown.add(&dims, breakdown::Fate::HeldBack);
                 }
             }
             return Ok(counts);
@@ -501,20 +540,27 @@ fn process_geojson<T: Read>(
         // Handle individual features.
         let place = match make_place(trimmed, &counts.spider, collection_time) {
             std::result::Result::Ok(place) => place,
-            Err(Skip::NoGeometry) => {
-                counts.no_geometry += 1;
-                continue;
-            }
-            Err(Skip::BadGeometry) => {
-                counts.bad_geometry += 1;
-                continue;
-            }
-            Err(Skip::NoKind) => {
-                counts.no_kind += 1;
-                continue;
-            }
-            Err(Skip::UnknownKind) => {
-                counts.unknown_kind += 1;
+            Err(skip) => {
+                let fate = match skip {
+                    Skip::NoGeometry => {
+                        counts.no_geometry += 1;
+                        breakdown::Fate::NoGeometry
+                    }
+                    Skip::BadGeometry => {
+                        counts.bad_geometry += 1;
+                        breakdown::Fate::BadGeometry
+                    }
+                    Skip::NoKind => {
+                        counts.no_kind += 1;
+                        breakdown::Fate::NoKind
+                    }
+                    Skip::UnknownKind => {
+                        counts.unknown_kind += 1;
+                        breakdown::Fate::UnknownKind
+                    }
+                };
+                let dims = breakdown::Dims::of_line(trimmed, &mut classifier);
+                counts.breakdown.add(&dims, fate);
                 continue;
             }
         };
@@ -522,6 +568,10 @@ fn process_geojson<T: Read>(
             in_china.push(place);
             continue;
         }
+        // Counted by its position as written, which for places in
+        // mainland China is after the datum conversion below.
+        let dims = breakdown::Dims::of_place(&place, &mut classifier);
+        counts.breakdown.add(&dims, breakdown::Fate::Written);
         if let Some(osm) = osm {
             camera.add(camera::probe(&place, osm)?);
         }
@@ -558,6 +608,10 @@ fn process_geojson<T: Read>(
         for place in &in_china {
             camera.add(camera::probe(place, osm)?);
         }
+    }
+    for place in &in_china {
+        let dims = breakdown::Dims::of_place(place, &mut classifier);
+        counts.breakdown.add(&dims, breakdown::Fate::Written);
     }
     camera.finish(&mut counts);
     if let Some(ref channel) = channel {
@@ -1210,7 +1264,7 @@ mod tests {
         path.push("tests/test_data/alltheplaces.zip");
         let progress = MultiProgress::with_draw_target(ProgressDrawTarget::hidden());
         let (tx, rx) = sync_channel(1000);
-        let mut spiders = process_zip(&path, &[], Path::new("."), None, &progress, tx)?;
+        let mut spiders = process_zip(&path, &[], Path::new("."), None, None, &progress, tx)?;
         let mut counts: HashMap<String, usize> = HashMap::new();
         for place in rx {
             *counts.entry(place.spider).or_insert(0) += 1;
@@ -1260,7 +1314,15 @@ mod tests {
         )?;
         let progress = MultiProgress::with_draw_target(ProgressDrawTarget::hidden());
         let (tx, rx) = sync_channel(1000);
-        let spiders = process_zip(&path, &[fallback], workdir.path(), None, &progress, tx)?;
+        let spiders = process_zip(
+            &path,
+            &[fallback],
+            workdir.path(),
+            None,
+            None,
+            &progress,
+            tx,
+        )?;
         let from_fallback = rx.iter().filter(|p| p.spider == "empty").count();
         assert_eq!(from_fallback, 25);
         let empty: Vec<u64> = spiders
@@ -1288,10 +1350,23 @@ mod tests {
         let emails = nondescript::Signal::Email.path(workdir.path());
         let domains = brand_domains_path(workdir.path());
 
+        std::fs::copy(
+            testdata.join("id-presets.json"),
+            id_presets::path(workdir.path()),
+        )?;
+
         let parquet = import_atp(&input, None, &progress, workdir.path())?;
         assert!(parquet.exists());
         let counts = spider_counts::path(workdir.path());
         assert_eq!(spider_counts::read(&counts)?.len(), 6);
+        assert_breakdown_adds_up(workdir.path())?;
+
+        // A workdir from before the breakdown existed: it is counted
+        // again from the zip.
+        let breakdown_path = breakdown::path(workdir.path());
+        std::fs::remove_file(&breakdown_path)?;
+        import_atp(&input, None, &progress, workdir.path())?;
+        assert_breakdown_adds_up(workdir.path())?;
 
         // A workdir from before the spider counts existed, with the zip
         // still there: everything is built again, since the counts need
@@ -1508,6 +1583,32 @@ mod tests {
         )])));
     }
 
+    /// Checks that for every spider, the breakdown in `workdir` sums
+    /// to the spider counts, and that it has classes and countries.
+    fn assert_breakdown_adds_up(workdir: &Path) -> Result<()> {
+        let counts = spider_counts::read(&spider_counts::path(workdir))?;
+        let breakdowns = breakdown::read(&breakdown::path(workdir))?;
+        let mut features = 0;
+        for c in &counts {
+            let total = breakdowns
+                .get(&c.spider)
+                .map(|b| b.total())
+                .unwrap_or_default();
+            assert_eq!(total, breakdown::Counts::of_spider(c), "{}", c.spider);
+            features += c.features;
+        }
+        assert!(features > 0);
+        assert!(
+            breakdowns
+                .keys()
+                .all(|s| counts.iter().any(|c| &c.spider == s))
+        );
+        let keys = || breakdowns.values().flat_map(|b| b.0.keys());
+        assert!(keys().any(|k| k.country.is_some()));
+        assert!(keys().any(|k| k.class != id_presets::Class::None));
+        Ok(())
+    }
+
     fn make_dataset(tags: &[(&str, &str)]) -> geojson::FeatureCollection {
         let dataset_attributes = tags
             .iter()
@@ -1539,7 +1640,13 @@ mod tests {
         };
         let (tx, rx) = sync_channel(10);
         let usable = file(r#""spider:lineage":"S_ATP_BRANDS""#);
-        let c = process_geojson(Cursor::new(usable), "output/x.geojson", None, Some(tx))?;
+        let c = process_geojson(
+            Cursor::new(usable),
+            "output/x.geojson",
+            None,
+            None,
+            Some(tx),
+        )?;
         assert_eq!(rx.iter().count(), 2);
         assert_eq!(
             (
@@ -1553,10 +1660,12 @@ mod tests {
             ("s", 5, 1, 0, 1, 1)
         );
         assert_eq!(c.written(), 2);
+        assert_eq!(c.breakdown.total(), breakdown::Counts::of_spider(&c));
 
         let licensed = file(r#""license:wikidata":"Q20007257""#);
-        let c = process_geojson(Cursor::new(licensed), "output/x.geojson", None, None)?;
+        let c = process_geojson(Cursor::new(licensed), "output/x.geojson", None, None, None)?;
         assert_eq!((c.features, c.not_for_osm, c.written()), (5, 5, 0));
+        assert_eq!(c.breakdown.total(), breakdown::Counts::of_spider(&c));
         // Kept even for a spider whose features we leave out, since
         // the license says why.
         assert_eq!(
@@ -1574,14 +1683,20 @@ mod tests {
         let held_back =
             file(r#""spider:lineage":"S_ATP_BRANDS""#).replace("\"s\"", "\"chargepoint\"");
         let (tx, rx) = sync_channel(10);
-        let c = process_geojson(Cursor::new(held_back), "output/x.geojson", None, Some(tx))?;
+        let c = process_geojson(
+            Cursor::new(held_back),
+            "output/x.geojson",
+            None,
+            None,
+            Some(tx),
+        )?;
         assert_eq!(rx.iter().count(), 0);
         assert_eq!(
             (c.spider.as_str(), c.features, c.held_back, c.written()),
             ("chargepoint", 5, 5, 0)
         );
 
-        let c = process_geojson(Cursor::new(""), "output/crashed.geojson", None, None)?;
+        let c = process_geojson(Cursor::new(""), "output/crashed.geojson", None, None, None)?;
         assert_eq!((c.spider.as_str(), c.features), ("crashed", 0));
         assert!(c.dataset_attributes.is_empty());
         Ok(())
@@ -1593,6 +1708,6 @@ mod tests {
 
         // Regression test: process_geojson() must return an error rather
         // than panic when handed input that isn't valid GeoJSON.
-        assert!(process_geojson(Cursor::new(b"foo"), "test.json", None, None).is_err());
+        assert!(process_geojson(Cursor::new(b"foo"), "test.json", None, None, None).is_err());
     }
 }
