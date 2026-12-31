@@ -3112,14 +3112,128 @@ give a parcel number, 149 of them with a street and 36 without. Six
 give a house number instead. Two stay unsplit, with a range or a
 building in the parcel number (`1225/7-16`, `15785/5/A/4`).
 
+### Streets, towns and districts
+
+Splitting a line isn't finding its street. In a pipeline run of
+`main` (d0d994e) on Hungary, a third of the one-line addresses still
+got no address, and the street of those that did was often not OSM's.
+What failed, from the most common:
+
+- **The postcode and town before the street**, as OTP Bank, Real,
+  Packeta and the fire brigades write their lines: `8000
+  Székesfehérvár, Farkasvermi köz 1.`, `Budapest 1114, Bartók Béla út
+  47`, `Budapest, 1204 Tátra tér 16`, `6000 Kecskemét Trombita utca
+  2.`. `8000 Székesfehérvár` splits as a street and a house number,
+  and the lookup stopped there.
+- **`utca`, `út` and `útja` for one another**: `Szent Imre utca` for
+  OSM's `Szent Imre út`, `Dózsa György utca` for `Dózsa György út`,
+  `Martirok ut.` for `Mártírok útja`. All three are a street or road,
+  and spiders and OSM mix them up. The type may also be missing:
+  `Áchim András 4`, `Bajcsy Zsilinszky 11`.
+- **First names shortened or left out.** Many streets are named after
+  people, family name first, and either side may shorten or leave out
+  the first name: `Kossuth u.` and `Kossuth L. u.` for `Kossuth Lajos
+  utca`, `Arany J. u.` for `Arany János utca`, `Mátyás kir. U.` for
+  `Mátyás király utca`, `Bajcsy Zs. tér` for `Bajcsy-Zsilinszky tér`;
+  and `Kandó Kálmán u.`, `Garay János utca` for OSM's `Kandó utca`,
+  `Garay utca`.
+- **`u.` taken for `út`.** The street-type dictionary expands `u.` to
+  `út` as well as `utca`, so `Petőfi u.` found OSM's `Petőfi út`, or
+  both, where it is `Petőfi utca`.
+- **The trailing dot** in ATP's own `addr:housenumber`, as dm and
+  others give it (`19.`), was kept.
+- **A Budapest district before the street** in Roman numerals: `XIII.
+  Váci út 201.`, `XXI, 21 Széchenyi István utca 92/B`, a part of town
+  in brackets (`(Kispest) Attila utca 36-38.`), and Magyar Posta's
+  `kiállási hely Árpád utca 4. (10:00)*, felvétel a címhelyen is**`
+  (*where the van stands*, its time, and that letters are also picked
+  up at the address).
+
+### The rules
+
+In `hungarian.rs` and `conflate`, only where the feature is in Hungary
+(by `addr:country`, or else by its location):
+
+- If the line finds no street, it is tried again without the text
+  before the street, from the longest rest: without a Budapest
+  district (`I.` to `XXIII.`, with or without its number), a part of
+  town in brackets or `kiállási hely` (and then without the notes in
+  brackets after its street); without its first part, then its first
+  two, cut at commas; and without a postcode of four digits at the
+  start of the line or of one of these, or a postcode and the word
+  after it. A rest counts only if its street is found. Since the
+  whole line is tried first, `II. Rákóczi Ferenc utca` stays a street.
+- If the usual matching finds no street, a street is the one nearby
+  whose name has the same words, each the same or shortened (with a
+  dot, or a single letter: `L.`, `Zs.`, `kir.`), with a type of the
+  same kind (`utca`, `u.`, `út` and `útja` are one kind; `tér` and
+  `tere` another; `körút` and `krt.` another, and so on) or none. A
+  name with all the words of the other comes first; then one may have
+  up to two more words after those of the other, as first names are
+  left out. At least one word must be the same and not shortened, and
+  just one street nearby may fit. Only if the house number comes
+  after the name, as Hungarian addresses write it: in `6782
+  Mórahalom`, a postcode and town, `Mórahalom` would otherwise pass
+  for OSM's `Mórahalom északi elkerülő`.
+- If the usual matching finds several streets, or one with another
+  type than the line's, the street with the line's words and its very
+  type wins, where `u.` is `utca` and `krt.` is `körút`.
+- A trailing dot after a house number is dropped, also in ATP's
+  `addr:housenumber`.
+
+### How we measured the lookups
+
+Pipeline runs of `main` (d0d994e) and of the change on Geofabrik's
+extract of Hungary of 30 December 2026 and the AllThePlaces features
+of run 2026-12-26-13-32-33 in a box around Hungary. As for Czechia
+and Slovakia, a sample of 4,000 AllThePlaces features in Hungary with
+a one-line address (no spider more than 400), each paired with the
+nearest OSM address within 60 m whose house number appears in the
+line, and which has `addr:street` or `addr:place`. That OSM address is
+the reference. Scripts: `address-hungary/` in the project files.
+
+| | main | change |
+|---|---:|---:|
+| street as the reference's | 68.2% | 91.5% |
+| house number as the reference's | 61.5% | 86.4% |
+| both (*right*) | 60.6% | 84.5% |
+| another street | 1.4% | 2.4% |
+| no address | 30.5% | 6.2% |
+
+None of the 4,000 features was right on `main` and isn't with the
+change; 686 are right now that weren't. Of the 688 that got a street
+only with the change, 665 have the reference's. Most of the other 23
+give the street that the line names, where the nearest OSM address is
+on another (`Rákóczi u. 115.` gives `Rákóczi utca` where the reference
+is on `Rákóczi út`); a few are wrong, such as `Dózsakert Vadász u. 34`
+(a part of town before the street), which gives OSM's `Dózsakert
+utca`, and a misspelled `Mátyás kiráy út`, which gives `Mátyás utca`.
+
+Over all 16,411 one-line addresses in Hungary, 13,678 have an address
+with the change, against 10,199 on `main`. Of the features that had an
+address on `main`, 440 lost the dot of their house number and one got
+another street (`Füredi u.37.` gives `Füredi utca` instead of `Füredi
+út`); no other address changed, and no feature outside Hungary.
+
 ### Not yet handled
 
 - Roads and kilometres (`11-es út 17. km`, `M1 autópálya 93. kmsz`,
   `M7 autópálya I. 83 km`) and numbered main roads (`4.sz. fkl. út`,
   `26. sz. főút`), which have no house number.
-- A letter after a dot (`SOPRONI UT 66.H`, `BALFI UT 160.B`, 12
-  lines).
-- A Budapest district before a house number without a dot.
+- A letter after a dot (`SOPRONI UT 66.H`, `Váci út 119./C`,
+  `Király utca 1.a.`, 34 lines).
+- English lines with the number first, from shopping centres (`Duna
+  Pláza, 178 Váci St.`, `Corvin, 47-53 Futó St.`), and a mangled `ú`
+  (`Kvassay Jenöüt 3`, `Halasiüt 1`).
+- Misspellings (`Kosuth`, `Hunyady`, `Tersztyánszky`) and streets
+  that OSM names otherwise (`Budapesti út` for `Budapest út`,
+  `Október 23 St.` for `Október huszonharmadika utca`).
+- A town without a postcode before the street and without a comma
+  (`Debrecen Füredi út 106.`).
+- Ranges and letters that OSM doesn't have: `Palotai út 1-3.` where
+  OSM's address is `1`, `Váci út 119/C` where it is `119`. These are
+  most of the house numbers that differ from the reference's, and no
+  parser can fix them.
 
 ## Germany, Austria and Switzerland
 

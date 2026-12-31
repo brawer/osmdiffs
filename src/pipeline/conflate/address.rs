@@ -155,13 +155,15 @@ use crate::matchers::address::{
     village_key, with_letter, without_city, without_lieu_dit, without_particles,
     without_street_type, without_thousands_dot,
 };
+use crate::matchers::address::{
+    HUNGARIAN_EXTRA_WORDS, czech_numbers, hungarian_tails, number_then_village,
+    other_hungarian_type, same_czech_street, same_hungarian_street, same_hungarian_type,
+    strip_conscription_marker,
+};
 use crate::matchers::address::{PostBoxFound, post_boxes};
 use crate::matchers::address::{
     ascii_number, taiwanese_addresses, taiwanese_neighbourhood, taiwanese_place_in,
     taiwanese_street_in,
-};
-use crate::matchers::address::{
-    czech_numbers, number_then_village, same_czech_street, strip_conscription_marker,
 };
 use crate::matchers::address::{
     finnish_apartment, nordic_street_without_number, two_streets, without_estonian_street_type,
@@ -511,6 +513,17 @@ pub(super) struct Counts {
     /// Found in Czechia or Slovakia once the first parts of the line,
     /// such as `Praha 10, Záběhlice`, were left out.
     czech_tail: AtomicU64,
+    /// Found in Hungary with another type of the same kind, without a
+    /// type, or with first names shortened or left out; see
+    /// [Streets::find_hungarian_street].
+    hungarian_street: AtomicU64,
+    /// Found in Hungary with the very type of the line, where the usual
+    /// matching found another or several; see
+    /// [Streets::find_hungarian_type].
+    hungarian_type: AtomicU64,
+    /// Found in Hungary once the first parts of the line, such as
+    /// `8000 Székesfehérvár`, were left out.
+    hungarian_tail: AtomicU64,
     /// Found in Finland with a staircase or apartment after the house
     /// number, as in `Pengerkatu 11 A 2`; see [finnish_apartment].
     finnish_apartment: AtomicU64,
@@ -1600,6 +1613,13 @@ impl<'a> Streets<'a> {
         let (parts, line) = match split(atp) {
             Ok(split) => split,
             Err(lookup) => {
+                // `XIII. Váci út 201.`, `kiállási hely Árpád utca 4.
+                // (10:00)*, felvétel a címhelyen is**`
+                if let Some(line) = one_line(atp)
+                    && let Some(found) = self.lookup_hungarian_tail(atp, line, used)
+                {
+                    return (found, Some(line), Vec::new());
+                }
                 // `Wittener Straße 301 Rockers Bikeshop`
                 if let Some(found) = self.lookup_german_head(atp, one_line(atp), used) {
                     return (found, one_line(atp), Vec::new());
@@ -1692,6 +1712,15 @@ impl<'a> Streets<'a> {
                 }
             }
         }
+        // `8000 Székesfehérvár, Farkasvermi köz 1.`, `Budapest, 1204
+        // Tátra tér 16`, `6000 Kecskemét Trombita utca 2.`: the
+        // postcode and town before the street in Hungary, where `8000
+        // Székesfehérvár` would pass for a street and a house number.
+        if let (Lookup::NoStreet | Lookup::Unsplit, Some(line)) = (&lookup, line)
+            && let Some(found) = self.lookup_hungarian_tail(atp, line, used)
+        {
+            lookup = found;
+        }
         // `Utintie 88 / Lennostontie 2`, `Vasavägen 1 - Vaasantie 1`.
         if let (Lookup::NoStreet | Lookup::Unsplit | Lookup::Corner, Some(line)) = (&lookup, line)
             && let Some(found) = self.lookup_two_streets(atp, line, used)
@@ -1744,6 +1773,34 @@ impl<'a> Streets<'a> {
         }
         let codes = Self::take_warnings(&mut lookup);
         (lookup, line, codes)
+    }
+
+    /// The address of `atp` in Hungary from one of the
+    /// [hungarian_tails] of `line`, the first that is found: the line
+    /// without the postcode and town, the Budapest district or other
+    /// text before the street. `None` otherwise, with `used` left empty.
+    fn lookup_hungarian_tail<'p>(
+        &self,
+        atp: &Place,
+        line: &'p str,
+        used: &mut Vec<&'p str>,
+    ) -> Option<Lookup> {
+        if !is_hungary(atp) {
+            return None;
+        }
+        for rest in hungarian_tails(line) {
+            used.clear();
+            let Ok(parts) = split_line(rest) else {
+                continue;
+            };
+            let found = self.lookup_parts(atp, parts, used);
+            if matches!(found, Lookup::Found(_)) {
+                self.counts.hungarian_tail.fetch_add(1, Ordering::Relaxed);
+                return Some(found);
+            }
+        }
+        used.clear();
+        None
     }
 
     /// The address of `atp` in Germany, Austria, Switzerland or
@@ -2136,6 +2193,29 @@ impl<'a> Streets<'a> {
             found = self.find_czech_street(atp, street);
         } else if matches!(found, Err(Lookup::NoStreet)) {
             found = self.find_shortened_street(atp, street);
+        }
+        // `Petőfi u.`, which the usual matching takes for `Petőfi út`
+        // as well as `Petőfi utca`; `u.` is `utca`.
+        if is_hungary(atp)
+            && match found {
+                Err(Lookup::Ambiguous) => true,
+                Ok(name) => other_hungarian_type(street, name),
+                Err(_) => false,
+            }
+            && let Ok(name) = self.find_hungarian_type(atp, street)
+        {
+            found = Ok(name);
+        }
+        // `Szent Imre utca` for `Szent Imre út`, `Kossuth u.` for
+        // `Kossuth Lajos utca`. Only with the number after the name, as
+        // Hungarian addresses write it: in `6782 Mórahalom`, a postcode
+        // and town, `Mórahalom` would pass for OSM's `Mórahalom északi
+        // elkerülő`.
+        if matches!(found, Err(Lookup::NoStreet))
+            && is_hungary(atp)
+            && number_after_name(atp, street, housenumber)
+        {
+            found = self.find_hungarian_street(atp, street);
         }
         // `Weblingergürtel` for `Weblinger Gürtel`.
         if matches!(found, Err(Lookup::NoStreet)) && in_german_speaking_country(atp) {
@@ -3128,6 +3208,63 @@ impl<'a> Streets<'a> {
             match Self::find_in(table, cell, same, None) {
                 Ok(name) => {
                     self.counts.czech_street.fetch_add(1, Ordering::Relaxed);
+                    return Ok(name);
+                }
+                Err(Lookup::Ambiguous) => result = Err(Lookup::Ambiguous),
+                Err(_) => {}
+            }
+        }
+        result
+    }
+
+    /// The OSM name of the one street near `atp` in Hungary that
+    /// `street` may be as [same_hungarian_street] allows: with `utca`,
+    /// `út` or `útja` for one another, without a type, or with first
+    /// names shortened or left out. First among the roads, then among
+    /// OSM's addresses.
+    /// A name with all its words comes first: `Tartsay Vilmos` is
+    /// `Tartsay Vilmos utca` rather than `Tartsay lakótelep`.
+    fn find_hungarian_street(&self, atp: &Place, street: &str) -> Result<&'a str, Lookup> {
+        let cell = CellID(atp.s2_cell_id);
+        let mut result = Err(Lookup::NoStreet);
+        for extra in [0, HUNGARIAN_EXTRA_WORDS] {
+            let same = |name: &str| same_hungarian_street(street, name, extra);
+            for table in [self.table.as_ref(), self.addr_streets.as_ref()]
+                .into_iter()
+                .flatten()
+            {
+                match Self::find_in(table, cell, same, None) {
+                    Ok(name) => {
+                        self.counts.hungarian_street.fetch_add(1, Ordering::Relaxed);
+                        return Ok(name);
+                    }
+                    Err(Lookup::Ambiguous) => result = Err(Lookup::Ambiguous),
+                    Err(_) => {}
+                }
+            }
+            if matches!(result, Err(Lookup::Ambiguous)) {
+                return result;
+            }
+        }
+        result
+    }
+
+    /// The OSM name of the one street near `atp` in Hungary with the
+    /// words of `street` and its very type, as [same_hungarian_type]
+    /// tells: `Petőfi utca` for `Petőfi u.`, where the usual matching
+    /// also takes OSM's `Petőfi út` nearby. First among the roads,
+    /// then among OSM's addresses.
+    fn find_hungarian_type(&self, atp: &Place, street: &str) -> Result<&'a str, Lookup> {
+        let cell = CellID(atp.s2_cell_id);
+        let same = |name: &str| same_hungarian_type(street, name);
+        let mut result = Err(Lookup::NoStreet);
+        for table in [self.table.as_ref(), self.addr_streets.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            match Self::find_in(table, cell, same, None) {
+                Ok(name) => {
+                    self.counts.hungarian_type.fetch_add(1, Ordering::Relaxed);
                     return Ok(name);
                 }
                 Err(Lookup::Ambiguous) => result = Err(Lookup::Ambiguous),
@@ -4608,6 +4745,9 @@ impl<'a> Streets<'a> {
             czech_numbers = get(&c.czech_numbers),
             czech_street = get(&c.czech_street),
             czech_tail = get(&c.czech_tail),
+            hungarian_street = get(&c.hungarian_street),
+            hungarian_type = get(&c.hungarian_type),
+            hungarian_tail = get(&c.hungarian_tail),
             finnish_apartment = get(&c.finnish_apartment),
             two_streets = get(&c.two_streets),
             two_streets_corner = get(&c.two_streets_corner),
@@ -5353,6 +5493,14 @@ fn osm_housenumber(atp: &Place, housenumber: &str) -> String {
         && in_brazil_or_portugal(atp)
     {
         return number;
+    }
+    // `12.`, as Hungarian addresses write house numbers, which are
+    // ordinals; OSM leaves out the dot.
+    if is_hungary(atp)
+        && let Some(number) = housenumber.trim().strip_suffix('.')
+        && number.ends_with(|c: char| c.is_alphanumeric())
+    {
+        return tidy_housenumber(number);
     }
     osm_house_number(housenumber, country).unwrap_or_else(|| tidy_housenumber(housenumber))
 }
@@ -7634,6 +7782,113 @@ mod tests {
                 ],
             )),
             single("Hlavná", "695")
+        );
+    }
+
+    #[test]
+    fn test_hungarian() {
+        let dir = tempfile::tempdir().unwrap();
+        let (lat, lng) = (47.1860, 18.4221);
+        let rows: Vec<(f64, f64, &str, &str)> = [
+            "Farkasvermi köz",
+            "Szent Imre út",
+            "Kossuth Lajos utca",
+            "Kossuth tér",
+            "Petőfi utca",
+            "Petőfi út",
+            "Tartsay Vilmos utca",
+            "Tartsay lakótelep",
+            "Mórahalom északi elkerülő",
+            "Váci út",
+            "II. Rákóczi Ferenc utca",
+        ]
+        .iter()
+        .map(|&name| (lat, lng, name, name))
+        .collect();
+        let streets = Streets::new(Some(table(dir.path(), &rows)), None);
+        let lookup = |line: &str, country: &str| {
+            streets.lookup(&place(
+                lat,
+                lng,
+                &[("addr:country", country), ("addr:street_address", line)],
+            ))
+        };
+        let found = |street: &str, number: &str| {
+            tags(&[("addr:housenumber", number), ("addr:street", street)])
+        };
+        // The postcode and town before the street.
+        assert_eq!(
+            lookup("8000 Székesfehérvár, Farkasvermi köz 1.", "HU"),
+            found("Farkasvermi köz", "1")
+        );
+        assert_eq!(
+            lookup("Budapest, 1085, Farkasvermi köz 59-61", "HU"),
+            found("Farkasvermi köz", "59-61")
+        );
+        assert_eq!(
+            lookup("6000 Kecskemét Farkasvermi köz 2.", "HU"),
+            found("Farkasvermi köz", "2")
+        );
+        // `utca` for `út`, and first names left out or shortened.
+        assert_eq!(
+            lookup("Szent Imre utca 55.", "HU"),
+            found("Szent Imre út", "55")
+        );
+        assert_eq!(
+            lookup("Kossuth u. 31.", "HU"),
+            found("Kossuth Lajos utca", "31")
+        );
+        assert_eq!(
+            lookup("Kossuth L. u. 8.", "HU"),
+            found("Kossuth Lajos utca", "8")
+        );
+        assert_eq!(lookup("Kossuth tér 8.", "HU"), found("Kossuth tér", "8"));
+        // `u.` is `utca`, not `út`.
+        assert_eq!(lookup("Petőfi u. 5.", "HU"), found("Petőfi utca", "5"));
+        // A name with all its words wins over a shorter one.
+        assert_eq!(
+            lookup("Tartsay Vilmos 7", "HU"),
+            found("Tartsay Vilmos utca", "7")
+        );
+        // A postcode before a town is no house number, even where a
+        // road starts with the town's name.
+        assert_eq!(lookup("6782 Mórahalom", "HU"), Lookup::NoStreet);
+        // A Budapest district before the street, but not a street
+        // named after a king.
+        assert_eq!(lookup("XIII. Váci út 201.", "HU"), found("Váci út", "201"));
+        assert_eq!(
+            lookup("XXI, 21 Váci út 92/B", "HU"),
+            found("Váci út", "92/B")
+        );
+        assert_eq!(
+            lookup("II. Rákóczi Ferenc u. 5.", "HU"),
+            found("II. Rákóczi Ferenc utca", "5")
+        );
+        assert_eq!(
+            lookup(
+                "kiállási hely Váci út 4. (10:00)*, felvétel a címhelyen is**",
+                "HU"
+            ),
+            found("Váci út", "4")
+        );
+        // ATP's own `addr:housenumber`, without its dot.
+        assert_eq!(
+            streets.lookup(&place(
+                lat,
+                lng,
+                &[
+                    ("addr:country", "HU"),
+                    ("addr:street", "Váci út"),
+                    ("addr:housenumber", "19."),
+                ],
+            )),
+            found("Váci út", "19")
+        );
+        // Not outside Hungary.
+        assert_eq!(lookup("Szent Imre utca 55.", "AT"), Lookup::NoStreet);
+        assert_eq!(
+            lookup("8000 Székesfehérvár, Farkasvermi köz 1.", "AT"),
+            Lookup::NoStreet
         );
     }
 

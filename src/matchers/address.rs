@@ -17,6 +17,7 @@ mod german;
 mod greek;
 mod highway;
 mod host;
+mod hungarian;
 mod icelandic;
 mod japanese;
 mod korean;
@@ -59,6 +60,10 @@ pub(crate) use greek::{
 };
 pub(crate) use highway::highway;
 pub(crate) use host::host_before_street;
+pub(crate) use hungarian::{
+    MAX_EXTRA_WORDS as HUNGARIAN_EXTRA_WORDS, hungarian_tails, other_hungarian_type,
+    same_hungarian_street, same_hungarian_type,
+};
 pub(crate) use icelandic::{icelandic_dative, icelandic_street_part};
 pub(crate) use japanese::{district_start, explicit_numbers, japanese_key, short_numbers};
 pub(crate) use korean::{has_hangul, korean_addresses};
