@@ -245,7 +245,9 @@ pub(crate) const MIN_ADDRESSES_PER_STREET: usize = 2;
 /// and 105 of 124 in southeast Brazil had only one OSM address of that
 /// name nearby (2026-12-31,
 /// [brawer/osmdiffs#1400](https://github.com/brawer/osmdiffs/issues/1400)).
-const SINGLE_ADDRESS_COUNTRIES: &[&str] = &["BR", "PT"];
+/// The same goes for Romania: of 401 such lines, 131 had only one OSM
+/// address of that name within 1 km and no road (geo2day, 2026-12-30).
+const SINGLE_ADDRESS_COUNTRIES: &[&str] = &["BR", "PT", "RO"];
 
 /// Whether `line`, a `cell\tname` line of [count_addr_streets] that
 /// only one address has, goes into the single-address-street index,
