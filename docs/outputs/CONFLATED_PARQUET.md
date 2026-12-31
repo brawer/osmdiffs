@@ -495,11 +495,20 @@ not at all (`MARIZA DE SOUZA MENDES 31`). `BLOCO B` and `Torre 2` go to
 `addr:building`, and a dot for the thousands is dropped from the house
 number (`3.370` is `3370`). Two house numbers give a range for `a`
 (*to*) or a space (`10 a 16` is `10-16`), and both for `e` (*and*):
-`828 e 840` is `828;840`. In Brazil, `1 AND` and `2 PAV` are floors. In
-Portugal, a road may be named by its number as OSM's `ref` has it in
-other ways (`N 249` or `E. N. 249` for `EN 249`), a shop or mall may
-come before the street (`Galp Av. da Índia, 12`), and a street whose
-name ends in a number keeps it (`Rua de Infantaria 16, 106`). See
+`828 e 840` is `828;840`, as is a list after a comma: `211, 215` is
+`211;215`. Several shops give several units (`LOJA 20 21 36 E 37` is
+`Loja 20;Loja 21;Loja 36;Loja 37`), and a block (*quadra*) and plot
+(*lote*) go to `addr:block` and `addr:plot`, without the word: `QD 15
+LT 9` gives `addr:block=15` and `addr:plot=9`. A street may also be
+found with another type (`Rua Agenor Caldas` for `Avenida Agenor
+Caldas`) or a shortened name (`AV ALCEBIADES SABINO` for `Avenida
+Alcebíades Sabino dos Santos`), if no other street nearby fits, and
+among the streets of single OSM addresses. In Brazil, `1 AND` and `2
+PAV` are floors. In Portugal, a road may be named by its number as
+OSM's `ref` has it in other ways (`N 249` or `E. N. 249` for `EN
+249`), a shop or mall may come before the street (`Galp Av. da Índia,
+12`), and a street whose name ends in a number keeps it (`Rua de
+Infantaria 16, 106`). See
 "Brazil and Portugal" in [the note on address
 formats](../notes/2026-12-11-address-formats.md).
 

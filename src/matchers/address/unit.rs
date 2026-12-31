@@ -4,6 +4,8 @@
 //! [brawer/osmdiffs#1197](https://github.com/brawer/osmdiffs/issues/1197)
 //! and "Units" in `docs/notes/2026-12-11-address-formats.md`.
 
+use super::portuguese::FLOOR_WORDS;
+
 /// Words that start a unit, before its number: `Shop 22`, `Suite 100`,
 /// `LOJA 01`, `Local 3`, `lok. U1`. Lowercase, without a trailing dot.
 ///
@@ -107,8 +109,8 @@ pub(super) fn is_unit_number(word: &str) -> bool {
 /// `Loja3`, `lok.10U`, `Lj.131` or `Unit#004`, the byte offset of the
 /// number. Without a `.`, `:` or `#` between them, the number must
 /// start with a digit, so that `UNITY` is no unit.
-fn glued_number(word: &str, more_words: &[&str]) -> Option<usize> {
-    UNIT_WORDS
+fn glued_number(word: &str, base_words: &[&str], more_words: &[&str]) -> Option<usize> {
+    base_words
         .iter()
         .chain(more_words)
         .filter(|u| {
@@ -171,6 +173,41 @@ pub(crate) fn units<'a>(line: &'a str, used: &[&str]) -> Vec<Unit<'a>> {
 /// Like [units], but with the unit words `more_words` of some country
 /// too, lowercase and without a trailing dot, such as Brazil's `box`.
 pub(crate) fn units_with<'a>(line: &'a str, used: &[&str], more_words: &[&str]) -> Vec<Unit<'a>> {
+    find_units(line, used, UNIT_WORDS, more_words, false)
+}
+
+/// Like [units_with], but as units are written in Brazil and Portugal,
+/// where the numbers of several units may also follow one another with
+/// only spaces between them: `LOJA 02 04`, `LOJA 20 21 36 E 37`, `LJS
+/// 01 02 03 E 04`. Each such number must have as many digits as the
+/// one before it, and be larger, so that `Loja 5 2750 Cascais`, with
+/// an old postcode after it, is only shop 5.
+pub(crate) fn units_in_sequence<'a>(
+    line: &'a str,
+    used: &[&str],
+    more_words: &[&str],
+) -> Vec<Unit<'a>> {
+    find_units(line, used, UNIT_WORDS, more_words, true)
+}
+
+/// Like [units_in_sequence], but for `words` alone and none of
+/// [UNIT_WORDS]: the blocks (`QD 5`) and plots (`LT 12`, `Lotes 3 e
+/// 4`) of Brazil and Portugal.
+pub(crate) fn numbered<'a>(line: &'a str, used: &[&str], words: &[&str]) -> Vec<Unit<'a>> {
+    find_units(line, used, &[], words, true)
+}
+
+/// The units of [units_with] and [units_in_sequence], by the words in
+/// `base` and `more_words`. If `in_sequence`, numbers with only
+/// spaces between them may be several units, as [units_in_sequence]
+/// says.
+fn find_units<'a>(
+    line: &'a str,
+    used: &[&str],
+    base_words: &[&str],
+    more_words: &[&str],
+    in_sequence: bool,
+) -> Vec<Unit<'a>> {
     let base = line.as_ptr() as usize;
     let used: Vec<(usize, usize)> = used
         .iter()
@@ -196,9 +233,9 @@ pub(crate) fn units_with<'a>(line: &'a str, used: &[&str], more_words: &[&str]) 
         let word = lower(i);
         // `Suite# 105`, `Un. 113`
         let word = word.trim_end_matches(['.', ':', '#']);
-        let is_word = UNIT_WORDS.contains(&word)
+        let is_word = base_words.contains(&word)
             || more_words.contains(&word)
-            || (word == "un" && text(i).ends_with('.'));
+            || (word == "un" && text(i).ends_with('.') && base_words.contains(&"unit"));
         // The word with the unit's number, and where that starts.
         let (first, value_start) = if is_word && adjacent(i) {
             let mut first = i + 1;
@@ -225,7 +262,7 @@ pub(crate) fn units_with<'a>(line: &'a str, used: &[&str], more_words: &[&str]) 
                 continue;
             }
             (first, words[first].1 - number.len())
-        } else if let Some(at) = glued_number(text(i), more_words) {
+        } else if let Some(at) = glued_number(text(i), base_words, more_words) {
             (i, words[i].0 + at)
         } else {
             i += 1;
@@ -246,9 +283,20 @@ pub(crate) fn units_with<'a>(line: &'a str, used: &[&str], more_words: &[&str]) 
                 && adjacent(k)
                 && is_unit_number(text(k + 1))
                 && text(k + 1).bytes().any(|b| b.is_ascii_digit());
+            // `LOJA 20 21`: as many digits, and larger.
+            let digits = |w: &str| !w.is_empty() && w.bytes().all(|b| b.is_ascii_digit());
+            let joined_by_space = in_sequence
+                && adjacent(k)
+                && digits(text(k))
+                && digits(text(k + 1))
+                && text(k + 1).len() == text(k).len()
+                && text(k + 1).parse::<u32>().ok() > text(k).parse::<u32>().ok()
+                // Not the floor of `LOJA 1 2 ANDAR`.
+                && !(adjacent(k + 1)
+                    && FLOOR_WORDS.contains(&lower(k + 2).trim_end_matches('.')));
             if joined_by_word {
                 k += 2;
-            } else if joined_by_sign {
+            } else if joined_by_sign || joined_by_space {
                 k += 1;
             } else {
                 break;
@@ -920,12 +968,73 @@ mod tests {
         assert_eq!(labels("Rua X 350, Loja n.º 2"), ["Loja 2"]);
         assert_eq!(labels("Rua X 350, Loja N"), ["Loja N"]);
         assert!(units("Rua X, 229, BOX 1", &[]).is_empty());
+        // Several shops with only spaces between them.
+        let seq = |line| unit_labels(&units_in_sequence(line, &[], PORTUGUESE_UNIT_WORDS));
+        assert_eq!(
+            seq("Rua Lindolfo Collor, 144, LOJA 02 04"),
+            ["Loja 02", "Loja 04"]
+        );
+        assert_eq!(
+            seq("Avenida Nossa Senhora da Penha, 2150, LOJA 20 21 36 E 37"),
+            ["Loja 20", "Loja 21", "Loja 36", "Loja 37"]
+        );
+        assert_eq!(
+            seq("Avenida John Boyd Dunlop, 3900, LOJA 3045 3046 3047"),
+            ["Loja 3045", "Loja 3046", "Loja 3047"]
+        );
+        assert_eq!(
+            seq("R.JOAQUIM MURTINHO, 238 LJS 01 02 03 E 04"),
+            ["Loja 01", "Loja 02", "Loja 03", "Loja 04"]
+        );
+        assert_eq!(
+            seq("RUA JOAO DE DEUS RAMOS Nº 146 LOJA 32 33 34, COIMBRA"),
+            ["Loja 32", "Loja 33", "Loja 34"]
+        );
+        // Not an old postcode, a smaller number or a floor.
+        assert_eq!(seq("Rua X 5, Loja 5 2750 Cascais"), ["Loja 5"]);
+        assert_eq!(seq("Rua X, 12, LOJA 14 03"), ["Loja 14"]);
+        assert_eq!(seq("Rua X, 12, LOJA 1 2 ANDAR"), ["Loja 1"]);
+        // Only for Brazil and Portugal.
+        assert_eq!(labels("Rua X, 144, LOJA 02 04"), ["Loja 02"]);
         let line = "PRACA SAO LAZARO, 86, BLOCO A";
         assert_eq!(
             buildings(line, &[], PORTUGUESE_BUILDING_WORDS)[0].values,
             ["A"]
         );
         assert!(buildings(line, &[], &[]).is_empty());
+    }
+
+    #[test]
+    fn blocks_and_plots() {
+        use crate::matchers::address::{PORTUGUESE_BLOCK_WORDS, PORTUGUESE_PLOT_WORDS};
+        let values = |line, words| -> Vec<String> {
+            numbered(line, &[], words)
+                .into_iter()
+                .map(|u| format!("{}={}", u.text, u.values.join(";")))
+                .collect()
+        };
+        let line = "AV ALCEBIADES SABINO, SN QD 15 LT 9";
+        assert_eq!(values(line, PORTUGUESE_BLOCK_WORDS), ["QD 15=15"]);
+        assert_eq!(values(line, PORTUGUESE_PLOT_WORDS), ["LT 9=9"]);
+        assert_eq!(
+            values("Rua dos Lagoeiros, Lote 10", PORTUGUESE_PLOT_WORDS),
+            ["Lote 10=10"]
+        );
+        assert_eq!(
+            values("Rua X, Lotes 3 e 4", PORTUGUESE_PLOT_WORDS),
+            ["Lotes 3 e 4=3;4"]
+        );
+        assert_eq!(
+            values("RUA X, QUADRA 07, LT.12A", PORTUGUESE_BLOCK_WORDS),
+            ["QUADRA 07=07"]
+        );
+        assert_eq!(
+            values("RUA X, QUADRA 07, LT.12A", PORTUGUESE_PLOT_WORDS),
+            ["LT.12A=12A"]
+        );
+        // No unit word counts, and a word needs a number.
+        assert!(values("Rua X, LOJA 5", PORTUGUESE_PLOT_WORDS).is_empty());
+        assert!(values("Rua do Lote, 5", PORTUGUESE_PLOT_WORDS).is_empty());
     }
 
     #[test]

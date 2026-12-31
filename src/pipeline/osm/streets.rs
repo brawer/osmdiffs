@@ -60,6 +60,7 @@ use crate::make_progress_bar;
 use crate::matchers::street::match_key;
 use crate::pipeline::{EXTERNAL_SORT_CHUNK_BYTES, earliest_modified};
 use crate::tables::{Edge, GraphTable, STREET_CELL_LEVEL, StreetTable};
+use crate::utils::countries::country;
 use anyhow::{Ok, Result};
 use ext_sort::{ExternalSorter, ExternalSorterBuilder, buffer::mem::MemoryLimitedBufferBuilder};
 use indicatif::MultiProgress;
@@ -109,12 +110,25 @@ pub(super) fn neighbourhood_nodes_path(workdir: &Path) -> PathBuf {
 /// without `addr:street` is a house of ([AssociatedStreets]), by S2
 /// cell, each with itself as `match_name`. A name goes into a
 /// cell only if at least [MIN_ADDRESSES_PER_STREET] addresses there
-/// have it, so that a single typo doesn't become a street. `conflate`
+/// have it, so that a single typo doesn't become a street; see
+/// [single_addr_streets_path] for the others. `conflate`
 /// asks it for a street that the street-name index doesn't know, as
 /// a road that OSM only knows by its `ref`
 /// ([brawer/osmdiffs#1268](https://github.com/brawer/osmdiffs/issues/1268)).
 pub(crate) fn addr_streets_path(workdir: &Path) -> PathBuf {
     workdir.join("osm-addr-streets.table")
+}
+
+/// Path, within `workdir`, of the single-address-street index, a
+/// [StreetTable] as the address-street index ([addr_streets_path]),
+/// but of the names that only one address in a cell has, and only in
+/// [SINGLE_ADDRESS_COUNTRIES]. `conflate` asks it there when nothing
+/// else finds a street, so that the spellings of single addresses
+/// (`Avenida República` for `Avenida da República`) never stand in
+/// for a road or for what several addresses agree on
+/// ([brawer/osmdiffs#1400](https://github.com/brawer/osmdiffs/issues/1400)).
+pub(crate) fn single_addr_streets_path(workdir: &Path) -> PathBuf {
+    workdir.join("osm-single-addr-streets.table")
 }
 
 /// Path, within `workdir`, of the `addr:street` of nodes, one
@@ -221,6 +235,29 @@ pub(super) fn block_address<'t>(
 /// How many of OSM's addresses in a cell of the address-street index
 /// need to have an `addr:street` for it to go into the index.
 pub(crate) const MIN_ADDRESSES_PER_STREET: usize = 2;
+
+/// Countries where the `addr:street` of a single address in a cell
+/// goes into the single-address-street index
+/// ([single_addr_streets_path]). OSM
+/// Brazil and Portugal have few addresses, and many streets there are
+/// in OSM only as the `addr:street` of one: of the lines that named
+/// such a street within 1 km but weren't found, 244 of 264 in Portugal
+/// and 105 of 124 in southeast Brazil had only one OSM address of that
+/// name nearby (2026-12-31,
+/// [brawer/osmdiffs#1400](https://github.com/brawer/osmdiffs/issues/1400)).
+const SINGLE_ADDRESS_COUNTRIES: &[&str] = &["BR", "PT"];
+
+/// Whether `line`, a `cell\tname` line of [count_addr_streets] that
+/// only one address has, goes into the single-address-street index,
+/// as its cell is in one of [SINGLE_ADDRESS_COUNTRIES].
+fn single_address_counts(line: &str) -> bool {
+    let Some(cell) = line.split('\t').next().and_then(|c| c.parse::<u64>().ok()) else {
+        return false;
+    };
+    let ll = s2::latlng::LatLng::from(CellID(cell));
+    country(ll.lng.deg(), ll.lat.deg())
+        .is_some_and(|c| SINGLE_ADDRESS_COUNTRIES.contains(&c.code()))
+}
 
 /// The `addr:street` of an OSM element with `tags`, trimmed, if it
 /// has one; `None` if it is empty or has a tab or line break.
@@ -781,12 +818,14 @@ pub(super) fn kept_nodes(refs: &[i64]) -> impl Iterator<Item = u64> + '_ {
 /// Counts the `(cell, addr:street)` pairs of `rows`, one for each of
 /// OSM's addresses, and writes those that at least
 /// [MIN_ADDRESSES_PER_STREET] addresses have to `out`, one
-/// `cell\tname` line each, sorted. `chunk_bytes` bounds the memory of
-/// the external sort, which spills to `workdir`.
+/// `cell\tname` line each, sorted, and those that only one has in
+/// [SINGLE_ADDRESS_COUNTRIES] to `single_out`. `chunk_bytes` bounds
+/// the memory of the external sort, which spills to `workdir`.
 fn count_addr_streets(
     rows: impl Iterator<Item = (u64, String)>,
     workdir: &Path,
     out: &Path,
+    single_out: &Path,
     chunk_bytes: usize,
 ) -> Result<()> {
     let sorter: ExternalSorter<String, std::io::Error, MemoryLimitedBufferBuilder> =
@@ -797,13 +836,20 @@ fn count_addr_streets(
     let lines = rows.map(|(cell, name)| std::io::Result::Ok(format!("{cell}\t{name}")));
     let mut tmp = out.to_path_buf();
     tmp.add_extension("tmp");
+    let mut single_tmp = single_out.to_path_buf();
+    single_tmp.add_extension("tmp");
     let mut writer = BufWriter::new(File::create(&tmp)?);
+    let mut single_writer = BufWriter::new(File::create(&single_tmp)?);
     let mut last: Option<(String, usize)> = None;
-    let flush = |last: Option<(String, usize)>, w: &mut BufWriter<File>| -> Result<()> {
-        if let Some((line, count)) = last
-            && count >= MIN_ADDRESSES_PER_STREET
-        {
-            writeln!(w, "{line}")?;
+    let mut flush = |last: Option<(String, usize)>| -> Result<()> {
+        match last {
+            Some((line, count)) if count >= MIN_ADDRESSES_PER_STREET => {
+                writeln!(writer, "{line}")?;
+            }
+            Some((line, _)) if single_address_counts(&line) => {
+                writeln!(single_writer, "{line}")?;
+            }
+            _ => {}
         }
         Ok(())
     };
@@ -811,13 +857,17 @@ fn count_addr_streets(
         let line = line?;
         match &mut last {
             Some((l, count)) if *l == line => *count += 1,
-            _ => flush(last.replace((line, 1)), &mut writer)?,
+            _ => flush(last.replace((line, 1)))?,
         }
     }
-    flush(last, &mut writer)?;
+    flush(last)?;
+    drop(flush);
     writer.flush()?;
+    single_writer.flush()?;
     drop(writer);
+    drop(single_writer);
     std::fs::rename(&tmp, out)?;
+    std::fs::rename(&single_tmp, single_out)?;
     Ok(())
 }
 
@@ -872,11 +922,14 @@ pub(super) fn build<'a>(
     let places_out = places_path(workdir);
     let place_nodes = place_nodes_path(workdir);
     let addr_out = addr_streets_path(workdir);
+    let single_out = single_addr_streets_path(workdir);
     let addr_nodes = addr_street_nodes_path(workdir);
     let hn_out = house_numbers_path(workdir);
     let hn_nodes = house_number_nodes_path(workdir);
     let mut addr_counted = addr_out.clone();
     addr_counted.add_extension("counted");
+    let mut single_counted = single_out.clone();
+    single_counted.add_extension("counted");
     let coords = &prunings.street_coords;
     let relations = &prunings.street_relations;
     let associated = &prunings.associated_streets;
@@ -884,8 +937,9 @@ pub(super) fn build<'a>(
         && nb_out.exists()
         && places_out.exists()
         && addr_out.exists()
+        && single_out.exists()
         && hn_out.exists()
-        && earliest_modified(&[&out, &nb_out, &places_out, &addr_out, &hn_out])?
+        && earliest_modified(&[&out, &nb_out, &places_out, &addr_out, &single_out, &hn_out])?
             >= reader
                 .modified()?
                 .max(coords.modified()?)
@@ -1089,6 +1143,7 @@ pub(super) fn build<'a>(
                 addr_rx.into_iter(),
                 workdir,
                 &addr_counted,
+                &single_counted,
                 EXTERNAL_SORT_CHUNK_BYTES / 4,
             )
         });
@@ -1161,6 +1216,14 @@ pub(super) fn build<'a>(
         EXTERNAL_SORT_CHUNK_BYTES,
     )?;
     std::fs::remove_file(&addr_counted)?;
+    let single_table = write_addr_streets(
+        &single_counted,
+        &table,
+        workdir,
+        &single_out,
+        EXTERNAL_SORT_CHUNK_BYTES,
+    )?;
+    std::fs::remove_file(&single_counted)?;
     let bytes = std::fs::metadata(&out)?.len();
     progress_bar.finish_with_message(format!(
         "blobs → {} rows, {} names, {} bytes",
@@ -1196,6 +1259,12 @@ pub(super) fn build<'a>(
         names = addr_table.string_count(),
         bytes = std::fs::metadata(&addr_out)?.len();
         "built address-street index"
+    );
+    log::info!(
+        rows = single_table.len(),
+        names = single_table.string_count(),
+        bytes = std::fs::metadata(&single_out)?.len();
+        "built single-address-street index"
     );
     let hn_table = hn_table.expect("house-number table");
     log::info!(
@@ -1678,6 +1747,8 @@ mod tests {
         let workdir = TempDir::new()?;
         let dir = workdir.path();
         let (a, b) = (cell(35.3871, -78.0055), cell(35.5, -78.0));
+        // In Portugal, where one address is enough.
+        let pt = cell(38.7139, -9.1394);
         let streets = StreetTable::create(
             [(a, "US 70".to_string(), "US 70".to_string())].into_iter(),
             dir,
@@ -1696,11 +1767,21 @@ mod tests {
             row(a, "US 70"),
             row(b, "US 70"),
             row(b, "US 70"),
+            row(pt, "Rua da Juventude"),
         ];
         let counted = dir.join("counted");
-        count_addr_streets(rows.into_iter(), dir, &counted, 1 << 20)?;
+        let single_counted = dir.join("single-counted");
+        count_addr_streets(rows.into_iter(), dir, &counted, &single_counted, 1 << 20)?;
         let out = dir.join("addr-streets.table");
         let table = write_addr_streets(&counted, &streets, dir, &out, 1 << 20)?;
+        let single_out = dir.join("single-addr-streets.table");
+        let single = write_addr_streets(&single_counted, &streets, dir, &single_out, 1 << 20)?;
+        // A single address only in Portugal, not with the typo in the US.
+        let singles: Vec<(u64, &str)> = [a, b, pt]
+            .into_iter()
+            .flat_map(|c| single.in_cell(c).map(move |s| (c, s.name)))
+            .collect();
+        assert_eq!(singles, [(pt, "Rua da Juventude")]);
         let rows: Vec<(u64, &str, &str)> = [a, b]
             .into_iter()
             .flat_map(|c| table.in_cell(c).map(move |s| (c, s.name, s.match_name)))

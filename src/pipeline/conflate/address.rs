@@ -58,6 +58,12 @@
 //! IGREJA` for `Rua da Igreja`), and a line that gives nothing is split
 //! again without a house number or with text after it; see
 //! [Streets::find_portuguese] and [Streets::lookup_portuguese_rest].
+//! If nothing else fits, the street may be one that only a single OSM
+//! address names ([Streets::find_single_address_street]), or have
+//! another type or a shortened name, if no other street nearby fits.
+//! A block (*quadra*, `QD 15`) and plot (*lote*, `LT 9`) go to
+//! `addr:block` and `addr:plot`
+//! ([brawer/osmdiffs#1400](https://github.com/brawer/osmdiffs/issues/1400)).
 //!
 //! Units in a one-line address, such as `Shop 22` or `Ste 100`, go to
 //! `addr:unit` ([units]), unless ATP gives `addr:unit` itself; then
@@ -129,24 +135,24 @@ use super::evidence::house_number;
 use super::post_boxes::PostBoxCounts;
 use super::warning::{Warning, osm_element};
 use crate::matchers::address::{
-    BRAZILIAN_FLOOR_WORDS, Crossing, NoNumber, PORTUGUESE_BUILDING_WORDS, PORTUGUESE_UNIT_WORDS,
-    Parcel, PortugueseLine, PortugueseName, SplitAddress, TailKind, Unit, after_short_postcode,
-    austrian_door, austrian_doors, bare_name, bare_units, block_number, buildings,
-    canadian_unit_civic, compound_key, directions, district_start, estate_key, explicit_numbers,
-    floors, floors_with, greek_key, greek_km_number, greek_road_key, greek_road_within,
-    greek_street_parts, greek_street_within, hash_units, highway, host_before_street,
-    is_town_centre, japanese_key, later_streets, letter_before_street, loose_key,
-    mend_turkish_street, microdistrict_key, named_floors, neighbourhood_base, neighbourhood_key,
-    number_after_km, number_after_street_number, number_and_street, numbered_road, only_directions,
-    osm_house_number, osm_postcode, osm_unit, portuguese_numbered_road, portuguese_ref_key,
-    postcodes, ref_key, ref_keys, road_names, same_french_street, same_greek_road,
-    same_greek_street, same_microdistrict, second_number, several_numbers, short_numbers,
-    split_greek_line, split_greek_milestone, split_no_number, split_portuguese,
-    split_street_address, split_two_streets, street_base, street_before_tail, street_number_head,
-    street_side, street_without_number, tail_units, tidy_milestone, turkish_neighbourhood,
-    turkish_title_case, unit_labels, unit_tail, units, units_with, unparsed, untyped_street,
-    village_key, with_letter, without_city, without_lieu_dit, without_particles,
-    without_street_type, without_thousands_dot,
+    BRAZILIAN_FLOOR_WORDS, Crossing, NoNumber, PORTUGUESE_BLOCK_WORDS, PORTUGUESE_BUILDING_WORDS,
+    PORTUGUESE_PLOT_WORDS, PORTUGUESE_UNIT_WORDS, Parcel, PortugueseLine, PortugueseName,
+    SplitAddress, TailKind, Unit, after_short_postcode, austrian_door, austrian_doors, bare_name,
+    bare_units, block_number, buildings, canadian_unit_civic, compound_key, directions,
+    district_start, estate_key, explicit_numbers, floors, floors_with, greek_key, greek_km_number,
+    greek_road_key, greek_road_within, greek_street_parts, greek_street_within, hash_units,
+    highway, host_before_street, is_town_centre, japanese_key, later_streets, letter_before_street,
+    loose_key, mend_turkish_street, microdistrict_key, named_floors, neighbourhood_base,
+    neighbourhood_key, number_after_km, number_after_street_number, number_and_street, numbered,
+    numbered_road, only_directions, osm_house_number, osm_postcode, osm_unit,
+    portuguese_numbered_road, portuguese_ref_key, postcodes, ref_key, ref_keys, road_names,
+    same_french_street, same_greek_road, same_greek_street, same_microdistrict, second_number,
+    several_numbers, short_numbers, split_greek_line, split_greek_milestone, split_no_number,
+    split_portuguese, split_street_address, split_two_streets, street_base, street_before_tail,
+    street_number_head, street_side, street_without_number, tail_units, tidy_milestone,
+    turkish_neighbourhood, turkish_title_case, unit_labels, unit_tail, units, units_in_sequence,
+    unparsed, untyped_street, village_key, with_letter, without_city, without_lieu_dit,
+    without_particles, without_street_type, without_thousands_dot,
 };
 use crate::matchers::address::{PostBoxFound, post_boxes};
 use crate::matchers::address::{
@@ -416,6 +422,16 @@ pub(super) struct Counts {
     /// Lines in Portugal on a road named by its number, with a house
     /// number; see [portuguese_numbered_road].
     portuguese_road: AtomicU64,
+    /// Streets in Brazil and Portugal found with another type, as
+    /// [PortugueseName::other_type] compares them.
+    portuguese_other_type: AtomicU64,
+    /// Streets in Brazil and Portugal found from a shortened name, as
+    /// [PortugueseName::shortened] compares them.
+    portuguese_shortened: AtomicU64,
+    /// Streets in Brazil and Portugal found only as the `addr:street`
+    /// of a single OSM address; see
+    /// [Streets::find_single_address_street].
+    single_addr_street: AtomicU64,
     /// Street lookups in Greece that found a street with or without
     /// its type, in another case, with an initial for a first name, or
     /// in Latin letters; see [Streets::find_greek].
@@ -561,6 +577,10 @@ pub(super) struct Counts {
     /// Found from a one-line address that names a building, with
     /// `addr:building` ([buildings]).
     building: AtomicU64,
+    /// Found from a one-line address in Brazil or Portugal that names a
+    /// block or a plot, with `addr:block` or `addr:plot`
+    /// ([PORTUGUESE_BLOCK_WORDS], [PORTUGUESE_PLOT_WORDS]).
+    block_plot: AtomicU64,
     /// Found from a one-line address that names a floor, with
     /// `addr:floor` ([floors]).
     floor: AtomicU64,
@@ -681,6 +701,10 @@ pub(super) struct Streets<'a> {
     /// for streets that the street-name index doesn't know; see
     /// [Streets::find_street].
     addr_streets: Option<StreetTable<'a>>,
+    /// The single-address-street index, the `addr:street` of single
+    /// OSM addresses in Brazil and Portugal, for streets that nothing
+    /// else finds there; see [Streets::find_single_address_street].
+    single_addr_streets: Option<StreetTable<'a>>,
     /// The house-number index, the addresses of OSM's nodes and ways
     /// in Czechia and Slovakia with both numbers; see
     /// [Streets::find_house_number].
@@ -701,6 +725,7 @@ impl<'a> Streets<'a> {
             admin: None,
             places: None,
             addr_streets: None,
+            single_addr_streets: None,
             house_numbers: None,
             counts: Counts::default(),
             post_boxes: PostBoxCounts::default(),
@@ -725,6 +750,17 @@ impl<'a> Streets<'a> {
     /// for streets that only OSM's addresses name.
     pub(super) fn with_addr_streets(mut self, addr_streets: Option<StreetTable<'a>>) -> Self {
         self.addr_streets = addr_streets;
+        self
+    }
+
+    /// With `single_addr_streets`, the single-address-street index of
+    /// `import_osm`, for streets in Brazil and Portugal that only one
+    /// of OSM's addresses names.
+    pub(super) fn with_single_addr_streets(
+        mut self,
+        single_addr_streets: Option<StreetTable<'a>>,
+    ) -> Self {
+        self.single_addr_streets = single_addr_streets;
         self
     }
 
@@ -884,6 +920,40 @@ impl<'a> Streets<'a> {
                 tags.sort();
             }
         }
+        // `QD 5 LT 12`, `Lote 10`: the block (*quadra*) and plot
+        // (*lote*) in Brazil and Portugal, as numbers, unless ATP gives
+        // them already.
+        if matches!(code, "BR" | "PT")
+            && let Some(line) = line
+        {
+            let mut any = false;
+            for (key, words) in [
+                ("addr:block", PORTUGUESE_BLOCK_WORDS),
+                ("addr:plot", PORTUGUESE_PLOT_WORDS),
+            ] {
+                let given = atp
+                    .tags
+                    .iter()
+                    .any(|(k, v)| k == key && !v.trim().is_empty());
+                let found = numbered(line, &used, words);
+                if found.is_empty() || given {
+                    continue;
+                }
+                any = true;
+                used.extend(found.iter().map(|u| u.text));
+                let mut values: Vec<&str> = Vec::new();
+                for value in found.iter().flat_map(|u| &u.values) {
+                    if !values.contains(value) {
+                        values.push(value);
+                    }
+                }
+                tags.push((key.to_string(), values.join(";")));
+            }
+            if any {
+                c.block_plot.fetch_add(1, Ordering::Relaxed);
+                tags.sort();
+            }
+        }
         let mut warnings = Vec::new();
         for code in lookup_warnings {
             if code == DIRECTION_DIFFERS {
@@ -903,7 +973,7 @@ impl<'a> Streets<'a> {
         }
         if let Some(line) = line {
             let mut found = if matches!(code, "BR" | "PT") {
-                units_with(line, &used, PORTUGUESE_UNIT_WORDS)
+                units_in_sequence(line, &used, PORTUGUESE_UNIT_WORDS)
             } else {
                 units(line, &used)
             };
@@ -2759,6 +2829,54 @@ impl<'a> Streets<'a> {
         Err(Lookup::NoStreet)
     }
 
+    /// The OSM name of the one street near `atp` in Brazil or Portugal
+    /// that `name` is, as the `addr:street` of a single OSM address in
+    /// the single-address-street index, as [PortugueseName] compares
+    /// names, but not with another type or a shortened name. For
+    /// [Self::find_portuguese_name], after the roads and the streets of
+    /// several addresses, and before its guesses.
+    /// Single addresses give many things as their street, so both
+    /// names need a street type and the same one: `Almancil`, a town,
+    /// is no street, and `Estrada Nacional`, without its number, is no
+    /// `Estrada Nacional 125`. And since single addresses spell
+    /// streets in many ways, a name that several of them fit is no
+    /// answer ([brawer/osmdiffs#1400](https://github.com/brawer/osmdiffs/issues/1400)).
+    fn find_single_address_street(
+        &self,
+        atp: &Place,
+        name: &PortugueseName,
+    ) -> Result<&'a str, Lookup> {
+        let Some(table) = &self.single_addr_streets else {
+            return Err(Lookup::NoStreet);
+        };
+        if !name.has_type() || name.is_unnumbered_road() {
+            return Err(Lookup::NoStreet);
+        }
+        let cell = CellID(atp.s2_cell_id);
+        let key = name.key();
+        let one = |_: &str, _: &str| false;
+        let fits: [&dyn Fn(&PortugueseName) -> bool; 3] = [
+            &|osm| name.same_particles(osm),
+            &|osm| name.same(&key, osm),
+            &|osm| name.alike(osm),
+        ];
+        for fit in fits {
+            let same =
+                |osm: &str| PortugueseName::new(osm).is_some_and(|osm| osm.has_type() && fit(&osm));
+            match Self::find_in_by(table, cell, same, one, None) {
+                Ok(found) => {
+                    self.counts
+                        .single_addr_street
+                        .fetch_add(1, Ordering::Relaxed);
+                    return Ok(found);
+                }
+                Err(Lookup::NoStreet) => {}
+                Err(_) => break,
+            }
+        }
+        Err(Lookup::NoStreet)
+    }
+
     /// The OSM name of the one street near `atp` in the US or Canada
     /// that `street` names with another type or direction, or without
     /// one: `South Walnut Street` for `S Walnut`, `Division Street` for
@@ -3106,18 +3224,46 @@ impl<'a> Streets<'a> {
             (Some(a), Some(b)) => a.has_type() && a.alike(&b),
             _ => false,
         };
-        let fits: [&dyn Fn(&PortugueseName) -> bool; 3] = [
+        // The last two only if no other street nearby fits, as `one`
+        // makes sure: `Rua Agenor Caldas` for `Avenida Agenor Caldas`,
+        // `AV ALCEBIADES SABINO` for `Avenida Alcebíades Sabino dos
+        // Santos` ([brawer/osmdiffs#1400](https://github.com/brawer/osmdiffs/issues/1400)).
+        let fits: [&dyn Fn(&PortugueseName) -> bool; 5] = [
             &|osm| name.same_particles(osm),
             &|osm| name.same(&key, osm),
             &|osm| name.alike(osm),
+            &|osm| name.other_type(osm),
+            &|osm| name.shortened(osm),
         ];
+        // For each way, the roads and then the streets of OSM's
+        // addresses. Before the last two ways, which only guess, the
+        // streets of single addresses, and in those two, a name that
+        // several streets fit is no answer.
         let tables = [self.table.as_ref(), self.addr_streets.as_ref()];
-        for fit in fits {
+        for (i, fit) in fits.into_iter().enumerate() {
+            if i == 3
+                && let Ok(found) = self.find_single_address_street(atp, name)
+            {
+                return Ok(found);
+            }
             let same = |osm: &str| PortugueseName::new(osm).is_some_and(|osm| fit(&osm));
             for table in tables.into_iter().flatten() {
                 match Self::find_in_by(table, cell, same, one, self.addr_streets.as_ref()) {
                     Err(Lookup::NoStreet) => {}
-                    found => return found,
+                    Err(Lookup::Ambiguous) if i >= 3 => {}
+                    found => {
+                        let counter = match i {
+                            3 => Some(&self.counts.portuguese_other_type),
+                            4 => Some(&self.counts.portuguese_shortened),
+                            _ => None,
+                        };
+                        if found.is_ok()
+                            && let Some(counter) = counter
+                        {
+                            counter.fetch_add(1, Ordering::Relaxed);
+                        }
+                        return found;
+                    }
                 }
             }
         }
@@ -4344,6 +4490,9 @@ impl<'a> Streets<'a> {
             portuguese_after_name = get(&c.portuguese_after_name),
             portuguese_street_number = get(&c.portuguese_street_number),
             portuguese_road = get(&c.portuguese_road),
+            portuguese_other_type = get(&c.portuguese_other_type),
+            portuguese_shortened = get(&c.portuguese_shortened),
+            single_addr_street = get(&c.single_addr_street),
             greek = get(&c.greek),
             greek_corner = get(&c.greek_corner),
             greek_road = get(&c.greek_road),
@@ -4401,6 +4550,7 @@ impl<'a> Streets<'a> {
             unit_atp_other = get(&c.unit_atp_other),
             unit_guessed = get(&c.unit_guessed),
             building = get(&c.building),
+            block_plot = get(&c.block_plot),
             floor = get(&c.floor),
             floor_atp_other = get(&c.floor_atp_other),
             postcode = get(&c.postcode),
@@ -8912,11 +9062,28 @@ mod tests {
                     row(blat, blng, "Rua Amazonas"),
                     row(blat, blng, "Avenida Amazonas"),
                     row(blat, blng, "Avenida Presidente Kennedy"),
+                    row(blat, blng, "Rua Francisco Sá"),
+                    row(blat, blng, "Rua Joaquim Murtinho"),
+                    row(blat, blng, "Rua Lindolfo Collor"),
+                    row(blat, blng, "Avenida Alcebíades Sabino"),
+                    row(lat, lng, "Rua dos Lagoeiros"),
                     row(mlat, mlng, "Rua da Igreja"),
                 ],
             )),
             None,
-        );
+        )
+        // Streets that only one OSM address names, which a road wins
+        // over: `Rua Igreja` is `Rua da Igreja`, written so at one
+        // address.
+        .with_single_addr_streets(Some(table_at(
+            dir.path(),
+            "single-addr-streets.table",
+            &[
+                row(lat, lng, "Rua Igreja"),
+                row(blat, blng, "Avenida Assunção"),
+                row(mlat, mlng, "Rua Assunção"),
+            ],
+        )));
         let lookup =
             |lat, lng, line| streets.lookup(&place(lat, lng, &[("addr:street_address", line)]));
         let found = |street: &str, number: &str| {
@@ -9013,6 +9180,59 @@ mod tests {
                 vec!["2 PAV".to_string()]
             )
         );
+        // Two numbers after a comma, several shops, and a block and
+        // plot ([brawer/osmdiffs#1400](https://github.com/brawer/osmdiffs/issues/1400)).
+        assert_eq!(
+            address(blat, blng, "Rua Francisco Sá, 211, 215"),
+            (
+                owned(&[
+                    ("addr:housenumber", "211;215"),
+                    ("addr:street", "Rua Francisco Sá")
+                ]),
+                none.clone()
+            )
+        );
+        assert_eq!(
+            address(blat, blng, "Rua Lindolfo Collor, 144, LOJA 02 04"),
+            (
+                owned(&[
+                    ("addr:housenumber", "144"),
+                    ("addr:street", "Rua Lindolfo Collor"),
+                    ("addr:unit", "Loja 02;Loja 04")
+                ]),
+                none.clone()
+            )
+        );
+        assert_eq!(
+            address(blat, blng, "R.JOAQUIM MURTINHO, 238 LJS 01 02 03 E 04"),
+            (
+                owned(&[
+                    ("addr:housenumber", "238"),
+                    ("addr:street", "Rua Joaquim Murtinho"),
+                    ("addr:unit", "Loja 01;Loja 02;Loja 03;Loja 04")
+                ]),
+                none.clone()
+            )
+        );
+        assert_eq!(
+            address(blat, blng, "AVENIDA ALCEBIADES SABINO, 12 QD 15 LT 9"),
+            (
+                owned(&[
+                    ("addr:block", "15"),
+                    ("addr:housenumber", "12"),
+                    ("addr:plot", "9"),
+                    ("addr:street", "Avenida Alcebíades Sabino")
+                ]),
+                none.clone()
+            )
+        );
+        assert_eq!(
+            address(lat, lng, "Rua dos Lagoeiros, Lote 10"),
+            (
+                owned(&[("addr:plot", "10"), ("addr:street", "Rua dos Lagoeiros")]),
+                none.clone()
+            )
+        );
         assert_eq!(
             lookup(lat, lng, "Rua Capitão Afonso Pala"),
             tags(&[("addr:street", "Rua Capitão Afonso Pala")])
@@ -9052,6 +9272,13 @@ mod tests {
                 ("nohousenumber", "yes")
             ])
         );
+        assert_eq!(
+            lookup(blat, blng, "AV ASSUNCAO, 904"),
+            found("Avenida Assunção", "904")
+        );
+        assert_eq!(streets.counts.single_addr_street.load(Ordering::Relaxed), 1);
+        // Not outside Brazil and Portugal.
+        assert_eq!(lookup(mlat, mlng, "Rua Assunção 3"), Lookup::NoStreet);
         // `Rua Amazonas` or `Avenida Amazonas`.
         assert_eq!(lookup(blat, blng, "AMAZONAS 336"), Lookup::NoStreet);
         // Not outside Brazil and Portugal.
@@ -9070,7 +9297,7 @@ mod tests {
         );
         assert_eq!(c.portuguese_after_name.load(Ordering::Relaxed), 1);
         assert_eq!(c.portuguese_street_number.load(Ordering::Relaxed), 1);
-        assert_eq!(c.portuguese_several.load(Ordering::Relaxed), 1);
+        assert_eq!(c.portuguese_several.load(Ordering::Relaxed), 2);
     }
 
     #[test]

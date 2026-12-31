@@ -75,6 +75,40 @@ const REPEATED_TYPES: &[&str] = &[
 /// and `e` (*and*).
 const PARTICLES: &[&str] = &["da", "das", "de", "do", "dos", "e"];
 
+/// The title that `word`, folded, stands for, spelled out: `professor`
+/// for `prof`, `doutor` for `dr`. `None` if `word` is no title of
+/// [TITLES] or is spelled out already.
+fn full_title(word: &str) -> Option<&'static str> {
+    Some(match word {
+        "alm" => "almirante",
+        "brig" => "brigadeiro",
+        "cap" => "capitao",
+        "cmdt" | "cdt" => "comandante",
+        "com" => "comendador",
+        "cons" => "conselheiro",
+        "cel" => "coronel",
+        "dep" => "deputado",
+        "des" => "desembargador",
+        "dr" | "dro" => "doutor",
+        "dra" => "doutora",
+        "eng" | "engo" => "engenheiro",
+        "gal" | "gen" => "general",
+        "gov" => "governador",
+        "maj" => "major",
+        "mal" => "marechal",
+        "mons" => "monsenhor",
+        "pe" => "padre",
+        "pref" => "prefeito",
+        "pres" => "presidente",
+        "prof" => "professor",
+        "profa" => "professora",
+        "sen" => "senador",
+        "ten" => "tenente",
+        "ver" => "vereador",
+        _ => return None,
+    })
+}
+
 /// Titles that addresses leave out or add, and their abbreviations.
 const TITLES: &[&str] = &[
     "almirante",
@@ -201,6 +235,10 @@ pub(crate) struct PortugueseName {
     /// [Self::name] without [TITLES] and spelled as [simple_spelling]
     /// does, or empty if too little is left to tell streets apart.
     simple: String,
+    /// Whether the name as written ends in one of [PARTICLES], as `R 5
+    /// DE JANEIRO DE` of `R 5 DE JANEIRO DE 1998, 33` does, cut off
+    /// before the rest of the name.
+    cut_off: bool,
 }
 
 impl PortugueseName {
@@ -260,6 +298,9 @@ impl PortugueseName {
         // `Rua Doutor Silva` isn't any `Rua Silva`.
         let enough = simple.len() == out.len() || simple.len() >= 2;
         Some(PortugueseName {
+            cut_off: words
+                .last()
+                .is_some_and(|w| PARTICLES.contains(&w.as_str())),
             kind,
             whole: whole.join(" "),
             name: out.join(" "),
@@ -301,6 +342,70 @@ impl PortugueseName {
     /// Vergueiro`.
     pub(crate) fn alike(&self, osm: &PortugueseName) -> bool {
         self.same_type(osm) && !self.simple.is_empty() && self.simple == osm.simple
+    }
+
+    /// Whether the name is a kind of road without its number, as
+    /// `ESTR REGIONAL` and `Estrada Nacional` are, or a road's letters
+    /// alone (`EN`), but not `Rua Regional`.
+    pub(crate) fn is_unnumbered_road(&self) -> bool {
+        let last = self.name.rsplit(' ').next().unwrap_or_default();
+        (self.kind == Some("estrada") && ROAD_WORDS.contains(&last))
+            || (self.name == last && matches!(last, "en" | "er" | "em"))
+    }
+
+    /// Whether `self` is `osm` but for the type, as [Self::alike]
+    /// compares the rest: `Rua Agenor Caldas` for `Avenida Agenor
+    /// Caldas`. Both need a type, the name at least two words without
+    /// prepositions and titles (`LG IGREJA` is no `Rua da Igreja`), and
+    /// `self` mustn't be [Self::cut_off].
+    /// Callers must make sure that no other
+    /// street nearby has the name, as `Rua Amazonas` and `Avenida
+    /// Amazonas` may both exist.
+    pub(crate) fn other_type(&self, osm: &PortugueseName) -> bool {
+        !self.cut_off
+            && self.kind.is_some()
+            && osm.kind.is_some()
+            && self.kind != osm.kind
+            && self.simple.contains(' ')
+            && self.simple == osm.simple
+    }
+
+    /// Whether `self` is `osm` with words left out or written as their
+    /// initial, as spiders and post offices shorten names to fit a
+    /// line: `AV ALCEBIADES SABINO` for `Avenida Alcebíades Sabino dos
+    /// Santos`, `R D ANA CAMÕES MACHADO` for `Rua Dona Ana Camões
+    /// Machado`, `AV IZALTINO A CARVALHO` for `Avenida Izaltino Alves
+    /// Carvalho`. The words of `self` must come in the same order in
+    /// `osm`, with at least two of them in full, the type must be the
+    /// same, and `self` mustn't be [Self::cut_off]. As for [Self::other_type], callers must make sure that
+    /// only one street nearby fits.
+    pub(crate) fn shortened(&self, osm: &PortugueseName) -> bool {
+        if self.cut_off || !self.same_type(osm) || self.kind.is_none() || self.name == osm.name {
+            return false;
+        }
+        // Titles as they are spelled out, so that `Prof.` is
+        // `Professor`, but `Doutor` is no `Capitão`.
+        let fits = |ours: &str, theirs: &str| {
+            let words = |s: &str| -> Vec<String> {
+                s.split(' ')
+                    .map(|w| simple_spelling(full_title(w).unwrap_or(w)))
+                    .collect()
+            };
+            let (ours, theirs) = (words(ours), words(theirs));
+            if ours.iter().filter(|w| w.chars().count() > 1).count() < 2 {
+                return false;
+            }
+            let mut rest = theirs.iter();
+            ours.iter().all(|word| {
+                rest.any(|t| {
+                    t == word
+                        || (word.chars().count() == 1
+                            && t.chars().count() > 1
+                            && t.starts_with(word.as_str()))
+                })
+            })
+        };
+        fits(&self.name, &osm.name)
     }
 
     fn same_type(&self, osm: &PortugueseName) -> bool {
@@ -700,6 +805,10 @@ pub(crate) fn number_after_street_number<'a>(
     Some((found, &line[start..found_end]))
 }
 
+/// Words after a floor's number in Brazil and Portugal, as in `14
+/// ANDAR`, `2 PAV`, `1 piso`: lowercase, without punctuation.
+pub(super) const FLOOR_WORDS: &[&str] = &["and", "andar", "pav", "pavimento", "piso"];
+
 /// Words between two house numbers: `828 e 840` (*and*), `10 a 16`
 /// (*to*), `12 & 14`. Lowercase.
 const BOTH_WORDS: &[&str] = &["a", "e", "&"];
@@ -711,9 +820,16 @@ const BOTH_WORDS: &[&str] = &["a", "e", "&"];
 /// for `a` (*to*) or a space (`849-851`, `10-16`), and both numbers for
 /// `e` (*and*) or `&` (`828;840`), as OSM mostly writes those. Only for
 /// numbers of digits alone, the second larger than the first by at most
-/// 20, and on the same side of the street if only a space is between
-/// them: `RUA EZEQUIEL RAMOS, 8 35` may name a shop, and `AV GETULIO
-/// VARGAS, 5 20` two numbers apart.
+/// 20, and on the same side of the street if only a space or a comma is
+/// between them: `RUA EZEQUIEL RAMOS, 8 35` may name a shop, and `AV
+/// GETULIO VARGAS, 5 20` two numbers apart. After a comma, as in `Rua
+/// Francisco Sá, 211, 215`, both numbers are given (`211;215`), since a
+/// comma lists them; a unit or floor after a comma mostly has a word
+/// (`LOJA 02`, `2 ANDAR`), and a bare apartment number is mostly
+/// further from the house number than 20 (`Rua X, 211, 1203`). After
+/// both numbers, more may follow in the same way, each larger than the
+/// one before by at most 20: `13, 15, 17, 19` gives `13;15;17;19`, and
+/// `3, 5 e 7` gives `3;5;7`.
 pub(crate) fn second_number<'a>(line: &'a str, number: &str) -> Option<(&'a str, String)> {
     let start = (number.as_ptr() as usize).checked_sub(line.as_ptr() as usize)?;
     let end = start + number.len();
@@ -723,11 +839,38 @@ pub(crate) fn second_number<'a>(line: &'a str, number: &str) -> Option<(&'a str,
     if !number.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    let mut rest = line[end..].strip_prefix(' ')?.trim_start();
+    let first: u32 = number.parse().ok()?;
+    let (mut end, second, sep) = next_number(line, end, first, true)?;
+    let mut value = format!("{first}{sep}{second}");
+    // `13, 15, 17, 19` and `3, 5 e 7`: more numbers, all of them.
+    let mut last = second;
+    while sep == ';'
+        && let Some((next_end, next, ';')) = next_number(line, end, last, false)
+    {
+        value.push_str(&format!(";{next}"));
+        (end, last) = (next_end, next);
+    }
+    Some((&line[start..end], value))
+}
+
+/// The house number that follows the one that ends at byte `end` of
+/// `line`, whose value is `previous`, for [second_number]: the byte
+/// where it ends, its value, and `-` if the two make a range or `;` if
+/// they are both. Only after the first number (`first`) may a range
+/// follow.
+fn next_number(line: &str, end: usize, previous: u32, first: bool) -> Option<(usize, u32, char)> {
+    // `211, 215`, after a comma, are two numbers.
+    let comma = line[end..].starts_with(',');
+    let mut rest = line[end..]
+        .strip_prefix(',')
+        .unwrap_or(&line[end..])
+        .strip_prefix(' ')?
+        .trim_start();
     let mut joined = false;
     // `828 e 840` are two numbers, `10 a 16` and `849 851` a range.
-    let mut sep = '-';
-    if let Some((word, after)) = rest.split_once(' ')
+    let mut sep = if comma { ';' } else { '-' };
+    if !comma
+        && let Some((word, after)) = rest.split_once(' ')
         && BOTH_WORDS.contains(&word.to_lowercase().as_str())
     {
         rest = after.trim_start();
@@ -735,6 +878,9 @@ pub(crate) fn second_number<'a>(line: &'a str, number: &str) -> Option<(&'a str,
         if word != "a" && word != "A" {
             sep = ';';
         }
+    }
+    if sep == '-' && !first {
+        return None;
     }
     let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
     let after = &rest[digits..];
@@ -747,14 +893,22 @@ pub(crate) fn second_number<'a>(line: &'a str, number: &str) -> Option<(&'a str,
     {
         return None;
     }
-    let (a, b): (u32, u32) = (number.parse().ok()?, rest[..digits].parse().ok()?);
+    // Not the floor of `Rua X, 12, 14 ANDAR`.
+    if comma
+        && after
+            .split_whitespace()
+            .next()
+            .is_some_and(|w| FLOOR_WORDS.contains(&plain(w).as_str()))
+    {
+        return None;
+    }
+    let (a, b): (u32, u32) = (previous, rest[..digits].parse().ok()?);
     // `AV CASTELO BRANCO, 16 27` without a word between are on two
     // sides of the street, and maybe no range.
     if b <= a || b - a > 20 || (!joined && (b - a) % 2 == 1) {
         return None;
     }
-    let both_end = line.len() - after.len();
-    Some((&line[start..both_end], format!("{a}{sep}{b}")))
+    Some((line.len() - after.len(), b, sep))
 }
 
 /// Words for units in Brazil and Portugal, besides `Loja` and `Sala`: a
@@ -778,6 +932,19 @@ pub(crate) const PORTUGUESE_UNIT_WORDS: &[&str] = &[
     "sl",
     "suc",
 ];
+
+/// Words for a block (*quadra*) in Brazil and Portugal, before its
+/// number: `QD 5`, `Quadra 07`. Lowercase, without a trailing dot. The
+/// block goes to `addr:block`, which OSM uses for blocks elsewhere too
+/// (293,446 times, taginfo, 2026-12-31), rather than `addr:quadra`,
+/// which it uses 3 times.
+pub(crate) const PORTUGUESE_BLOCK_WORDS: &[&str] = &["qd", "qda", "quadra"];
+
+/// Words for a plot (*lote*) in Brazil and Portugal, before its
+/// number: `LT 12`, `Lote 10`, `Lotes 3 e 4`. Lowercase, without a
+/// trailing dot. The plot goes to `addr:plot` (133,768 times, taginfo,
+/// 2026-12-31), rather than `addr:lote`, which OSM uses twice.
+pub(crate) const PORTUGUESE_PLOT_WORDS: &[&str] = &["lt", "lte", "lts", "lote", "lotes"];
 
 /// Words for one building of several in Brazil and Portugal: `BLOCO 3`,
 /// `Torre B`. Lowercase.
@@ -878,6 +1045,75 @@ mod tests {
         assert!(!alike("Rua Doutor Silva", "Rua Professor Silva"));
         // Digits aren't letters: 11 is not 1.
         assert!(!alike("Rua 11", "Rua 1"));
+    }
+
+    #[test]
+    fn other_types() {
+        let other = |a: &str, b: &str| {
+            PortugueseName::new(a)
+                .unwrap()
+                .other_type(&PortugueseName::new(b).unwrap())
+        };
+        assert!(other("Rua Agenor Caldas", "Avenida Agenor Caldas"));
+        assert!(!other("LG IGREJA", "Rua da Igreja"));
+        assert!(other("TV DR JOSE SILVA", "Rua José Silva"));
+        assert!(!other("Rua Agenor Caldas", "Rua Agenor Caldas"));
+        assert!(!other("Rua Agenor Caldas", "Avenida Agenor Calado"));
+        assert!(!other("AGENOR CALDAS", "Avenida Agenor Caldas"));
+        assert!(!other("R 5 DE JANEIRO DE", "Tv. 5 de Janeiro"));
+    }
+
+    #[test]
+    fn unnumbered_roads() {
+        let road = |s: &str| PortugueseName::new(s).unwrap().is_unnumbered_road();
+        assert!(road("ESTR REGIONAL"));
+        assert!(road("Estrada Nacional"));
+        assert!(!road("Estrada Nacional 125"));
+        assert!(!road("Rua Regional"));
+        assert!(!road("Rua da Igreja"));
+    }
+
+    #[test]
+    fn shortened_names() {
+        let short = |a: &str, b: &str| {
+            PortugueseName::new(a)
+                .unwrap()
+                .shortened(&PortugueseName::new(b).unwrap())
+        };
+        assert!(short(
+            "AV ALCEBIADES SABINO",
+            "Avenida Alcebíades Sabino dos Santos"
+        ));
+        assert!(short(
+            "R D ANA CAMÕES MACHADO",
+            "Rua Dona Ana Camões Machado"
+        ));
+        assert!(short(
+            "AV IZALTINO A CARVALHO",
+            "Avenida Izaltino Alves Carvalho"
+        ));
+        assert!(short(
+            "Av. Prof. Alberto V. Sachs",
+            "Avenida Professor Alberto Vollet Sachs"
+        ));
+        // Another type, another order, one word, or an initial that
+        // is no initial of the word.
+        assert!(!short(
+            "R ALCEBIADES SABINO",
+            "Avenida Alcebíades Sabino dos Santos"
+        ));
+        assert!(!short("AV SABINO ALCEBIADES", "Avenida Alcebíades Sabino"));
+        assert!(!short("AV SABINO", "Avenida Alcebíades Sabino"));
+        assert!(!short("AV J SILVA", "Avenida José Silva"));
+        assert!(!short(
+            "RUA DOUTOR MUNIS BARRETTO",
+            "Rua Capitão Francisco Muniz Barreto"
+        ));
+        assert!(!short(
+            "AV IZALTINO B CARVALHO",
+            "Avenida Izaltino Alves Carvalho"
+        ));
+        assert!(!short("AV IZALTINO CARVALHO", "Avenida Izaltino Carvalho"));
     }
 
     #[test]
@@ -1126,13 +1362,40 @@ mod tests {
             second("Rua Augusta 10 A 16 - Loja", "10"),
             some("10 A 16", "10-16")
         );
+        // After a comma, both, on the same side of the street.
+        assert_eq!(
+            second("Rua Francisco Sá, 211, 215", "211"),
+            some("211, 215", "211;215")
+        );
+        assert_eq!(second("Rua Augusta 10, 12", "10"), some("10, 12", "10;12"));
+        assert_eq!(
+            second("Rua Mário Graça 13, 15, 17, 19, Rio de Mouro", "13"),
+            some("13, 15, 17, 19", "13;15;17;19")
+        );
+        assert_eq!(
+            second("Estrada Nacional 11, nº 3, 5 e 7, Moita", "3"),
+            some("3, 5 e 7", "3;5;7")
+        );
+        // A range only right after the first number.
+        assert_eq!(
+            second("Rua Ivens, 57, 59 a 61", "57"),
+            some("57, 59", "57;59")
+        );
+        assert_eq!(
+            second("Av. Marechal Rondon, 507, 515, 519, 539, 571", "507"),
+            some("507, 515, 519, 539", "507;515;519;539")
+        );
+        assert_eq!(second("Rua X, 211, 214", "211"), None);
+        assert_eq!(second("Rua X, 211, 1203", "211"), None);
+        assert_eq!(second("Rua X, 12, 14 ANDAR", "12"), None);
+        assert_eq!(second("Rua X, 12, 4000-123 Porto", "12"), None);
+        assert_eq!(second("Rua X, 12, e 14", "12"), None);
         // Too far apart, the other way round, or no number.
         assert_eq!(second("RUA EZEQUIEL RAMOS, 8 35", "8"), None);
         assert_eq!(second("RUA MANAUS 207, 207", "207"), None);
         assert_eq!(second("Rua Augusta 10 12A", "10"), None);
         assert_eq!(second("Rua Augusta 10 12º andar", "10"), None);
         assert_eq!(second("Rua Augusta 10 01310-100", "10"), None);
-        assert_eq!(second("Rua Augusta 10, 12", "10"), None);
         assert_eq!(second("AV GETULIO VARGAS, 5 20", "5"), None);
         assert_eq!(
             second("Praça da República, 1 e 2", "1"),
