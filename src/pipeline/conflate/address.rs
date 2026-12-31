@@ -135,6 +135,9 @@ use super::evidence::house_number;
 use super::post_boxes::PostBoxCounts;
 use super::warning::{Warning, osm_element};
 use crate::matchers::address::{
+    BELGIAN_BOX_WORDS, BeneluxKey, benelux_house_number, benelux_splits, bilingual_names,
+};
+use crate::matchers::address::{
     BRAZILIAN_FLOOR_WORDS, Crossing, NoNumber, PORTUGUESE_BLOCK_WORDS, PORTUGUESE_BUILDING_WORDS,
     PORTUGUESE_PLOT_WORDS, PORTUGUESE_UNIT_WORDS, Parcel, PortugueseLine, PortugueseName,
     SplitAddress, TailKind, Unit, after_short_postcode, austrian_door, austrian_doors, bare_name,
@@ -151,8 +154,8 @@ use crate::matchers::address::{
     split_greek_line, split_greek_milestone, split_no_number, split_portuguese,
     split_street_address, split_two_streets, street_base, street_before_tail, street_number_head,
     street_side, street_without_number, tail_units, tidy_milestone, turkish_neighbourhood,
-    turkish_title_case, unit_labels, unit_tail, units, units_in_sequence, unparsed, untyped_street,
-    village_key, with_letter, without_city, without_lieu_dit, without_particles,
+    turkish_title_case, unit_labels, unit_tail, units, units_in_sequence, units_with, unparsed,
+    untyped_street, village_key, with_letter, without_city, without_lieu_dit, without_particles,
     without_street_type, without_thousands_dot,
 };
 use crate::matchers::address::{
@@ -391,6 +394,14 @@ pub(super) struct Counts {
     /// street and house number with other text after them, without a
     /// comma (`Wiener Straße 3 Top 16A`); see [street_number_head].
     german_head: AtomicU64,
+    /// Found in the Netherlands, Belgium or Luxembourg from a line
+    /// that the general rules don't take apart (`Luikersteenweg 151 bus
+    /// 25`, `Dorpsstraat 37 37`, `Rijksweg A2 75`); see [benelux_splits].
+    benelux_split: AtomicU64,
+    /// Found in the Netherlands, Belgium or Luxembourg with a street
+    /// that OSM spells otherwise (`Burg. Keyzerweg` for `Burgemeester
+    /// Keijzerweg`); see [Streets::find_benelux_street].
+    benelux_street: AtomicU64,
     /// Found in Germany, Austria, Switzerland or Liechtenstein with a
     /// compound name written apart or together (`Weblinger Gürtel` for
     /// `Weblingergürtel`); see [Streets::find_compound_street].
@@ -1000,6 +1011,9 @@ impl<'a> Streets<'a> {
         if let Some(line) = line {
             let mut found = if matches!(code, "BR" | "PT") {
                 units_in_sequence(line, &used, PORTUGUESE_UNIT_WORDS)
+            } else if matches!(code, "BE" | "LU") {
+                // `bus 25`, `Bte 1`: a Belgian box.
+                units_with(line, &used, BELGIAN_BOX_WORDS)
             } else {
                 units(line, &used)
             };
@@ -1624,6 +1638,10 @@ impl<'a> Streets<'a> {
                 if let Some(found) = self.lookup_german_head(atp, one_line(atp), used) {
                     return (found, one_line(atp), Vec::new());
                 }
+                // `Luikersteenweg 151/bus 27`, `Rijksweg A2 75`
+                if let Some(found) = self.lookup_benelux(atp, one_line(atp), used) {
+                    return (found, one_line(atp), Vec::new());
+                }
                 // `McDonald's 116 Boulevard Victor Bordier`
                 if let Some(found) = self.lookup_french_rest(atp, one_line(atp), used) {
                     return (found, one_line(atp), Vec::new());
@@ -1735,6 +1753,12 @@ impl<'a> Streets<'a> {
         }
         if !matches!(lookup, Lookup::Found(_)) {
             used.clear();
+            if let Some(found) = self.lookup_benelux(atp, line, used) {
+                lookup = found;
+            }
+        }
+        if !matches!(lookup, Lookup::Found(_)) {
+            used.clear();
             if let Some(found) = self.lookup_french_rest(atp, line, used) {
                 lookup = found;
             }
@@ -1829,7 +1853,34 @@ impl<'a> Streets<'a> {
         }
     }
 
-    /// The address of `atp` in Finland, Estonia, Sweden or Norway from
+    /// The address of `atp` in the Netherlands, Belgium or Luxembourg
+    /// from the first of [benelux_splits] whose street is found. The text that the split understood besides the street and number
+    /// goes into `used`. `None` otherwise, with `used` left empty.
+    fn lookup_benelux<'p>(
+        &self,
+        atp: &Place,
+        line: Option<&'p str>,
+        used: &mut Vec<&'p str>,
+    ) -> Option<Lookup> {
+        let line = line?;
+        if !in_benelux(atp) {
+            return None;
+        }
+        for split in benelux_splits(line) {
+            used.clear();
+            let lookup =
+                self.lookup_parts(atp, Parts::Street(split.street, split.housenumber), used);
+            if matches!(lookup, Lookup::Found(_)) {
+                used.extend(split.understood);
+                self.counts.benelux_split.fetch_add(1, Ordering::Relaxed);
+                return Some(lookup);
+            }
+        }
+        used.clear();
+        None
+    }
+
+    /// The address of `atp` in Finland, Estonia, Sweden, Norway or Belgium from
     /// a line that joins two streets, or two names of one street, with `/` or ` -
     /// `, as [two_streets] splits it: from the first half whose street
     /// OSM has nearby, then the second (`Tuottajantie / Yrittäjäntie
@@ -1844,7 +1895,7 @@ impl<'a> Streets<'a> {
         line: &'p str,
         used: &mut Vec<&'p str>,
     ) -> Option<Lookup> {
-        if !in_nordic_country(atp) {
+        if !(in_nordic_country(atp) || in_country(atp, "BE")) {
             return None;
         }
         let (first, second) = two_streets(line)?;
@@ -2216,6 +2267,10 @@ impl<'a> Streets<'a> {
             && number_after_name(atp, street, housenumber)
         {
             found = self.find_hungarian_street(atp, street);
+        }
+        // `Burg. Keyzerweg` for `Burgemeester Keijzerweg`.
+        if matches!(found, Err(Lookup::NoStreet)) && in_benelux(atp) {
+            found = self.find_benelux_street(atp, street);
         }
         // `Weblingergürtel` for `Weblinger Gürtel`.
         if matches!(found, Err(Lookup::NoStreet)) && in_german_speaking_country(atp) {
@@ -3156,6 +3211,55 @@ impl<'a> Streets<'a> {
                 }
                 Err(Lookup::Ambiguous) => result = Err(Lookup::Ambiguous),
                 Err(_) => {}
+            }
+        }
+        result
+    }
+
+    /// The OSM name of the one street near `atp` in the Netherlands,
+    /// Belgium or Luxembourg that `street` names in another way, as
+    /// [BeneluxKey] compares names: first the same name
+    /// ([BeneluxKey::same]: `Burg. Keyzerweg` for `Burgemeester
+    /// Keijzerweg`, `2e Nassaustraat` for `Tweede Nassaustraat`,
+    /// `Colijnstraat` for `Burgemeester Colijnstraat`), then with a
+    /// joining letter before the street type ([BeneluxKey::same_stem]:
+    /// `Stationstraat` for `Stationsstraat`), then without a first name
+    /// ([BeneluxKey::same_but_one]: `Dansaertlaan` for `Robert
+    /// Dansaertlaan`). A Belgian OSM name in two languages
+    /// (`Wezembeeklaan - Avenue de Wezembeek`) fits if either half
+    /// does. Each step only
+    /// if just one street nearby fits; first among the roads, then
+    /// among OSM's addresses.
+    fn find_benelux_street(&self, atp: &Place, street: &str) -> Result<&'a str, Lookup> {
+        let Some(wanted) = BeneluxKey::new(street) else {
+            return Err(Lookup::NoStreet);
+        };
+        let cell = CellID(atp.s2_cell_id);
+        let fits: [&dyn Fn(&BeneluxKey) -> bool; 3] = [
+            &|osm| wanted.same(osm),
+            &|osm| wanted.same_stem(osm),
+            &|osm| wanted.same_but_one(osm),
+        ];
+        let mut result = Err(Lookup::NoStreet);
+        for fit in fits {
+            let same = |name: &str| {
+                bilingual_names(name).any(|n| BeneluxKey::new(n).is_some_and(|k| fit(&k)))
+            };
+            for table in [self.table.as_ref(), self.addr_streets.as_ref()]
+                .into_iter()
+                .flatten()
+            {
+                match Self::find_in(table, cell, same, None) {
+                    Ok(name) => {
+                        self.counts.benelux_street.fetch_add(1, Ordering::Relaxed);
+                        return Ok(name);
+                    }
+                    Err(Lookup::Ambiguous) => result = Err(Lookup::Ambiguous),
+                    Err(_) => {}
+                }
+            }
+            if matches!(result, Err(Lookup::Ambiguous)) {
+                return result;
             }
         }
         result
@@ -4702,6 +4806,8 @@ impl<'a> Streets<'a> {
             french_letter = get(&c.french_letter),
             french_inside = get(&c.french_inside),
             german_head = get(&c.german_head),
+            benelux_split = get(&c.benelux_split),
+            benelux_street = get(&c.benelux_street),
             compound = get(&c.compound),
             street_tag_corner = get(&c.street_tag_corner),
             french_several = get(&c.french_several),
@@ -5190,6 +5296,12 @@ fn in_nordic_country(atp: &Place) -> bool {
     in_finland(atp) || in_country(atp, "EE") || in_sweden_or_norway(atp)
 }
 
+/// Whether `atp` is in the Netherlands, Belgium or Luxembourg: by its
+/// `addr:country`, or else by where it lies.
+fn in_benelux(atp: &Place) -> bool {
+    in_country(atp, "NL") || in_country(atp, "BE") || in_country(atp, "LU")
+}
+
 fn in_finland(atp: &Place) -> bool {
     in_country(atp, "FI") || in_country(atp, "AX")
 }
@@ -5501,6 +5613,13 @@ fn osm_housenumber(atp: &Place, housenumber: &str) -> String {
         && number.ends_with(|c: char| c.is_alphanumeric())
     {
         return tidy_housenumber(number);
+    }
+    // `230 A` as `230A`.
+    if housenumber.contains(char::is_whitespace)
+        && in_benelux(atp)
+        && let Some(number) = benelux_house_number(housenumber)
+    {
+        return number;
     }
     osm_house_number(housenumber, country).unwrap_or_else(|| tidy_housenumber(housenumber))
 }
@@ -8676,6 +8795,103 @@ mod tests {
     }
 
     #[test]
+    fn test_benelux() {
+        let dir = tempfile::tempdir().unwrap();
+        // Amsterdam, Brussels, and Munich for a place outside the
+        // Benelux countries.
+        let (ams, bru, muc) = ((52.37, 4.9), (50.85, 4.35), (48.14, 11.58));
+        let mut rows = Vec::new();
+        for (lat, lng) in [ams, muc] {
+            for name in [
+                "Burgemeester Keijzerweg",
+                "Tweede Nassaustraat",
+                "Stationsstraat",
+                "Dorpsstraat",
+                "Rijksweg A2",
+                "Plein 1969",
+                "Stationsplein",
+                "Kanariestraat",
+                "Nieuwe Kerkstraat",
+            ] {
+                rows.push((lat, lng, name, name));
+            }
+        }
+        for name in [
+            "Luikersteenweg",
+            "Wezembeeklaan - Avenue de Wezembeek",
+            "Rue du Bailli",
+            "Robert Dansaertlaan",
+        ] {
+            rows.push((bru.0, bru.1, name, name));
+        }
+        let streets = Streets::new(Some(table(dir.path(), &rows)), None);
+        let address = |at: (f64, f64), line: &str| {
+            let Some(a) = streets.address(
+                &place(at.0, at.1, &[("addr:street_address", line)]),
+                None::<std::iter::Empty<_>>,
+            ) else {
+                return (String::new(), Vec::new());
+            };
+            let tag = |key: &str| {
+                a.tags
+                    .iter()
+                    .find(|(k, _)| k == key)
+                    .map(|(_, v)| v.clone())
+                    .unwrap_or_default()
+            };
+            let unparsed: Vec<String> = a.unparsed.iter().map(|u| u.text.clone()).collect();
+            let unit = tag("addr:unit");
+            let unit = if unit.is_empty() {
+                String::new()
+            } else {
+                format!(" unit={unit}")
+            };
+            (
+                format!("{} {}{unit}", tag("addr:street"), tag("addr:housenumber")),
+                unparsed,
+            )
+        };
+        let s = |v: &str| (v.to_string(), Vec::<String>::new());
+        assert_eq!(
+            address(ams, "Burg. Keyzerweg 2"),
+            s("Burgemeester Keijzerweg 2")
+        );
+        assert_eq!(
+            address(ams, "2e Nassaustraat 23"),
+            s("Tweede Nassaustraat 23")
+        );
+        assert_eq!(address(ams, "Stationstraat 120"), s("Stationsstraat 120"));
+        assert_eq!(address(ams, "Dorpsstraat 37 37"), s("Dorpsstraat 37"));
+        assert_eq!(address(ams, "Dorpsstraat 230 230 A"), s("Dorpsstraat 230A"));
+        assert_eq!(address(ams, "Rijksweg A2 75"), s("Rijksweg A2 75"));
+        assert_eq!(address(ams, "Plein 1969 1"), s("Plein 1969 1"));
+        assert_eq!(address(ams, "Stationsplein-138"), s("Stationsplein 138"));
+        assert_eq!(
+            address(ams, "Kanariestraat 15 Zwart"),
+            ("Kanariestraat 15".to_string(), vec!["Zwart".to_string()])
+        );
+        // Near number 15, not at it; and another street.
+        assert_eq!(address(ams, "Kanariestraat 15 NABIJ").0, "");
+        assert_eq!(address(ams, "Kerkstraat 1").0, "");
+        assert_eq!(
+            address(bru, "Luikersteenweg 151 bus 25"),
+            s("Luikersteenweg 151 unit=25")
+        );
+        assert_eq!(
+            address(bru, "Avenue de Wezembeek 93"),
+            s("Wezembeeklaan - Avenue de Wezembeek 93")
+        );
+        assert_eq!(address(bru, "Rue De Bailli 5"), s("Rue du Bailli 5"));
+        assert_eq!(address(bru, "Dansaertlaan 2"), s("Robert Dansaertlaan 2"));
+        // Not outside the Benelux countries.
+        assert_eq!(address(muc, "Kanariestraat 15 Zwart").0, "");
+        assert_eq!(address(muc, "Dorpsstraat 37 37").0, "");
+        let c = &streets.counts;
+        assert_eq!(c.benelux_street.load(Ordering::Relaxed), 6);
+        assert_eq!(c.benelux_split.load(Ordering::Relaxed), 8);
+    }
+
+    #[test]
     fn test_austrian_doors() {
         let dir = tempfile::tempdir().unwrap();
         // Vienna, and Munich for a place outside Austria.
@@ -9565,10 +9781,18 @@ mod tests {
         assert_eq!(lookup(lat, lng, "5 Rue de la Lyon"), Lookup::Ambiguous);
         // A postcode before a lieu-dit.
         assert_eq!(lookup(lat, lng, "29490 Trélidan"), Lookup::NoStreet);
-        // Not outside France.
-        assert_eq!(lookup(blat, blng, "12 Boulevard Magenta"), Lookup::NoStreet);
+        // Not by the French rules outside France, but in Brussels by
+        // those of [BeneluxKey].
+        assert_eq!(
+            lookup(blat, blng, "12 Boulevard Magenta"),
+            tags(&[
+                ("addr:housenumber", "12"),
+                ("addr:street", "Boulevard de Magenta")
+            ])
+        );
         let c = &streets.counts;
         assert_eq!(c.french_particles.load(Ordering::Relaxed), 2);
+        assert_eq!(c.benelux_street.load(Ordering::Relaxed), 1);
         assert_eq!(c.french_tail.load(Ordering::Relaxed), 1);
         assert_eq!(c.french_letter.load(Ordering::Relaxed), 1);
         assert_eq!(c.french_inside.load(Ordering::Relaxed), 1);
