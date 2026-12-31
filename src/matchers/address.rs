@@ -7,6 +7,7 @@ use super::street;
 
 // Splitting one-line addresses into street and house number, for
 // [brawer/osmdiffs#1158](https://github.com/brawer/osmdiffs/issues/1158).
+mod australian;
 mod benelux;
 mod corner;
 mod cyrillic;
@@ -43,6 +44,9 @@ mod taiwanese;
 mod turkish;
 mod unit;
 mod unparsed;
+pub(crate) use australian::{
+    AustralianSplit, australian_house_number, australian_splits, australian_unit_number,
+};
 pub(crate) use benelux::{
     BELGIAN_BOX_WORDS, BeneluxKey, benelux_house_number, benelux_splits, bilingual_names,
 };

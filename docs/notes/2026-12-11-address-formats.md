@@ -5941,3 +5941,190 @@ and `Dwarka` in Delhi or `Andheri East` in Mumbai; `addr:suburb` would
 fit them better. Where the matched OSM feature has an address at all,
 it mostly puts the locality into `addr:street` (90 of 498 for
 `addr:suburb`), so there is little to compare with.
+
+## Australia
+
+### The format
+
+OSM Australia spells out the street's type at the end of the name
+(`Street`, `Road`, `Avenue`, `Court`, `Drive`, `Crescent`, `Highway`,
+`Place`, `Close`, `Way`, `Grove`, `Parade`, `Terrace`, `Esplanade`,
+...), and gives the house number alone: of its 97,522 house numbers in
+the openstreetmap.fr extract of 31 December 2026, 91,852 are plain
+numbers, 2,855 ranges without spaces (`12-14`) and 282 with spaces,
+1,156 have a letter (`12A`), and 5 have a slash. Units, where mapped,
+go to `addr:unit`.
+
+AllThePlaces gives 70,958 one-line addresses in Australia (by
+`address.context`), on `main` 55,686 of them (78%) with a street. Most
+are shops in shopping centres, and the lines say so:
+
+- The shop, tenancy, kiosk or suite first, often with the centre's
+  name before the street: `Shop 1122, Westfield Shopping Centre 1151
+  Creek Rd`, `Tenancy 1, 100 Miller Street`, `Kiosk K118, Eastland
+  Shopping Centre 171-175 Maroondah Highway`, `Shop 3 Rose City
+  Shopping World 81 Palmerin St`. 17,464 lines name a shop, unit,
+  tenancy, kiosk, suite, level or lot, and 11,683 a centre. The
+  general rules took `Tenancy` and `1` for a street and its number, or
+  left such lines unsplit.
+- A unit before the house number, with a slash: `Unit 7/24 Kent Way`
+  (unit 7 at number 24), `4/70 Simpson Rd`, `14a/32-40 Stockton
+  Avenue`, `Shop T40/533-555 High Street`, `T1/ 18 John Oxley Drive`,
+  `MM1/415 McDonalds Rd`, 4,075 lines. The general rules gave
+  `addr:housenumber=4/70`, or left the line unsplit when a unit word
+  came first.
+- The suburb, state and postcode after the street, often without a
+  comma: `95 Murray St Gawler SA 5118 Australia`, `1110 Chung Wah
+  Terrace, Palmerston, NT, 830` (where the general rules took `NT` for
+  the street and `830` for its number).
+- Ranges written out: `40 to 42 Horton Street`, `391 395 Princes
+  Highway`, `54 – 68 West Esplanade`.
+- A lot instead of a number, on new estates and highways: `Lot 85
+  Deviation Road`, `Lot 1 Capricorn Hwy`.
+- No number at all, the centre and its street: `Shop 39A, Benjamin
+  Way`, `Shop 2058 Stocklands Merrylands, McFarlane Street`, or only
+  the street, `Turner Drive`.
+- Corners, `Cnr Beach St & Dandenong Rd`, 6,242 lines, which the rules
+  for corners mostly handle already (5,272 get a street on `main`).
+
+Of the 15,272 lines without a street on `main`, 6,208 have no number
+and street type in them that a pattern could find (mostly a centre's
+name alone, `Westfield Carindale`), 4,257 have a shop, unit or
+centre before a number and a street of that name within about 1 km
+in OSM, 1,247 are corners, and 1,141 split without anything before
+the number but miss the street, mostly for what follows it.
+
+### The rule
+
+In `australian.rs` and `conflate`, only where the feature is in
+Australia (by `addr:country`, or else by its location), once the
+general rules have found nothing:
+
+- A house number and a street anywhere in the line: the number,
+  maybe a range (`32-40`, `40 to 42`, `391 395`), then up to four
+  words of a name, then a street type (`St`, `Rd`, `Pde`, `Tce`,
+  `Cct`, `Esp`, `Hwy`, `Wy`, ... or written out), maybe with a
+  direction after it if nothing else follows (`Commercial St W`). Of
+  the streets that a number starts, the shortest is tried first
+  (`Marine Parade` before `Marine Parade St` in `54a Marine Parade
+  St Kilda Marina`), and `St` at the start is a saint (`St Quentin
+  Ave`). Whatever follows the street is left, and the state, postcode
+  and `Australia` there count as understood.
+- The number may come after a unit and a slash (`7/24`, `T1/ 18`,
+  `Shop 1 / 634`), or be alone in its part, with the street in the
+  next (`260A, Liverpool Rd`, `3/332-338, Centre Road`).
+- A number right after a shop, unit, tenancy, kiosk, suite, level,
+  lot, building or office word is the unit's, not the building's
+  (`Shop 221 Sunshine Plaza`, `Tenancy 1, 100 Miller Street`). A
+  street right after it is tried without a number, after the lines'
+  other numbers: `Shop 100 Hamilton Road`, `Lot 85 Deviation Road`.
+  So is a street after a shop's code (`Shop G157A Pascoe Vale Rd`,
+  `T219 Syren St`), and a street that is a whole part of the line
+  (`Shop 39A, Benjamin Way`, `Turner Drive`).
+- To find the street, each of these is looked up as the general rules
+  look up a street and number, in order, until one is found.
+- In all Australian addresses, from these rules or the general ones,
+  a house number with a unit before a slash gives the unit to
+  `addr:unit` and the number to `addr:housenumber`: `4/70` is unit 4
+  at number 70, `14a/32-40` unit 14a at 32-40, `MM1/415` unit MM1 at
+  415. Not two numbers of two digits or more, of as many digits and
+  the same parity, the second larger by at most 20, which are rather
+  a range (`163/165 Hampton Street`).
+- House numbers get a hyphen without spaces between the two ends of a
+  range: `40-42` for `40 to 42`, `391-395` for `391 395`, `172-176` for
+  `172–176`.
+
+In `unit.rs`, everywhere: `Tenancy` and `Kiosk` are unit words (`Tenancy
+1`, `Kiosk 8`), and `Shop T40/533-555 High Street` is shop T40 at
+numbers 533 to 555, as `Unit 1/89 Norseman Approach` already was
+unit 1 at number 89.
+
+### How we measured
+
+Pipeline runs of `main` (19d98be) and of the change, on the
+openstreetmap.fr extract of Australia of 31 December 2026, and the
+AllThePlaces features of run 2026-12-26-13-32-33 in a box around
+Australia, without the spiders of address points, poles, trees,
+graves, street lamps and cabinets and radio licences, which give no
+one-line addresses of shops. Of the one-line addresses with a digit, a
+sample of 3,000, no spider more than 300, each paired with the
+nearest OSM address within 60 m whose house number's digits all
+appear in the line, and which has `addr:street`. That OSM address is
+the reference. A name is right if it equals the reference's after
+folding case and punctuation, and a house number if it equals it
+after folding case and spaces. Scripts: `address-australia/` in the
+project files.
+
+### Results
+
+| | `main` | change |
+|---|---:|---:|
+| sampled | 3,000 | 3,000 |
+| right (name and house number as the reference) | 74.0% | 82.6% |
+| name as the reference | 85.3% | 93.0% |
+| house number as the reference | 76.0% | 84.8% |
+| house number one of the reference's | 87.4% | 94.6% |
+| another street | 2.8% | 3.2% |
+| no address | 11.9% | 3.8% |
+
+None of the 3,000 was right on `main` and isn't with the change. Of
+the 11 sampled lines that get a street only with the change and
+another one than the reference, 9 have that street within about
+100 m of the reference: a corner (`Lot 2 Brechin Dr Cnr Princes Hwy`)
+or the street that the line names for a centre on two streets
+(`Northland Shopping Centre 2-50 Murray Rd`). Over all rows of the
+two runs:
+
+| | `main` | change |
+|---|---:|---:|
+| one-line addresses | 70,958 | 70,958 |
+| with a street | 55,686 | 63,733 |
+| ... found by the Australian rules | | 8,047 |
+| ... of these, without a house number | | 3,322 |
+| with a house number | 51,526 | 56,251 |
+| with a slash in the house number | 1,892 | 197 |
+| with `addr:unit` | 9,281 | 15,439 |
+| with nothing unparsed | 43,982 | 47,389 |
+
+### Compared with libpostal
+
+The same 3,000 lines through libpostal (built from `master` at
+25099c5, `parse_address` with the country `au`, the line followed by
+the suburb and state that `conflate` found), whose `road` counts as
+right if it equals the reference's street once the street types are
+written out, as a lookup in OSM would make it:
+
+| | `main` | change | libpostal |
+|---|---:|---:|---:|
+| name as the reference | 85.3% | 93.0% | 79.9% |
+| house number as the reference | 76.0% | 84.8% | 77.3% |
+| right | 74.0% | 82.6% | 63.7% |
+| another street | 2.8% | 3.2% | 19.5% |
+
+libpostal gives a `road` for nearly every line, but a fifth of them
+aren't the reference's, mostly where the line has more than the
+street: it keeps a corner in brackets (`glenferrie rd cnr malvern
+rd`), takes a note or a level for the road (`near coles`, `next to
+the domain radiology`, `lower`), the shop for the house number (`shop
+36a`, `level 1`), and keeps a unit before a slash in it (`22/24`).
+
+### Not yet handled
+
+- **A centre's name alone**: `Westfield Carindale`, `Shop 22 Narellan
+  Town Centre`, `Kiosk 103 Logan Hyperdome Shopping Centre`, most of
+  the 7,225 lines still without a street. The centre is often in OSM
+  as a `shop=mall`, whose address the feature could take.
+- **Spellings that OSM doesn't share**: `Chesterpass Rd` for `Chester
+  Pass Road`, `Princess Highway` for `Princes Highway`, `Robert St` for
+  `Roberts Street`, `Hanna Rd` for `Hannah Road`, `O'CALLAGHANS
+  PARADE` where OSM has both `OCallaghans Parade` and `O'Callaghans
+  Parade`.
+- **Two numbers joined by `and` or `&`**: `6 and 14 Castle St` gives
+  `14`, where OSM has `6-14`. And `4/6 Niangala Cl` is unit 4 at
+  number 6 here, but `4-6` in OSM.
+- **A unit number taken for the house number**: `Unit 1499 Lower West
+  Burleigh Road`, or `Shop 391 Hamilton Rd`, which may be shop 391 or
+  number 391, give the street alone.
+- **Suburbs after the street** stay unparsed (`Gawler` in `95 Murray
+  St Gawler SA 5118`), as do the centres' names (`Westfield Shopping
+  Centre`) and floors such as `Ground Floor`.

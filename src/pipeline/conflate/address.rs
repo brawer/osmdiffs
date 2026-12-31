@@ -135,6 +135,9 @@ use super::evidence::house_number;
 use super::post_boxes::PostBoxCounts;
 use super::warning::{Warning, osm_element};
 use crate::matchers::address::{
+    AustralianSplit, australian_house_number, australian_splits, australian_unit_number,
+};
+use crate::matchers::address::{
     BELGIAN_BOX_WORDS, BeneluxKey, benelux_house_number, benelux_splits, bilingual_names,
 };
 use crate::matchers::address::{
@@ -403,6 +406,18 @@ pub(super) struct Counts {
     /// that the general rules don't take apart (`Luikersteenweg 151 bus
     /// 25`, `Dorpsstraat 37 37`, `Rijksweg A2 75`); see [benelux_splits].
     benelux_split: AtomicU64,
+    /// Found in Australia from a line that the general rules don't
+    /// take apart (`Shop 1122, Westfield Shopping Centre 1151 Creek
+    /// Rd`, `Unit 7/24 Kent Way`, `95 Murray St Gawler SA 5118`); see
+    /// [australian_splits].
+    australian_split: AtomicU64,
+    /// Of these, a street without a house number (`Shop 39A, Benjamin
+    /// Way`, `Lot 85 Deviation Road`).
+    australian_street_only: AtomicU64,
+    /// Australian house numbers with a unit before a slash (`4/70`),
+    /// split into `addr:unit` and `addr:housenumber`; see
+    /// [australian_unit_number].
+    australian_unit: AtomicU64,
     /// Found in Malaysia, Singapore, Brunei or Indonesia from a line
     /// that the general rules don't take apart (`No. 5, Jalan Sejambak
     /// 14`, `Blk 26 Teck Whye Lane, #01-180`, `Jalan Sambu, Pandau
@@ -963,6 +978,16 @@ impl<'a> Streets<'a> {
             && let Some((_, hn)) = tags.iter_mut().find(|(k, _)| k == "addr:housenumber")
             && let Some((unit, number)) = canadian_unit_civic(hn)
         {
+            civic_unit = Some(unit.to_string());
+            *hn = number.to_string();
+        }
+        // `4/70 Simpson Rd`: unit 4 at number 70, as Australian
+        // addresses write them.
+        if code == "AU"
+            && let Some((_, hn)) = tags.iter_mut().find(|(k, _)| k == "addr:housenumber")
+            && let Some((unit, number)) = australian_unit_number(hn)
+        {
+            c.australian_unit.fetch_add(1, Ordering::Relaxed);
             civic_unit = Some(unit.to_string());
             *hn = number.to_string();
         }
@@ -1729,6 +1754,10 @@ impl<'a> Streets<'a> {
                 if let Some(found) = self.lookup_benelux(atp, one_line(atp), used) {
                     return (found, one_line(atp), Vec::new());
                 }
+                // `Shop 1122, Westfield Shopping Centre 1151 Creek Rd`
+                if let Some(found) = self.lookup_australian(atp, one_line(atp), used) {
+                    return (found, one_line(atp), Vec::new());
+                }
                 // `Legnicka 49 Chorzów`
                 if let Some(found) = self.lookup_polish_head(atp, one_line(atp), used) {
                     return (found, one_line(atp), Vec::new());
@@ -1855,6 +1884,13 @@ impl<'a> Streets<'a> {
         if !matches!(lookup, Lookup::Found(_)) {
             used.clear();
             if let Some(found) = self.lookup_benelux(atp, line, used) {
+                lookup = found;
+            }
+        }
+        // `Tenancy 1, 100 Miller Street`, `95 Murray St Gawler SA 5118`
+        if !matches!(lookup, Lookup::Found(_)) {
+            used.clear();
+            if let Some(found) = self.lookup_australian(atp, line, used) {
                 lookup = found;
             }
         }
@@ -1999,6 +2035,49 @@ impl<'a> Streets<'a> {
             used.clear();
             None
         }
+    }
+
+    /// The address of `atp` in Australia from the first of
+    /// [australian_splits] whose street is found: a street and house
+    /// number after a shop, unit or shopping centre, or before the
+    /// suburb, state and postcode, or a street alone. The state,
+    /// postcode and `Australia` after the street go into `used`. `None`
+    /// otherwise, with `used` left empty.
+    fn lookup_australian<'p>(
+        &self,
+        atp: &Place,
+        line: Option<&'p str>,
+        used: &mut Vec<&'p str>,
+    ) -> Option<Lookup> {
+        let line = line?;
+        if !in_country(atp, "AU") {
+            return None;
+        }
+        for split in australian_splits(line) {
+            used.clear();
+            let AustralianSplit {
+                street,
+                housenumber,
+                understood,
+            } = split;
+            let parts = match housenumber {
+                Some(housenumber) => Parts::Street(street, housenumber),
+                None => Parts::StreetOnly(street),
+            };
+            let lookup = self.lookup_parts(atp, parts, used);
+            if matches!(lookup, Lookup::Found(_)) {
+                used.extend(understood);
+                self.counts.australian_split.fetch_add(1, Ordering::Relaxed);
+                if housenumber.is_none() {
+                    self.counts
+                        .australian_street_only
+                        .fetch_add(1, Ordering::Relaxed);
+                }
+                return Some(lookup);
+            }
+        }
+        used.clear();
+        None
     }
 
     /// The address of `atp` in the Netherlands, Belgium or Luxembourg
@@ -5366,6 +5445,9 @@ impl<'a> Streets<'a> {
             french_inside = get(&c.french_inside),
             german_head = get(&c.german_head),
             benelux_split = get(&c.benelux_split),
+            australian_split = get(&c.australian_split),
+            australian_street_only = get(&c.australian_street_only),
+            australian_unit = get(&c.australian_unit),
             malay = get(&c.malay),
             malay_street = get(&c.malay_street),
             benelux_street = get(&c.benelux_street),
@@ -6221,6 +6303,10 @@ fn osm_housenumber(atp: &Place, housenumber: &str) -> String {
         && let Some(number) = benelux_house_number(housenumber)
     {
         return number;
+    }
+    // `40 to 42`, `172–176` as `40-42`, `172-176`.
+    if in_country(atp, "AU") {
+        return australian_house_number(&tidy_housenumber(housenumber));
     }
     osm_house_number(housenumber, country).unwrap_or_else(|| tidy_housenumber(housenumber))
 }
@@ -7177,6 +7263,123 @@ mod tests {
         // Two streets fit.
         assert_eq!(lookup("1 Laurier"), Lookup::Ambiguous);
         assert_eq!(streets.counts.french_order.load(Ordering::Relaxed), 4);
+    }
+
+    #[test]
+    fn test_australian() {
+        let dir = tempfile::tempdir().unwrap();
+        let (lat, lng) = (-27.47, 153.02); // Brisbane
+        let roads = [
+            "Creek Road",
+            "Kent Way",
+            "Miller Street",
+            "Murray Street",
+            "High Street",
+            "Simpson Road",
+            "Benjamin Way",
+            "Deviation Road",
+            "Horton Street",
+            "Princes Highway",
+            "Hampton Street",
+        ];
+        let rows: Vec<(f64, f64, &str, &str)> = roads.iter().map(|n| (lat, lng, *n, *n)).collect();
+        let streets = Streets::new(Some(table(dir.path(), &rows)), None);
+        let address = |line: &str| {
+            let atp = place(
+                lat,
+                lng,
+                &[("addr:country", "AU"), ("addr:street_address", line)],
+            );
+            let a = streets
+                .address(&atp, None::<std::iter::Empty<_>>)
+                .expect("found");
+            let tag = |key: &str| {
+                a.tags
+                    .iter()
+                    .find(|(k, _)| k == key)
+                    .map(|(_, v)| v.clone())
+            };
+            let unparsed: Vec<String> = a.unparsed.iter().map(|u| u.text.clone()).collect();
+            (
+                tag("addr:street"),
+                tag("addr:housenumber"),
+                tag("addr:unit"),
+                unparsed,
+            )
+        };
+        let s = |v: &str| Some(v.to_string());
+        let found = |street, number: Option<&str>, unit: Option<&str>, unparsed: &[&str]| {
+            (
+                s(street),
+                number.map(str::to_string),
+                unit.map(str::to_string),
+                unparsed.iter().map(|u| u.to_string()).collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(
+            address("Shop 1122, Westfield Shopping Centre 1151 Creek Rd"),
+            found(
+                "Creek Road",
+                Some("1151"),
+                Some("Shop 1122"),
+                &["Westfield Shopping Centre"]
+            )
+        );
+        assert_eq!(
+            address("Unit 7/24 Kent Way"),
+            found("Kent Way", Some("24"), Some("Unit 7"), &[])
+        );
+        assert_eq!(
+            address("Tenancy 1, 100 Miller Street"),
+            found("Miller Street", Some("100"), Some("Tenancy 1"), &[])
+        );
+        assert_eq!(
+            address("95 Murray St Gawler SA 5118 Australia"),
+            found("Murray Street", Some("95"), None, &["Gawler"])
+        );
+        assert_eq!(
+            address("Shop T40/533-555 High Street"),
+            found("High Street", Some("533-555"), Some("Shop T40"), &[])
+        );
+        // `4/70` is unit 4 at number 70, but `163/165` a range.
+        assert_eq!(
+            address("4/70 Simpson Rd"),
+            found("Simpson Road", Some("70"), Some("4"), &[])
+        );
+        assert_eq!(
+            address("163/165, Hampton Street"),
+            found("Hampton Street", Some("163/165"), None, &[])
+        );
+        assert_eq!(
+            address("Shop 39A, Benjamin Way"),
+            found("Benjamin Way", None, Some("Shop 39A"), &[])
+        );
+        assert_eq!(
+            address("Lot 85 Deviation Road"),
+            found("Deviation Road", None, None, &["Lot 85"])
+        );
+        assert_eq!(
+            address("Shop 47/48 Port Central S/C 40 to 42 Horton Street"),
+            found(
+                "Horton Street",
+                Some("40-42"),
+                Some("Shop 47"),
+                &["48 Port Central S/C"]
+            )
+        );
+        assert_eq!(
+            address("391 395 Princes Highway"),
+            found("Princes Highway", Some("391-395"), None, &[])
+        );
+        assert_eq!(streets.counts.australian_split.load(Ordering::Relaxed), 9);
+        assert_eq!(
+            streets
+                .counts
+                .australian_street_only
+                .load(Ordering::Relaxed),
+            2
+        );
+        assert_eq!(streets.counts.australian_unit.load(Ordering::Relaxed), 1);
     }
 
     #[test]

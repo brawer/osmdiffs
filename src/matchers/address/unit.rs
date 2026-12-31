@@ -22,6 +22,7 @@ const UNIT_WORDS: &[&str] = &[
     "apartment",
     "bureau",
     "flat",
+    "kiosk",
     "lj",
     "local",
     "locales",
@@ -39,6 +40,7 @@ const UNIT_WORDS: &[&str] = &[
     "ste",
     "suite",
     "suites",
+    "tenancy",
     "unit",
     "units",
 ];
@@ -307,8 +309,9 @@ fn find_units<'a>(
         let found = ends.iter().rev().find_map(|&last| {
             let mut end = words[last].0 + text(last).trim_end_matches(['.', ':', '/', '-']).len();
             // Australia's `Unit 1/89 Norseman Approach` is unit 1 at
-            // number 89, unlike `Shop 217/219` at the end of a part or
-            // `Lj.213/214 Coimbra Shopping` in Portugal.
+            // number 89 (and `Shop T40/533-555 High Street` shop T40 at
+            // numbers 533 to 555), unlike `Shop 217/219` at the end of
+            // a part or `Lj.213/214 Coimbra Shopping` in Portugal.
             if last == first
                 && matches!(word, "unit" | "shop" | "suite")
                 && adjacent(last)
@@ -316,7 +319,8 @@ fn find_units<'a>(
                 && let Some((unit, number)) = line[value_start..end].split_once('/')
                 && !unit.is_empty()
                 && !number.is_empty()
-                && number.bytes().all(|b| b.is_ascii_digit())
+                && number.starts_with(|c: char| c.is_ascii_digit())
+                && number.bytes().all(|b| b.is_ascii_digit() || b == b'-')
             {
                 end = value_start + unit.len();
             }
@@ -626,6 +630,7 @@ const DESIGNATORS: &[(&str, &str)] = &[
     ("fraccao", "Fração"),
     ("fracção", "Fração"),
     ("fração", "Fração"),
+    ("kiosk", "Kiosk"),
     ("lj", "Loja"),
     ("ljs", "Loja"),
     ("local", "Local"),
@@ -650,6 +655,7 @@ const DESIGNATORS: &[(&str, &str)] = &[
     ("suc", "SUC"),
     ("suite", "Suite"),
     ("suites", "Suite"),
+    ("tenancy", "Tenancy"),
     ("un.", "Unit"),
     ("unit", "Unit"),
     ("units", "Unit"),
