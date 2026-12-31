@@ -2294,13 +2294,62 @@ counts as understood and stays out of `address.unparsed`, and
   are counted per spider on disk, next to the shared contact values.
 - Every source with a box must give the same one.
 - Never pre-approved, for now, so a mapper decides.
-  `contact:postcode` isn't suggested yet, since the box's postcode
-  isn't parsed apart from the place's.
+
+### The box's postcode and city
+
+The wiki asks for `contact:postcode` where the box's postcode differs
+from the place's `addr:postcode`
+([#1414](https://github.com/brawer/osmdiffs/issues/1414)). In
+AllThePlaces, the postcode and city of a line with a box are mostly
+in `addr:postcode` and `addr:city`, apart from the line. In the run of
+2026-12-26, about half of the French boxes of `e_leclerc` (145 of 252
+lines) and `axa_fr` (177 of 310) came with a CEDEX city, such as
+`15004` and `AURILLAC CEDEX`, while Aurillac's own postcode is 15000.
+`renault`'s Swiss `Postfach` lines came with the street's postcode.
+
+CEDEX (*Courrier d'Entreprise à Distribution Exceptionnelle*) is a
+service of La Poste for organisations with much mail: a postcode of
+its own, which names a sorting office or the organisation rather
+than an area, and the word CEDEX after the town, maybe with a number,
+as in `75342 PARIS CEDEX 07`. So such a postcode is never the
+place's, and it goes with the box. On taginfo of 2026-12-30, 33
+`contact:city` values end in Cedex, as `Metz Cedex 1`, and 75
+`addr:city` values do, which is a mistake there.
+
+With a suggested `contact:pobox`, `make_edits` also suggests:
+
+- `contact:postcode` from a CEDEX address, in AllThePlaces' tags or
+  in the line, unless the place's postcode (OSM's `addr:postcode`,
+  else that of the OSM addresses around) is the same. Only in France,
+  Monaco and the overseas departments and collectivities.
+- `contact:postcode` from a postcode that the line writes right after
+  the box, as `Postfach 115, 8021 Zürich`, if the place's postcode is
+  known and differs. In `Erlenstrasse 4, Postfach 115, 8001 Zürich`,
+  8001 is the street's postcode too.
+- `contact:city` only for CEDEX: `Aurillac Cedex`, `Perpignan Cedex
+  9`. The town is spelled as OSM's `addr:city` or the OSM addresses
+  around spell it, if they name the same town, else as AllThePlaces
+  writes it, unless that is in capitals (`PERPIGNAN`), when it is left
+  out. Outside CEDEX, the box's city is the place's.
+- Neither where OSM has `contact:postcode` or `contact:city`
+  already, and neither where the sources disagree. Unapproved, like
+  the box.
+
+An `addr:postcode` of AllThePlaces that differs from the place's
+without CEDEX, as `78702` for a box in Conflans-Sainte-Honorine
+(78700), may be the box's or a mistake, so it is only counted
+(`postcode_tag_differs`), to decide later.
 
 The `make_edits: post office boxes` log line counts the features that
 got a suggestion (`suggested`), and those that didn't because OSM has
 a box (`osm_has_box`) or the sources disagree (`disagree`), and of
-the suggestions, those with `shared_po_box` (`shared`).
+the suggestions, those with `shared_po_box` (`shared`). Of the
+suggestions, it also counts those with `contact:postcode`
+(`postcode`) and `contact:city` (`city`), and those without because
+the postcode is the place's (`postcode_same`), the place's postcode
+is unknown (`postcode_place_unknown`), only AllThePlaces' tag differs
+(`postcode_tag_differs`), or OSM has `contact:postcode`
+(`osm_has_postcode`).
 
 ## United States
 

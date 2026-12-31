@@ -211,6 +211,9 @@ pub(crate) struct Source {
     /// number for `contact:pobox`; see [pobox].
     #[serde(default)]
     pub post_box: Option<String>,
+    /// The postcode and city of that box; see [pobox].
+    #[serde(default)]
+    pub post_box_address: Option<pobox::BoxAddress>,
     /// The `warnings` column of `conflated.parquet`, what a reviewer
     /// should check, such as `side_nearby` with `way/123`.
     #[serde(default)]
