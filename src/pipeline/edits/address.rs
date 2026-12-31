@@ -19,10 +19,13 @@
 //!   pre-approved only in Germany, where mappers use `object:*` most;
 //!   elsewhere a mapper decides ([Change::unapproved]).
 //! - Other features get `addr:street` and `addr:housenumber`, only in
-//!   the countries of [COUNTRIES], which is empty until a labelled
-//!   sample shows that a country's suggestions are right often
-//!   enough. Until then, [Gate] counts what would be suggested, by
-//!   country, for the run log.
+//!   the countries of [COUNTRIES], where a labelled sample showed that
+//!   the suggestions are right often enough; see
+//!   `docs/notes/2026-12-31-address-suggestion-precision.md`.
+//!   Elsewhere, [Gate] counts what would be suggested, by country, for
+//!   the run log.
+//! - An address without a house number, or with a placeholder such as
+//!   `0` or `99999`, is suggested unapproved.
 
 use super::{Change, Reason, Source, Tags};
 use crate::pipeline::warning::Warning;
@@ -51,9 +54,11 @@ pub(super) fn is_address_warning(warning: &Warning) -> bool {
 const OBJECT_APPROVED_COUNTRY: &str = "DE";
 
 /// The countries, by ISO 3166-1 alpha-2 code, in which we suggest
-/// `addr:*` addresses. Empty until a labelled sample per country says that the
-/// suggestions are right often enough.
-const COUNTRIES: &[&str] = &[];
+/// `addr:*` addresses: those where a labelled sample said that the
+/// suggestions are right often enough, at least 94%. See
+/// `docs/notes/2026-12-31-address-suggestion-precision.md` for why
+/// Italy, Brazil and the US aren't on yet.
+const COUNTRIES: &[&str] = &["CH", "DE", "FR", "GB"];
 
 /// Keys that make an OSM feature count as having an address. On a
 /// feature with any of them, our suggestions are never pre-approved,
@@ -70,6 +75,17 @@ const ADDRESS_KEYS: &[&str] = &[
     "object:housenumber",
     "object:place",
     "object:full",
+];
+
+/// Keys of an `address` that locate the building on its street or
+/// place. An address with none of them names only a street, as
+/// `Rue du Stade` or `VIA PAPA GIOVANNI PAOLO II snc` do, and is
+/// suggested unapproved, for a mapper to decide
+/// ([brawer/osmdiffs#1203](https://github.com/brawer/osmdiffs/issues/1203)).
+const NUMBER_KEYS: &[&str] = &[
+    "addr:housenumber",
+    "addr:conscriptionnumber",
+    "addr:streetnumber",
 ];
 
 /// `amenity` values of street furniture, which gets `object:*` tags
@@ -210,16 +226,24 @@ pub(super) fn address_changes(
         return Vec::new();
     };
     let code = country.code();
+    let street_only = !NUMBER_KEYS
+        .iter()
+        .any(|k| get(address, k).is_some_and(|v| !is_placeholder(v)));
     if furniture {
         let approved = code == OBJECT_APPROVED_COUNTRY;
         gate.objects.lock().expect("address objects lock")[usize::from(approved)] += 1;
-        return changes(osm, address, "object:", !approved || has_address);
+        return changes(
+            osm,
+            address,
+            "object:",
+            !approved || has_address || street_only,
+        );
     }
     gate.count(code);
     if !gate.allows(code) {
         return Vec::new();
     }
-    changes(osm, address, "addr:", has_address)
+    changes(osm, address, "addr:", has_address || street_only)
 }
 
 /// The changes that set `address`, whose keys start with `addr:`, on
@@ -239,6 +263,9 @@ fn changes(osm: &Tags, address: &Tags, prefix: &str, unapproved: bool) -> Vec<Ch
     .into_iter()
     .filter_map(|key| {
         let value = get(address, &format!("addr:{key}"))?;
+        if key == "housenumber" && is_placeholder(value) {
+            return None;
+        }
         let key = format!("{prefix}{key}");
         let old = get(osm, &key);
         let (reason, unapproved) = match old {
@@ -251,6 +278,14 @@ fn changes(osm: &Tags, address: &Tags, prefix: &str, unapproved: bool) -> Vec<Ch
         Some(change)
     })
     .collect()
+}
+
+/// Whether `housenumber` stands for an unknown number rather than a
+/// real one: `0`, or four or more nines, as `gov_geodae_fr` writes
+/// `99999`. We suggest no house number for these.
+fn is_placeholder(housenumber: &str) -> bool {
+    let n = housenumber.trim();
+    n.chars().all(|c| c == '0') || (n.len() >= 4 && n.chars().all(|c| c == '9'))
 }
 
 /// Whether OSM's value `old` of `key` already says `new`. A house
@@ -400,6 +435,24 @@ mod tests {
                 ("object:street".to_string(), "Bahnhofstrasse".to_string()),
             ]
         );
+        // Only a street, as from `Rue du Stade`: suggested, but left
+        // to a mapper.
+        let mut stade = source(&shop, None);
+        stade.address = Some(tags(&[("addr:street", "Rue du Stade")]));
+        let c = changes_in(b"CH", &shop, &[stade], &gate);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].key, "addr:street");
+        assert!(!c[0].approved());
+        // A placeholder number: only the street, left to a mapper.
+        for number in ["0", "99999"] {
+            let a = source(&shop, Some(("Bahnhofstrasse", number)));
+            let c = changes_in(b"CH", &shop, &[a], &gate);
+            assert_eq!(c.len(), 1, "{number}");
+            assert_eq!(c[0].key, "addr:street");
+            assert!(!c[0].approved());
+        }
+        assert!(!is_placeholder("999"));
+        assert!(!is_placeholder("10"));
         // Sources must agree.
         let other = source(&shop, Some(("Bahnhofstrasse", "14")));
         assert!(changes(&shop, &[migros.clone(), other], &gate).is_empty());
@@ -438,6 +491,7 @@ mod tests {
         let off = Gate::trusting(&[]);
         assert!(changes(&shop, std::slice::from_ref(&migros), &off).is_empty());
         assert_eq!(off.counts.lock().unwrap().get("CH"), Some(&1));
-        assert!(Gate::new().countries.is_empty());
+        let on = Gate::new();
+        assert!(on.allows("DE") && on.allows("CH") && !on.allows("US"));
     }
 }

@@ -835,6 +835,9 @@ The stages, tracked in
    - Check precision on a labelled sample before turning it on, and
      turn it on country by country, where agreement with OSM is
      high enough.
+     On 2026-12-31 this turned it on in Switzerland, Germany, France
+     and the UK; see
+     [2026-12-31-address-suggestion-precision.md](2026-12-31-address-suggestion-precision.md).
 5. **More countries:** Greece and Bulgaria, as described in
    [Other scripts](#other-scripts). Serbia comes with stage 4.
 6. **Looser matching** for Italy and Brazil: accept a street when

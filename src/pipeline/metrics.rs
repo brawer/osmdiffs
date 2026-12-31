@@ -153,7 +153,7 @@ impl Cell {
         // handles, left out by `import_atp` already, or written but
         // without a row.
         let no_matcher = a.unknown_kind + written.saturating_sub(self.rows);
-        let [no_address, coarse, fine_unparsed, fine, partly_parsed] = self.addresses;
+        let [no_address, coarse, fine_unparsed, fine, partly_parsed, ..] = self.addresses;
         [
             a.features,
             a.not_for_osm,
@@ -639,7 +639,7 @@ mod tests {
             located_in: 1,
             missing_in_osm: 1,
             missing: [1, 0, 0],
-            addresses: [1, 0, 0, 2, 1],
+            addresses: [1, 0, 0, 2, 1, 0, 0, 0],
         };
         // 4 written, 3 with a row: one written without a row, and one
         // of an unknown kind.
@@ -690,7 +690,7 @@ mod tests {
         let all = &cube[&key(None)];
         assert_eq!(
             (all.rows, all.same, all.missing_in_osm, all.addresses),
-            (2, 1, 1, [0, 0, 0, 1, 1])
+            (2, 1, 1, [0, 0, 0, 1, 1, 0, 0, 0])
         );
         let q5 = &cube[&key(Some(5))];
         assert_eq!((q5.rows, q5.same, q5.missing_in_osm), (1, 1, 0));
