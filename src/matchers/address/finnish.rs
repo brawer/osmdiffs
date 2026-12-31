@@ -88,8 +88,10 @@ pub(crate) fn finnish_apartment(line: &str) -> Option<(&str, &str, &str)> {
 
 /// Endings of the last word of Finnish street names, for
 /// [street_without_number]: `Aittatie`, `Kauppakatu`, `Koulukuja`,
-/// `Lapinlahden puistikko`; and of Swedish ones in Finland:
-/// `Strandvägen`, `Storgatan`. Lowercase.
+/// `Lapinlahden puistikko`; of Swedish ones, in Finland and Sweden:
+/// `Strandvägen`, `Storgatan`, `Kung Oscars väg`; and of Norwegian
+/// ones: `Kirkeveien`, `Hemnevegen`, `Torvgata`, `Rådhusplassen`.
+/// Lowercase.
 const FINNISH_STREET_ENDS: &[&str] = &[
     "aukio",
     "kaari",
@@ -107,12 +109,29 @@ const FINNISH_STREET_ENDS: &[&str] = &[
     "tori",
     "väylä",
     "allén",
+    "gata",
     "gatan",
     "gränd",
     "gången",
+    "leden",
+    "plats",
+    "platsen",
     "stigen",
+    "torg",
     "torget",
+    "väg",
     "vägen",
+    "alleen",
+    "bakken",
+    "gate",
+    "gaten",
+    "plass",
+    "plassen",
+    "stien",
+    "vei",
+    "veien",
+    "veg",
+    "vegen",
 ];
 
 /// The last words of Estonian street names, for
@@ -124,11 +143,12 @@ const ESTONIAN_STREET_WORDS: &[&str] = &[
     "väljak",
 ];
 
-/// A street without a house number, as Finnish and Estonian spiders
-/// give many: `Aittatie`, `Lapinlahden puistikko`, `Rakvere mnt`,
-/// `Kasaajankatu, Lotila`. The line has no digit up to its first comma,
-/// and one to four words there, the last of which ends as Finnish or
-/// Swedish street names do ([FINNISH_STREET_ENDS]) or is an Estonian
+/// A street without a house number, as Finnish, Estonian, Swedish and
+/// Norwegian spiders give many: `Aittatie`, `Lapinlahden puistikko`,
+/// `Rakvere mnt`, `Kasaajankatu, Lotila`, `Horsensgatan, 654 65
+/// Karlstad`, `Hemnevegen`. The line has no digit up to its first comma,
+/// and one to four words there, the last of which ends as Finnish,
+/// Swedish or Norwegian street names do ([FINNISH_STREET_ENDS]) or is an Estonian
 /// street word ([ESTONIAN_STREET_WORDS]), so that a shop or a mall,
 /// such as `Asematunneli` or `Mall of Tripla`, doesn't pass.
 pub(crate) fn street_without_number(line: &str) -> Option<&str> {

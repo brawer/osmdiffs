@@ -4341,6 +4341,142 @@ are new with the change, where the matched OSM feature has an
 - **A house number range with a letter**: `Tehtaankatu 27-29 A`, 13
   lines, still doesn't split.
 
+## Sweden and Norway
+
+### The format
+
+In AllThePlaces run 2026-12-26-13-32-33, 36,719 one-line addresses
+lie in Sweden and 25,215 in Norway. On `main`, 23.6% of the Swedish
+and 12.7% of the Norwegian ones split into no address at all. The
+streets that weren't found were compared with the named highways and
+`addr:street` values of OSM within 5 km. Sorted by why:
+
+- **Another spelling of the street type.** Norwegian has two written
+  standards, Bokmål and Nynorsk, and an older spelling, and
+  Kartverket's official names, which OSM Norway follows, mix them:
+  one street is `Industriveien`, `Industrivegen` or `Industrivei`,
+  another `Torvgata`, `Torvgaten` or `Torvgate`. Spiders write
+  whichever they like. Of the 1,812 Norwegian lines that split into a
+  street and number that OSM didn't have, 892 had a street within
+  1 km that differs only in this way, or in spaces, dots and the
+  shortened types below; 134 more differ by `oe` and `aa` for `ø` and
+  `å`, or a genitive `s`. In Sweden it is rarer (172 of 6,239).
+- **Shortened types**: `Aslak Boltsgt.` for `Aslak Bolts gate`,
+  `Skøyenv` and `Storetveitvn.58` for `-veien`, `Göteborgsv.` for
+  `Göteborgsvägen`, `V Järnvägsg.2`, mostly from `maes_dkv`.
+- **Spaces and joins**: `Lagergrensgatan` for `Lagergrens gata`,
+  `MATTJOHANSSONS VAG` for `Mått Johanssons väg`, `CO Lunds gate` for
+  `C.O. Lunds gate`.
+- **The genitive `s`**, there or not: `Hässleholmvägen` for
+  `Hässleholmsvägen`, `Kong Oscar Gate` for `Kong Oscars gate`.
+- **A street without a house number**: `Tammerforsgatan`,
+  `Folketshusvägen`, `Hemnevegen`, `Horsensgatan, 654 65 Karlstad`,
+  as `maes_dkv`, `apcoa`, `ica_se` and others give them. About 2,400
+  Swedish and 1,400 Norwegian lines didn't split; many of them are
+  places, malls, stations or airports (`Frölunda Torg`, `Kista
+  Galleria`, `Oslo Lufthavn`).
+- **A house number joined to the street**: `Hjulhamnsg.6`,
+  `Nybrogatan74`, 69 lines.
+- **Villages instead of streets** in Sweden: of the 6,239 Swedish
+  lines that split into a street OSM didn't have, 4,964 are
+  PostNord's letter boxes (`postnord_letter_boxes_se`), whose
+  addresses name a village or farm and a number (`GÄLLERSTA 312`,
+  `OTTENBY FÅGELSTATION 401`), as Swedish rural addresses do. OSM has
+  most of these places nowhere within 5 km.
+
+### The rule
+
+In `scandinavian.rs` and `conflate`, in Sweden and Norway (by
+`addr:country`, or else by location):
+
+- A street that isn't found otherwise is compared by a key that
+  leaves out spaces and punctuation, writes `aa` and `oe` as one
+  letter (as `å` and `ø` fold to), takes a genitive `s` off the name
+  before the type, and takes the type as its kind: `gatan`, `gata`,
+  `gaten`, `gate`, `gt` are one kind; `vägen`, `väg`, `veien`,
+  `vegen`, `vei`, `veg`, `vn`, `v` another; and `plassen`, `plass`,
+  `platsen`, `plats`, `pl`; `allé`, `allén`, `alléen`; `torg`,
+  `torget`. `Industrivegen` and `Industriv.` are `Industriveien`,
+  `Aslak Boltsgt.` is `Aslak Bolts gate`, `Kjoepmannsgata` is
+  `Kjøpmannsgata`. Only the address may shorten the type; OSM's name
+  must spell it out. A shortening to `g` needs a dot, since many
+  places end in `g` (`Solberg`). The name before the type keeps at
+  least three letters, four before a single-letter shortening. If
+  several streets nearby fit, as `Ringveien` and `Ringvegen` may,
+  none is taken.
+- A line whose first part ends with a number joined to the street,
+  after a letter or a dot (`Hjulhamnsg.6`, `Nybrogatan74`), splits
+  there if the general rules leave it unsplit. Roads such as `Rv72`
+  or `E4` don't, since the word before the number has fewer than
+  three letters.
+- As in Finland and Estonia, a line without a digit up to its first
+  comma is a street without a house number if its last word ends as
+  a Swedish or Norwegian street name does (`-gatan`, `-vägen`,
+  `-väg`, `-gata`, `-gate`, `-veien`, `-vegen`, `-vei`, `-plass`,
+  `-torg`, ...) and OSM has the street nearby; and a line that joins
+  two streets with `/` or ` - ` is tried half by half.
+
+### How we measured
+
+Pipeline runs of `main` (d0d994e) and of the change, on Geofabrik's
+extracts of Sweden and Norway of 30 December 2026, and the
+AllThePlaces features of run 2026-12-26-13-32-33 in a box around each
+country, keeping those whose `addr:country` is the country or empty
+(without `no_kartverket_addresses`, whose 2.6 million features have
+no one-line address). Rows count for a country by their
+`addr:country`, or else by `address.context`. Each new address with
+a house number was compared with OSM's house addresses within 500 m;
+Norway has all of Kartverket's addresses in OSM, Sweden far fewer.
+Scripts: `address-se-no/` in the project files.
+
+### Results
+
+| | SE main | SE change | NO main | NO change |
+|---|---:|---:|---:|---:|
+| one-line addresses | 36,719 | 36,719 | 25,215 | 25,215 |
+| parsed fully | 75.3% | 77.9% | 85.3% | 90.5% |
+| parsed partly | 1.2% | 1.3% | 2.1% | 2.3% |
+| not parsed | 23.6% | 20.8% | 12.7% | 7.3% |
+
+No address that was found on `main` is lost or changed. 929 Swedish
+and 1,179 Norwegian addresses are new: 224 and 935 with a house
+number, 705 and 244 a street alone. Of the new ones with a house
+number, compared with OSM's house addresses within 500 m:
+
+| | SE new | SE found on `main` | NO new | NO found on `main` |
+|---|---:|---:|---:|---:|
+| OSM has this street and number | 95 (42%) | 46.7% | 815 (87%) | 93.3% |
+| OSM has the street, not the number | 71 | 27.0% | 96 | 5.8% |
+| another street has the number within 100 m | 6 (2.7%) | 0.7% | 15 (1.6%) | 0.5% |
+| OSM has no address with the street nearby | 52 | 25.5% | 9 | 0.4% |
+
+- **Another street with the number** is mostly a street that OSM
+  spells two ways: a road `Haakon VII's gate` among addresses on
+  `Haakon VIIs gate`, a road `Trondheimsvegen` with addresses on
+  `Trondheimsvegen - Jessheim`.
+- Of the 153 new Swedish streets without a number whose matched OSM
+  feature has an `addr:street`, 106 have that street. The others are
+  mostly fuel stations that give the road they lie on, where OSM
+  gives the side street of their address: `Lundavägen` for an OSM
+  station on `Lindegårdsvägen 1`.
+- The spelling rule found 259 streets in Sweden and 1,126 in Norway,
+  the streets without a number 761 and 306, two streets 13 and 7.
+
+### Not yet handled
+
+- **PostNord's letter boxes**, 4,964 Swedish lines that name a village
+  or farm with a number (`GÄLLERSTA 312`), which OSM mostly doesn't
+  have as a street or a place nearby.
+- **Malls and stores before or after the address**: `Kista Galleria,
+  Danmarksgatan 13`, `Storgata 8, Lofotsenteret`. They stay unparsed,
+  as elsewhere.
+- **Floors** as `5tr`, `2 tr` (*trappor*), `1.etasje`, `2.etg`.
+- **Oslo postcodes without their leading zero** (`Nydalsveien 17, 484
+  Oslo` for `0484`), 80 lines, all from `apcoa`, a spider bug.
+- **Initials and directions** before the name: `Fr. Nansensgt.` for
+  `Fridtjof Nansens gate`, `V Järnvägsg.` for `Västra Järnvägsgatan`.
+- **County roads** as `Fv60 330`, and a number written twice,
+  `Lyngveien 34 34`.
 ## Iceland
 
 ### The format

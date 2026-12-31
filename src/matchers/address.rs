@@ -29,6 +29,7 @@ mod pobox;
 mod portuguese;
 mod postcode;
 mod quebec;
+mod scandinavian;
 mod side;
 mod split;
 mod tail;
@@ -78,6 +79,9 @@ pub(crate) use portuguese::{
 };
 pub(crate) use postcode::{osm_postcode, postcodes};
 pub(crate) use quebec::same_french_street;
+pub(crate) use scandinavian::{
+    glued_house_number, same_scandinavian_street, scandinavian_street_key,
+};
 pub(crate) use side::{base as street_base, directions, only_directions, side as street_side};
 pub(crate) use split::{SplitAddress, split_street_address};
 pub(crate) use tail::{TailKind, tail_units, unit_tail};

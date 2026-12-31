@@ -166,6 +166,9 @@ use crate::matchers::address::{
 use crate::matchers::address::{
     finnish_apartment, nordic_street_without_number, two_streets, without_estonian_street_type,
 };
+use crate::matchers::address::{
+    glued_house_number, same_scandinavian_street, scandinavian_street_key,
+};
 use crate::matchers::address::{has_hangul, korean_addresses};
 use crate::matchers::street::{
     StreetWords, has_shortened_words, is_unspaced, match_key, name_words,
@@ -511,19 +514,25 @@ pub(super) struct Counts {
     /// Found in Finland with a staircase or apartment after the house
     /// number, as in `Pengerkatu 11 A 2`; see [finnish_apartment].
     finnish_apartment: AtomicU64,
-    /// Found in Finland or Estonia from one half of a line that joins
-    /// two streets, or two names of a street, as in `Utintie 88 /
-    /// Lennostontie 2`; see [two_streets].
+    /// Found in Finland, Estonia, Sweden or Norway from one half of a
+    /// line that joins two streets, or two names of a street, as in
+    /// `Utintie 88 / Lennostontie 2`; see [two_streets].
     two_streets: AtomicU64,
     /// Of these, the other half named another street nearby, which
     /// went into `addr:street:corner`.
     two_streets_corner: AtomicU64,
-    /// Found in Finland or Estonia as a street without a house number,
-    /// as in `Aittatie`; see [nordic_street_without_number].
+    /// Found in Finland, Estonia, Sweden or Norway as a street without
+    /// a house number, as in `Aittatie`; see
+    /// [nordic_street_without_number].
     nordic_no_number: AtomicU64,
     /// Found in Estonia once `tn` or `tänav` was left out, as in `Pikk
     /// tn 18a`; see [without_estonian_street_type].
     estonian_untyped: AtomicU64,
+    /// Found in Sweden or Norway with another spelling of the street
+    /// type or name, as in `Industrivegen` for `Industriveien` or
+    /// `Aslak Boltsgt.` for `Aslak Bolts gate`; see
+    /// [Streets::find_scandinavian_street].
+    scandinavian_spelling: AtomicU64,
     /// Streets found in Iceland in the dative case, as in `Kringlunni
     /// 4-12` for `Kringlan`; see [icelandic_dative].
     icelandic_dative: AtomicU64,
@@ -1763,8 +1772,8 @@ impl<'a> Streets<'a> {
         }
     }
 
-    /// The address of `atp` in Finland or Estonia from a line that
-    /// joins two streets, or two names of one street, with `/` or ` -
+    /// The address of `atp` in Finland, Estonia, Sweden or Norway from
+    /// a line that joins two streets, or two names of one street, with `/` or ` -
     /// `, as [two_streets] splits it: from the first half whose street
     /// OSM has nearby, then the second (`Tuottajantie / Yrittäjäntie
     /// 1`). If the other half names another street nearby, that street
@@ -1778,7 +1787,7 @@ impl<'a> Streets<'a> {
         line: &'p str,
         used: &mut Vec<&'p str>,
     ) -> Option<Lookup> {
-        if !(in_finland(atp) || in_country(atp, "EE")) {
+        if !in_nordic_country(atp) {
             return None;
         }
         let (first, second) = two_streets(line)?;
@@ -1817,9 +1826,9 @@ impl<'a> Streets<'a> {
         None
     }
 
-    /// The street of a line in Finland or Estonia without a house
-    /// number, as [nordic_street_without_number] finds it (`Aittatie`,
-    /// `Rakvere mnt`), if OSM has the street nearby. The tags have no
+    /// The street of a line in Finland, Estonia, Sweden or Norway
+    /// without a house number, as [nordic_street_without_number] finds
+    /// it (`Aittatie`, `Rakvere mnt`, `Hemnevegen`), if OSM has the street nearby. The tags have no
     /// `addr:housenumber`. `None` otherwise, with `used` left empty.
     fn lookup_nordic_no_number<'p>(
         &self,
@@ -1827,7 +1836,7 @@ impl<'a> Streets<'a> {
         line: &'p str,
         used: &mut Vec<&'p str>,
     ) -> Option<Lookup> {
-        if !(in_finland(atp) || in_country(atp, "EE")) {
+        if !in_nordic_country(atp) {
             return None;
         }
         let street = nordic_street_without_number(line)?;
@@ -2817,6 +2826,14 @@ impl<'a> Streets<'a> {
             }
             return found;
         }
+        // `Industriveien` for `Industrivegen`, `Aslak Bolts gate` for
+        // `Aslak Boltsgt.`.
+        if in_sweden_or_norway(atp) {
+            match self.find_scandinavian_street(atp, street) {
+                Err(Lookup::NoStreet) => {}
+                found => return found,
+            }
+        }
         match self.find_icelandic(atp, street) {
             Err(Lookup::NoStreet) => {}
             found => return found,
@@ -3055,6 +3072,38 @@ impl<'a> Streets<'a> {
             match Self::find_in(table, cell, same, None) {
                 Ok(name) => {
                     self.counts.compound.fetch_add(1, Ordering::Relaxed);
+                    return Ok(name);
+                }
+                Err(Lookup::Ambiguous) => result = Err(Lookup::Ambiguous),
+                Err(_) => {}
+            }
+        }
+        result
+    }
+
+    /// The OSM name of the one street near `atp` in Sweden or Norway
+    /// that `street` spells another way, by [same_scandinavian_street]:
+    /// `Industriveien` for `Industrivegen`, `Torvgata` for `Torvgaten`,
+    /// `Aslak Bolts gate` for `Aslak Boltsgt.`, `Kjøpmannsgata` for
+    /// `Kjoepmannsgata`. First among the roads, then among OSM's
+    /// addresses. If several streets nearby fit, as `Industriveien`
+    /// and `Industrivegen` may, none is taken.
+    fn find_scandinavian_street(&self, atp: &Place, street: &str) -> Result<&'a str, Lookup> {
+        if scandinavian_street_key(street, true).is_none() {
+            return Err(Lookup::NoStreet);
+        }
+        let cell = CellID(atp.s2_cell_id);
+        let same = |name: &str| same_scandinavian_street(street, name);
+        let mut result = Err(Lookup::NoStreet);
+        for table in [self.table.as_ref(), self.addr_streets.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            match Self::find_in(table, cell, same, None) {
+                Ok(name) => {
+                    self.counts
+                        .scandinavian_spelling
+                        .fetch_add(1, Ordering::Relaxed);
                     return Ok(name);
                 }
                 Err(Lookup::Ambiguous) => result = Err(Lookup::Ambiguous),
@@ -4564,6 +4613,7 @@ impl<'a> Streets<'a> {
             two_streets_corner = get(&c.two_streets_corner),
             nordic_no_number = get(&c.nordic_no_number),
             estonian_untyped = get(&c.estonian_untyped),
+            scandinavian_spelling = get(&c.scandinavian_spelling),
             icelandic_dative = get(&c.icelandic_dative),
             shortened = get(&c.shortened),
             czech_other_number = get(&c.czech_other_number),
@@ -4846,6 +4896,14 @@ fn split(atp: &Place) -> Result<(Parts<'_>, Option<&str>), Lookup> {
             return Ok((Parts::Street(street, housenumber), Some(line)));
         }
     }
+    // `Hjulhamnsg.6`, `Nybrogatan74`, which the general rules leave
+    // unsplit.
+    if in_sweden_or_norway(atp)
+        && let Some((street, housenumber)) = glued_house_number(line)
+        && matches!(split_street_address(line), SplitAddress::Unsplit)
+    {
+        return Ok((Parts::Street(street, housenumber), Some(line)));
+    }
     let mut parts = split_line(line)?;
     // `RODOVIA BR 101 KM 116, N. 3200`
     if let Parts::Milestone(_, km, false, housenumber @ None, _) = &mut parts
@@ -4981,6 +5039,17 @@ fn in_iceland(atp: &Place) -> bool {
 
 /// Whether `atp` is in Finland, by `addr:country` or else by its
 /// location; Åland counts too.
+fn in_sweden_or_norway(atp: &Place) -> bool {
+    in_country(atp, "SE") || in_country(atp, "NO")
+}
+
+/// Whether `atp` is in Finland, Estonia, Sweden or Norway, whose
+/// spiders give many streets without a house number, and join two
+/// streets with `/`.
+fn in_nordic_country(atp: &Place) -> bool {
+    in_finland(atp) || in_country(atp, "EE") || in_sweden_or_norway(atp)
+}
+
 fn in_finland(atp: &Place) -> bool {
     in_country(atp, "FI") || in_country(atp, "AX")
 }
@@ -7282,6 +7351,128 @@ mod tests {
         assert_eq!(streets.counts.two_streets_corner.load(Ordering::Relaxed), 1);
         assert_eq!(streets.counts.nordic_no_number.load(Ordering::Relaxed), 2);
         assert_eq!(streets.counts.estonian_untyped.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn test_sweden_norway() {
+        let dir = tempfile::tempdir().unwrap();
+        // Oslo and Stockholm.
+        let (lat, lng) = (59.91, 10.75);
+        let (slat, slng) = (59.33, 18.07);
+        let streets = Streets::new(
+            Some(table(
+                dir.path(),
+                &[
+                    (lat, lng, "Industriveien", "Industriveien"),
+                    (lat, lng, "Torvgata", "Torvgata"),
+                    (lat, lng, "Aslak Bolts gate", "Aslak Bolts gate"),
+                    (lat, lng, "Kjøpmannsgata", "Kjøpmannsgata"),
+                    (lat, lng, "Hemnevegen", "Hemnevegen"),
+                    (lat, lng, "Ringveien", "Ringveien"),
+                    (lat, lng, "Ringvegen", "Ringvegen"),
+                    (slat, slng, "Göteborgsvägen", "Göteborgsvägen"),
+                    (slat, slng, "Hässleholmsvägen", "Hässleholmsvägen"),
+                    (slat, slng, "Hjulhamnsgatan", "Hjulhamnsgatan"),
+                    (slat, slng, "Horsensgatan", "Horsensgatan"),
+                    (slat, slng, "Dalvägen", "Dalvägen"),
+                    (slat, slng, "Solbergatan", "Solbergatan"),
+                ],
+            )),
+            None,
+        );
+        let address = |lat, lng, country: &str, line: &str| {
+            streets
+                .address(
+                    &place(
+                        lat,
+                        lng,
+                        &[("addr:country", country), ("addr:street_address", line)],
+                    ),
+                    None::<std::iter::Empty<_>>,
+                )
+                .map(|a| {
+                    let unparsed: Vec<String> = a.unparsed.into_iter().map(|u| u.text).collect();
+                    (a.tags, unparsed)
+                })
+        };
+        let found = |found: &[(&str, &str)]| {
+            Some((
+                found
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect::<Vec<_>>(),
+                Vec::<String>::new(),
+            ))
+        };
+        let street = |street: &str, number: &str| {
+            found(&[("addr:housenumber", number), ("addr:street", street)])
+        };
+        assert_eq!(
+            address(lat, lng, "NO", "Industrivegen 11"),
+            street("Industriveien", "11")
+        );
+        assert_eq!(
+            address(lat, lng, "NO", "Industriv. 11"),
+            street("Industriveien", "11")
+        );
+        assert_eq!(
+            address(lat, lng, "NO", "Torvgaten 3"),
+            street("Torvgata", "3")
+        );
+        assert_eq!(
+            address(lat, lng, "NO", "Aslak Boltsgt. 41"),
+            street("Aslak Bolts gate", "41")
+        );
+        assert_eq!(
+            address(lat, lng, "NO", "Kjoepmannsgata 73"),
+            street("Kjøpmannsgata", "73")
+        );
+        assert_eq!(
+            address(lat, lng, "NO", "Hemnevegen"),
+            found(&[("addr:street", "Hemnevegen")])
+        );
+        // Both `Ringveien` and `Ringvegen` are nearby.
+        assert_eq!(address(lat, lng, "NO", "Ringvei 2"), None);
+        // Not outside Sweden and Norway.
+        assert_eq!(address(lat, lng, "DK", "Industrivegen 11"), None);
+        assert_eq!(
+            address(slat, slng, "SE", "Göteborgsv. 5"),
+            street("Göteborgsvägen", "5")
+        );
+        assert_eq!(
+            address(slat, slng, "SE", "Hässleholmvägen 2"),
+            street("Hässleholmsvägen", "2")
+        );
+        assert_eq!(
+            address(slat, slng, "SE", "Hjulhamnsg.6"),
+            street("Hjulhamnsgatan", "6")
+        );
+        assert_eq!(
+            address(slat, slng, "SE", "Horsensgatan, 654 65 Karlstad"),
+            Some((
+                vec![
+                    ("addr:postcode".to_string(), "654 65".to_string()),
+                    ("addr:street".to_string(), "Horsensgatan".to_string()),
+                ],
+                vec!["Karlstad".to_string()],
+            ))
+        );
+        assert_eq!(
+            address(slat, slng, "SE", "Evenemangsgatan 17 / Dalvägen 22"),
+            Some((
+                vec![
+                    ("addr:housenumber".to_string(), "22".to_string()),
+                    ("addr:street".to_string(), "Dalvägen".to_string()),
+                ],
+                vec!["Evenemangsgatan 17".to_string()],
+            ))
+        );
+        // A bare `g` is no shortening of `gatan`.
+        assert_eq!(address(slat, slng, "SE", "Solberg 5"), None);
+        assert_eq!(
+            streets.counts.scandinavian_spelling.load(Ordering::Relaxed),
+            7
+        );
     }
 
     #[test]
