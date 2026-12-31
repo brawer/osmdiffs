@@ -23,6 +23,10 @@ pipeline’s code, not for people using its output.)
 - [`SPIDER_STATS.md`](SPIDER_STATS.md) — `spider-stats.parquet`, what
   became of each AllThePlaces spider's features, for a dashboard;
   useful for debugging.
+- [`METRICS_CUBE.md`](METRICS_CUBE.md) — `metrics/cube-*.parquet`,
+  the weekly record of the project metrics by country, class, spider
+  and Wikidata ID. Internal: kept in the pipeline's own bucket, not
+  published.
 
 ## Downloading the current output
 

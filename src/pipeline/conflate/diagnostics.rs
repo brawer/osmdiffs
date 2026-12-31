@@ -3,20 +3,25 @@
 //! feature would match by chance. Written to
 //! `conflate.spider-diagnostics.tsv` in the workdir for
 //! `compute_spider_stats`, since `conflated.parquet` doesn't keep the
-//! candidates that the matchers rejected.
+//! candidates that the matchers rejected. Why features are missing is
+//! also broken down by country, class and Wikidata ID, as
+//! `import_atp`'s breakdown does, and written to
+//! `conflate.missing-breakdown.tsv` for the metrics cube
+//! (brawer/osmdiffs#1437).
 
 use super::s2_util::MergedCellRanges;
 use crate::matchers::{
     OsmCandidate, brand_domains::BrandDomains, brand_names::NsiNames, contact::Nondescript,
     create_matcher, match_distance,
 };
+use crate::pipeline::atp::breakdown::{self, Classifier, Dims, Key};
 use crate::pipeline::spider_stats::DISTANCE_BINS_M;
 use crate::places::{Place, PlaceReader};
 use crate::tables::{LocalFeatureRef, OsmFeatures};
 use anyhow::{Context, Result};
 use geo::{Destination, Haversine};
 use rayon::prelude::*;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -26,6 +31,13 @@ const FILENAME: &str = "conflate.spider-diagnostics.tsv";
 
 const HEADER: &str = "spider\tno_candidate\trejected\ttaken\trejected_distance_m\
     \tchance_sampled\tchance_matched";
+
+/// Filename, within `workdir`, of the breakdown of why features are
+/// missing that conflate writes.
+const MISSING_BREAKDOWN_FILENAME: &str = "conflate.missing-breakdown.tsv";
+
+const MISSING_BREAKDOWN_HEADER: &str =
+    "spider\tcountry\tclass\twikidata_id\tno_candidate\trejected\ttaken";
 
 /// How far [chance_pairs] moves features.
 const CHANCE_SHIFT_METERS: f64 = 2000.0;
@@ -41,6 +53,21 @@ pub(super) const MAX_REJECTED: usize = 64;
 pub(in crate::pipeline) fn path(workdir: &Path) -> PathBuf {
     workdir.join(FILENAME)
 }
+
+/// Path of the breakdown of why features are missing that conflate
+/// writes in `workdir`.
+pub(in crate::pipeline) fn missing_breakdown_path(workdir: &Path) -> PathBuf {
+    workdir.join(MISSING_BREAKDOWN_FILENAME)
+}
+
+/// `missing_in_osm` features by [Missing]: no candidate, rejected and
+/// taken, as in [SpiderDiagnostics].
+pub(in crate::pipeline) type MissingCounts = [u64; 3];
+
+/// Why features are missing, by spider and [Key], as
+/// [Diagnostics::write_missing_breakdown] writes it. As in `import_atp`'s
+/// breakdown, the rows with no Wikidata ID count every feature once.
+pub(in crate::pipeline) type MissingBreakdown = BTreeMap<String, BTreeMap<Key, MissingCounts>>;
 
 /// Why an ATP feature ended up `missing_in_osm`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -86,6 +113,7 @@ impl SpiderDiagnostics {
 #[derive(Debug, Default)]
 pub(super) struct Diagnostics {
     spiders: HashMap<String, SpiderDiagnostics>,
+    missing: MissingBreakdown,
 }
 
 impl Diagnostics {
@@ -110,6 +138,63 @@ impl Diagnostics {
                 }
             }
         }
+    }
+
+    /// Like [Diagnostics::add_missing], and also counts `atp` in the
+    /// breakdown by country, class and Wikidata ID.
+    pub(super) fn add_missing_place(
+        &mut self,
+        atp: &Place,
+        missing: Missing,
+        classifier: &mut Classifier,
+    ) {
+        self.add_missing(&atp.spider, missing);
+        let dims = Dims::of_place(atp, classifier);
+        self.add_missing_dims(&atp.spider, &dims, missing);
+    }
+
+    fn add_missing_dims(&mut self, spider: &str, dims: &Dims, missing: Missing) {
+        let i = match missing {
+            Missing::NoCandidate => 0,
+            Missing::Rejected(_) => 1,
+            Missing::Taken => 2,
+        };
+        if !self.missing.contains_key(spider) {
+            self.missing.insert(spider.to_string(), BTreeMap::new());
+        }
+        let by_key = self.missing.get_mut(spider).expect("inserted");
+        let ids = std::iter::once(None).chain(dims.wikidata.iter().copied().map(Some));
+        for wikidata_id in ids {
+            let key = Key {
+                country: dims.country,
+                class: dims.class,
+                wikidata_id,
+            };
+            by_key.entry(key).or_default()[i] += 1;
+        }
+    }
+
+    /// Writes why features are missing, by spider and [Key], to `out`
+    /// via a temporary file.
+    pub(super) fn write_missing_breakdown(&self, out: &Path) -> Result<()> {
+        let mut tmp = out.to_path_buf();
+        tmp.add_extension("tmp");
+        let mut w = BufWriter::new(
+            std::fs::File::create(&tmp).with_context(|| format!("could not create {tmp:?}"))?,
+        );
+        writeln!(w, "{MISSING_BREAKDOWN_HEADER}")?;
+        for (spider, by_key) in &self.missing {
+            for (key, counts) in by_key {
+                breakdown::write_key(&mut w, spider, key)?;
+                for n in counts {
+                    write!(w, "\t{n}")?;
+                }
+                writeln!(w)?;
+            }
+        }
+        w.into_inner()?.sync_all()?;
+        std::fs::rename(&tmp, out)?;
+        Ok(())
     }
 
     fn add_chance(&mut self, spider: &str, matched: bool) {
@@ -149,6 +234,29 @@ impl Diagnostics {
         std::fs::rename(&tmp, out)?;
         Ok(())
     }
+}
+
+/// Reads the breakdown that [Diagnostics::write_missing_breakdown]
+/// wrote.
+pub(in crate::pipeline) fn read_missing_breakdown(path: &Path) -> Result<MissingBreakdown> {
+    let file = std::fs::File::open(path).with_context(|| format!("could not open {path:?}"))?;
+    let mut lines = BufReader::new(file).lines();
+    if lines.next().transpose()?.as_deref() != Some(MISSING_BREAKDOWN_HEADER) {
+        anyhow::bail!("{path:?} doesn't start with the expected header");
+    }
+    let mut result = MissingBreakdown::new();
+    for line in lines {
+        let line = line?;
+        let Some((spider, key, n)) = breakdown::parse_line(&line).filter(|(_, _, n)| n.len() == 3)
+        else {
+            anyhow::bail!("bad line in {path:?}: {line:?}");
+        };
+        result
+            .entry(spider.to_string())
+            .or_default()
+            .insert(key, [n[0], n[1], n[2]]);
+    }
+    Ok(result)
 }
 
 /// Reads diagnostics that [Diagnostics::write] wrote, by spider.
@@ -352,6 +460,42 @@ mod tests {
         let a = &read["a"];
         assert_eq!((a.chance_sampled, a.chance_matched), (2, 1));
         assert_eq!(a.rejected_distance_m.iter().sum::<u64>(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn test_missing_breakdown() -> Result<()> {
+        use crate::pipeline::id_presets::Class;
+        use crate::utils::countries::Country;
+        let mut d = Diagnostics::default();
+        let cafe = Dims {
+            country: Some(Country::SWITZERLAND),
+            class: Class::Food,
+            wikidata: vec![7, 8],
+        };
+        let nowhere = Dims {
+            country: None,
+            class: Class::None,
+            wikidata: vec![],
+        };
+        d.add_missing_dims("s", &cafe, Missing::NoCandidate);
+        d.add_missing_dims("s", &cafe, Missing::Rejected(None));
+        d.add_missing_dims("s", &nowhere, Missing::Taken);
+        let dir = tempfile::tempdir()?;
+        let out = missing_breakdown_path(dir.path());
+        d.write_missing_breakdown(&out)?;
+        assert_eq!(
+            std::fs::read_to_string(&out)?,
+            format!(
+                "{MISSING_BREAKDOWN_HEADER}\n\
+                 s\t\t\t\t0\t0\t1\n\
+                 s\tCH\tfood\t\t1\t1\t0\n\
+                 s\tCH\tfood\tQ7\t1\t1\t0\n\
+                 s\tCH\tfood\tQ8\t1\t1\t0\n"
+            )
+        );
+        let read = read_missing_breakdown(&out)?;
+        assert_eq!(read, d.missing);
         Ok(())
     }
 

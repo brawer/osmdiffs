@@ -212,7 +212,107 @@ fn test_pipeline() -> Result<()> {
     assert_publish_artifacts(workdir.path())?;
     assert_spider_stats(&workdir.path().join("spider-stats.parquet"))?;
     assert_spider_churn(workdir.path())?;
+    assert_metrics_cube(workdir.path())?;
 
+    Ok(())
+}
+
+/// Checks that `metrics-cube.parquet` adds up to the totals of
+/// `spider-stats.parquet` for every spider (#1437), and that it has the
+/// release in its metadata.
+fn assert_metrics_cube(workdir: &Path) -> Result<()> {
+    use arrow::array::{Array, StringArray, UInt64Array};
+    use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+
+    assert_eq!(log_records(workdir, "compute_metrics: done")?.len(), 1);
+    let read = |name: &str| -> Result<(Vec<arrow::array::RecordBatch>, Vec<String>)> {
+        let builder =
+            ParquetRecordBatchReaderBuilder::try_new(std::fs::File::open(workdir.join(name))?)?;
+        let keys = builder
+            .metadata()
+            .file_metadata()
+            .key_value_metadata()
+            .map(|kv| kv.iter().map(|e| e.key.clone()).collect())
+            .unwrap_or_default();
+        Ok((builder.build()?.collect::<Result<Vec<_>, _>>()?, keys))
+    };
+    let (cube, keys) = read("metrics-cube.parquet")?;
+    for key in [
+        "osmdiffs:release_date",
+        "osmdiffs:atp_run_date",
+        "osmdiffs:planet_date",
+        "osmdiffs:pipeline_version",
+    ] {
+        assert!(keys.iter().any(|k| k == key), "{key} missing from {keys:?}");
+    }
+    let (stats, _) = read("spider-stats.parquet")?;
+    let counters = [
+        "dump_features",
+        "not_for_osm",
+        "held_back",
+        "no_geometry",
+        "bad_geometry",
+        "no_kind",
+        "no_matcher",
+        "rows",
+        "same",
+        "located_in",
+        "missing_in_osm",
+        "missing_no_candidate",
+        "missing_rejected",
+        "missing_taken",
+    ];
+    let strings = |b: &arrow::array::RecordBatch, name: &str| {
+        b.column_by_name(name)
+            .expect(name)
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .expect(name)
+            .clone()
+    };
+    let numbers = |b: &arrow::array::RecordBatch, name: &str| {
+        b.column_by_name(name)
+            .expect(name)
+            .as_any()
+            .downcast_ref::<UInt64Array>()
+            .expect(name)
+            .clone()
+    };
+    let mut from_cube: BTreeMap<(String, &str), u64> = BTreeMap::new();
+    let mut with_class = 0;
+    let mut with_wikidata = 0;
+    for b in &cube {
+        let spiders = strings(b, "spider");
+        let ids = strings(b, "wikidata_id");
+        with_class += b.num_rows() - b.column_by_name("class").unwrap().null_count();
+        with_wikidata += b.num_rows() - ids.null_count();
+        for name in counters {
+            let n = numbers(b, name);
+            for row in (0..b.num_rows()).filter(|&row| ids.is_null(row)) {
+                *from_cube
+                    .entry((spiders.value(row).to_string(), name))
+                    .or_default() += n.value(row);
+            }
+        }
+    }
+    assert!(with_class > 0, "no row of the cube has a class");
+    assert!(with_wikidata > 0, "no row of the cube has a Wikidata ID");
+    let mut from_stats: BTreeMap<(String, &str), u64> = BTreeMap::new();
+    for b in &stats {
+        let spiders = strings(b, "spider");
+        for name in counters {
+            let n = numbers(b, name);
+            for row in 0..b.num_rows() {
+                let v = if n.is_valid(row) { n.value(row) } else { 0 };
+                if v > 0 {
+                    from_stats.insert((spiders.value(row).to_string(), name), v);
+                }
+            }
+        }
+    }
+    from_cube.retain(|_, v| *v > 0);
+    assert!(!from_cube.is_empty());
+    assert_eq!(from_cube, from_stats);
     Ok(())
 }
 

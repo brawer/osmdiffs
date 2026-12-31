@@ -331,7 +331,7 @@ struct RowInfo {
 /// as a street, a place or a housing estate. It is *coarse* if it
 /// names only an area, such as a city, a postcode or a street.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum AddressState {
+pub(super) enum AddressState {
     /// No address at all, or only the country.
     NoAddress,
     /// Only areas: a city, postcode, suburb, state and such, but none
@@ -354,7 +354,7 @@ enum AddressState {
 impl AddressState {
     /// The names of the counts in `addresses`. The first four add up
     /// to the rows; the last counts some of `fine` again.
-    const NAMES: [&str; 5] = [
+    pub(super) const NAMES: [&str; 5] = [
         "no_address",
         "coarse",
         "fine_unparsed",
@@ -364,7 +364,7 @@ impl AddressState {
 
     /// The positions in [AddressState::NAMES] of the counts that a row
     /// in this state adds to.
-    fn counts(self) -> &'static [usize] {
+    pub(super) fn counts(self) -> &'static [usize] {
         match self {
             AddressState::NoAddress => &[0],
             AddressState::Coarse => &[1],
@@ -1023,7 +1023,7 @@ fn row_info(batch: &RecordBatch, row: usize) -> Result<RowInfo> {
 /// are `atp_tags` and whose one-line address is `line`
 /// (`atp.address_line`), or `None` if `batch` has no `address` column,
 /// as in files from before brawer/osmdiffs#1158.
-fn address_state(
+pub(super) fn address_state(
     batch: &RecordBatch,
     row: usize,
     atp_tags: &[(String, String)],
@@ -1113,7 +1113,7 @@ pub(super) fn wikidata_ids<'a>(tags: impl Iterator<Item = (&'a str, &'a str)>) -
 }
 
 /// The centroid of a WKB geometry, as longitude and latitude.
-fn wkb_centroid(wkb: &[u8]) -> Option<(f64, f64)> {
+pub(super) fn wkb_centroid(wkb: &[u8]) -> Option<(f64, f64)> {
     let c = read_wkb(wkb).ok()?.to_geometry().centroid()?;
     Some((c.x(), c.y()))
 }

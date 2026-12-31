@@ -60,7 +60,7 @@ pub(super) enum Fate {
 
 /// The dimensions of one feature.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Dims {
+pub(in crate::pipeline) struct Dims {
     /// `None` without a usable geometry, or in the open sea.
     pub country: Option<Country>,
     /// [Class::None] if no preset matches, mostly for features
@@ -73,7 +73,7 @@ pub(super) struct Dims {
 /// Classifies places by iD's presets, remembering the class of the tags
 /// that matter to them, since a spider's places mostly have the same few
 /// kinds. Without presets, as in some tests, every place is classless.
-pub(super) struct Classifier<'a> {
+pub(in crate::pipeline) struct Classifier<'a> {
     presets: Option<&'a Presets>,
     cache: HashMap<Vec<(String, String)>, Class>,
 }
@@ -86,7 +86,7 @@ impl<'a> Classifier<'a> {
         }
     }
 
-    fn class(&mut self, tags: &[(String, String)]) -> Class {
+    pub fn class(&mut self, tags: &[(String, String)]) -> Class {
         let Some(presets) = self.presets else {
             return Class::None;
         };
@@ -276,16 +276,7 @@ pub(super) fn write(counts: &[SpiderCounts], out: &Path) -> Result<()> {
     writeln!(w, "{HEADER}")?;
     for c in counts {
         for (key, row) in &c.breakdown.0 {
-            write!(
-                w,
-                "{}\t{}\t{}\t{}",
-                c.spider,
-                key.country.as_ref().map_or("", Country::code),
-                key.class.as_str(),
-                key.wikidata_id
-                    .map(|id| format!("Q{id}"))
-                    .unwrap_or_default(),
-            )?;
+            write_key(&mut w, &c.spider, key)?;
             for v in row.values() {
                 write!(w, "\t{v}")?;
             }
@@ -297,10 +288,53 @@ pub(super) fn write(counts: &[SpiderCounts], out: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Writes the spider and `key` of a row as the first four columns of
+/// a breakdown.
+pub(in crate::pipeline) fn write_key(w: &mut impl Write, spider: &str, key: &Key) -> Result<()> {
+    write!(
+        w,
+        "{}\t{}\t{}\t{}",
+        spider,
+        key.country.as_ref().map_or("", Country::code),
+        key.class.as_str(),
+        key.wikidata_id
+            .map(|id| format!("Q{id}"))
+            .unwrap_or_default(),
+    )?;
+    Ok(())
+}
+
+/// Parses the first four columns of a breakdown line that [write_key]
+/// wrote into its spider and key, and the numbers after them. `None`
+/// if the line is malformed.
+pub(in crate::pipeline) fn parse_line(line: &str) -> Option<(&str, Key, Vec<u64>)> {
+    let cols: Vec<&str> = line.split('\t').collect();
+    let [spider, country, class, wikidata_id, numbers @ ..] = &cols[..] else {
+        return None;
+    };
+    let country = match country.as_bytes() {
+        [] => None,
+        &[a, b] => Some(Country::from_code([a, b])?),
+        _ => return None,
+    };
+    let class = Class::parse(class)?;
+    let wikidata_id = match *wikidata_id {
+        "" => None,
+        id => Some(id.strip_prefix('Q')?.parse().ok()?),
+    };
+    let numbers = numbers
+        .iter()
+        .map(|s| s.parse().ok())
+        .collect::<Option<Vec<u64>>>()?;
+    let key = Key {
+        country,
+        class,
+        wikidata_id,
+    };
+    Some((spider, key, numbers))
+}
+
 /// Reads a breakdown that [write] wrote, by spider.
-// For the metrics cube of brawer/osmdiffs#1437; until then, only tests
-// read it.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(in crate::pipeline) fn read(path: &Path) -> Result<BTreeMap<String, Breakdown>> {
     let file = std::fs::File::open(path).with_context(|| format!("could not open {path:?}"))?;
     let mut lines = BufReader::new(file).lines();
@@ -310,33 +344,9 @@ pub(in crate::pipeline) fn read(path: &Path) -> Result<BTreeMap<String, Breakdow
     let mut result: BTreeMap<String, Breakdown> = BTreeMap::new();
     for line in lines {
         let line = line?;
-        let bad = || format!("bad line in {path:?}: {line:?}");
-        let cols: Vec<&str> = line.split('\t').collect();
-        let [spider, country, class, wikidata_id, numbers @ ..] = &cols[..] else {
-            anyhow::bail!(bad());
+        let Some((spider, key, n)) = parse_line(&line).filter(|(_, _, n)| n.len() == 7) else {
+            anyhow::bail!("bad line in {path:?}: {line:?}");
         };
-        if numbers.len() != 7 {
-            anyhow::bail!(bad());
-        }
-        let country = match country.as_bytes() {
-            [] => None,
-            &[a, b] => Some(Country::from_code([a, b]).with_context(bad)?),
-            _ => anyhow::bail!(bad()),
-        };
-        let class = Class::parse(class).with_context(bad)?;
-        let wikidata_id = match *wikidata_id {
-            "" => None,
-            id => Some(
-                id.strip_prefix('Q')
-                    .and_then(|n| n.parse().ok())
-                    .with_context(bad)?,
-            ),
-        };
-        let n: Vec<u64> = numbers
-            .iter()
-            .map(|s| s.parse())
-            .collect::<std::result::Result<_, _>>()
-            .with_context(bad)?;
         let counts = Counts {
             features: n[0],
             not_for_osm: n[1],
@@ -345,11 +355,6 @@ pub(in crate::pipeline) fn read(path: &Path) -> Result<BTreeMap<String, Breakdow
             bad_geometry: n[4],
             no_kind: n[5],
             unknown_kind: n[6],
-        };
-        let key = Key {
-            country,
-            class,
-            wikidata_id,
         };
         result
             .entry(spider.to_string())

@@ -173,7 +173,7 @@ five environment variables, read once at startup (see
 | Prefix | Holds | Intended backing store |
 |---|---|---|
 | `PUBLIC_S3_*` | `conflated.parquet`, the PMTiles archives — the public downloads | a Bunny.net S3 instance, so objects replicate to the CDN edge |
-| `INTERNAL_S3_*` | `logs/<run-id>.log`, and future intermediates | in-datacenter object storage (e.g. Hetzner Object Storage); never needs CDN replication |
+| `INTERNAL_S3_*` | `logs/<run-id>.log`, the weekly metrics cubes `metrics/cube-<YYYYMMDD>-<hash8>.parquet` (kept for good), and future intermediates | in-datacenter object storage (e.g. Hetzner Object Storage); never needs CDN replication |
 
 For each prefix:
 

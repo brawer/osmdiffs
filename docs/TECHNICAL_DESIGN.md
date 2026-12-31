@@ -246,6 +246,8 @@ graph TD
     QRANK_Q --> CONFLATE
     CONFLATE --> CONFLATED[conflated.parquet]
     CONFLATE --> DIAGNOSTICS[conflate.spider-diagnostics.tsv]
+    PRESETS_JSON --> CONFLATE
+    CONFLATE --> MISSING_BREAKDOWN[conflate.missing-breakdown.tsv]
     CONFLATED --> UPLOAD_CONFLATED(upload_conflated) --> S3A[("public S3")]
 
     CONFLATED --> SPIDER_STATS(compute_spider_stats)
@@ -256,6 +258,14 @@ graph TD
     BRAND_NAMES --> SPIDER_STATS
     SPIDER_STATS --> SPIDER_STATS_PARQUET[spider-stats.parquet]
     SPIDER_STATS_PARQUET --> UPLOAD_SPIDER_STATS(upload_spider_stats) --> S3A
+
+    CONFLATED --> COMPUTE_METRICS(compute_metrics)
+    BREAKDOWN --> COMPUTE_METRICS
+    MISSING_BREAKDOWN --> COMPUTE_METRICS
+    PRESETS_JSON --> COMPUTE_METRICS
+    SPIDER_STATS_PARQUET --> COMPUTE_METRICS
+    COMPUTE_METRICS --> METRICS_CUBE[metrics-cube.parquet]
+    METRICS_CUBE --> UPLOAD_METRICS(upload_metrics) --> S3I[("internal S3")]
 
     CONFLATED --> MAKE_EDITS(make_edits)
     SPIDER_STATS_PARQUET --> MAKE_EDITS
@@ -294,7 +304,7 @@ graph TD
     UPLOAD_BOM --> UPLOAD_DATAPACKAGE(upload_datapackage<br/>data/datapackage.json) --> S3A
 
     classDef process fill:#fce4ec,stroke:#ad1457,stroke-width:2px,color:#4a0e28,font-weight:bold;
-    class FETCH_INPUTS,IMPORT_ATP,OSMVIEWS_RANKS,COLLECT_WIKI,QRANK_QUANTILES,IMPORT_OSM,CONFLATE,UPLOAD_CONFLATED,EXTRACT_EDITS_LAYERS,RENDER_EDITS_OVERVIEW,RENDER_EDITS_DETAIL,JOIN_EDITS_TILES,UPLOAD_EDITS_TILES,BUILD_EDITS_BY_KEY,UPLOAD_EDITS_BY_KEY,WRITE_DETAILS,UPLOAD_DETAILS,SPIDER_STATS,UPLOAD_SPIDER_STATS,UPLOAD_BOM,UPLOAD_DATAPACKAGE process;
+    class FETCH_INPUTS,IMPORT_ATP,OSMVIEWS_RANKS,COLLECT_WIKI,QRANK_QUANTILES,IMPORT_OSM,CONFLATE,UPLOAD_CONFLATED,EXTRACT_EDITS_LAYERS,RENDER_EDITS_OVERVIEW,RENDER_EDITS_DETAIL,JOIN_EDITS_TILES,UPLOAD_EDITS_TILES,BUILD_EDITS_BY_KEY,UPLOAD_EDITS_BY_KEY,WRITE_DETAILS,UPLOAD_DETAILS,SPIDER_STATS,UPLOAD_SPIDER_STATS,COMPUTE_METRICS,UPLOAD_METRICS,UPLOAD_BOM,UPLOAD_DATAPACKAGE process;
 ```
 
 (Pink boxes are processing steps; plain rectangles are the files they
@@ -522,7 +532,10 @@ fetch away.
   `conflate.spider-diagnostics.tsv` for the spider stats
   ([`diagnostics.rs`](../src/pipeline/conflate/diagnostics.rs)): why
   features found no match, and how many of a sample per spider still
-  match when moved 2 km away. Each row comes with an `importance` from 0 to 1 (see
+  match when moved 2 km away. Why features found no match is also
+  broken down by country, class and Wikidata ID, as in `import_atp`'s
+  breakdown, in `conflate.missing-breakdown.tsv`, for the metrics
+  cube. Each row comes with an `importance` from 0 to 1 (see
   [`src/pipeline/importance.rs`](../src/pipeline/importance.rs)): a
   weighted mean of the location's OSMViews quantile, the brand's QRank
   quantile and a coarse score for the kind of place
@@ -545,6 +558,21 @@ fetch away.
   statistics. See
   [`docs/outputs/SPIDER_STATS.md`](outputs/SPIDER_STATS.md) for the
   schema. Uploaded by `upload_spider_stats`, like the files below.
+- **`compute_metrics`**
+  ([`src/pipeline/metrics.rs`](../src/pipeline/metrics.rs)) — writes
+  `metrics-cube.parquet`, the weekly record of the project metrics
+  ([#1437](https://github.com/brawer/osmdiffs/issues/1437)): the funnel
+  of fate and the addresses by country, class, spider and Wikidata ID.
+  Takes the top of the funnel from `alltheplaces.breakdown.tsv`, why
+  features are missing from `conflate.missing-breakdown.tsv`, and
+  scans the ATP side of `conflated.parquet` for the rest. Fails unless
+  the cube adds up to `spider-stats.parquet` for every spider.
+  `upload_metrics` puts it in the **internal** bucket as
+  `metrics/cube-<YYYYMMDD>-<hash8>.parquet`, outside the reach of
+  garbage collection, where the cubes are kept for good. A release
+  doesn't depend on the cube, so a failure of either step is logged
+  and the run goes on. See
+  [`docs/outputs/METRICS_CUBE.md`](outputs/METRICS_CUBE.md).
 - **`summarize_spider_churn`**
   ([`src/pipeline/spider_churn.rs`](../src/pipeline/spider_churn.rs))
   — compares `spider-stats.parquet` with last week's and logs what

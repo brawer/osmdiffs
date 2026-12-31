@@ -247,7 +247,6 @@ impl Class {
     }
 
     /// The class whose [`Class::as_str`] is `s`, if any.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn parse(s: &str) -> Option<Class> {
         [
             Class::Food,
