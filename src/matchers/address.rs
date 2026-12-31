@@ -68,10 +68,11 @@ pub(crate) use nonumber::{NoNumber, split_no_number};
 pub(crate) use parcel::Parcel;
 pub(crate) use pobox::{Found as PostBoxFound, Kind as PostBoxKind, PostBox, post_boxes};
 pub(crate) use portuguese::{
-    PORTUGUESE_BUILDING_WORDS, PORTUGUESE_UNIT_WORDS, PortugueseLine, PortugueseName,
-    after_short_postcode, is_town_centre, later_streets, number_after_km,
-    number_after_street_number, numbered_road, portuguese_numbered_road, portuguese_ref_key,
-    second_number, split_portuguese, without_thousands_dot,
+    PORTUGUESE_BLOCK_WORDS, PORTUGUESE_BUILDING_WORDS, PORTUGUESE_PLOT_WORDS,
+    PORTUGUESE_UNIT_WORDS, PortugueseLine, PortugueseName, after_short_postcode, is_town_centre,
+    later_streets, number_after_km, number_after_street_number, numbered_road,
+    portuguese_numbered_road, portuguese_ref_key, second_number, split_portuguese,
+    without_thousands_dot,
 };
 pub(crate) use postcode::{osm_postcode, postcodes};
 pub(crate) use quebec::same_french_street;
@@ -87,8 +88,8 @@ pub(crate) use turkish::{
     turkish_title_case,
 };
 pub(crate) use unit::{
-    Unit, bare_units, buildings, canadian_unit_civic, hash_units, osm_unit, unit_labels, units,
-    units_with,
+    Unit, bare_units, buildings, canadian_unit_civic, hash_units, numbered, osm_unit, unit_labels,
+    units, units_in_sequence,
 };
 pub(crate) use unparsed::unparsed;
 

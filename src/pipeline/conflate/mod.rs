@@ -151,6 +151,10 @@ pub fn conflate(
     if addr_streets_path.exists() {
         inputs.push(&addr_streets_path);
     }
+    let single_addr_streets_path = super::osm::single_addr_streets_path(workdir);
+    if single_addr_streets_path.exists() {
+        inputs.push(&single_addr_streets_path);
+    }
     let house_numbers_path = super::osm::house_numbers_path(workdir);
     if house_numbers_path.exists() {
         inputs.push(&house_numbers_path);
@@ -217,6 +221,7 @@ pub fn conflate(
     })
     .with_places(open_table(&places_path)?)
     .with_addr_streets(open_table(&addr_streets_path)?)
+    .with_single_addr_streets(open_table(&single_addr_streets_path)?)
     .with_house_numbers(open_table(&house_numbers_path)?);
     let mut admin_units = AdminUnits::new(if admin_units_path.exists() {
         Some(AdminTable::open(&admin_units_path)?)

@@ -4523,23 +4523,160 @@ differently for so simple a comparison. A street of the same type and
 name further than 1 km away is mostly the street of another village:
 `ctt_pt` gives `R IGREJA, S/N` for the post offices of many. Of those
 within 1 km, most are in OSM only as the `addr:street` of an address,
-not as a road; why the address-street index doesn't find these needs
-a closer look. Another type within 1 km is the largest group that a
+not as a road; the address-street index didn't find these since most
+have just one such address (see "More rules (#1400)" below). Another type within 1 km is the largest group that a
 rule could take, in Brazil especially, but only where no other street
 nearby has the name. Script: `address-br-pt-1394/unfound.py` in the
 project files.
 
+### More rules (#1400)
+
+What [#1397](https://github.com/brawer/osmdiffs/pull/1397) left
+([#1400](https://github.com/brawer/osmdiffs/issues/1400)), and the
+quadra and lote of
+[#1394](https://github.com/brawer/osmdiffs/issues/1394). In
+`portuguese.rs`, `unit.rs`, `osm/streets.rs` and `conflate`:
+
+- **The address-street index missed streets** that OSM has only in its
+  addresses, because a name goes into a cell of it only if two
+  addresses there have it, so that a typo doesn't become a street. Of
+  the lines above whose street is in OSM within 1 km only as the
+  `addr:street` of an address, 244 of 264 in Portugal and 105 of 124 in
+  Brazil had just one address of that name nearby. In Brazil and
+  Portugal, such names now go into an index of their own, the
+  single-address-street index (`osm-single-addr-streets.table`), with
+  17,188 rows for the Portuguese extract and 10,981 for the Brazilian.
+  It is asked only after the roads and the address-street index, and
+  before the guesses below, and only for a line's street with a type,
+  as `PortugueseName` compares them, of an OSM name of the same type.
+  So a single address's spelling (`Avenida República`) never stands in
+  for the road (`Avenida da República`), a town that one address gives
+  as its street (`Almancil`) is no street, and nor is `Estrada
+  Nacional` without its number. If two single addresses nearby fit, the
+  line isn't found by them. A first version put them into the
+  address-street index itself, and lost 49 addresses that `main` found,
+  to spellings that then were ambiguous, and changed 417, mostly to
+  worse spellings.
+- **Another type**, if no other street nearby fits, and only with two
+  words or more besides prepositions and titles: `Rua Agenor Caldas`
+  for `Avenida Agenor Caldas`, but `LG IGREJA` is no `Rua da Igreja`.
+- **Initials and shorter names**, if no other street nearby fits: `AV
+  ALCEBIADES SABINO` for `Avenida Alcebíades Sabino dos Santos`, `R D
+  ANA CAMÕES MACHADO` for `Rua Dona Ana Camões Machado`, `AV HUMBERTO
+  ALENCAR C BRANCO` for `Avenida Humberto de Alencar Castelo Branco`.
+  The words must come in the same order, with two of them in full, and
+  titles must agree once spelled out (`Prof.` is `Professor`, but
+  `Doutor` is no `Capitão`). Neither rule takes a street cut off before
+  a preposition, as `R 5 DE JANEIRO DE` of `R 5 DE JANEIRO DE 1998, 33`.
+- **Several house numbers after a comma**, on the same side of the
+  street and each larger than the one before by at most 20, as for the
+  numbers after a space: `Rua Francisco Sá, 211, 215` gives `211;215`,
+  `Rua Mário Graça 13, 15, 17, 19` gives `13;15;17;19`, and `nº 3, 5 e
+  7` gives `3;5;7`. A unit or floor after a comma mostly has a word
+  (`LOJA 02`, `14 ANDAR`), and a bare apartment number is mostly further
+  away (`211, 1203`). `AVENIDA ALUISIO DA SILVA GOMES Nº 800, 158`,
+  with a smaller number, stays as it was.
+- **Several shops** with only spaces between them: `LOJA 02 04`, `LOJA
+  20 21 36 E 37`, `LJS 01 02 03 E 04` give `Loja 02;Loja 04` and so on.
+  Each number must have as many digits as the one before it and be
+  larger, so that `Loja 5 2750 Cascais`, with an old postcode, is shop
+  5, and `LOJA 1 2 ANDAR` is shop 1 on floor 2.
+- **Quadra and lote**, block and plot, go to `addr:block` and
+  `addr:plot`, without the word: `QD 15 LT 9` gives `addr:block=15`
+  and `addr:plot=9`, `Lote 10` gives `addr:plot=10`, and `Lotes 3 e 4`
+  `3;4`. OSM uses `addr:block` 293,446 times and `addr:plot` 133,768
+  times, for blocks and plots elsewhere (`addr:plot` has values such as
+  `Lote 1` and `Lt. 5`), against 3 for `addr:quadra` and 2 for
+  `addr:lote` (taginfo, 31 December 2026).
+
+#### Measured
+
+Pipeline runs of `main` (6cbd59e) and of the change on the
+openstreetmap.fr extracts of Portugal and southeast Brazil, fetched on
+30 December 2026, and the AllThePlaces features of run
+2026-12-12-13-32-53 inside a bounding box around each, counted as
+before. The counts of `main` differ a little from those of #1397,
+which ran on the extracts of the day before.
+
+| | PT main | PT change | BR main | BR change |
+|---|---:|---:|---:|---:|
+| one-line addresses | 22,981 | 22,981 | 19,799 | 19,799 |
+| parsed fully | 47.3% | 50.6% | 66.9% | 70.7% |
+| parsed partly | 20.4% | 20.3% | 14.0% | 14.2% |
+| not parsed | 32.3% | 29.1% | 19.1% | 15.1% |
+
+- **No address is lost.** In Portugal, 732 lines are found that
+  weren't, 369 have less unparsed text, and 16 changed; in Brazil, 790,
+  160 and 14. Of the 30 changed ones, 19 have more house numbers
+  (`211;215`, `13;15;17;19`), 2 the full name of a street (`Avenida
+  Humberto de Alencar Castelo Branco`, as OSM's address has it), and
+  `R BUGIO, 334` gives `Rua do Bugio` instead of `Rego - Bugio`. Some
+  are worse: 3 take the spelling of a single address or of a road
+  that differs from that of `main` only in a preposition or an initial
+  (`Estrada Padre Elias V. Gonçalves` for `Estrada Padre Elias Vieira
+  Gonçalves`, `Rua de Dona Filipa de Vilhena`), and 2 lines that name
+  two streets now give the other one (`Repsol E.S. ROTUNDA DA
+  CAVALEIRA, Avenida Orlando Raposo` gives `Estrada da Cavaleira`, from
+  the roundabout).
+- **Plots and blocks**: 404 Portuguese lines have `addr:plot`; 98
+  Brazilian ones `addr:block` and 120 `addr:plot`.
+- **Against the matched OSM feature**, where that has an
+  `addr:street`: of the new Portuguese addresses, 124 of 159 have the
+  same street (78%), and 59 of 71 the same number; of the Brazilian
+  ones, 99 of 153 (65%) and 70 of 96. Most of the others lie on a
+  corner, or their OSM feature has the address of the mall or of the
+  next building (`AV WASHINGTON LUIS, 870` matched to a shop on
+  `Avenida Adolfo Pinheiro`). With another type, 7 of 11 Portuguese and
+  52 of 73 Brazilian ones agree; OSM's own address there sometimes has
+  the type of the line, for a road that OSM names otherwise (`Rua dos
+  Combatentes da Grande Guerra` on `Avenida Combatentes da Grande
+  Guerra`). With initials, 35 of 41 and 14 of 16 agree.
+- **The lines that look regular but aren't found**, measured as above,
+  went from 4,099 to 3,553 in Portugal and from 3,303 to 2,532 in
+  Brazil. Those with the street within 1 km only as the `addr:street`
+  of one OSM address went from 244 to 29 and from 105 to 7, another
+  type within 1 km from 228 to 132 and from 409 to 93, and initials or
+  a shorter name within 1 km from 134 to 56 and from 345 to 162. The
+  rest are mostly streets that another street nearby also fits.
+
+#### Compared with libpostal
+
+libpostal, the same build as for Turkey (commit `25099c5` with its
+v1.0.0 model), with the country set to `pt` or `br`, on the same lines.
+We took its first `road` and `house_number` and compared them, and
+ours, with the matched OSM feature where that has both
+`addr:street` and `addr:housenumber`: 2,000 lines in Portugal and
+2,853 in Brazil. Streets count as the same after folding case and
+accents, spelling out the type (`R` → `rua`) and leaving out
+prepositions, and house numbers after folding case and spaces.
+
+| | PT street | PT street and number | BR street | BR street and number |
+|---|---:|---:|---:|---:|
+| `main` | 81.4% | 61.8% | 78.0% | 65.1% |
+| change | 85.5% | 64.3% | 80.4% | 67.0% |
+| libpostal | 69.2% | 40.5% | 64.7% | 47.5% |
+
+libpostal gives a `road` for more lines (21,911 of 22,981 in Portugal
+and 19,432 of 19,799 in Brazil, against our 16,297 and 16,803), but
+keeps them as written (`r. dr. frança jardim`), so its road names an
+OSM street less often, and it keeps the number's sign in the house
+number (`nº 161`, `n.º 10`, `nr 66 loja c`). Where libpostal is right
+and we are not, 32 lines in Portugal and 15 in Brazil, it is mostly a
+street that we don't find nearby (`AVENIDA JK, 510`, `AV. 28 DE ABRIL
+176`), a comma inside the name (`Avenida Guilherme, Campos 500`), or a
+number written in words (`RUA QUINZE DE NOVEMBRO` for OSM's `Rua Quinze
+de Novembro`, which we find as `Rua 15 de Novembro`). Scripts:
+`address-br-pt-1400/` in the project files.
+
 ### Not yet handled
 
-- **Quadra and lote** (`QD 5 LT 12`), block and plot, which stay
-  unparsed: OSM has no established key. `addr:quadra` is used 3 times
-  and `addr:lote` twice (taginfo, 29 December 2026).
 - **Shops, parish councils and landmarks** after the address: `JUNTA
   FREGUESIA`, `POSTO CORREIOS`, `oposto ao número 84`.
-- **Another type**: `Rua` for what OSM has as `Avenida`, and initials
-  (`AV ALCEBIADES SABINO`); see above.
-- **Two numbers after a comma** (`Rua Francisco Sá, 211, 215`), and
-  several shops (`LOJA 14 17`, `LJS 01 02 03 E 04`).
+- **Another type and initials where other streets nearby fit too**,
+  and a single number after a comma that is smaller (`Nº 800, 158`).
+- **Units after a comma** (`AV.DOS OPERARIOS, 171, LOJAS 165, 101, 103
+  E 105/109`) and ranges of shops (`LOJAS 259 A 262`), as well as a
+  range of plots (`LT 01 A 07`).
 - **The rest of Brazil**, which wasn't measured. Brasília (`SGAN 610`,
   `QNO 05`) and Goiânia (`Rua C-149`) name streets in their own ways.
 - **Villages without streets** in Portugal, and addresses further than
