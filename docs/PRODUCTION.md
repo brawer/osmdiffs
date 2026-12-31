@@ -826,6 +826,7 @@ The `PUBLIC_S3_*` bucket, mostly under `data/`:
 | `data/details-<YYYYMMDD>-<hash8>.zip` | what the map of the edits shows after a click, in blocks; see [`DETAILS.md`](outputs/DETAILS.md) |
 | `data/edits-<YYYYMMDD>-<hash8>.pmtiles` | map of the suggested edits; visualization aid, see [`EDITS_TILES.md`](outputs/EDITS_TILES.md) |
 | `data/edits-by-key-<YYYYMMDD>-<hash8>.zip` | the edits by spider and Wikidata ID, for the map; visualization aid |
+| `data/metrics-history-<YYYYMMDD>-<hash8>.zip` | the project metrics of every release, rebuilt from the internal metrics cubes, for the dashboard; see [`METRICS_HISTORY.md`](outputs/METRICS_HISTORY.md) |
 | `data/datapackage.json` | the manifest, overwritten each run, uploaded last |
 | `gc/superseded.json` | the releases the manifest replaced, for [garbage collection](#garbage-collection); overwritten each run |
 

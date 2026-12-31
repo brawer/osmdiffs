@@ -254,7 +254,11 @@ pub(crate) fn plan(
 }
 
 /// GETs `key`, or `None` if there is no such object.
-fn get_object(client: &s3::BlockingClient, bucket: &str, key: &str) -> Result<Option<Vec<u8>>> {
+pub(crate) fn get_object(
+    client: &s3::BlockingClient,
+    bucket: &str,
+    key: &str,
+) -> Result<Option<Vec<u8>>> {
     match client.objects().get(bucket, key).send() {
         Ok(out) => {
             let mut body = Vec::new();
@@ -357,7 +361,7 @@ pub(crate) fn record_superseded(
 }
 
 /// Lists every object under `prefix`.
-fn list(client: &s3::BlockingClient, bucket: &str, prefix: &str) -> Result<Vec<Object>> {
+pub(crate) fn list(client: &s3::BlockingClient, bucket: &str, prefix: &str) -> Result<Vec<Object>> {
     let mut objects = Vec::new();
     for page in client.objects().list_v2(bucket).prefix(prefix).pager() {
         let page = page.with_context(|| format!("could not list s3://{bucket}/{prefix}"))?;

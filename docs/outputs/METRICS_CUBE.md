@@ -4,7 +4,8 @@ Every release writes a metrics cube: what became of the AllThePlaces
 features, by country, class, spider and Wikidata ID. It is the
 long-term record of the project metrics
 ([#1006](https://github.com/brawer/osmdiffs/issues/1006)); the
-dashboard's history file is rebuilt from the cubes
+dashboard's history file, [`metrics-history.zip`](METRICS_HISTORY.md),
+is rebuilt from the cubes with every run
 ([#1438](https://github.com/brawer/osmdiffs/issues/1438)).
 
 The cube is internal. The pipeline uploads it to the **internal**

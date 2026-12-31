@@ -99,6 +99,26 @@ impl Release {
         .map(|(k, v)| KeyValue::new(k.to_string(), v.clone()))
         .collect()
     }
+
+    /// The release that the key-value metadata `kv` of a cube names.
+    /// Fails without a release date; the other fields are empty where
+    /// the metadata lacks them.
+    pub(in crate::pipeline) fn from_metadata(kv: &[KeyValue]) -> Result<Release> {
+        let get = |key: &str| {
+            kv.iter()
+                .find(|e| e.key == key)
+                .and_then(|e| e.value.clone())
+                .unwrap_or_default()
+        };
+        let release = Release {
+            date: get("osmdiffs:release_date"),
+            atp_run: get("osmdiffs:atp_run_date"),
+            planet: get("osmdiffs:planet_date"),
+            pipeline_version: get("osmdiffs:pipeline_version"),
+        };
+        anyhow::ensure!(!release.date.is_empty(), "cube without a release date");
+        Ok(release)
+    }
 }
 
 /// What the cube counts for one spider and [Key].
@@ -536,18 +556,56 @@ fn compare_with_spider_stats(cube: &Path, spider_stats: &Path) -> Result<Vec<Str
     Ok(mismatches)
 }
 
-fn string_column<'a>(batch: &'a RecordBatch, name: &str) -> Result<&'a StringArray> {
+pub(in crate::pipeline) fn string_column<'a>(
+    batch: &'a RecordBatch,
+    name: &str,
+) -> Result<&'a StringArray> {
     batch
         .column_by_name(name)
         .and_then(|c| c.as_any().downcast_ref::<StringArray>())
         .with_context(|| format!("no string column {name}"))
 }
 
-fn u64_column<'a>(batch: &'a RecordBatch, name: &str) -> Result<&'a UInt64Array> {
+pub(in crate::pipeline) fn u64_column<'a>(
+    batch: &'a RecordBatch,
+    name: &str,
+) -> Result<&'a UInt64Array> {
     batch
         .column_by_name(name)
         .and_then(|c| c.as_any().downcast_ref::<UInt64Array>())
         .with_context(|| format!("no UInt64 column {name}"))
+}
+
+/// Writes a small cube of the release of `date` to `dir`, for the
+/// tests of the modules that read cubes.
+#[cfg(test)]
+pub(in crate::pipeline) fn write_test_cube(dir: &Path, date: &str) -> Result<PathBuf> {
+    let mut cube = Cube::new();
+    let cell = Cell {
+        atp: breakdown::Counts {
+            features: 3,
+            ..Default::default()
+        },
+        rows: 3,
+        same: 2,
+        missing_in_osm: 1,
+        ..Default::default()
+    };
+    let key = Key {
+        country: Some(Country::SWITZERLAND),
+        class: id_presets::Class::Food,
+        wikidata_id: None,
+    };
+    cube.insert(("a".into(), key), cell);
+    let release = Release {
+        date: date.into(),
+        atp_run: date.into(),
+        planet: date.into(),
+        pipeline_version: "0.10.2".into(),
+    };
+    let out = dir.join(format!("cube-{}.parquet", date.replace('-', "")));
+    write(&cube, &release, &out)?;
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -683,6 +741,8 @@ mod tests {
         assert_eq!(get("osmdiffs:atp_run_date").as_deref(), Some("2026-12-27"));
         assert_eq!(get("osmdiffs:planet_date").as_deref(), Some("2026-12-28"));
         assert_eq!(get("osmdiffs:pipeline_version").as_deref(), Some("0.10.2"));
+        assert_eq!(Release::from_metadata(&kv)?, release());
+        assert!(Release::from_metadata(&[]).is_err());
         assert_eq!(builder.metadata().num_row_groups(), 1);
         let batch = builder.build()?.next().expect("a batch")?;
         let strings = |name| {
