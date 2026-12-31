@@ -129,6 +129,60 @@ pub(crate) fn indian_streets(line: &str) -> Vec<IndianStreet<'_>> {
     found
 }
 
+/// Words that start an Indian village's name in a line, lowercase:
+/// `Village Kuthipara`, `Vill. Rampur`, `VPO Bungal` (*village and post
+/// office*). The name after them is the village.
+const VILLAGE_WORDS: &[&str] = &["village", "vill", "vpo"];
+
+/// The parts of the Indian one-line address `line` that may name a
+/// locality, a suburb or a village, as slices of the line, in the
+/// order they come: `Saket` in `IGNOU Road, Vishal Mega Mart, Saket,
+/// Delhi`, `Kuthipara` in `Village Kuthipara, Post Office Bagula`.
+/// A part is left out if it names a street ([indian_streets]) or a
+/// landmark, starts with a digit, a shop, plot or floor word, or `No`,
+/// ends in `Block` (`C Block, Anna Nagar`), or has fewer than three
+/// letters. A postcode at its end is dropped.
+/// The caller looks them up among OSM's places nearby, which most of
+/// these parts, such as `Hdfc Bank Ltd` or `Espee Tower`, aren't.
+pub(crate) fn indian_localities(line: &str) -> Vec<&str> {
+    line.split([',', ';', '|'])
+        .map(str::trim)
+        .filter(|p| !p.is_empty() && !starts_with_landmark(p))
+        .map(without_postcode)
+        .map(without_village_word)
+        .filter(|part| {
+            let letters = part.chars().filter(|c| c.is_alphabetic()).count();
+            let first = part
+                .split(|c: char| !c.is_alphanumeric())
+                .find(|w| !w.is_empty())
+                .unwrap_or("")
+                .to_lowercase();
+            letters >= 3
+                && !part.starts_with(|c: char| c.is_ascii_digit() || c == '#')
+                && !NOT_HOUSE_WORDS.contains(&first.as_str())
+                && !matches!(first.as_str(), "no" | "ground" | "first" | "floor" | "gf")
+                && !part.to_lowercase().contains("floor")
+                && last_word(part)
+                    .is_none_or(|w| !STREET_WORDS.contains(&w.as_str()) && w != "block")
+        })
+        .collect()
+}
+
+/// `part` without a word for a village in front ([VILLAGE_WORDS]):
+/// `Kuthipara` for `Village Kuthipara`, `Rampur` for `VILL.- RAMPUR`.
+fn without_village_word(part: &str) -> &str {
+    let word: String = part
+        .chars()
+        .take_while(|c| c.is_alphabetic())
+        .collect::<String>()
+        .to_lowercase();
+    if !VILLAGE_WORDS.contains(&word.as_str()) {
+        return part;
+    }
+    let rest = part[word.len()..].trim_start_matches(['.', '-', ':', ' ', '–']);
+    if rest.is_empty() { part } else { rest }
+}
+
 /// Whether `housenumber`, as a split gave it from an Indian line, is
 /// really the postcode, or a part of it: `682011` in `M.G.Road,
 /// Ernakulam - 682011`, `678 092` or a postcode cut short, as some
@@ -416,6 +470,37 @@ mod tests {
         assert!(found[0].needs_road);
         let found = indian_streets("Tilak Road, Ghatkopar East");
         assert!(!found[0].needs_road);
+    }
+
+    #[test]
+    fn test_indian_localities() {
+        assert_eq!(
+            indian_localities("IGNOU Road, Vishal Mega Mart, Saket, Delhi"),
+            ["Vishal Mega Mart", "Saket", "Delhi"]
+        );
+        assert_eq!(
+            indian_localities("Village Kuthipara, Post Office Bagula, Police Station Hanskhali"),
+            [
+                "Kuthipara",
+                "Post Office Bagula",
+                "Police Station Hanskhali"
+            ]
+        );
+        assert_eq!(indian_localities("C-6, Lohia Nagar"), ["Lohia Nagar"]);
+        assert_eq!(
+            indian_localities(
+                "Shop No 2, 85, Ground Floor, Near Bus Stand, Okhla Phase II - 110020"
+            ),
+            ["Okhla Phase II"]
+        );
+        assert_eq!(
+            indian_localities("VPO Bungal, Badhani Square"),
+            ["Bungal", "Badhani Square"]
+        );
+        // A block of a colony, not the colony.
+        assert_eq!(indian_localities("C Block, Anna Nagar"), ["Anna Nagar"]);
+        assert_eq!(without_village_word("VILL.- RAMPUR"), "RAMPUR");
+        assert_eq!(without_village_word("Villa Park"), "Villa Park");
     }
 
     #[test]

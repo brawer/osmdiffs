@@ -5880,3 +5880,64 @@ Of the 76,285 lines still without an address:
 - **313 name streets only after a landmark word**.
 - National and state highways by number (`NH 53`, `SH 17`) are left
   to the milestone and highway rules.
+
+### Localities and villages
+
+Most Indian lines that name no street name a locality or a village:
+`C-6, Lohia Nagar`, `Q-27, RAJOURI GARDEN, WEST DELHI`, `VILL. ROPAN,
+TEH. JAHAJPUR`. OSM India tags these addresses in several ways. Of
+the 479,393 features of the extract with an address key, 11,428 have
+`addr:suburb` (7,809 of them without `addr:street`) and 24,395
+`addr:place` (16,607 without a street, 11,382 without a house
+number), and many put the locality into `addr:street` itself.
+`addr:district` (193,282) and `addr:subdistrict` (37,691) are the
+revenue district and the taluk, larger units.
+
+So `indian_localities` takes the comma parts that aren't a street, a
+landmark, a number, a shop, plot or floor, or a block (`C Block`),
+without a postcode at the end and without `Village`, `Vill.` or `VPO`
+in front, and the lookup takes the first that OSM has nearby:
+
+- **A suburb, quarter or neighbourhood**, as the one name that fits
+  in the neighbourhood-name index, goes into `addr:suburb`. That
+  index has OSM's `place=suburb`, `quarter` and `neighbourhood`
+  nodes and areas, and the `addr:neighbourhood` and `addr:place` of
+  buildings.
+- **Otherwise a village or hamlet**, as the one name that fits among
+  the place nodes within about 2 km, goes into `addr:place`, but only
+  if the line has no street, since `addr:place` stands for one.
+- A name that a town or city within about 18 km also has, or that ATP
+  gives as `addr:city`, is the city, and is skipped. `place=locality`
+  is not in the place-name index, so landmarks mapped as localities
+  (`BOC Gate`) don't pass.
+
+Neither comes with a house number: a number before a locality
+(`C-6`, `D NO 9-2-42`) is mostly a door or plot in a colony, not a
+house on a street.
+
+Same runs as above, with the change on top:
+
+| | streets only | with localities |
+|---|---:|---:|
+| with an address found | 8,386 (9.9%) | 17,757 (21.0%) |
+| parsed fully | 1.2% | 1.7% |
+| parsed partly | 8.7% | 19.2% |
+| `addr:suburb` without a street | – | 6,285 |
+| `addr:suburb` with a street | – | 1,751 |
+| `addr:place` | – | 3,073 |
+
+No address is lost, and none changes its street or number. 9,358
+addresses are new, and the 1,751 with a street that gain `addr:suburb`
+had one before. Checked by hand, 39 of
+40 random `addr:suburb` without a street name a locality of the
+line's town (`Regal Square` is a square), and 29 of 30 random
+`addr:place` a village or locality. Matched against the 120,000 named
+place nodes of the extract, 4,872 of the `addr:suburb` without a
+street are a suburb, quarter or neighbourhood there and 67 a village;
+of the `addr:place`, 1,922 are a village or hamlet and 582 a suburb.
+Those 582 are suburbs that OSM maps only as a node with another name
+nearby, or areas whose name the index doesn't have, such as `Rohini`
+and `Dwarka` in Delhi or `Andheri East` in Mumbai; `addr:suburb` would
+fit them better. Where the matched OSM feature has an address at all,
+it mostly puts the locality into `addr:street` (90 of 498 for
+`addr:suburb`), so there is little to compare with.

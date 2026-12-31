@@ -175,7 +175,7 @@ use crate::matchers::address::{
     glued_house_number, same_scandinavian_street, scandinavian_street_key,
 };
 use crate::matchers::address::{has_hangul, korean_addresses};
-use crate::matchers::address::{indian_streets, is_indian_postcode};
+use crate::matchers::address::{indian_localities, indian_streets, is_indian_postcode};
 use crate::matchers::address::{
     romanian_house_number, romanian_street_core, romanian_street_type, romanian_street_types,
     split_romanian,
@@ -459,6 +459,14 @@ pub(super) struct Counts {
     indian_rest: AtomicU64,
     /// Of these, the ones with a house number too.
     indian_housenumber: AtomicU64,
+    /// Lines in India without a street that name a village that OSM
+    /// has nearby, which went into `addr:place`; see
+    /// [indian_localities].
+    indian_place: AtomicU64,
+    /// Lines in India that name a suburb, quarter or neighbourhood that
+    /// OSM has nearby, which went into `addr:suburb`, with a street or
+    /// without.
+    indian_suburb: AtomicU64,
     /// Of [Self::portuguese_rest], the lines in Portugal with a name
     /// before the street; see [later_streets].
     portuguese_after_name: AtomicU64,
@@ -905,6 +913,29 @@ impl<'a> Streets<'a> {
                 c.neighbourhood_unknown.fetch_add(1, Ordering::Relaxed);
             }
             None => {}
+        }
+        // `IGNOU Road, Vishal Mega Mart, Saket, Delhi`: a locality
+        // after the street, in India, as `addr:suburb`.
+        if in_country(atp, "IN")
+            && let Some(line) = line
+            && tags.iter().any(|(k, _)| k == "addr:street")
+            && !tags
+                .iter()
+                .any(|(k, _)| k == "addr:suburb" || k == "addr:place")
+        {
+            let suburb = indian_localities(line)
+                .into_iter()
+                .filter(|part| !used.iter().any(|u| overlaps(u, part)))
+                .find_map(|part| match self.find_indian_locality(atp, part)? {
+                    ("addr:suburb", name) => Some((part, name)),
+                    _ => None,
+                });
+            if let Some((part, name)) = suburb {
+                c.indian_suburb.fetch_add(1, Ordering::Relaxed);
+                used.push(part);
+                tags.push(("addr:suburb".to_string(), name));
+                tags.sort();
+            }
         }
         let ll = s2::latlng::LatLng::from(CellID(atp.s2_cell_id));
         let code = country(ll.lng.deg(), ll.lat.deg());
@@ -3967,7 +3998,71 @@ impl<'a> Streets<'a> {
             tags.push(("addr:street".to_string(), street.to_string()));
             return Some(Lookup::Found(tags));
         }
+        // `C-6, Lohia Nagar`, `Village Kuthipara, Post Office Bagula`:
+        // no street, but a locality, as `addr:suburb`, or a village, as
+        // `addr:place`, without a house number.
+        for part in indian_localities(line) {
+            if let Some((key, name)) = self.find_indian_locality(atp, part) {
+                let counter = if key == "addr:place" {
+                    &self.counts.indian_place
+                } else {
+                    &self.counts.indian_suburb
+                };
+                counter.fetch_add(1, Ordering::Relaxed);
+                used.push(part);
+                return Some(Lookup::Found(vec![(key.to_string(), name)]));
+            }
+        }
         None
+    }
+
+    /// The key and OSM name of the locality or village `written` that
+    /// `atp` in India lies in or near, for [indian_localities]: as
+    /// `addr:suburb`, the one name that fits in the neighbourhood-name
+    /// index nearby, which has OSM's suburbs, quarters and
+    /// neighbourhoods; or else as `addr:place`, the one village or
+    /// hamlet of the place-name index within about 2 km. `None` if none
+    /// or several fit, or if a town or city of that name lies within
+    /// about 18 km, since that is `addr:city`, or if ATP gives it as
+    /// `addr:city`.
+    fn find_indian_locality(&self, atp: &Place, written: &str) -> Option<(&'static str, String)> {
+        let key = match_key(written);
+        if key.is_empty() {
+            return None;
+        }
+        let atp_city = atp
+            .tags
+            .iter()
+            .any(|(k, v)| k == "addr:city" && match_key(v) == key);
+        if atp_city || self.place_at_level(atp, &key, PLACE_COARSE_LEVEL).is_some() {
+            return None;
+        }
+        match self.neighbourhood_place(atp, &key, |_| None) {
+            Some(found) => found.map(|name| ("addr:suburb", name)),
+            None => self
+                .place_at_level(atp, &key, PLACE_FINE_LEVEL)?
+                .map(|name| ("addr:place", name)),
+        }
+    }
+
+    /// Like [Self::place_node], but only among the places that the
+    /// place-name index keeps at `level`: towns and cities at
+    /// [PLACE_COARSE_LEVEL], villages, hamlets and suburbs at
+    /// [PLACE_FINE_LEVEL]. `None` if no name fits, `Some(None)` if
+    /// several do.
+    fn place_at_level(&self, atp: &Place, key: &str, level: u64) -> Option<Option<String>> {
+        let table = self.places.as_ref()?;
+        let at = CellID(atp.s2_cell_id).parent(level);
+        let mut cells = at.all_neighbors(level);
+        cells.push(at);
+        cells.sort_unstable_by_key(|c| c.0);
+        cells.dedup();
+        let mut names = cells
+            .iter()
+            .flat_map(|c| table.in_cell(c.0))
+            .filter(|c| c.match_name == key)
+            .map(|c| c.name);
+        unique_name(&mut names)
     }
 
     /// The address of `atp` from `line` as [split_portuguese] splits
@@ -5290,6 +5385,8 @@ impl<'a> Streets<'a> {
             portuguese_after_name = get(&c.portuguese_after_name),
             indian_rest = get(&c.indian_rest),
             indian_housenumber = get(&c.indian_housenumber),
+            indian_place = get(&c.indian_place),
+            indian_suburb = get(&c.indian_suburb),
             portuguese_street_number = get(&c.portuguese_street_number),
             portuguese_road = get(&c.portuguese_road),
             portuguese_other_type = get(&c.portuguese_other_type),
@@ -8264,6 +8361,48 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn test_india_localities() {
+        let dir = tempfile::tempdir().unwrap();
+        // Delhi.
+        let (lat, lng) = (28.65, 77.12);
+        let streets = Streets::new(
+            Some(table(dir.path(), &[(lat, lng, "Ring Road", "Ring Road")])),
+            Some(table_at(
+                dir.path(),
+                "neighbourhoods.table",
+                &[(lat, lng, "Rajouri Garden", "rajouri garden")],
+            )),
+        );
+        let lookup = |line: &str| {
+            streets.lookup(&place(
+                lat,
+                lng,
+                &[("addr:country", "IN"), ("addr:street_address", line)],
+            ))
+        };
+        assert_eq!(
+            lookup("Q-27, RAJOURI GARDEN, WEST DELHI"),
+            tags(&[("addr:suburb", "Rajouri Garden")])
+        );
+        assert_eq!(lookup("C Block, Shop 5, Unknown Nagar"), Lookup::Unsplit);
+        let address = |line: &str| {
+            streets
+                .address(
+                    &place(
+                        lat,
+                        lng,
+                        &[("addr:country", "IN"), ("addr:street_address", line)],
+                    ),
+                    None::<std::iter::Empty<(&str, &str)>>,
+                )
+                .map(|a| a.tags)
+        };
+        let found = address("17-A, Ring Road, Rajouri Garden").unwrap();
+        assert!(found.contains(&("addr:street".to_string(), "Ring Road".to_string())));
+        assert!(found.contains(&("addr:suburb".to_string(), "Rajouri Garden".to_string())));
     }
 
     #[test]
