@@ -141,18 +141,19 @@ use crate::matchers::address::{
     bare_units, block_number, buildings, canadian_unit_civic, compound_key, directions,
     district_start, estate_key, explicit_numbers, floors, floors_with, greek_key, greek_km_number,
     greek_road_key, greek_road_within, greek_street_parts, greek_street_within, hash_units,
-    highway, host_before_street, is_town_centre, japanese_key, later_streets, letter_before_street,
-    loose_key, mend_turkish_street, microdistrict_key, named_floors, neighbourhood_base,
-    neighbourhood_key, number_after_km, number_after_street_number, number_and_street, numbered,
-    numbered_road, only_directions, osm_house_number, osm_postcode, osm_unit,
-    portuguese_numbered_road, portuguese_ref_key, postcodes, ref_key, ref_keys, road_names,
-    same_french_street, same_greek_road, same_greek_street, same_microdistrict, second_number,
-    several_numbers, short_numbers, split_greek_line, split_greek_milestone, split_no_number,
-    split_portuguese, split_street_address, split_two_streets, street_base, street_before_tail,
-    street_number_head, street_side, street_without_number, tail_units, tidy_milestone,
-    turkish_neighbourhood, turkish_title_case, unit_labels, unit_tail, units, units_in_sequence,
-    unparsed, untyped_street, village_key, with_letter, without_city, without_lieu_dit,
-    without_particles, without_street_type, without_thousands_dot,
+    highway, host_before_street, icelandic_dative, icelandic_street_part, is_town_centre,
+    japanese_key, later_streets, letter_before_street, loose_key, mend_turkish_street,
+    microdistrict_key, named_floors, neighbourhood_base, neighbourhood_key, number_after_km,
+    number_after_street_number, number_and_street, numbered, numbered_road, only_directions,
+    osm_house_number, osm_postcode, osm_unit, portuguese_numbered_road, portuguese_ref_key,
+    postcodes, ref_key, ref_keys, road_names, same_french_street, same_greek_road,
+    same_greek_street, same_microdistrict, second_number, several_numbers, short_numbers,
+    split_greek_line, split_greek_milestone, split_no_number, split_portuguese,
+    split_street_address, split_two_streets, street_base, street_before_tail, street_number_head,
+    street_side, street_without_number, tail_units, tidy_milestone, turkish_neighbourhood,
+    turkish_title_case, unit_labels, unit_tail, units, units_in_sequence, unparsed, untyped_street,
+    village_key, with_letter, without_city, without_lieu_dit, without_particles,
+    without_street_type, without_thousands_dot,
 };
 use crate::matchers::address::{PostBoxFound, post_boxes};
 use crate::matchers::address::{
@@ -532,6 +533,9 @@ pub(super) struct Counts {
     /// `Aslak Boltsgt.` for `Aslak Bolts gate`; see
     /// [Streets::find_scandinavian_street].
     scandinavian_spelling: AtomicU64,
+    /// Streets found in Iceland in the dative case, as in `Kringlunni
+    /// 4-12` for `Kringlan`; see [icelandic_dative].
+    icelandic_dative: AtomicU64,
     /// Found outside Czechia and Slovakia with initials or words cut
     /// short; see [Streets::find_shortened_street].
     shortened: AtomicU64,
@@ -2830,6 +2834,10 @@ impl<'a> Streets<'a> {
                 found => return found,
             }
         }
+        match self.find_icelandic(atp, street) {
+            Err(Lookup::NoStreet) => {}
+            found => return found,
+        }
         // `Петко Каравелов` for `ул. Петко Каравелов`: OSM Bulgaria
         // names streets without `ул.`, but keeps `бул.` and the like.
         if let Some(name) = without_bulgarian_street_type(street)
@@ -2842,6 +2850,36 @@ impl<'a> Streets<'a> {
                     .fetch_add(1, Ordering::Relaxed);
             }
             return found;
+        }
+        Err(Lookup::NoStreet)
+    }
+
+    /// The OSM name of the one street near `atp` in Iceland that
+    /// `street` names in the dative case, as many Icelandic addresses
+    /// do: `Kringlan` for `Kringlunni`, `Bjarkargata` for `Bjarkargötu`,
+    /// `Sævarhöfði` for `Saevarhofda`; see [icelandic_dative]. First
+    /// among the roads, then among OSM's addresses. See "Iceland" in
+    /// `docs/notes/2026-12-11-address-formats.md`.
+    fn find_icelandic(&self, atp: &Place, street: &str) -> Result<&'a str, Lookup> {
+        if !in_iceland(atp) {
+            return Err(Lookup::NoStreet);
+        }
+        let cell = CellID(atp.s2_cell_id);
+        let same = |name: &str| icelandic_dative(street, name);
+        for (table, addresses) in [
+            (self.table.as_ref(), self.addr_streets.as_ref()),
+            (self.addr_streets.as_ref(), None),
+        ] {
+            let Some(table) = table else { continue };
+            match Self::find_in(table, cell, same, addresses) {
+                Err(Lookup::NoStreet) => {}
+                found => {
+                    if found.is_ok() {
+                        self.counts.icelandic_dative.fetch_add(1, Ordering::Relaxed);
+                    }
+                    return found;
+                }
+            }
         }
         Err(Lookup::NoStreet)
     }
@@ -4576,6 +4614,7 @@ impl<'a> Streets<'a> {
             nordic_no_number = get(&c.nordic_no_number),
             estonian_untyped = get(&c.estonian_untyped),
             scandinavian_spelling = get(&c.scandinavian_spelling),
+            icelandic_dative = get(&c.icelandic_dative),
             shortened = get(&c.shortened),
             czech_other_number = get(&c.czech_other_number),
             czech_number_ambiguous = get(&c.czech_number_ambiguous),
@@ -4823,6 +4862,13 @@ fn split(atp: &Place) -> Result<(Parts<'_>, Option<&str>), Lookup> {
     {
         return Ok((Parts::Street(street, housenumber), Some(line)));
     }
+    // `Hunabraut 2, Blonduos, 540`, which would otherwise split as the
+    // street `Blonduos` and the house number `540`, the postcode.
+    if in_iceland(atp)
+        && let Some((street, housenumber)) = icelandic_street_part(line)
+    {
+        return Ok((Parts::Street(street, housenumber), Some(line)));
+    }
     // `ESTR REGIONAL 222, 151`, which would otherwise split as the
     // street `ESTR REGIONAL` and the house number `222`.
     if in_country(atp, "PT")
@@ -4980,6 +5026,15 @@ fn greek_rules(atp: &Place) -> bool {
 /// else by its location.
 fn in_brazil_or_portugal(atp: &Place) -> bool {
     in_country(atp, "BR") || in_country(atp, "PT")
+}
+
+/// Whether `atp` is in Iceland, by its `addr:country` or by its
+/// location, whatever its `addr:country` says: Iceland is an island,
+/// and some spiders give its places another country, as
+/// `insta_volt_gb` gives `GB`.
+fn in_iceland(atp: &Place) -> bool {
+    let ll = s2::latlng::LatLng::from(CellID(atp.s2_cell_id));
+    in_country(atp, "IS") || country(ll.lng.deg(), ll.lat.deg()).is_some_and(|c| c.code() == "IS")
 }
 
 /// Whether `atp` is in Finland, by `addr:country` or else by its
@@ -7418,6 +7473,53 @@ mod tests {
             streets.counts.scandinavian_spelling.load(Ordering::Relaxed),
             7
         );
+    }
+
+    #[test]
+    fn test_iceland() {
+        let dir = tempfile::tempdir().unwrap();
+        // Reykjavík.
+        let (lat, lng) = (64.13, -21.89);
+        let streets = Streets::new(
+            Some(table(
+                dir.path(),
+                &[
+                    (lat, lng, "Kringlan", "Kringlan"),
+                    (lat, lng, "Bjarkargata", "Bjarkargata"),
+                    (lat, lng, "Sævarhöfði", "Sævarhöfði"),
+                    (lat, lng, "Hallgrímstorg", "Hallgrímstorg"),
+                ],
+            )),
+            None,
+        );
+        let address = |country: &str, line: &str| {
+            streets
+                .address(
+                    &place(lat, lng, &[("addr:country", country), ("addr:full", line)]),
+                    None::<std::iter::Empty<_>>,
+                )
+                .map(|a| a.tags)
+        };
+        let found = |street: &str, number: &str| {
+            Some(vec![
+                ("addr:housenumber".to_string(), number.to_string()),
+                ("addr:street".to_string(), street.to_string()),
+            ])
+        };
+        assert_eq!(address("IS", "Kringlunni 4-12"), found("Kringlan", "4-12"));
+        assert_eq!(address("IS", "Bjarkargötu 4"), found("Bjarkargata", "4"));
+        assert_eq!(address("IS", "Saevarhofda 2"), found("Sævarhöfði", "2"));
+        // `insta_volt_gb` gives `GB` for its places in Iceland.
+        assert_eq!(
+            address("GB", "Hallgrímstorg 1, Reykjavík, 101"),
+            Some(vec![
+                ("addr:housenumber".to_string(), "1".to_string()),
+                ("addr:postcode".to_string(), "101".to_string()),
+                ("addr:street".to_string(), "Hallgrímstorg".to_string()),
+            ])
+        );
+        assert!(address("IS", "Kringlunni 4-12, 103 Reykjavík").is_some());
+        assert_eq!(streets.counts.icelandic_dative.load(Ordering::Relaxed), 4);
     }
 
     #[test]
