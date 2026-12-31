@@ -151,6 +151,13 @@ pub(crate) fn split_street_address(line: &str) -> SplitAddress<'_> {
     {
         line = rest.trim_end();
     }
+    // `UL. ZIEMOWITA 75 .`, as Żabka writes many of its addresses in
+    // Poland.
+    if let Some(rest) = line.strip_suffix('.')
+        && rest.ends_with(char::is_whitespace)
+    {
+        line = rest.trim_end();
+    }
     // `SS 16 KM 309+314`, `N-630, Km 177`; see [super::milestone].
     if let Some((road, km)) = super::milestone::split_milestone(line) {
         return SplitAddress::Milestone {
@@ -617,12 +624,63 @@ fn unit_end(s: &str) -> Option<usize> {
     {
         return is_unit_number(number).then_some(first.len());
     }
-    if first != "#" && !UNIT_WORDS.contains(&first.trim_end_matches('.').to_lowercase().as_str()) {
+    // `lok.65`, the Polish *lokal* with its number glued to it.
+    if let Some(number) = first
+        .get(..4)
+        .filter(|w| w.eq_ignore_ascii_case("lok."))
+        .map(|_| &first[4..])
+        && !number.is_empty()
+    {
+        return is_unit_number(number).then_some(first.len());
+    }
+    let word = first.trim_end_matches('.').to_lowercase();
+    if first != "#" && !UNIT_WORDS.contains(&word.as_str()) {
         return None;
     }
-    let (at, number) = words.next()?;
+    let (mut at, mut number) = words.next()?;
+    // `lok. użytk. 1`, `lok. uż. 1`: a *lokal użytkowy*, a commercial
+    // unit, in Poland.
+    if matches!(word.as_str(), "lok" | "lokal")
+        && POLISH_UNIT_KINDS.contains(&number.trim_end_matches('.').to_lowercase().as_str())
+    {
+        (at, number) = words.next()?;
+    }
     is_unit_number(number).then_some(at + number.len())
 }
+
+/// Where the word of a Polish unit starts in `s`, after its first
+/// word: `lok.`, or `lok` or `lokal` before a number, as in `UL.
+/// STAROWIEJSKA 93 LOK 2 I` and `UL. TRAMWAJOWA 7 LOK. U.`, where the
+/// unit's number follows, but not the `Lok` of `Sushant Lok Phase 1`
+/// in India or the `Lokal` of `V Central Lokal Mall`.
+fn polish_unit_at(s: &str) -> Option<usize> {
+    let words: Vec<(usize, &str)> = words_at(s).collect();
+    words.iter().enumerate().skip(1).find_map(|(i, &(at, w))| {
+        let w = w.to_lowercase();
+        let next_digit = words.get(i + 1).is_some_and(|(_, n)| has_digit(n));
+        (w.starts_with("lok.") || (matches!(w.as_str(), "lok" | "lokal") && next_digit))
+            .then_some(at)
+    })
+}
+
+/// Whether `s` has the word of a Polish unit; see [polish_unit_at].
+fn has_polish_unit(s: &str) -> bool {
+    polish_unit_at(s).is_some()
+}
+
+/// Words after the Polish `lok.` (*lokal*) that say what kind of unit
+/// it is, before its number: `lok. użytk. 1`, `lok. uż. 1`, `lok.
+/// usł. 2`. Lowercase, without a trailing dot.
+const POLISH_UNIT_KINDS: &[&str] = &[
+    "uż",
+    "użyt",
+    "użytk",
+    "użytkowy",
+    "użytkowe",
+    "usł",
+    "usługowy",
+    "usługowe",
+];
 
 /// `s` without units and floors at its start: `Unit 5 123 Main St`
 /// becomes `123 Main St`.
@@ -877,6 +935,14 @@ fn split_segment(seg: &str) -> Option<(&str, &str)> {
     if cut.len() < seg.len() {
         return split_segment(cut);
     }
+    // `Jana Kazimierza 11 lok. LU 6`, `UL. RYNEK 27 lok. niem. 1`: a
+    // Polish unit whose number has a word before it.
+    if let Some(at) = polish_unit_at(seg) {
+        let cut = seg[..at].trim_end_matches(|c: char| c.is_whitespace() || c == ',');
+        if has_letter(cut) && has_digit(cut) {
+            return split_segment(cut);
+        }
+    }
     None
 }
 
@@ -1130,7 +1196,10 @@ fn number_last(seg: &str) -> Option<(&str, &str)> {
         && !year
         && !street.ends_with(|c: char| c.is_ascii_digit() || c == '#')
         && !NOT_HOUSE_NUMBER_WORDS.contains(&last_word.as_str())
-        && !UNIT_WORDS.contains(&last_word.as_str());
+        && !UNIT_WORDS.contains(&last_word.as_str())
+        && !POLISH_UNIT_KINDS.contains(&last_word.as_str())
+        // `UL. STAROWIEJSKA 93 LOK 2 I 1`: the number of a Polish unit.
+        && !has_polish_unit(street);
     ok.then_some((street, &seg[at..]))
 }
 
@@ -1519,6 +1588,32 @@ mod tests {
         assert_eq!(split("Unit 5 123 Main St"), Some(("Main St", "123")));
         assert_eq!(split("Sikorskiego 8A Lok. 1"), Some(("Sikorskiego", "8A")));
         assert_eq!(split("ul. Długa 12 lok. U1"), Some(("ul. Długa", "12")));
+        assert_eq!(split("Grochowska 304 lok.65"), Some(("Grochowska", "304")));
+        assert_eq!(
+            split("Ul. Karłowicza 14 lok. użytk. 1 ."),
+            Some(("Ul. Karłowicza", "14"))
+        );
+        assert_eq!(
+            split("Kunickiego 55 lok. uż. 1"),
+            Some(("Kunickiego", "55"))
+        );
+        assert_eq!(split("UL. ZIEMOWITA 75 ."), Some(("UL. ZIEMOWITA", "75")));
+        assert_eq!(
+            split("UL. STAROWIEJSKA 93 LOK 2 I 1 ."),
+            Some(("UL. STAROWIEJSKA", "93"))
+        );
+        assert_eq!(
+            split("UL. TRAMWAJOWA 7 LOK. U.3 ."),
+            Some(("UL. TRAMWAJOWA", "7"))
+        );
+        assert_eq!(
+            split("Jana Kazimierza 11 lok. LU 6"),
+            Some(("Jana Kazimierza", "11"))
+        );
+        assert_eq!(
+            split("UL. RYNEK 27 lok. niem. 1"),
+            Some(("UL. RYNEK", "27"))
+        );
         assert_eq!(split("Level 2, 123 George St"), Some(("George St", "123")));
         assert_eq!(
             split("Av. Pascual Orozco 912 Int 6, Parques de San Felipe"),

@@ -160,8 +160,8 @@ use crate::matchers::address::{
 };
 use crate::matchers::address::{
     HUNGARIAN_EXTRA_WORDS, czech_numbers, hungarian_tails, number_then_village,
-    other_hungarian_type, same_czech_street, same_hungarian_street, same_hungarian_type,
-    strip_conscription_marker,
+    other_hungarian_type, polish_flat, polish_postcode, polish_street_head, same_czech_street,
+    same_hungarian_street, same_hungarian_type, same_polish_street, strip_conscription_marker,
 };
 use crate::matchers::address::{PostBoxFound, post_boxes};
 use crate::matchers::address::{
@@ -535,6 +535,17 @@ pub(super) struct Counts {
     /// Found in Czechia or Slovakia with or without `ul.` or a title,
     /// or with initials; see [Streets::find_czech_street].
     czech_street: AtomicU64,
+    /// Streets found in Poland with or without a street type, titles
+    /// or first names; see [Streets::find_polish_street].
+    polish_street: AtomicU64,
+    /// Polish house numbers with a flat after a slash; see [polish_flat].
+    polish_flat: AtomicU64,
+    /// Polish postcodes where a house number would be; see
+    /// [polish_postcode].
+    polish_postcode: AtomicU64,
+    /// Polish lines with the town after the house number; see
+    /// [Streets::lookup_polish_head].
+    polish_head: AtomicU64,
     /// Found in Czechia or Slovakia once the first parts of the line,
     /// such as `Praha 10, Záběhlice`, were left out.
     czech_tail: AtomicU64,
@@ -909,6 +920,15 @@ impl<'a> Streets<'a> {
             civic_unit = Some(unit.to_string());
             *hn = number.to_string();
         }
+        // `20/4`: flat 4 in house 20, in Poland; see [polish_flat].
+        if code == "PL"
+            && let Some((_, hn)) = tags.iter_mut().find(|(k, _)| k == "addr:housenumber")
+            && let Some((number, flat)) = polish_flat(hn)
+        {
+            c.polish_flat.fetch_add(1, Ordering::Relaxed);
+            civic_unit = Some(flat.to_string());
+            *hn = number.to_string();
+        }
         // `Top 16A`: in Austria, the door, as `addr:door` with only its
         // number; see [austrian_doors]. ATP's own `addr:door`, or an
         // `addr:unit` that is a door (`Top 3`), wins, and a door of the
@@ -1131,8 +1151,8 @@ impl<'a> Streets<'a> {
             tags.push(("addr:unit".to_string(), osm_unit(v)));
             tags.sort();
         }
-        // The unit in front of a Canadian house number, unless ATP or
-        // the line names units already.
+        // The unit in front of a Canadian house number, or after a
+        // Polish one, unless ATP or the line names units already.
         if let Some(unit) = civic_unit
             && !tags.iter().any(|(k, _)| k == "addr:unit")
         {
@@ -1663,6 +1683,10 @@ impl<'a> Streets<'a> {
                 if let Some(found) = self.lookup_benelux(atp, one_line(atp), used) {
                     return (found, one_line(atp), Vec::new());
                 }
+                // `Legnicka 49 Chorzów`
+                if let Some(found) = self.lookup_polish_head(atp, one_line(atp), used) {
+                    return (found, one_line(atp), Vec::new());
+                }
                 // `McDonald's 116 Boulevard Victor Bordier`
                 if let Some(found) = self.lookup_french_rest(atp, one_line(atp), used) {
                     return (found, one_line(atp), Vec::new());
@@ -1780,6 +1804,12 @@ impl<'a> Streets<'a> {
         }
         if !matches!(lookup, Lookup::Found(_)) {
             used.clear();
+            if let Some(found) = self.lookup_polish_head(atp, line, used) {
+                lookup = found;
+            }
+        }
+        if !matches!(lookup, Lookup::Found(_)) {
+            used.clear();
             if let Some(found) = self.lookup_french_rest(atp, line, used) {
                 lookup = found;
             }
@@ -1846,6 +1876,31 @@ impl<'a> Streets<'a> {
         }
         used.clear();
         None
+    }
+
+    /// The address of `atp` in Poland from a line that gives the town
+    /// after the house number, without a comma, as
+    /// [polish_street_head] splits it: `Legnicka 49 Chorzów`. The town
+    /// stays unparsed. `None` if no street is found, with `used` left
+    /// empty.
+    fn lookup_polish_head<'p>(
+        &self,
+        atp: &Place,
+        line: Option<&'p str>,
+        used: &mut Vec<&'p str>,
+    ) -> Option<Lookup> {
+        let (street, housenumber) = polish_street_head(line?)?;
+        if !in_country(atp, "PL") {
+            return None;
+        }
+        let lookup = self.lookup_parts(atp, Parts::Street(street, housenumber), used);
+        if matches!(lookup, Lookup::Found(_)) {
+            self.counts.polish_head.fetch_add(1, Ordering::Relaxed);
+            Some(lookup)
+        } else {
+            used.clear();
+            None
+        }
     }
 
     /// The address of `atp` in Germany, Austria, Switzerland or
@@ -2245,6 +2300,12 @@ impl<'a> Streets<'a> {
                 return lookup;
             }
         };
+        // `Nakomiady b/n, Nakomiady 11-400`: a Polish postcode, not a
+        // house number.
+        if polish_postcode(housenumber) && in_country(atp, "PL") {
+            self.counts.polish_postcode.fetch_add(1, Ordering::Relaxed);
+            return Lookup::NoStreet;
+        }
         // Only for a plain street and house number: at a corner, the
         // other street may be on another side of the same name.
         let find = |street: &str| match self.find_street(atp, street) {
@@ -2292,6 +2353,10 @@ impl<'a> Streets<'a> {
         // `Burg. Keyzerweg` for `Burgemeester Keijzerweg`.
         if matches!(found, Err(Lookup::NoStreet)) && in_benelux(atp) {
             found = self.find_benelux_street(atp, street);
+        }
+        // `Sienkiewicza` for `Henryka Sienkiewicza`.
+        if matches!(found, Err(Lookup::NoStreet)) && in_country(atp, "PL") {
+            found = self.find_polish_street(atp, street);
         }
         // `Weblingergürtel` for `Weblinger Gürtel`.
         if matches!(found, Err(Lookup::NoStreet)) && in_german_speaking_country(atp) {
@@ -3397,6 +3462,38 @@ impl<'a> Streets<'a> {
             match Self::find_in(table, cell, same, None) {
                 Ok(name) => {
                     self.counts.hungarian_type.fetch_add(1, Ordering::Relaxed);
+                    return Ok(name);
+                }
+                Err(Lookup::Ambiguous) => result = Err(Lookup::Ambiguous),
+                Err(_) => {}
+            }
+        }
+        result
+    }
+
+    /// The OSM name of the one street near `atp` in Poland that
+    /// `street` names with or without a street type, titles or first
+    /// names, or with words cut short; see [same_polish_street]. Since
+    /// `Sienkiewicza` may stand for `Henryka Sienkiewicza` or another
+    /// street of that surname, only if just one street nearby fits.
+    /// First among the roads, then among OSM's addresses.
+    fn find_polish_street(&self, atp: &Place, street: &str) -> Result<&'a str, Lookup> {
+        // `Mrągowo` of `Os. Nikutowo b/n, Mrągowo 11-700` is the town,
+        // not `Tor "MSM" Mrągowo`.
+        let city = atp.tags.iter().find(|(k, _)| k == "addr:city");
+        if city.is_some_and(|(_, city)| match_key(city) == match_key(street)) {
+            return Err(Lookup::NoStreet);
+        }
+        let cell = CellID(atp.s2_cell_id);
+        let same = |name: &str| same_polish_street(street, name);
+        let mut result = Err(Lookup::NoStreet);
+        for table in [self.table.as_ref(), self.addr_streets.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            match Self::find_in(table, cell, same, None) {
+                Ok(name) => {
+                    self.counts.polish_street.fetch_add(1, Ordering::Relaxed);
                     return Ok(name);
                 }
                 Err(Lookup::Ambiguous) => result = Err(Lookup::Ambiguous),
@@ -5063,6 +5160,10 @@ impl<'a> Streets<'a> {
             czech_place = get(&c.czech_place),
             czech_numbers = get(&c.czech_numbers),
             czech_street = get(&c.czech_street),
+            polish_street = get(&c.polish_street),
+            polish_flat = get(&c.polish_flat),
+            polish_postcode = get(&c.polish_postcode),
+            polish_head = get(&c.polish_head),
             czech_tail = get(&c.czech_tail),
             hungarian_street = get(&c.hungarian_street),
             hungarian_type = get(&c.hungarian_type),
@@ -5550,8 +5651,9 @@ fn in_us_or_canada(atp: &Place) -> bool {
 }
 
 /// Whether `name` says that it is a street, by a German street type at
-/// its end (`Fabrikstrasse`, `Am Mühlweg`) or a French or Italian one
-/// at its start (`Rue du Lac`, `Via Cantonale`). Some of OSM's
+/// its end (`Fabrikstrasse`, `Am Mühlweg`) or a French, Italian or
+/// Polish one at its start (`Rue du Lac`, `Via Cantonale`, `ul.
+/// Polna`). Some of OSM's
 /// addresses put such a street into `addr:place`, but a village isn't
 /// called that.
 fn names_a_street(name: &str) -> bool {
@@ -5580,6 +5682,17 @@ fn names_a_street(name: &str) -> bool {
         "square ",
         "cours ",
         "passage ",
+        // Polish; `ul.` also without a space, as in `ul.Polna`.
+        "ul.",
+        "ulica ",
+        "al. ",
+        "aleja ",
+        "aleje ",
+        "pl. ",
+        "plac ",
+        "os. ",
+        "osiedle ",
+        "rondo ",
     ];
     let name = name.trim().to_lowercase();
     ENDS.iter().any(|e| name.ends_with(e)) || STARTS.iter().any(|s| name.starts_with(s))
@@ -5625,13 +5738,13 @@ fn unique_name(names: &mut dyn Iterator<Item = &str>) -> Option<Option<String>> 
 /// Whether `atp` lies in a country where villages often number their
 /// houses without streets, and OSM tags these addresses with
 /// `addr:place` instead of `addr:street`: Austria, Germany, Switzerland
-/// and Liechtenstein, and France for its lieux-dits. See "Germany,
+/// and Liechtenstein, Poland, and France for its lieux-dits. See "Germany,
 /// Austria and Switzerland" and "France" in
 /// `docs/notes/2026-12-11-address-formats.md`.
 fn numbers_houses_by_place(atp: &Place) -> bool {
     let ll = s2::latlng::LatLng::from(CellID(atp.s2_cell_id));
     country(ll.lng.deg(), ll.lat.deg())
-        .is_some_and(|c| matches!(c.code(), "AT" | "DE" | "CH" | "LI" | "FR"))
+        .is_some_and(|c| matches!(c.code(), "AT" | "DE" | "CH" | "LI" | "FR" | "PL"))
 }
 
 /// Whether `atp` lies in Germany, Austria, Switzerland or
@@ -7801,6 +7914,94 @@ mod tests {
         assert_eq!(c.czech_place.load(Ordering::Relaxed), 4);
         assert_eq!(c.czech_numbers.load(Ordering::Relaxed), 2);
         assert_eq!(c.czech_tail.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn test_poland() {
+        let dir = tempfile::tempdir().unwrap();
+        // Kraków, and Kamionka Wielka, a village whose houses OSM
+        // numbers by `addr:place`.
+        let (lat, lng) = (50.06, 19.94);
+        let (vlat, vlng) = (49.59, 20.79);
+        let streets = Streets::new(
+            Some(table(
+                dir.path(),
+                &[
+                    (lat, lng, "Henryka Sienkiewicza", "Henryka Sienkiewicza"),
+                    (lat, lng, "Aleja Wojska Polskiego", "Aleja Wojska Polskiego"),
+                    (lat, lng, "Konstytucji 3 Maja", "Konstytucji 3 Maja"),
+                    (lat, lng, "Adama Mickiewicza", "Adama Mickiewicza"),
+                    (
+                        lat,
+                        lng,
+                        "Aleja Adama Mickiewicza",
+                        "Aleja Adama Mickiewicza",
+                    ),
+                    (lat, lng, "Floriańska", "Floriańska"),
+                ],
+            )),
+            Some(table_at(
+                dir.path(),
+                "neighbourhoods.table",
+                &[(vlat, vlng, "Kamionka Wielka", "kamionka wielka")],
+            )),
+        );
+        let lookup = |lat, lng, line: &str| {
+            streets.lookup(&place(
+                lat,
+                lng,
+                &[("addr:country", "PL"), ("addr:street_address", line)],
+            ))
+        };
+        let street = |street: &str, number: &str| {
+            tags(&[("addr:housenumber", number), ("addr:street", street)])
+        };
+        assert_eq!(
+            lookup(lat, lng, "ul. Sienkiewicza 14"),
+            street("Henryka Sienkiewicza", "14")
+        );
+        assert_eq!(
+            lookup(lat, lng, "Wojska Polskiego 86"),
+            street("Aleja Wojska Polskiego", "86")
+        );
+        assert_eq!(
+            lookup(lat, lng, "ul. 3-go Maja 4"),
+            street("Konstytucji 3 Maja", "4")
+        );
+        assert_eq!(
+            lookup(vlat, vlng, "Kamionka Wielka 714"),
+            tags(&[
+                ("addr:housenumber", "714"),
+                ("addr:place", "Kamionka Wielka")
+            ])
+        );
+        // `Mickiewicza` may be either street.
+        assert_eq!(lookup(lat, lng, "ul. Mickiewicza 1"), Lookup::Ambiguous);
+        // A postcode is no house number.
+        assert_eq!(
+            lookup(vlat, vlng, "Kamionka Wielka b/n, Kamionka Wielka 33-334"),
+            Lookup::NoStreet
+        );
+        // Flat 4 in house 20, but a house on two lots.
+        let address = |line: &str| {
+            let p = place(
+                lat,
+                lng,
+                &[("addr:country", "PL"), ("addr:street_address", line)],
+            );
+            streets
+                .address(&p, None::<std::iter::Empty<(&str, &str)>>)
+                .map(|a| a.tags)
+        };
+        let has = |line: &str, key: &str, value: &str| {
+            address(line).is_some_and(|t| t.iter().any(|(k, v)| k == key && v == value))
+        };
+        assert!(has("Floriańska 20/4", "addr:housenumber", "20"));
+        assert!(has("Floriańska 20/4", "addr:unit", "4"));
+        assert!(has("Floriańska 48/50", "addr:housenumber", "48/50"));
+        let c = &streets.counts;
+        assert_eq!(c.polish_street.load(Ordering::Relaxed), 3);
+        assert_eq!(c.polish_postcode.load(Ordering::Relaxed), 1);
     }
 
     #[test]
