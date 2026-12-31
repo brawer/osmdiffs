@@ -175,6 +175,7 @@ use crate::matchers::address::{
     glued_house_number, same_scandinavian_street, scandinavian_street_key,
 };
 use crate::matchers::address::{has_hangul, korean_addresses};
+use crate::matchers::address::{indian_streets, is_indian_postcode};
 use crate::matchers::address::{
     romanian_house_number, romanian_street_core, romanian_street_type, romanian_street_types,
     split_romanian,
@@ -453,6 +454,11 @@ pub(super) struct Counts {
     /// Two house numbers in Brazil and Portugal, given as a range or
     /// both; see [second_number].
     portuguese_several: AtomicU64,
+    /// Lines in India whose street only the Indian rule finds, among
+    /// shops, landmarks and localities; see [indian_streets].
+    indian_rest: AtomicU64,
+    /// Of these, the ones with a house number too.
+    indian_housenumber: AtomicU64,
     /// Of [Self::portuguese_rest], the lines in Portugal with a name
     /// before the street; see [later_streets].
     portuguese_after_name: AtomicU64,
@@ -1714,6 +1720,12 @@ impl<'a> Streets<'a> {
                 {
                     return (found, Some(line), Vec::new());
                 }
+                // `Shop No. 1, Espee Tower, Dattapada Road, Borivali East`
+                if let Some(line) = one_line(atp)
+                    && let Some(found) = self.lookup_indian_rest(atp, line, used)
+                {
+                    return (found, Some(line), Vec::new());
+                }
                 return (lookup, None, Vec::new());
             }
         };
@@ -1836,6 +1848,16 @@ impl<'a> Streets<'a> {
         if matches!(lookup, Lookup::NoStreet | Lookup::Unsplit | Lookup::Corner) {
             used.clear();
             if let Some(found) = self.lookup_portuguese_rest(atp, line, used) {
+                lookup = found;
+            }
+        }
+        if let (
+            Lookup::NoStreet | Lookup::Unsplit | Lookup::Corner | Lookup::Ambiguous,
+            Some(line),
+        ) = (&lookup, line)
+        {
+            used.clear();
+            if let Some(found) = self.lookup_indian_rest(atp, line, used) {
                 lookup = found;
             }
         }
@@ -3904,6 +3926,50 @@ impl<'a> Streets<'a> {
         None
     }
 
+    /// The address of `atp` in India from the first street of `line`,
+    /// by [indian_streets], that OSM has nearby, with its house number
+    /// if the line gives one. A street written `16th Main` or `2nd
+    /// Cross` is also looked for as `16th Main Road`. `None` outside
+    /// India, or if no street is found, with `used` left empty.
+    fn lookup_indian_rest<'p>(
+        &self,
+        atp: &Place,
+        line: &'p str,
+        used: &mut Vec<&'p str>,
+    ) -> Option<Lookup> {
+        if !in_country(atp, "IN") {
+            return None;
+        }
+        for candidate in indian_streets(line) {
+            let found = self.find_street(atp, candidate.street).or_else(|err| {
+                if candidate.needs_road {
+                    self.find_street(atp, &format!("{} Road", candidate.street))
+                } else {
+                    Err(err)
+                }
+            });
+            let Ok(street) = found else {
+                continue;
+            };
+            self.counts.indian_rest.fetch_add(1, Ordering::Relaxed);
+            used.push(candidate.street);
+            let mut tags = Vec::new();
+            if let Some(housenumber) = candidate.housenumber {
+                self.counts
+                    .indian_housenumber
+                    .fetch_add(1, Ordering::Relaxed);
+                used.push(housenumber);
+                tags.push((
+                    "addr:housenumber".to_string(),
+                    osm_housenumber(atp, housenumber),
+                ));
+            }
+            tags.push(("addr:street".to_string(), street.to_string()));
+            return Some(Lookup::Found(tags));
+        }
+        None
+    }
+
     /// The address of `atp` from `line` as [split_portuguese] splits
     /// it, for [Self::lookup_portuguese_rest]. Without a street type,
     /// only in Brazil. `None` if no street is found, with `used` left
@@ -5222,6 +5288,8 @@ impl<'a> Streets<'a> {
             romanian_other_type = get(&c.romanian_other_type),
             portuguese_several = get(&c.portuguese_several),
             portuguese_after_name = get(&c.portuguese_after_name),
+            indian_rest = get(&c.indian_rest),
+            indian_housenumber = get(&c.indian_housenumber),
             portuguese_street_number = get(&c.portuguese_street_number),
             portuguese_road = get(&c.portuguese_road),
             portuguese_other_type = get(&c.portuguese_other_type),
@@ -5559,6 +5627,14 @@ fn split(atp: &Place) -> Result<(Parts<'_>, Option<&str>), Lookup> {
         return Ok((Parts::Street(street, housenumber), Some(line)));
     }
     let mut parts = split_line(line)?;
+    // `M.G.Road, Ernakulam - 682011`, which would otherwise split as
+    // the street `Ernakulam` and the house number `682011`.
+    if let Parts::Street(_, housenumber) = parts
+        && in_country(atp, "IN")
+        && is_indian_postcode(line, housenumber)
+    {
+        return Err(Lookup::Unsplit);
+    }
     // `RODOVIA BR 101 KM 116, N. 3200`
     if let Parts::Milestone(_, km, false, housenumber @ None, _) = &mut parts
         && in_brazil_or_portugal(atp)
@@ -8104,6 +8180,90 @@ mod tests {
         let c = &streets.counts;
         assert_eq!(c.polish_street.load(Ordering::Relaxed), 3);
         assert_eq!(c.polish_postcode.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn test_india() {
+        let dir = tempfile::tempdir().unwrap();
+        // Mumbai.
+        let (lat, lng) = (19.23, 72.86);
+        let streets = Streets::new(
+            Some(table(
+                dir.path(),
+                &[
+                    (lat, lng, "Dattapada Road", "Dattapada Road"),
+                    (lat, lng, "Bangalore-Mysore Road", "Bangalore-Mysore Road"),
+                    (lat, lng, "16th Main Road", "16th Main Road"),
+                    (lat, lng, "Mahatma Gandhi Road", "Mahatma Gandhi Road"),
+                    (lat, lng, "Ernakulam", "Ernakulam"),
+                ],
+            )),
+            None,
+        );
+        let tags = |country: &str, line: &str| {
+            streets
+                .address(
+                    &place(
+                        lat,
+                        lng,
+                        &[("addr:country", country), ("addr:street_address", line)],
+                    ),
+                    None::<std::iter::Empty<_>>,
+                )
+                .map(|a| {
+                    a.tags
+                        .into_iter()
+                        .filter(|(k, _)| k == "addr:street" || k == "addr:housenumber")
+                        .collect::<Vec<_>>()
+                })
+        };
+        let found = |found: &[(&str, &str)]| {
+            Some(
+                found
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(
+            tags(
+                "IN",
+                "Shop No. 1, Espee Tower, Dattapada Road, Borivali East"
+            ),
+            found(&[("addr:street", "Dattapada Road")])
+        );
+        assert_eq!(
+            tags("IN", "No 96/3, Bangalore Mysore Road"),
+            found(&[
+                ("addr:housenumber", "96/3"),
+                ("addr:street", "Bangalore-Mysore Road")
+            ])
+        );
+        assert_eq!(
+            tags("IN", "953, 16th Main, BTM, 2nd Stage"),
+            found(&[
+                ("addr:housenumber", "953"),
+                ("addr:street", "16th Main Road")
+            ])
+        );
+        // A landmark's street isn't the place's own.
+        assert_eq!(tags("IN", "Ground Floor, Near Dattapada Road"), None);
+        // The postcode is no house number, so `Ernakulam` is no street.
+        assert_eq!(
+            tags(
+                "IN",
+                "Kandamkulathy Towers, Mahatma Gandhi Road, Ernakulam - 682011"
+            ),
+            found(&[("addr:street", "Mahatma Gandhi Road")])
+        );
+        // Not outside India.
+        assert_eq!(
+            tags(
+                "LK",
+                "Shop No. 1, Espee Tower, Dattapada Road, Borivali East"
+            ),
+            None
+        );
     }
 
     #[test]
