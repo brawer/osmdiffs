@@ -31,6 +31,7 @@ mod pobox;
 mod portuguese;
 mod postcode;
 mod quebec;
+mod romanian;
 mod scandinavian;
 mod side;
 mod split;
@@ -88,6 +89,10 @@ pub(crate) use portuguese::{
 };
 pub(crate) use postcode::{osm_postcode, postcodes};
 pub(crate) use quebec::same_french_street;
+pub(crate) use romanian::{
+    romanian_house_number, romanian_street_core, romanian_street_type, romanian_street_types,
+    split_romanian,
+};
 pub(crate) use scandinavian::{
     glued_house_number, same_scandinavian_street, scandinavian_street_key,
 };

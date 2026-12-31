@@ -5267,3 +5267,192 @@ the project files.
 - **Additions after the number** (`Zijlstraat 68 ZW`, `Tongerseweg 57
   A02`) stay unparsed, since OSM writes them as `68-ZW` or `57A-02`
   and ATP's spelling doesn't say which.
+
+## Romania
+
+### The format
+
+OSM Romania spells out the street's type: of the 969,831 addresses
+with `addr:street` in the geo2day extract of 30 December 2026, 581,522
+start with `Strada`, 24,835 with `Bulevardul`, 14,885 with `Calea`,
+11,174 with `Șoseaua` and 11,155 with `Aleea`. 105,443 more give
+`addr:place`, a village without streets. House numbers have their
+letter right after them (`35A`, 105,036, against 589 with a space),
+as they have `bis` (`9bis`, `9BIS`, 1,906, against 220) and ranges
+(`39-41`, 8,589, against 88 with spaces).
+
+AllThePlaces gives 20,183 one-line addresses in Romania (by
+`address.context`), half of them from easybox and Poșta Română.
+They write them in many ways:
+
+- The type abbreviated, in many spellings: `Str.`, `Bd.`, `Bdul.`,
+  `B-dul`, `Bd-ul`, `Bld.`, `Bv.`, `Sos.`, `Cal.`, `Al.`, `Int.`,
+  `P-ta`, `Spl.`.
+- The number after a sign, mostly after a comma: `Str. Henri Ford, Nr.
+  29`, `Str.Ghermanesti nr.56`, `n.r 46`, `numarul 1a`, `no. 116-118`.
+  The general rules took `Nr.` for the street in `Str. 9 Mai, Nr. 25`.
+- Streets named after a date: `Bd. 1 Decembrie 1918, Nr. 56`, which
+  the general rules split as `Bd. 1 Decembrie` and `1918`, and `Str. 9
+  Mai`, `Calea 13 Septembrie 90`.
+- `FN`, `F.N.`, `f/n`, *fără număr* (without a number): `Str. Scolii
+  FN`, `STR. BARAJULUI, NR. F.N.`.
+- A block of flats, its staircase, floor and flat after the street,
+  often instead of a number: `Str. Gradinarilor, Bl. R1, Sc. A, Ap.2`,
+  `Str. Libertatii Bl. L7, Parter`.
+- Another type than OSM's (`Str. Tudor Vladimirescu` for `Bulevardul
+  Tudor Vladimirescu`), two types (`Str. Calea lui Traian`, `Str. Aleea
+  Sporturilor`), or none (`Aurel Vlaicu nr 218`).
+- Poșta Română names the county, the village and the commune around
+  the street: `Teleorman, Sat Beiu, Str. Vasile Racotta, nr. 2, Comuna
+  Ştorobăneasa`, and in villages without streets `Covasna, Sat
+  Sânzieni, nr.637, Comuna Sânzieni`.
+- Ship & Go starts with the town and ends with an empty number and
+  the postcode: `Moisei, Principala 397, Nr., Cod postal. 437195`,
+  `Gheja, PACII NR 62, Nr. 0, Cod postal. 545205`.
+- The number first: `121a, Strada Mihai Viteazu`, `nr. 140/B, Calea
+  Șagului`.
+
+### The rule
+
+In `romanian.rs` and `conflate`, only where the feature is in Romania
+(by `addr:country`, or else by its location), before the general
+rules, which still get the lines that these don't find:
+
+- The line is split at commas. The street is the first part that
+  starts with a street type. Its number comes after a sign anywhere in
+  it (`Str. 9 Mai nr. 25`) or ends it (`Victoriei 353`), but a year
+  after a month (`1 Decembrie 1918`), a day before a month (`9 Mai`) and
+  a number after `Km` or `DN` don't count. A block, staircase, floor,
+  flat, shop or plot (`Bl.`, `Sc.`, `Et.`, `Parter`, `Ap.`, `Spatiu`,
+  `Lot`, `Tarla`, ...) ends the street.
+- Without a number in the street's part, the next part gives it (`Nr.
+  29`, `213`, `FN`); after a block or shop only with a sign, as in `Str
+  Unirii, Complex B1, Nr. 48`, since `Bl. 4A, 12` may number a flat.
+  Or else the part before, if that is only a number (`121a, Strada
+  Mihai Viteazu`). `Nr. 0` and `Nr.` alone give no number.
+- If no part starts with a type, each of the first four parts with a
+  name and a number after it is a street without a type (`Principala
+  397`), but not the town of the feature's `addr:city` (`Joseni, 32`).
+- A village after `Sat` with a number, and no street, is `addr:place`
+  if OSM's addresses nearby give it so (from the neighbourhood-name
+  index).
+- `FN` gives `nohousenumber=yes`, as `S/N` does.
+- House numbers lose their spaces: `47A` for `47 A`, `9bis` for `9
+  bis`, `60-64` for `60 - 64` and `172–176`.
+- Lines with a kilometre (`Km 110`, `km5+600`) are left to the rules
+  for roads and kilometres, and lines in Cyrillic, as Lukoil writes
+  them, to the general rules.
+
+To find the street: first as written, as the general rules do; then
+with a shortened name (`Strada A.I.Cuza`); then with another type or
+none, as one street nearby whose name but for its types is the same
+(`Bulevardul Tudor Vladimirescu` for `Str. Tudor Vladimirescu`).
+Streets of the type as written come first, so that `Bd-ul Unirii` is
+`Bulevardul Unirii` though `Strada Unirii` is nearby; with two types,
+only the second counts (`Str. Drumul Fermei` is `Drumul Fermei`, not
+`Strada Fermei`); and a street without a type in OSM (`I. C.
+BRATIANU`) only after the shortened names. Two streets of other types
+that fit are no answer. Last, Romania is now one of the countries of
+the single-address-street index: of the 401 lines that named a street
+within 1 km but weren't found, 131 had only one OSM address of that
+name nearby and no road. There, only a street of the type as written
+(or its second) counts.
+
+### How we measured
+
+Pipeline runs of `main` (d0d994e) and of the change, on the geo2day
+extract of Romania with data up to 2026-12-30 (with the
+`osmosis_replication_timestamp` header added by `osmium cat`), and the
+AllThePlaces features of run 2026-12-26-13-32-33 in a box around
+Romania. Of the one-line addresses with a digit, a sample of 3,000, no
+spider more than 300, each paired with the nearest OSM address within
+60 m whose house number's digits all appear in the line, and which has
+`addr:street` (2,987) or `addr:place` (13). That OSM address is the
+reference. A name is right if it equals the reference's after folding
+case and accents, and a house number if it equals it after folding
+case and spaces. Scripts: `address-romania/` in the project files.
+
+### Results
+
+| | `main` | change |
+|---|---:|---:|
+| sampled | 3,000 | 3,000 |
+| right (name and house number as the reference) | 53.9% | 64.1% |
+| name as the reference | 62.9% | 76.0% |
+| house number as the reference | 60.7% | 72.3% |
+| house number one of the reference's | 70.8% | 85.2% |
+| another street | 9.2% | 11.9% |
+| no address | 27.9% | 12.1% |
+
+None of the 3,000 was right on `main` and isn't with the change. Over
+all rows of the two runs:
+
+| | `main` | change |
+|---|---:|---:|
+| one-line addresses | 20,183 | 20,183 |
+| with a street | 12,141 | 15,218 |
+| with a house number | 11,842 | 14,055 |
+| with `nohousenumber=yes` | 0 | 275 |
+| with `addr:place` | 0 | 16 |
+| street and number that OSM has within about 500 m | 5,583 | 6,500 |
+| with text left unparsed | 11,019 | 9,093 |
+| naming a street within 1 km, but not found | 2,578 | 269 |
+
+No line that had a street on `main` lost it. Six changed their
+street, all from `Strada 1 Decembrie` with the house number `1918` to
+`Strada 1 Decembrie 1918`. The run log counts 2,602 lookups that found
+a street with another type or none, 447 lines without a type, and 100
+streets from the single-address-street index.
+
+- **Another street** grows by 81 lines of the sample in which `main`
+  found nothing. 52 of them have the street we give within 100 m of the
+  feature: the reference is the next building or the other street at
+  a corner (`Str. Libertatii, Nr. 11` gives `Piața Libertății`, whose
+  shop has the address `Strada Republicii 11`).
+- **House numbers** grow most where the number was after a comma or
+  after a date (`Str. 1 Decembrie 1918, Nr. 8`), and from the spaces
+  OSM leaves out (`7A` for `7 A`, 245 lines of `main` that had the
+  number with a space).
+
+### Compared with libpostal
+
+libpostal, the same build as for Turkey (commit `25099c5` with its
+v1.0.0 model), with the country set to `ro`, on the same 3,000 lines
+and references. We gave it the benefit of the doubt: its `road`
+counts as right if it equals the reference after folding case and
+accents and spelling out the type (`str.` → `strada`), as a lookup in
+OSM would make it, and its `house_number` also without the sign that
+it keeps (`nr. 13a`).
+
+| | `main` | change | libpostal | libpostal, without the sign |
+|---|---:|---:|---:|---:|
+| name as the reference | 62.9% | 76.0% | 61.9% | 61.9% |
+| house number as the reference | 60.7% | 72.3% | 29.0% | 69.9% |
+| right | 53.9% | 64.1% | 20.0% | 46.8% |
+| another street | 9.2% | 11.9% | 36.5% | 36.5% |
+
+libpostal always gives a `road`, but a third of them aren't the
+reference's: it keeps the county and village before the street
+(`galaţi sat munteni str. eroilor`), keeps the type it was given where
+OSM has another (`str. tudor vladimirescu`), and can't tell a postcode
+from a number after the street (`67 Strada Lungă, 550114` gives the
+house number `550114`).
+
+### Not yet handled
+
+- **Lukoil's Cyrillic**: `ул. Питешть, 221, Слатина, Олт, Румыния`,
+  308 lines. A transliteration would have to guess `ă`, `â`, `î`, `ș`
+  and `ț`.
+- **Blocks of flats as the address**: `Str. Rahovei, bl. L8-L9` gives
+  the street alone. Some OSM addresses have the block as
+  `addr:housenumber` (`Bl. B16`), most have none.
+- **Streets that several nearby fit**, such as `Strada Unirii` and
+  `Piața Unirii` for `Str. Unirii`, when neither type is as written.
+- **Villages**: Poșta Română's rural lines mostly name streets that
+  OSM doesn't have, and few villages have `addr:place` addresses near
+  the feature; only 16 village addresses were found.
+- **Counties, communes, sectors and Ship & Go's `Cod postal.`** stay
+  unparsed (`Jud. Ilfov`, `Comuna Chirnogi`, `Sectorul 3`), as do
+  staircases, floors and flats (`Sc. A`, `Parter`, `Ap. 2`).
+- **English and malls before the street**: `13 University Street`,
+  `Iulius Mall Timisoara, Sp. T 10 Dimetriade Street`.
