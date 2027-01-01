@@ -47,7 +47,7 @@ const HEADLINE: [&str; 5] = [
 ];
 
 /// The counters of a key's sparkline in the directories.
-const SPARKLINE: [&str; 2] = ["rows", "same"];
+const SPARKLINE: [&str; 3] = ["rows", "same", "located_in"];
 
 /// How many of the latest releases a sparkline spans.
 const SPARKLINE_RELEASES: usize = 13;
@@ -838,6 +838,7 @@ mod tests {
         assert_eq!(a["latest"]["date"], "2026-12-30");
         assert_eq!(a["latest"]["same"], 5);
         assert_eq!(a["sparkline"]["rows"], json!([8, 8]));
+        assert_eq!(a["sparkline"]["located_in"], json!([0, 0]));
         assert!(spiders["b"].get("name").is_none());
         assert_eq!(spiders["b"]["sparkline"]["same"], json!([0, 10]));
         let slice = read_at(&zip, a)?;

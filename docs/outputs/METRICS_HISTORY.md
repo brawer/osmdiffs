@@ -95,9 +95,9 @@ when someone opens those views. Each maps a key (a spider, such as
   `missing_in_osm`. For a spider, these are its totals; for a Wikidata
   ID, the features with that ID. A key that is gone from the latest
   release has an older `date`.
-- `sparkline` — `rows` and `same` over the last 13 releases of
-  `releases` (fewer if the history is shorter), with 0 where the key
-  has no row.
+- `sparkline` — `rows`, `same` and `located_in` over the last 13
+  releases of `releases` (fewer if the history is shorter), with 0
+  where the key has no row.
 
 ## `spider/<spider>.json` and `wikidata/<Q-ID>.json`
 
