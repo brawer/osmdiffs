@@ -12,6 +12,7 @@ mod benelux;
 mod corner;
 mod cyrillic;
 mod czech;
+mod danish;
 mod finnish;
 mod floor;
 mod french;
@@ -58,6 +59,10 @@ pub(crate) use corner::{Crossing, split_two_streets};
 pub(crate) use cyrillic::{block_number, estate_key, osm_house_number, village_key};
 pub(crate) use czech::{
     czech_numbers, number_then_village, same_czech_street, strip_conscription_marker,
+};
+pub(crate) use danish::{
+    danish_floor, danish_house_number_floor, danish_post_towns, danish_street_keys,
+    same_danish_street,
 };
 pub(crate) use finnish::{
     finnish_apartment, street_without_number as nordic_street_without_number, two_streets,
