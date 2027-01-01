@@ -1152,7 +1152,8 @@ fn number_last(seg: &str) -> Option<(&str, &str)> {
         .skip(1)
         .find(|(at, w)| {
             w.starts_with(|c: char| c.is_ascii_digit())
-                && house_number_len(&seg[*at..], true) == seg.len() - at
+                && (house_number_len(&seg[*at..], true) == seg.len() - at
+                    || is_dotted_letter(&seg[*at..]))
         })
         .map(|(at, _)| at)
         .or_else(|| joined_number_at(seg))?;
@@ -1258,6 +1259,20 @@ fn without_number_dot(seg: &str) -> Option<&str> {
         return Some(body);
     }
     None
+}
+
+/// Whether `s` is a house number with a letter after a dot, as
+/// Hungarian lines write it: `66.H`, `119./C`, and `1.a` and `27.B`
+/// after [without_number_dot] took the last dot of `1.a.` and `27.B.`.
+/// OSM Hungary writes these `66/H`, `119/C`, `1/a`; see
+/// the conflate step's `osm_housenumber`.
+pub(crate) fn is_dotted_letter(s: &str) -> bool {
+    let digits = s.bytes().take_while(u8::is_ascii_digit).count();
+    let Some(rest) = s[digits..].strip_prefix('.') else {
+        return false;
+    };
+    let rest = rest.strip_prefix('/').unwrap_or(rest);
+    digits > 0 && rest.len() == 1 && rest.bytes().all(|b| b.is_ascii_alphabetic())
 }
 
 /// The byte offset of a house number joined to the last word of `seg`,
@@ -1652,6 +1667,15 @@ mod tests {
             Some(("Mosonszentjanosi ut", "2"))
         );
         assert_eq!(split("Március 15. tér 5."), Some(("Március 15. tér", "5")));
+        // A letter after the dot.
+        assert_eq!(split("SOPRONI UT 66.H"), Some(("SOPRONI UT", "66.H")));
+        assert_eq!(split("Váci út 119./C"), Some(("Váci út", "119./C")));
+        assert_eq!(split("Király utca 1.a."), Some(("Király utca", "1.a")));
+        assert_eq!(
+            split("Dózsa György utca 27.B."),
+            Some(("Dózsa György utca", "27.B"))
+        );
+        assert_eq!(split("Fő utca 12.AB"), None);
         // Joined to the street type.
         assert_eq!(split("Csengery u.82/A"), Some(("Csengery u.", "82/A")));
         assert_eq!(split("Rokolya u.1."), Some(("Rokolya u.", "1")));

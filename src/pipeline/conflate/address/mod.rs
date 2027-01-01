@@ -140,6 +140,7 @@
 use super::evidence::house_number;
 use super::post_boxes::PostBoxCounts;
 use super::warning::{Warning, osm_element};
+use crate::matchers::address::is_dotted_letter;
 use crate::matchers::address::same_latvian_street;
 use crate::matchers::address::{
     AustralianSplit, IrishSplit, australian_house_number, australian_splits,
@@ -437,8 +438,9 @@ pub(super) struct Counts {
     /// cut off (`Rue Jean Mermoz - 92500 Rueil-Malmaison`); see
     /// [street_before_tail].
     french_tail: AtomicU64,
-    /// Found in France with a letter before the street that belongs to
-    /// the house number (`52 B AVENUE DU MARECHAL FOCH`); see
+    /// Found in France, Belgium or Luxembourg with a letter before the
+    /// street that belongs to the house number (`52 B AVENUE DU
+    /// MARECHAL FOCH`, `24 A avenue de la Porte Neuve`); see
     /// [letter_before_street].
     french_letter: AtomicU64,
     /// Found in France from a house number and street after other text
@@ -2323,6 +2325,24 @@ impl<'a> Streets<'a> {
                 }
             }
         }
+        // `24 A avenue de la Porte Neuve`: as in France, but Belgium and
+        // Luxembourg join the letter to the number, as `24A`.
+        if matches!(found, Err(Lookup::NoStreet))
+            && (in_country(atp, "BE") || in_country(atp, "LU"))
+            && housenumber.bytes().all(|b| b.is_ascii_digit())
+            && let Some((letter, rest)) = letter_before_street(street)
+        {
+            let (mut letter_found, letter_loose) = find(rest);
+            if matches!(letter_found, Err(Lookup::NoStreet)) {
+                letter_found = self.find_benelux_street(atp, rest);
+            }
+            if letter_found.is_ok() {
+                self.counts.french_letter.fetch_add(1, Ordering::Relaxed);
+                used.push(&street[..letter.len_utf8()]);
+                osm_number = Some(format!("{housenumber}{letter}"));
+                (found, loose, street) = (letter_found, letter_loose, rest);
+            }
+        }
         // `Rametzhofen 6`: a village that numbers its houses without
         // streets, as many do in Austria, Germany and Switzerland, and
         // a lieu-dit in France (`3 LE HAUT BOIS`, `50 Lieu-dit
@@ -3781,11 +3801,28 @@ fn osm_housenumber(atp: &Place, housenumber: &str) -> String {
     }
     // `12.`, as Hungarian addresses write house numbers, which are
     // ordinals; OSM leaves out the dot.
-    if is_hungary(atp)
-        && let Some(number) = housenumber.trim().strip_suffix('.')
-        && number.ends_with(|c: char| c.is_alphanumeric())
+    if is_hungary(atp) {
+        let number = housenumber.trim();
+        let number = number
+            .strip_suffix('.')
+            .filter(|n| n.ends_with(|c: char| c.is_alphanumeric()))
+            .unwrap_or(number);
+        // `66.H`, `119./C` as `66/H`, `119/C`.
+        if is_dotted_letter(number)
+            && let Some((digits, letter)) = number.split_once('.')
+        {
+            return format!("{digits}/{}", letter.trim_start_matches('/'));
+        }
+        if number.len() < housenumber.trim().len() {
+            return tidy_housenumber(number);
+        }
+    }
+    // `1 A`, `11a` as `1A`, `11A`, as Latvia's address register and
+    // OSM Latvia write them.
+    if in_latvia(atp)
+        && let Some(number) = benelux_house_number(housenumber)
     {
-        return tidy_housenumber(number);
+        return number.to_uppercase();
     }
     // `230 A` as `230A`.
     if housenumber.contains(char::is_whitespace)

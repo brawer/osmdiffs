@@ -174,6 +174,9 @@ mod tests {
             s("Wezembeeklaan - Avenue de Wezembeek 93")
         );
         assert_eq!(address(bru, "Rue De Bailli 5"), s("Rue du Bailli 5"));
+        // A letter before the street, joined to the number.
+        assert_eq!(address(bru, "24 A rue du Bailli"), s("Rue du Bailli 24A"));
+        assert_eq!(address(bru, "24 rue du Bailli"), s("Rue du Bailli 24"));
         assert_eq!(address(bru, "Dansaertlaan 2"), s("Robert Dansaertlaan 2"));
         // Not outside the Benelux countries.
         assert_eq!(address(muc, "Kanariestraat 15 Zwart").0, "");

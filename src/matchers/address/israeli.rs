@@ -223,6 +223,16 @@ fn fold_latin(word: &str) -> String {
     out
 }
 
+/// `name` with `"e;` and `&quot;` as `"`: entities that a spider
+/// left in its lines, or broke, as in `רשב"e;י` for `רשב"י`.
+fn without_broken_quotes(name: &str) -> std::borrow::Cow<'_, str> {
+    if name.contains("\"e;") || name.contains("&quot;") {
+        name.replace("\"e;", "\"").replace("&quot;", "\"").into()
+    } else {
+        name.into()
+    }
+}
+
 /// `name`, a street name in Israel in Hebrew or in Latin letters, in a
 /// form that compares spellings of it as equal; see [IsraeliStreet].
 /// Hebrew names lose the street type in front ([HEBREW_TYPES]), the
@@ -230,8 +240,13 @@ fn fold_latin(word: &str) -> String {
 /// their street types anywhere ([LATIN_TYPES]) and an `Ha` before a
 /// word, and keep their consonants ([fold_latin]). `None` for a name
 /// in both scripts or in another, or with nothing but a street type.
+///
+/// A gershayim that a spider wrote as a broken HTML entity counts as
+/// one: `התרנ"e;א` is `התרנ"א`, from a `&quote;` that lost its
+/// start.
 pub(crate) fn israeli_street(name: &str) -> Option<IsraeliStreet> {
-    let folded = match_key(name);
+    let name = without_broken_quotes(name);
+    let folded = match_key(&name);
     let mut words: Vec<&str> = folded.split(' ').filter(|w| !w.is_empty()).collect();
     let mut types = Vec::new();
     let hebrew = if words
@@ -490,6 +505,9 @@ mod tests {
         assert_eq!(fit("האשל\"ג", "האשלג"), Some(Same));
         assert_eq!(fit("החיטה", "חיטה"), Some(Same));
         assert_eq!(fit("בילו", "ביל\"ו"), Some(Same));
+        // A gershayim as a broken HTML entity.
+        assert_eq!(fit("התרנ\"e;א", "התרנ\"א"), Some(Same));
+        assert_eq!(fit("רשב&quot;י", "רשב\"י"), Some(Same));
         assert_eq!(
             fit("שדרות בן גוריון", "שדרות דוד בן גוריון"),
             Some(Shortened)

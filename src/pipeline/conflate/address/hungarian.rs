@@ -193,6 +193,14 @@ mod tests {
             found("Kossuth Lajos utca", "8")
         );
         assert_eq!(lookup("Kossuth tér 8.", "HU"), found("Kossuth tér", "8"));
+        // A letter after the dot, as OSM Hungary writes it after a slash.
+        assert_eq!(lookup("VÁCI UT 66.H", "HU"), found("Váci út", "66/H"));
+        assert_eq!(lookup("Váci út 119./C", "HU"), found("Váci út", "119/C"));
+        assert_eq!(lookup("Váci út 1.a.", "HU"), found("Váci út", "1/a"));
+        assert_eq!(
+            lookup("Petőfi utca 27.B.", "HU"),
+            found("Petőfi utca", "27/B")
+        );
         // `u.` is `utca`, not `út`.
         assert_eq!(lookup("Petőfi u. 5.", "HU"), found("Petőfi utca", "5"));
         // A name with all its words wins over a shorter one.

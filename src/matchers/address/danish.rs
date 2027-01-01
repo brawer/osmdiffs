@@ -330,7 +330,6 @@ pub(crate) fn danish_floor<'a>(line: &'a str, used: &[&str]) -> Option<DanishFlo
     // The house number: the last used word.
     let last_used = words.iter().rposition(is_used)?;
     let i = last_used + 1;
-    let first = words.get(i)?;
     let side_at = |k: usize| -> Option<(&'a str, &'static str)> {
         let w = words.get(k)?;
         let folded = w.text.trim_end_matches('.').to_lowercase();
@@ -339,6 +338,32 @@ pub(crate) fn danish_floor<'a>(line: &'a str, used: &[&str]) -> Option<DanishFlo
         let ends = words.get(k + 1).is_none_or(|n| n.after_comma);
         ends.then_some((w.text, *side))
     };
+    // `Vesterbrogade 167st. tv`: the floor glued to the house number,
+    // which the general rules split off.
+    let number = &words[last_used];
+    let number_end = number.start + number.text.len();
+    if let Some(used_end) = used
+        .iter()
+        .filter(|&&(s, e)| number.start < e && s < number_end)
+        .map(|&(_, e)| e)
+        .max()
+        && used_end < number_end
+        && let Some(value) = floor_word(&line[used_end..number_end])
+    {
+        let side = side_at(i);
+        let next = if side.is_some() { i + 1 } else { i };
+        if words.get(next).is_some_and(|n| !n.after_comma) {
+            return None;
+        }
+        return Some(DanishFloor {
+            floor: Some(Floor {
+                text: &line[used_end..number_end],
+                values: vec![value],
+            }),
+            side,
+        });
+    }
+    let first = words.get(i)?;
     // `Søndre Stationsvej 21, tv.`: a side alone, as a part of its own.
     let Some((end, value)) = floor_at(&words, i, true) else {
         return (first.after_comma)
@@ -585,6 +610,17 @@ mod tests {
             f("Søndre Ringgade 28, st.tv.", "Søndre Ringgade", "28"),
             Some(("st.tv.".into(), vec![0], None))
         );
+        // Glued to the house number.
+        assert_eq!(
+            f("Vesterbrogade 167st. tv", "Vesterbrogade", "167"),
+            Some(("st.".into(), vec![0], Some("tv")))
+        );
+        assert_eq!(
+            f("Vesterbrogade 167st.", "Vesterbrogade", "167"),
+            Some(("st.".into(), vec![0], None))
+        );
+        assert_eq!(f("Vesterbrogade 167st. tv 5", "Vesterbrogade", "167"), None);
+        assert_eq!(f("Vesterbrogade 11A", "Vesterbrogade", "11"), None);
         assert_eq!(
             f("Søndre Stationsvej 21, tv.", "Søndre Stationsvej", "21"),
             Some(("".into(), vec![], Some("tv")))
