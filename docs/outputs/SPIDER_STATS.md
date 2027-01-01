@@ -134,6 +134,9 @@ addresses                LIST<STRUCT> non-null — how fine the addresses are, a
   fine_unparsed          UINT64   non-null — ... gives a fine address that we couldn't turn into OSM tags
   fine                   UINT64   non-null — ... gives a fine address that we turned into OSM tags
   partly_parsed          UINT64   non-null — fine rows with parts of the line not understood
+  osm_same               UINT64   non-null — same rows whose address OSM has too, see below
+  osm_other_street       UINT64   non-null — ... where OSM has another addr:street
+  osm_other_housenumber  UINT64   non-null — ... where OSM has the street, but another addr:housenumber
 creates                  STRUCT   nullable — new places for edits.parquet, see below
   candidates             UINT64   non-null — features that could have become a new place
   creates                UINT64   non-null — new places with a feature of the spider among their sources
@@ -385,6 +388,19 @@ of the `fine` rows again: those where parts of the one-line address
 went into none of the tags, and aren't the feature's city or postcode
 either; see `atp.address_line.unparsed` in
 [`CONFLATED_PARQUET.md`](CONFLATED_PARQUET.md#one-line-address).
+
+The last three compare our address with OpenStreetMap's, as a check
+of the address suggestions that comes free with every run. They count
+the `same` rows whose `address` has `addr:street` and
+`addr:housenumber`, and whose matched OSM feature has both too:
+`osm_same` if both agree, `osm_other_street` if OSM's `addr:street` is
+another, and `osm_other_housenumber` if only the house number differs.
+House numbers are compared as `conflate` tidies them, so `2 - 4` is
+`2-4`. These rows lean towards places that are easy to match, so the
+share of `osm_same` says how well we split and spell rather than how
+often AllThePlaces is wrong. Their sum, by country, is what decides
+where we suggest addresses
+([brawer/osmdiffs#1158](https://github.com/brawer/osmdiffs/issues/1158)).
 
 A spider with many `fine_unparsed` rows in a country where most
 spiders have few likely writes its addresses in an unusual way, or

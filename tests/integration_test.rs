@@ -1289,9 +1289,18 @@ fn assert_edits_parquet(path: &Path) -> Result<()> {
         .find(|e| e.1 == 737021556)
         .expect("an edit of MediaMarkt, way/737021556");
     assert_eq!(media_markt.0, "modify");
-    assert_eq!(media_markt.2, [Some("phone".to_string())]);
-    assert_eq!(media_markt.3, [None]);
-    assert_eq!(media_markt.4, [Some("+41 848 544 455".to_string())]);
+    // Its address, since addresses are suggested in Switzerland, and
+    // its phone.
+    let some = |v: &[&str]| v.iter().map(|s| Some(s.to_string())).collect::<Vec<_>>();
+    assert_eq!(
+        media_markt.2,
+        some(&["addr:housenumber", "addr:street", "phone"])
+    );
+    assert_eq!(media_markt.3, [None, None, None]);
+    assert_eq!(
+        media_markt.4,
+        some(&["40", "Hinterbergstrasse", "+41 848 544 455"])
+    );
     Ok(())
 }
 
