@@ -6223,3 +6223,159 @@ line gives the other.
   not taken, since the place may be on either street.
 - Neighbourhoods and towns before the streets (`سعادت آباد`, `شهرستان
   جم، شهر ریز`) aren't looked up as `addr:suburb` or `addr:city`.
+
+## Georgia
+
+### The format
+
+Georgian names a street by the genitive of a person or place and a
+street type after it: `შოთა რუსთაველის ქუჩა` (Shota Rustaveli Street),
+`ილია ჭავჭავაძის გამზირი` (Ilia Chavchavadze Avenue), `თავისუფლების
+მოედანი` (Freedom Square). OSM Georgia names streets so, mostly with
+`name:en` and `name:ru` (`Shota Rustaveli Street`, `улица Шота
+Руставели`), which the street-name index holds too.
+
+In a pipeline run of `main` on the Georgia extract of 1 January 2027,
+AllThePlaces gave 2,054 one-line addresses in Georgia, and 82.2% of
+them split into no address at all. Nearly all come from Georgian
+spiders: Bank of Georgia (774), Liberty Bank (343), Gulf (152), Wissol
+(147), Rompetrol (83) and Georgian Post (78), and Wildberries and
+Lukoil write in English or Russian. Sorted by why:
+
+- **The number after a sign**: `#`, `N` or `№`, sometimes glued to the
+  street, sometimes in a part of its own: `ჭავჭავაძის გამზ. #7`,
+  `გამსახურდიას ქ.#23`, `ილია ჭავჭავაძის N43`, `თბილისი, ვახტანგ
+  გორგასლის ქუჩა №4`, `ქალაქი თბილისი, დიმიტრი გულიას ქუჩა, N 22`, and
+  a letter apart: `ყაზბეგის გამზირი #24 გ` for OSM's `24გ`. The
+  general rules left most of these unsplit.
+- **The type shortened or left out**: `ქ.` for `ქუჩა`, `გამზ.` for
+  `გამზირი`, `შეს.` for `შესახვევი`, `მოედ.` for `მოედანი`: `ბათუმი,
+  რუსთაველის ქ. 28`, `ჭავჭავაძის N43`.
+- **The first name left out, or an initial**: `რუსთაველის ქ.` for
+  `შოთა რუსთაველის ქუჩა`, `ი. ჭავჭავაძის გამზ.` for `ილია ჭავჭავაძის
+  გამზირი`, `ალ. ლობჟანიძის` for `ალექსანდრე ლობჟანიძის`. In English
+  too: `Rustaveli str` for `Shota Rustaveli Street`, and Lukoil's `ул.
+  Агмашенебели` for `улица Давида Агмашенебели`.
+- **The nominative for the genitive**: `კოსტავა ქ.` for `კოსტავას
+  ქუჩა`, and Gulf's type first, as Russian does: `ქუჩა თავისუფლება` for
+  `თავისუფლების ქუჩა`. English-language spiders do the opposite, and
+  keep the genitive that OSM's `name:en` drops: `Javakhetis Street` for
+  `Javakheti Street`.
+- **The town, district or municipality first**: `ქალაქი ბათუმი`,
+  `სამტრედიის რაიონი`, `ზესტაფონის მუნიციპალიტეტი`, `დ. ჩოხატაური`.
+- **No address**: villages (`სოფელი შინდისი`, `ხულო, სოფელი
+  ვაშლოვანი`), metro stations (`მეტრო "ავლაბარი"`), "near" notes
+  (`სუხიშვილის ქუჩის მიმდებარედ`), kilometres of a road (`თბილისი-
+  სენაკი-ლესელიძის მაგისტრალი მე-204 კმ`), microdistricts and blocks
+  (`გლდანი, IV მ/რ, კორპუსი #99`). Most of the lines still without an
+  address are of these kinds.
+
+### The rule
+
+In `georgian.rs` and `conflate`, for places in Georgia by
+`addr:country`, or else by location:
+
+- A line is cut into comma-separated parts, without a note in
+  parentheses. A part gives a street and a house number if it ends
+  with a number, maybe after `#`, `N`, `№` or `No`, maybe glued to the
+  street, and maybe with a letter after a space; or if it is a street
+  and the next part only a number (`გულიას ქუჩა, N 22`), or only a
+  number and the next part a street (`31, Shota Rustaveli Avenue`); or
+  if it starts with a number and a street not in Georgian script
+  (`2 Chovelidze Street`), since Georgian names may start with a
+  number (`26 მაისის ქუჩა`, 26 May Street). Not a number before `კმ`
+  or `km`, after `მე-` (an ordinal), with `-ის`, or of four digits, a
+  postcode (`0108`, `6000`); and not a building (`კორპუსი 310`). The
+  candidates are tried in order, and the first whose street is found
+  wins; if none is, the general rules still run. Towns, districts and
+  villages have no number, so they are passed over.
+- A street that isn't found as written is compared with the streets
+  nearby by its type and the stems of its other words. The type may be
+  shortened (`ქ.`, `გამზ.`, `St`, `ул.`), and may come first or last;
+  if both names have one, it must be the same. A stem is a word without
+  the ending of its case: `-ის` (after which the stem's final `-ა`,
+  `-ე` or `-ი` is gone), or `-ს` after a vowel, and then a final `-ა`,
+  `-ე` or `-ი`; so `რუსთაველის` and `რუსთაველი` are both `რუსთაველ`,
+  `კოსტავას` and `კოსტავა` both `კოსტავ`, and `Javakhetis` and
+  `Javakheti` both `javakhet`. In Latin script `gh` is also `g`
+  (`Aghmashenebeli`, `Agmashenebeli`). The address may leave out up to
+  two words at the start of OSM's name, but no number or street type
+  (`აღმაშენებლის ქ.` is no `მე-3 აღმაშენებლის ქუჩა`), and may shorten
+  a word but the last to one or two letters that start it. Only one
+  street nearby may fit, where two names that fit each other count as
+  one (`Shota Rustaveli Avenue` and `Rustavelis Gamziri`, two ways of
+  one avenue); first among the roads, then among OSM's addresses. This
+  runs before the guesses for other countries, which found several
+  streets where this finds one.
+- A house number with a letter after a space is written without it,
+  as OSM Georgia does: `24გ` for `24 გ`.
+
+In `unparsed.rs`, everywhere: `ქალაქი`, `ქ.`, `დაბა`, `დ.`, `სოფელი`,
+`რაიონი`, `მუნიციპალიტეტი` and `საქართველო` count as understood
+around a place, as `г.` and `с.` do.
+
+### How we measured
+
+Pipeline runs of `main` (a48268f) and of the change, on the
+openstreetmap.fr extract of Georgia of 1 January 2027 and the
+AllThePlaces features of run 2026-12-26-13-32-33 in a box around
+Georgia (10,645 features, 7,862 with `addr:country=GE`). Rows count
+for Georgia by `addr:country`, or else by the address context. Each line was compared, as for
+Australia, with the nearest OSM address within 60 m whose house number
+the line holds (714 lines), and each row whose address changed with
+the OSM feature it matched, where that has an `addr:street`. Scripts:
+`address-georgia/` in the project files.
+
+### Results
+
+| | main | change |
+|---|---:|---:|
+| one-line addresses | 2,054 | 2,054 |
+| parsed fully | 15.4% | 49.4% |
+| parsed partly | 2.4% | 2.9% |
+| not parsed | 82.2% | 47.7% |
+
+Against the nearest OSM address (714 lines):
+
+| | main | change |
+|---|---:|---:|
+| same street | 24.5% | 67.4% |
+| same house number | 21.1% | 57.6% |
+| both right | 19.9% | 53.8% |
+| no street | 73.8% | 28.2% |
+| another street | 1.7% | 4.5% |
+
+No line that `main` got right is wrong in the change. Of the
+"another street" lines that the change added, most are OSM's spelling
+of the same street in another language or form (`Vladimer Vekua
+Street` for `ვლადიმერ ვეკუას ქუჩა`, `რაფაელ აგლაძე` for `რაფიელ
+აგლაძის ქუჩა`) or a corner building numbered on the cross street. A
+few are real doubts, where the address gives another type than the
+street nearby has: `ჭავჭავაძის ქ. #50`, taken for `ზურაბ ჭავჭავაძის
+ქუჩა`, is at `ილია ჭავჭავაძის გამზირი 50` in OSM.
+
+Of the 77 changed rows whose matched OSM feature has an
+`addr:street`, 59 give the same street, and 35 of the 49 with a house
+number on both sides the same number too.
+
+By spider, parsed fully: Bank of Georgia 12% → 58%, Liberty Bank
+20% → 42%, Gulf 1% → 37%, Wissol 12% → 46%, Rompetrol 6% → 28%,
+Georgian Post 3% → 65%, Wildberries 38% → 56%, Lukoil 20% → 32%.
+
+### Not yet handled
+
+- **Villages**: `სოფელი კაზრეთი`, `ზესტაფონის რაიონი, სოფელი შროშა`,
+  mostly from Liberty Bank and Gulf, without a number. They could
+  become `addr:place` where OSM's place node has the name.
+- **Microdistricts and blocks**: `გლდანი, IV მ/რ, კორპუსი #99`,
+  `ვაზისუბნის 3 მ/რ, 2 კვ, კორპ #16`, as OSM tags them in Tbilisi
+  (`ვარკეთილი-3 III მიკრო რაიონი`), like the Cyrillic microdistricts.
+- **Kilometres**: `აღმაშენებლის ხეივანი მე-14 კმ`, `რუსთავი, წითელი
+  ხიდის გზატკეცილი 20 კმ.`, for `addr:milestone`.
+- **Russian genitives and translations**: `ул. В. Староселски`,
+  `Алея Давида Агмашенебели`, `Шоссе Цхнети` where OSM's `name:ru`
+  has another form, and English translations (`Airport Highway`,
+  `University Street`).
+- **Streets without a type whose name fits several streets nearby**,
+  as `აღმაშენებლის #38` with `აღმაშენებლის ქუჩა` and `აღმაშენებლის
+  გამზირი` in one town.

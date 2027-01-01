@@ -145,14 +145,15 @@ use crate::matchers::address::{
     PORTUGUESE_PLOT_WORDS, PORTUGUESE_UNIT_WORDS, Parcel, PortugueseLine, PortugueseName,
     SplitAddress, TailKind, Unit, after_short_postcode, austrian_door, austrian_doors, bare_name,
     bare_units, block_number, buildings, canadian_unit_civic, compound_key, directions,
-    district_start, estate_key, explicit_numbers, floors, floors_with, greek_key, greek_km_number,
-    greek_road_key, greek_road_within, greek_street_parts, greek_street_within, hash_units,
-    highway, host_before_street, icelandic_dative, icelandic_street_part, is_town_centre,
-    japanese_key, later_streets, letter_before_street, loose_key, malay_splits,
-    mend_turkish_street, microdistrict_key, named_floors, neighbourhood_base, neighbourhood_key,
-    number_after_km, number_after_street_number, number_and_street, numbered, numbered_road,
-    only_directions, osm_house_number, osm_postcode, osm_unit, portuguese_numbered_road,
-    portuguese_ref_key, postcodes, ref_key, ref_keys, road_names, same_french_street,
+    district_start, estate_key, explicit_numbers, floors, floors_with, georgian_house_number,
+    georgian_key, georgian_streets, greek_key, greek_km_number, greek_road_key, greek_road_within,
+    greek_street_parts, greek_street_within, hash_units, highway, host_before_street,
+    icelandic_dative, icelandic_street_part, is_town_centre, japanese_key, later_streets,
+    letter_before_street, loose_key, malay_splits, mend_turkish_street, microdistrict_key,
+    named_floors, neighbourhood_base, neighbourhood_key, number_after_km,
+    number_after_street_number, number_and_street, numbered, numbered_road, only_directions,
+    osm_house_number, osm_postcode, osm_unit, portuguese_numbered_road, portuguese_ref_key,
+    postcodes, ref_key, ref_keys, road_names, same_french_street, same_georgian_street,
     same_greek_road, same_greek_street, same_malay_street, same_microdistrict, second_number,
     several_numbers, short_numbers, split_greek_line, split_greek_milestone, split_no_number,
     split_portuguese, split_street_address, split_two_streets, street_base, street_before_tail,
@@ -635,6 +636,15 @@ pub(super) struct Counts {
     /// Streets found in Iceland in the dative case, as in `Kringlunni
     /// 4-12` for `Kringlan`; see [icelandic_dative].
     icelandic_dative: AtomicU64,
+    /// Lines in Georgia split by [georgian_streets], as in `ბათუმი,
+    /// რუსთაველის ქ. 28` or `ილია ჭავჭავაძის N43`; see
+    /// [Streets::lookup_georgian].
+    georgian_line: AtomicU64,
+    /// Streets found in Georgia with the type shortened or left out,
+    /// the first name left out or shortened, or in another case, as in
+    /// `რუსთაველის ქ.` for `შოთა რუსთაველის ქუჩა`; see
+    /// [same_georgian_street].
+    georgian_street: AtomicU64,
     /// Found outside Czechia and Slovakia with initials or words cut
     /// short; see [Streets::find_shortened_street].
     shortened: AtomicU64,
@@ -1745,6 +1755,13 @@ impl<'a> Streets<'a> {
         if in_country(atp, "IR")
             && let Some(line) = one_line(atp)
             && let Some(found) = self.lookup_iranian(atp, line, used)
+        {
+            return (found, Some(line), Vec::new());
+        }
+        // `ბათუმი, რუსთაველის ქ. 28`, `ჭავჭავაძის გამზ. #7`.
+        if in_country(atp, "GE")
+            && let Some(line) = one_line(atp)
+            && let Some(found) = self.lookup_georgian(atp, line, used)
         {
             return (found, Some(line), Vec::new());
         }
@@ -3222,6 +3239,12 @@ impl<'a> Streets<'a> {
                 }
             }
         }
+        // Before the guesses of other countries, which may find several
+        // streets where the Georgian rules find one.
+        match self.find_georgian(atp, street) {
+            Err(Lookup::NoStreet) => {}
+            found => return found,
+        }
         match self.find_highway(atp, street) {
             Err(Lookup::NoStreet) => {}
             found => return found,
@@ -3320,6 +3343,68 @@ impl<'a> Streets<'a> {
             }
         }
         Err(Lookup::NoStreet)
+    }
+
+    /// The OSM name of the one street near `atp` in Georgia that
+    /// `street` names as Georgian addresses write names, by
+    /// [same_georgian_street]: `შოთა რუსთაველის ქუჩა` for `რუსთაველის
+    /// ქ.`, `ილია ჭავჭავაძის გამზირი` for `ი. ჭავჭავაძის გამზ.`,
+    /// `Javakheti Street` for `Javakhetis Street`. First among the roads,
+    /// then among OSM's addresses. See "Georgia" in
+    /// `docs/notes/2026-12-11-address-formats.md`.
+    fn find_georgian(&self, atp: &Place, street: &str) -> Result<&'a str, Lookup> {
+        if !in_country(atp, "GE") {
+            return Err(Lookup::NoStreet);
+        }
+        let cell = CellID(atp.s2_cell_id);
+        let wanted = georgian_key(street);
+        let same = |name: &str| same_georgian_street(&wanted, &georgian_key(name));
+        // `Shota Rustaveli Avenue` and `Rustavelis Gamziri`, the names
+        // of two ways of one avenue in Tbilisi.
+        let alike = |a: &str, b: &str| {
+            let (a, b) = (georgian_key(a), georgian_key(b));
+            same_georgian_street(&a, &b) || same_georgian_street(&b, &a)
+        };
+        for (table, addresses) in [
+            (self.table.as_ref(), self.addr_streets.as_ref()),
+            (self.addr_streets.as_ref(), None),
+        ] {
+            let Some(table) = table else { continue };
+            match Self::find_in_by(table, cell, same, alike, addresses) {
+                Err(Lookup::NoStreet) => {}
+                found => {
+                    if found.is_ok() {
+                        self.counts.georgian_street.fetch_add(1, Ordering::Relaxed);
+                    }
+                    return found;
+                }
+            }
+        }
+        Err(Lookup::NoStreet)
+    }
+
+    /// The address of `atp` in Georgia from the first of the
+    /// [georgian_streets] of `line` whose street is found: `რუსთაველის
+    /// ქ.` and `28` of `ბათუმი, რუსთაველის ქ. 28`, `დიმიტრი გულიას
+    /// ქუჩა` and `22` of `ქალაქი თბილისი, დიმიტრი გულიას ქუჩა, N 22`.
+    /// `None` otherwise, with `used` left empty, so that the general
+    /// rules still run.
+    fn lookup_georgian<'p>(
+        &self,
+        atp: &Place,
+        line: &'p str,
+        used: &mut Vec<&'p str>,
+    ) -> Option<Lookup> {
+        for (street, housenumber) in georgian_streets(line) {
+            used.clear();
+            let found = self.lookup_parts(atp, Parts::Street(street, housenumber), used);
+            if matches!(found, Lookup::Found(_)) {
+                self.counts.georgian_line.fetch_add(1, Ordering::Relaxed);
+                return Some(found);
+            }
+        }
+        used.clear();
+        None
     }
 
     /// The OSM name of the one street near `atp` in Brazil or Portugal
@@ -5617,6 +5702,8 @@ impl<'a> Streets<'a> {
             estonian_untyped = get(&c.estonian_untyped),
             scandinavian_spelling = get(&c.scandinavian_spelling),
             icelandic_dative = get(&c.icelandic_dative),
+            georgian_line = get(&c.georgian_line),
+            georgian_street = get(&c.georgian_street),
             shortened = get(&c.shortened),
             czech_other_number = get(&c.czech_other_number),
             czech_number_ambiguous = get(&c.czech_number_ambiguous),
@@ -6402,6 +6489,12 @@ fn osm_housenumber(atp: &Place, housenumber: &str) -> String {
     if housenumber.contains(char::is_whitespace)
         && in_benelux(atp)
         && let Some(number) = benelux_house_number(housenumber)
+    {
+        return number;
+    }
+    // `24 გ` as `24გ`.
+    if in_country(atp, "GE")
+        && let Some(number) = georgian_house_number(housenumber)
     {
         return number;
     }
@@ -9079,6 +9172,73 @@ mod tests {
         );
         assert!(address("IS", "Kringlunni 4-12, 103 Reykjavík").is_some());
         assert_eq!(streets.counts.icelandic_dative.load(Ordering::Relaxed), 4);
+    }
+
+    #[test]
+    fn test_georgia() {
+        let dir = tempfile::tempdir().unwrap();
+        // Tbilisi.
+        let (lat, lng) = (41.70, 44.80);
+        let rustaveli = "შოთა რუსთაველის გამზირი";
+        let streets = Streets::new(
+            Some(table(
+                dir.path(),
+                &[
+                    (lat, lng, rustaveli, rustaveli),
+                    (lat, lng, rustaveli, "Shota Rustaveli Avenue"),
+                    (lat, lng, "რუსთაველის გამზირი", "Rustavelis Gamziri"),
+                    (lat, lng, "დიმიტრი გულიას ქუჩა", "დიმიტრი გულიას ქუჩა"),
+                    (lat, lng, "კოსტავას ქუჩა", "კოსტავას ქუჩა"),
+                    (
+                        lat,
+                        lng,
+                        "ილია ჭავჭავაძის გამზირი",
+                        "ილია ჭავჭავაძის გამზირი",
+                    ),
+                    (
+                        lat,
+                        lng,
+                        "ილია ჭავჭავაძის II ჩიხი",
+                        "ილია ჭავჭავაძის II ჩიხი",
+                    ),
+                    (lat, lng, "Javakheti Street", "Javakheti Street"),
+                ],
+            )),
+            None,
+        );
+        let address = |line: &str| {
+            streets
+                .address(
+                    &place(lat, lng, &[("addr:country", "GE"), ("addr:full", line)]),
+                    None::<std::iter::Empty<_>>,
+                )
+                .map(|a| a.tags)
+        };
+        let found = |street: &str, number: &str| {
+            Some(vec![
+                ("addr:housenumber".to_string(), number.to_string()),
+                ("addr:street".to_string(), street.to_string()),
+            ])
+        };
+        assert_eq!(address("რუსთაველის გამზ. #13"), found(rustaveli, "13"));
+        assert_eq!(address("Rustaveli Avenue 13"), found(rustaveli, "13"));
+        assert_eq!(
+            address("დიმიტრი გულიას ქუჩა, N 22"),
+            found("დიმიტრი გულიას ქუჩა", "22")
+        );
+        assert_eq!(address("კოსტავა ქ.#15 გ"), found("კოსტავას ქუჩა", "15გ"));
+        assert_eq!(
+            address("ი. ჭავჭავაძის გამზ. #29"),
+            found("ილია ჭავჭავაძის გამზირი", "29")
+        );
+        assert_eq!(
+            address("Javakhetis Street 122"),
+            found("Javakheti Street", "122")
+        );
+        // Towns and villages have no number.
+        assert_eq!(address("სოფელი შინდისი"), None);
+        assert!(streets.counts.georgian_street.load(Ordering::Relaxed) >= 4);
+        assert!(streets.counts.georgian_line.load(Ordering::Relaxed) >= 5);
     }
 
     #[test]
