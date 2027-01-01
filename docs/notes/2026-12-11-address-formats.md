@@ -6128,3 +6128,98 @@ the domain radiology`, `lower`), the shop for the house number (`shop
 - **Suburbs after the street** stay unparsed (`Gawler` in `95 Murray
   St Gawler SA 5118`), as do the centres' names (`Westfield Shopping
   Centre`) and floors such as `Ground Floor`.
+
+## Iran
+
+### The format
+
+Iranian addresses are written in Persian and lead the way from a
+large street to a smaller one, then give landmarks around the place,
+and rarely a house number, the *plaque* (`پلاک`): `میدان امام حسین،
+خیابان معلم، جنب آموزشگاه شاهد` (Imam Hossein Square, Moallem
+Street, next to Shahed School), `بلوار امام خمینی، بین خیابان 43 و
+41، روبروی دبستان قدس` (Imam Khomeini Boulevard, between streets 43
+and 41, opposite Qods school), `خیابان شهید اندرزگو، کوچه تابان، پلاک
+۳`. Words before a street or a landmark say how the place lies to it:
+`نبش` (at the corner of), `روبروی` (opposite), `جنب` and `کنار` (next
+to), `بین` and `حدفاصل` (between), `بعد از` and `نرسیده به` (after,
+before), `تقاطع` and `چهارراه` (crossing); `ابتدای`, `انتهای` and
+`اواسط` put it at the start, end or middle of the street after them.
+
+In the AllThePlaces run of 26 December 2026, 3,645 of the 4,019
+features with `addr:country=IR` come from Ofogh Kourosh, all with
+such lines in `addr:full`. The rest have no address, or an English
+one.
+
+OSM Iran, in the Geofabrik extract of 31 December 2026, names most
+streets with their type (`بلوار`, `خیابان`, `کوچه`, `میدان`), but
+many without (`حجاب`, `شهید بهشتی`), and the same street may be a
+`خیابان` in an address and a `بلوار` in OSM (`خیابان جام جم`, `بلوار
+جام جم`). Titles before a person's name come and go: `خیابان بهشتی`
+for `شهید بهشتی`, `بلوار چمران` for `بلوار شهید چمران`. Some names
+have Persian digits, some ASCII ones (`خیابان ۱۷ شهریور`, `خیابان 17
+شهریور`), and some the Arabic `ي` and `ك` for the Persian `ی` and
+`ک`.
+
+### The rule
+
+`match_key`, everywhere: the Arabic `ي`, `ى` and `ك` become `ی` and
+`ک`, the Persian and Arabic digits ASCII digits, the tatweel `ـ` is
+dropped, and a space goes between Arabic letters and digits (`کوچه۴`
+is `کوچه 4`). `MATCH_KEY_VERSION` is now 4.
+
+In `iranian.rs` and `conflate`, only in Iran and for lines with
+Arabic letters, before the general splitting:
+
+- The line is cut at `،`, `,`, `؛`, `;` and ` - `, and a part again
+  before a word of the list above (`بلوار امام خمینی بعد از مصلی
+  امام`).
+- The place is on the last part that starts with a street type
+  (`خیابان`, `خ`, `بلوار`, `بولوار`, `کوچه`, `ک`, `میدان`, `فلکه`,
+  `بزرگراه`, `اتوبان`, `آزادراه`, `جاده`, `کوی`, `کنارگذر`), maybe
+  after `ابتدای`, `انتهای` or `اواسط`. A part that starts with a word
+  of the list is only near the place. `بلوارفرحزادی` is `بلوار
+  فرحزادی`.
+- The number after `پلاک` is `addr:housenumber`, in ASCII digits;
+  `12/1` too, but not `125.1`.
+- The street is looked up as usual, and if not found, among the
+  streets and `addr:street`s nearby with the same name, once its type
+  and the titles before it (`شهید`, `دکتر`, `آیت الله`, `استاد`,
+  `سردار`, ...) are left out: best with the same type, then with no
+  type on one side, then a `خیابان` for a `بلوار`. Squares only fit
+  squares, a name without a letter (`کوچه 7`) only the same type, and
+  `امام` is not a title. If names that differ fit equally well, the
+  address is ambiguous.
+
+The landmarks stay in `address.unparsed`; `پلاک`, `ابتدای`, `انتهای`
+and `اواسط` count as understood, and `،` and `؛` as separators.
+
+### How we measured
+
+Pipeline runs of `main` (a48268f) and of the change on the Geofabrik
+extract of Iran of 31 December 2026 and the AllThePlaces features of
+run 2026-12-26-13-32-33 in a box around Iran.
+
+### Results
+
+`main` found no street for any of the 3,645 Ofogh Kourosh lines. The
+change finds 1,804 (49%), 129 of them with a house number; 988 of the
+streets are found only by the looser comparison. No feature outside
+Iran changed, in that box also none in Iraq, the Gulf states, Turkey
+or Armenia.
+
+Of 50 found addresses drawn at random, all 50 named a street that the
+line puts the place on or at the start of. Of the 37 found addresses
+whose matched OSM feature has an `addr:street`, 23 agree; most of the
+others give the cross street of a corner, or the square, where the
+line gives the other.
+
+### Not yet handled
+
+- About 740 lines have no part with a street type: `چهارراه امام
+  خمینی، جنب حسینیه علی اصغر`, `اشکنان، کنار بانک تجارت`, or streets
+  by width, `بیست متری جانبازان` (20-metre Janbazan).
+- A corner street alone (`شهرک نسابه، نبش خیابان سید ضیا کمانه`) is
+  not taken, since the place may be on either street.
+- Neighbourhoods and towns before the streets (`سعادت آباد`, `شهرستان
+  جم، شهر ریز`) aren't looked up as `addr:suburb` or `addr:city`.

@@ -17,6 +17,8 @@
 //! [brawer/osmdiffs#1158](https://github.com/brawer/osmdiffs/issues/1158).
 
 use std::collections::HashMap;
+
+use crate::matchers::address::{is_arabic_letter, persian_fold_char};
 use std::sync::LazyLock;
 
 /// Suffixes shorter than this many characters aren't split off a word.
@@ -323,6 +325,28 @@ fn street_fold(s: &str) -> String {
     let folded: Vec<char> = fold(s).chars().collect();
     let mut out = String::with_capacity(s.len());
     for (i, &c) in folded.iter().enumerate() {
+        // Persian and Arabic: `ي` and `ك` as `ی` and `ک`, the Persian
+        // and Arabic digits as ASCII, without the tatweel, and with a
+        // space between letters and digits, as in `کوچه۴` for `کوچه 4`.
+        if is_arabic_letter(c) || ('\u{0660}'..='\u{06FF}').contains(&c) {
+            let Some(f) = persian_fold_char(c) else {
+                continue;
+            };
+            let prev_digit = out.chars().next_back().is_some_and(|p| p.is_ascii_digit());
+            if f.is_ascii_digit() != prev_digit
+                && out
+                    .chars()
+                    .next_back()
+                    .is_some_and(|p| p.is_ascii_digit() || is_arabic_letter(p))
+            {
+                out.push(' ');
+            }
+            out.push(f);
+            continue;
+        }
+        if c.is_ascii_digit() && out.chars().next_back().is_some_and(is_arabic_letter) {
+            out.push(' ');
+        }
         let between_han =
             || i > 0 && is_han(folded[i - 1]) && folded.get(i + 1).is_some_and(|&n| is_han(n));
         match c {
@@ -352,7 +376,7 @@ fn street_fold(s: &str) -> String {
 /// The version of [match_key]. Bump it whenever [match_key] or
 /// [street_fold] changes, so that the tables that store keys made by
 /// it, such as the admin-unit table, get rebuilt.
-pub(crate) const MATCH_KEY_VERSION: u64 = 3;
+pub(crate) const MATCH_KEY_VERSION: u64 = 4;
 
 /// `s` as a key for matching names regardless of case, accents,
 /// Latin-ASCII spelling and punctuation: its [street_fold]ed words,
@@ -890,11 +914,17 @@ mod tests {
             ("  --  ", ""),
             ("ΚΗΦΙΣΙΑΣ", "κηφισιασ"),
             ("Λεωφόρος Κηφισίας", "λεωφοροσ κηφισιασ"),
+            // Persian, with Arabic letters and Persian digits.
+            ("خیابان ۱۷ شهریور", "خیابان 17 شهریور"),
+            ("كوچه۴", "کوچه 4"),
+            ("امام خمینی47", "امام خمینی 47"),
+            ("آیت‌الله خامنه‌ای", "ایت الله خامنه ای"),
+            ("هـلال احمر علي", "هلال احمر علی"),
         ];
         for (name, key) in cases {
             assert_eq!(match_key(name), key, "{name}");
         }
-        assert_eq!(MATCH_KEY_VERSION, 3);
+        assert_eq!(MATCH_KEY_VERSION, 4);
     }
 
     #[test]

@@ -22,6 +22,7 @@ mod host;
 mod hungarian;
 mod icelandic;
 mod indian;
+mod iranian;
 mod japanese;
 mod korean;
 mod loose;
@@ -78,6 +79,10 @@ pub(crate) use hungarian::{
 };
 pub(crate) use icelandic::{icelandic_dative, icelandic_street_part};
 pub(crate) use indian::{indian_localities, indian_streets, is_indian_postcode};
+pub(crate) use iranian::{
+    fold_char as persian_fold_char, has_arabic, iranian_address, iranian_street_distance,
+    is_arabic_letter,
+};
 pub(crate) use japanese::{district_start, explicit_numbers, japanese_key, short_numbers};
 pub(crate) use korean::{has_hangul, korean_addresses};
 pub(crate) use loose::loose_key;

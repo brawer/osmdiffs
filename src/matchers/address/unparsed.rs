@@ -29,6 +29,12 @@ fn is_syntax_word(word: &str) -> bool {
     static WORDS: LazyLock<HashSet<String>> = LazyLock::new(|| {
         const OTHER: &[&str] = &[
             "#",
+            // Persian: `پلاک 12` (plaque, the house number), and the
+            // start, end and middle of a street, `ابتدای خیابان ...`.
+            "پلاک",
+            "ابتدای",
+            "انتهای",
+            "اواسط",
             "-",
             "sin",
             "sem",
@@ -231,7 +237,7 @@ fn fold(s: &str) -> String {
 
 /// Characters between the parts of an address.
 fn is_separator(c: char) -> bool {
-    matches!(c, ',' | ';' | '(' | ')' | '[' | ']' | '|')
+    matches!(c, ',' | ';' | '(' | ')' | '[' | ']' | '|' | '،' | '؛')
 }
 
 /// Punctuation trimmed from both ends of a part. A trailing `.` stays,
