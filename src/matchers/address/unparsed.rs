@@ -384,8 +384,37 @@ fn skip_japanese_places<'a>(
 const MAX_PLACE_WORDS: usize = 6;
 
 /// Abbreviated words that end the name of a place, and the word that
-/// OSM spells out: `Московская обл` is `Московская область`.
-const PLACE_WORDS: &[(&str, &str)] = &[("обл", "область"), ("р-н", "район")];
+/// OSM spells out: `Московская обл` is `Московская область`. In Latvia,
+/// `Ogres nov.` is `Ogres novads` (municipality) and `Valles pag.` is
+/// `Valles pagasts` (parish), which Latvijas Pasts writes after the
+/// town; Virši writes them in English, as `Valles parish` and `Bauskas
+/// district`.
+const PLACE_WORDS: &[(&str, &str)] = &[
+    ("обл", "область"),
+    ("р-н", "район"),
+    ("nov", "novads"),
+    ("pag", "pagasts"),
+    ("pagast", "pagasts"),
+    ("parish", "pagasts"),
+    ("district", "novads"),
+];
+
+/// The administrative districts of Riga (*priekšpilsēta*, suburb, and
+/// *rajons*, district), which addresses in Riga write after the street
+/// (`Gaiļezera iela 8, Vidzemes priekšpilsēta, Rīga`), and which OSM
+/// has no boundaries for. Lowercase, without accents, as [fold] gives
+/// them; a part that is one of these counts as understood.
+const RIGA_DISTRICTS: &[&str] = &[
+    "centra rajons",
+    "kurzemes rajons",
+    "ziemelu rajons",
+    "latgales priekspilseta",
+    "vidzemes priekspilseta",
+    "zemgales priekspilseta",
+    "latgale suburb",
+    "vidzeme suburb",
+    "zemgale suburb",
+];
 
 /// Abbreviated words that start the name of a place, and the word that
 /// OSM spells out: Brazilian neighbourhoods (*bairros*) such as `Jd
@@ -407,6 +436,9 @@ const PLACE_PREFIXES: &[(&str, &str)] = &[
 /// words: `Rio de Janeiro RJ` is `Rio de Janeiro` and `RJ`.
 fn is_understood(part: &str, known: &[&str], is_place: &mut dyn FnMut(&str) -> bool) -> bool {
     if is_syntax_word(part) || is_country(part) {
+        return true;
+    }
+    if RIGA_DISTRICTS.contains(&fold(part.trim_end_matches([' ', '.'])).as_str()) {
         return true;
     }
     let chars: Vec<(usize, char)> = part.char_indices().collect();
@@ -506,6 +538,13 @@ const ESTONIAN_PLACE_WORDS: &[&str] = &[
     "maakond", "vald", "linn", "linnaosa", "alev", "alevik", "kula",
 ];
 
+/// Words after the name of a Latvian place that say what kind of
+/// place it is, in full or abbreviated: municipality (*novads*) and
+/// parish (*pagasts*). Mostly the name is in the genitive, as in `Ogres
+/// nov.` for Ogre, which [PLACE_WORDS] handles; but some names are
+/// their own genitive, as in `Jēkabpils nov.`.
+const LATVIAN_PLACE_WORDS: &[&str] = &["nov", "novads", "pag", "pagasts"];
+
 /// Where the words of a part go on after a place that ends at `j`,
 /// skipping what only qualifies the place: the number of a district
 /// or post office, as in `Praha 12` or `Brno 2`, a word for its kind
@@ -522,6 +561,11 @@ fn after_place(words: &[&str], j: usize) -> usize {
     }
     // `Harju maakond` with `addr:state=Harju`, `Tartu linn`.
     if ESTONIAN_PLACE_WORDS.contains(&fold(next).as_str()) {
+        return j + 1;
+    }
+    // `Jēkabpils nov.`, `Salaspils novads`, `Mālpils pag.`: Latvian
+    // places whose genitive is their name.
+    if LATVIAN_PLACE_WORDS.contains(&fold(next).trim_end_matches('.')) {
         return j + 1;
     }
     let rest = &words[j + 1..];
@@ -771,6 +815,39 @@ mod tests {
             .map(|u| u.text)
             .collect();
         assert_eq!(found, ["Rio de Janeiro Mall"]);
+    }
+
+    #[test]
+    fn latvian_place_words() {
+        let mut places =
+            |name: &str| ["Jumprava", "Jumpravas pagasts", "Ogres novads", "Rīga"].contains(&name);
+        // The street and number, which the splitting used.
+        let mut texts = |line: &str, street: usize, known: &[&str]| -> Vec<String> {
+            let number = line[street + 1..].split([',', ' ']).next().unwrap().len();
+            let used = [&line[..street], &line[street + 1..street + 1 + number]];
+            unparsed(line, &used, known, &mut places)
+                .into_iter()
+                .map(|u| u.text.to_string())
+                .collect()
+        };
+        let none: Vec<String> = Vec::new();
+        // As Latvijas Pasts writes its lines.
+        let line = "Ceriņu iela 3, Jumprava, Jumpravas pag., Ogres nov., LV-5022";
+        assert_eq!(texts(line, 12, &["LV-5022"]), none);
+        // As Virši writes them.
+        let line = "Ceriņu iela 3, Jumprava, Jumpravas parish, Ogres district";
+        assert_eq!(texts(line, 12, &[]), none);
+        // Only with a place of that name.
+        let line = "Ceriņu iela 3, Valles pag., Bauskas nov.";
+        assert_eq!(texts(line, 12, &[]), ["Valles pag.", "Bauskas nov."]);
+        // Riga's districts, which OSM has no boundaries for.
+        let line = "Gaiļezera iela 8, Vidzemes priekšpilsēta, Rīga";
+        assert_eq!(texts(line, 15, &[]), none);
+        // A place whose genitive is its name.
+        let line = "Ceriņu iela 3, Rīga, Rīga nov.";
+        assert_eq!(texts(line, 12, &[]), none);
+        let line = "Gaiļezera iela 8, Kurzemes Rajons";
+        assert_eq!(texts(line, 15, &[]), none);
     }
 
     #[test]
