@@ -3310,7 +3310,7 @@ What wasn't found, from the most common:
 - **Villages.** In Germany, Austria, Switzerland and Liechtenstein, a
   street and house number whose street OSM doesn't have nearby is
   looked up as a village (`find_numbered_village` in
-  `src/pipeline/conflate/address.rs`): first among the `addr:place` of
+  `src/pipeline/conflate/address/german.rs`): first among the `addr:place` of
   OSM's addresses nearby (the neighbourhood-name index), then among
   place nodes, then among the areas of the admin-unit table that
   contain the feature, but only by their `name`. In Austria, these
@@ -4107,7 +4107,7 @@ Greece had their street found. AllThePlaces writes them in a few ways:
   dates (`1. Mai`) don't pass.
 - **Greek names.** Only in Greece and Cyprus (by `addr:country`, or
   else by location), if no street of the name is found otherwise,
-  `find_greek` in `src/pipeline/conflate/address.rs` compares names
+  `find_greek` in `src/pipeline/conflate/address/greek.rs` compares names
   word by word (`src/matchers/address/greek.rs`): each word in Latin
   letters, in one spelling for the many (`ου`, `ou` and `u` as `u`;
   `η`, `ι`, `υ`, `ει`, `οι` and `y` as `i`; `μπ` and `b` as `v`; `ντ`
