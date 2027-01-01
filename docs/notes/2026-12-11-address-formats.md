@@ -6535,3 +6535,132 @@ Tracked in [brawer/osmdiffs#1454](https://github.com/brawer/osmdiffs/issues/1454
   House, Abbey Street lower`.
 - Northern Ireland is in Great Britain by `addr:country`, and keeps
   the general rules.
+
+## Israel
+
+### The format
+
+On the AllThePlaces features of run 2026-12-26-13-32-33 in a box
+around Israel and Palestine, 4,469 one-line addresses are in Israel
+by `addr:country` or location, and `main` parsed 20.2% of them fully
+and 78.0% not at all. Sorted by why:
+
+- **Street types that OSM leaves out, or keeps.** OSM Israel names
+  most streets without `רחוב` (street), but keeps `שדרות`
+  (boulevard) and `דרך` (road) where the street sign has them.
+  Addresses write `רחוב הרצל 5` and `רח' הרצל 5` for OSM's `הרצל`,
+  `שד' ירושלים` for `שדרות ירושלים`, and `יגאל אלון 94` for `שדרות
+  יגאל אלון` or `דרך משה דיין 3` for `משה דיין`, as they please.
+- **Hebrew spellings.** Hebrew writes some vowels as the letters `י`
+  and `ו`, or leaves them out (`התעשייה` and `התעשיה`, `התקווה` and
+  `התקוה`, `דיזינגוף` and `דיזנגוף`), puts the article `ה` before a
+  name or not (`החיטה`, `חיטה`), and marks abbreviations with a
+  gershayim or not (`האשל"ג`, `האשלג`; `ביל"ו`, `בילו`).
+- **Latin transliterations.** Many chains write the streets in Latin
+  letters, and spell the Hebrew in many ways: `Sheinkin St 60` for
+  OSM's `name:en` `Shenkin`, `Jabotinski St` and `Jebotinski` for
+  `Jabotinsky`, `HA-SATAT ST`, `Ha-Stat St.` and `HA'SATAT` for
+  `HaSatat`, `Ha-Palmakh St` for `HaPalmach`, `Tzahal St.` for
+  `Tsahal`, `David Tuviyahu Ave` for `Sderot David Tuviyahu`. The
+  Tel Aviv bike stations (`gbfs`), 1,756 lines, are mostly so.
+- **First names and titles.** OSM has `דוד בן גוריון`, `אבא
+  אחימאיר`, `הרב מנחם פרוש`, where addresses write `בן גוריון`,
+  `אחימאיר`, `מנחם פרוש`, or the other way round: `Zeev Jabotinsky St`
+  for `Jabotinsky`.
+- **The postcode before the town.** Israeli postcodes have seven
+  digits: `14 Berel Kazanelson, 4440514 Kfar Saba, Israel`. The
+  general rules took `Kfar Saba` for the street and the postcode for
+  its house number, and in `New Beer Sheba, 8400711 Beer Sheba,
+  Israel` the street `Beer Sheba` at number `8400711`.
+- **A letter after the house number**: `הדקל 52 א'`, `הרצל 63 א`,
+  where OSM writes `52א`.
+- **The town after the house number, without a comma**: `ז'בוטינסקי
+  137 בני ברק`, `Yoseftal 92 Bat-Yam`, mostly from Dor Alon.
+- **No street**: junctions (`צומת עין המפרץ`), roads (`כביש 4 אחרי
+  צומת קדימה`), kibbutzim and malls (`קניון עזריאלי`), mostly from
+  the fuel stations of Paz, Dor Alon and Delek. About 1,700 lines.
+
+### The rule
+
+In `israeli.rs` and `conflate`, for places in Israel or Palestine by
+`addr:country` or by location:
+
+- A street that isn't found as written is looked up by
+  `israeli_street`, which folds a name so that the ways of writing it
+  compare equal. A Hebrew name loses its street type in front (`רחוב`,
+  `רח'`, `שדרות`, `שד'`, `דרך`, `סמטה`), the article `ה` before each
+  word, and the letters `י` and `ו` after the first of a word. A name
+  in Latin letters loses its street types anywhere (`St`, `Street`,
+  `Blvd`, `Ave`, `Sderot`, `Derech`, `Road`) and `Ha` before a word,
+  makes one of the letters that spell one Hebrew letter (`ch` and `kh`
+  are `h`, `tz` and `ts` are `z`, `c` and `q` are `k`, `w` is `v`) and
+  keeps the first letter and the consonants of each word. Words of a
+  single letter, as `match_key` leaves them from `ז'בוטינסקי`, `קק"ל`
+  and `Ze'ev`, are joined to the word before. Only names in the same
+  script are compared: Hebrew with OSM's `name`, Latin with its
+  `name:en` and other names in Latin letters.
+- Three fits are tried in turn, and the first that finds streets must
+  find a single one: the same words and street types (`שד' ירושלים`
+  for `שדרות ירושלים`, where a `ירושלים` is nearby too), then the same
+  words, then one name being the other's last words (`בן גוריון` for
+  `דוד בן גוריון`), which in Hebrew must agree with the vowel letters
+  too (`אפיקים` is no `נחל אופקים`), needs four letters, and five
+  where OSM's name is the shorter, so that `RAMAT HASHARON 1` isn't
+  `HaSharon`. First among the roads, then among OSM's addresses.
+- A line with a part that is a postcode, a postcode and a town, or
+  the country (`4440514 Kfar Saba`, `Israel`, `ישראל`), takes its
+  street and house number from the first other part that has them;
+  if none has, and the general rules would have taken the postcode
+  for the house number, the line gives none.
+- A house number with a Hebrew letter after a space is split off
+  (`הדקל` and `52 א'`), and written as OSM writes it (`52א`).
+- A line that the general rules leave unsplit, with a number between
+  words, gives the words before as the street and the number
+  (`ז'בוטינסקי 137 בני ברק`), unless they are a road (`כביש 35`) or a
+  post box. The street must then be found nearby.
+
+### How we measured
+
+Pipeline runs of `main` (14ec1d1) and of the change, on the
+openstreetmap.fr extract of Israel and Palestine of 1 January 2027 and
+the AllThePlaces features of run 2026-12-26-13-32-33 in the box
+34.2–35.95°E, 29.4–33.45°N. Each row whose address is new was compared
+with OSM's addresses within 150 m: whether one has the same street
+and number, the same street, or a street that `israeli_street` fits.
+Scripts: `address-israel/` in the project files.
+
+### Results
+
+| | main | change |
+|---|---:|---:|
+| one-line addresses | 4,469 | 4,469 |
+| parsed fully | 20.2% | 52.2% |
+| parsed partly | 1.7% | 8.3% |
+| not parsed | 78.0% | 39.5% |
+
+The bike stations went from 8.2% to 56.7% parsed fully, the other
+spiders from 28.0% to 49.2%. 1,726 addresses are new. Of these, 796
+have an OSM address within 150 m with the same street and number, 432
+one with the same street, and 41 one whose street is spelled
+otherwise but fits (`Koifman Street` for `קויפמן יחזקאל`); 183 have
+no OSM address nearby. The other 274 have OSM addresses nearby only
+on other streets; in a sample of 60 of them, the street found was the
+one that the line names, as a road nearby, but for two lines of
+`דרך חיפה`, found as `דשנים`, a road nearby that OSM also names so.
+A third, `RAMAT HASHARON 1` as `HaSharon`, is why OSM's name must be
+longer when it is the shorter one. One address that `main` found is gone: `Al Quds 3010000`
+was the street `القدس` at the postcode as house number.
+
+### Not yet handled
+
+- **Roads by number**: `כביש 4`, `כביש מס' 71`, with a junction or a
+  place after it, as fuel stations give them. OSM has the roads' `ref`,
+  but the lines rarely say where on the road.
+- **Junctions, kibbutzim and malls** without a street (`צומת גבעת
+  זאב`, `קיבוץ שפיים`, `קניון עזריאלי`).
+- **Transliterations that OSM's `name:en` doesn't share**, where the
+  Hebrew name has none or another (`King David St` for `המלך דוד`,
+  `Hapalmach` where OSM has no `name:en`), and misspellings
+  (`Menachen Begin`, `Haplmahch`).
+- **Arabic street names** in Arab towns, which OSM often names in
+  Hebrew or Arabic only.
