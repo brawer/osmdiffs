@@ -10,9 +10,9 @@ authors = [{ name = "Sascha Brawer", email = "sascha@brawer.ch" }]
 description = "Helper scripts internal to this project"
 requires-python = ">=3.12"
 dependencies = [
-    "boto3>=1.44.13",
+    "boto3>=1.45.9",
     "duckdb>=2.0.1",
-    "pyyaml>=6.0",
+    "pyyaml>=6.0.5",
 ]
 
 [dependency-groups]
