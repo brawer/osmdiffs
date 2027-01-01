@@ -23,8 +23,8 @@
 
 use super::cyrillic::{
     NOTE_WORDS, STREET_TYPES, first_word, is_cyrillic, is_settlement, number_alone, segments,
-    words_at,
 };
+use super::text::words_at;
 use crate::matchers::street::match_key;
 
 /// The kind of area that a [microdistrict_key] names.

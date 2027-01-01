@@ -13,7 +13,7 @@
 //! (`Kingosgade 17 st tv`, `Bredgade 25, 1. sal`). See "Denmark" in
 //! `docs/notes/2026-12-11-address-formats.md`.
 
-use crate::matchers::address::floor::Floor;
+use super::floor::Floor;
 use crate::matchers::street::match_key;
 
 /// The street types at the end of Danish street names, [match_key]ed,

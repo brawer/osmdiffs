@@ -6,6 +6,7 @@
 //! `docs/notes/2026-12-08-address-splitting.md`.
 
 use super::Crossing;
+use super::text::words_at;
 
 /// What [split_street_address] makes of a one-line address.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -481,12 +482,6 @@ fn is_corner(line: &str) -> bool {
         first &= words.is_empty();
         found
     })
-}
-
-/// The words of `s`, split at whitespace, with their byte offsets.
-fn words_at(s: &str) -> impl Iterator<Item = (usize, &str)> {
-    s.split_whitespace()
-        .map(move |w| (w.as_ptr() as usize - s.as_ptr() as usize, w))
 }
 
 fn has_letter(s: &str) -> bool {

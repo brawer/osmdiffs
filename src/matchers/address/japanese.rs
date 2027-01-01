@@ -11,6 +11,7 @@
 //! that, or a land-lot number (地番), which can't be told apart from
 //! the text alone.
 
+use super::text::ascii_digit as digit;
 use unicode_normalization::UnicodeNormalization;
 
 /// The numbers of a Japanese address in the explicit form `N番N号`.
@@ -25,15 +26,6 @@ pub(crate) struct JapaneseNumbers<'a> {
     pub(crate) block: String,
     /// The house number in ASCII digits, as in `1`.
     pub(crate) house: String,
-}
-
-/// The ASCII digit of `c`, which may be a full-width digit.
-fn digit(c: char) -> Option<char> {
-    match c {
-        '0'..='9' => Some(c),
-        '０'..='９' => char::from_u32(c as u32 - '０' as u32 + '0' as u32),
-        _ => None,
-    }
 }
 
 /// The digits at the start of `s`, in ASCII without leading zeros, and
