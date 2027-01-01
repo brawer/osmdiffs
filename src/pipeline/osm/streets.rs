@@ -203,7 +203,7 @@ pub(super) fn house_number<'t>(
 /// the district has no tab or line break, and the block is a number of
 /// at most four digits. `conflate` asks for these to confirm that a
 /// short form such as `4-1-1` is a block that OSM knows in that
-/// district; see `Streets::lookup_japanese` in `conflate/address.rs`.
+/// district; see `Streets::lookup_japanese` in `conflate/address/japanese.rs`.
 pub(super) fn block_address<'t>(
     tags: impl Iterator<Item = (&'t str, &'t str)>,
 ) -> Option<(String, String)> {
