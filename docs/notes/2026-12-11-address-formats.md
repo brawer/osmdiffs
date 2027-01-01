@@ -6379,3 +6379,159 @@ Georgian Post 3% → 65%, Wildberries 38% → 56%, Lukoil 20% → 32%.
 - **Streets without a type whose name fits several streets nearby**,
   as `აღმაშენებლის #38` with `აღმაშენებლის ქუჩა` and `აღმაშენებლის
   გამზირი` in one town.
+
+## Ireland
+
+### The format
+
+Most Irish addresses have no house number. OSM Ireland gives
+`addr:street` to nearly all of its addresses (387,918 of the 402,602
+with `addr:housenumber` in the openstreetmap.fr extract of the island
+of 31 December 2026, where 387,597 house numbers are plain numbers),
+but a shop in a town is on its `Main Street` and a filling station on
+the `Dublin Road` out of it, and AllThePlaces mostly gives no number.
+Street names end with a type (`Road`, `Park`, `Avenue`, `Drive`,
+`Street`, `Court`, `Grove`, `Crescent`, ...), or start with `The`
+(`The Square`, `The Mall`, `The Diamond`); many housing estates and
+rural roads have a name without a type (`Cois Cairn`, `Bohermore`,
+`Brackernagh`). Irish-language names are in `name`, with the English
+one in `name:en`, in the Gaeltacht.
+
+AllThePlaces gives 11,077 one-line addresses in Ireland (by
+`address.context`), on `main` 1,231 of them (11%) with a street. The
+lines are comma-separated parts, with the street among the business,
+a shopping centre or retail park, the townland, the town, the county
+and the Eircode:
+
+- `LISTOWEL POST OFFICE, SUPERVALU SHOPPING CENTRE, CONVENT STREET,
+  LISTOWEL, CO. KERRY`, as An Post gives its 3,100 post offices and
+  post points, the largest spider here;
+- `Costa Coffee, Lakelands Retail Park, Dublin Road, Cavan, Co. Cavan,
+  H12 FW70`, `Tralee Road, Killarney, Kerry, V93 HNN1`, `Main St,
+  Newbridge, Kildare`;
+- the street alone: `Cork Road`, `Galway Rd.`, `JAMES FINTAN LALOR
+  AVENUE`;
+- a number, where there is one, before the street, maybe after a
+  unit: `Bank of Ireland, 8 Lower Castle Street, Tralee`, `Unit 13
+  Opera Lane, Cork, T12 XH98`, `Units 1 + 2, Leopardstown Shopping
+  Centre, Ballyogan Avenue`;
+- the street before the town without a comma: `Gort Road Ennis`,
+  `Swords Road Santry`.
+
+The general rules need a house number, so only the 1,864 lines with a
+digit besides the Eircode and Dublin district could split. Of the
+9,846 lines without a street on `main`, 3,846 have a part with a
+street type that names a street within about 1 km in OSM, 332 an
+untyped part that does, and the rest name no street OSM has nearby:
+mostly a townland and a town (`KILCRUTTIN, TULLAMORE, CO. OFFALY`,
+`BALLYNADOCK, ARAGLIN, MALLOW, CO. CORK`), which is how rural Irish
+addresses go.
+
+### The rule
+
+In `irish.rs` and `conflate`, only where the feature is in Ireland
+(by `addr:country`, or else by its location), once the general rules
+have found nothing:
+
+- The line is cut at commas. The county (`Co. Cork`, `County Kerry`),
+  the Eircode (`D02 Y062`, `H12 FW70`), the Dublin postal district
+  (`Dublin 15`, `Dublin 6W`), `Ireland` and `N/A` count as understood.
+  An Post's office names (`BRIDGE STREET POST OFFICE`, `CLONAKILTY
+  DELIVERY SERVICE UNIT`) aren't tried as streets.
+- A unit and its code at the start of a part (`Unit 4`, `Units 23-25`,
+  `Unit 3 & 4`, `Units 1&2`, `Shop 2`) are skipped; a number there is
+  the unit's. Otherwise a number at the start (`8`, `21A`, `48-49`),
+  or alone in the part before, is the house number.
+- The street candidates, in this order: parts that end with a street
+  type (maybe followed by `Upper`, `Lower`, `North`, `South`, `East`,
+  `West` or `Middle`), first those with a house number; then the start
+  of a part up to a street type (`Gort Road` of `Gort Road Ennis`);
+  then untyped parts of up to four words without a digit, but not the
+  last part that needs a tag, which is mostly the town. Between parts,
+  the order of the line.
+- Each is looked up as the general rules look up a street, with or
+  without a number, until one is found. If none is found as written,
+  one that differs only by an apostrophe is (`Harolds Cross Road` for
+  `Harold's Cross Road`, `William OBrien Street` for `William O'Brien
+  Street`), or by `Upper`, `Lower` or `Middle` put first, where OSM
+  Ireland puts it last (`Lower Castle Street` for `Castle Street
+  Lower`): 119 lines.
+
+### How we measured
+
+Pipeline runs of `main` (7d2c22f) and of the change, on the
+openstreetmap.fr extract of Ireland of 31 December 2026 (the whole
+island), and the AllThePlaces features of run 2026-12-26-13-32-33 in a
+box around it (22,787). Since most lines have no number, the nearest
+OSM address is a reference for few of them, so we used two:
+
+- The `addr:street` of the OSM feature that `main` matched the ATP
+  feature with, for the 2,884 lines where it has one. A name is right
+  if it equals the reference's after folding case and punctuation.
+- As for the other countries, of the lines with a digit besides the
+  Eircode and Dublin district, a sample (811, no spider more than a
+  tenth), each paired with the nearest OSM address within 60 m whose
+  house number's digits all appear in the line.
+
+Scripts: `address-ireland/` in the project files.
+
+### Results
+
+Against the street of the matched OSM feature:
+
+| | `main` | change |
+|---|---:|---:|
+| lines | 2,884 | 2,884 |
+| the reference's street | 16.1% | 58.4% |
+| another street | 2.2% | 13.8% |
+| no street | 81.7% | 27.8% |
+
+None of the 2,884 was right on `main` and isn't with the change, and
+none of the 811 of the second table either. Most
+of the lines that get another street than the reference give that
+street themselves, and the OSM feature has another: a shop on a
+corner, or a retail park or shopping centre that OSM gives as the
+street where the line gives the road (`UNIT 2, ARDKEEN RETAIL PARK,
+DUNMORE ROAD`, OSM's `Ardkeen Retail Park`; `Old Youghal Road, Mayfield
+Business Park`, OSM's `Mayfield Business Park`). Of the lines whose
+reference street is in the line too, 39 got another street of the
+line, as in `Spar Five Lamps, ALDBOROUGH COURT, NORTH STRAND ROAD`,
+where `Aldborough Court` is a building.
+
+Against the nearest OSM address, for lines with a number:
+
+| | `main` | change |
+|---|---:|---:|
+| sampled | 811 | 811 |
+| right (name and house number as the reference) | 47.7% | 52.5% |
+| name as the reference | 59.9% | 71.5% |
+| house number as the reference | 53.8% | 58.8% |
+| another street | 8.6% | 14.8% |
+| no address | 31.4% | 13.7% |
+
+Over all rows of the two runs:
+
+| | `main` | change |
+|---|---:|---:|
+| one-line addresses | 11,077 | 11,077 |
+| with a street | 1,231 | 6,007 |
+| ... found by the Irish rules | | 4,777 |
+| ... of these, without a house number | | 4,693 |
+| with a house number | 1,227 | 1,311 |
+| with nothing unparsed | 798 | 3,379 |
+
+### Left open
+
+Tracked in [brawer/osmdiffs#1454](https://github.com/brawer/osmdiffs/issues/1454).
+
+- Lines of a townland and a town only, with no street OSM has nearby:
+  about 5,000, most of An Post's rural post points. They want
+  `addr:place` or nothing, as OSM Ireland's own rural addresses mostly
+  give a townland in `addr:street`.
+- Apache Pizza's lines give the house number after the town, `Ashe
+  Street, Cloonalour 4, V92 CP29 Tralee`, and the number stays
+  unparsed.
+- A number before a building's name, then the street: `35 Curzon
+  House, Abbey Street lower`.
+- Northern Ireland is in Great Britain by `addr:country`, and keeps
+  the general rules.
