@@ -10,7 +10,7 @@
 //! OSM Taiwan puts the lane and alley into `addr:street`
 //! (`後港一路56巷14弄`), and the shops that OSM shares with ATP write
 //! the house number without `號` (`165`) and the floor as a number
-//! (`1`, `B1`), so that is how [taiwanese_address] gives them.
+//! (`1`, `B1`), so that is how [taiwanese_addresses] gives them.
 //!
 //! Taiwan writes traditional characters, but not always the same ones:
 //! OSM writes `臺北市` and `臺灣大道`, ATP mostly `台北市` and `台灣大道`.
@@ -23,6 +23,7 @@
 //!
 //! [match_key]: crate::matchers::street::match_key
 
+use super::text::ascii_digit as digit;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
@@ -42,7 +43,7 @@ static SIMPLIFIED: LazyLock<HashMap<char, char>> = LazyLock::new(|| {
         .collect()
 });
 
-/// The parts of a Taiwanese address that [taiwanese_address] reads.
+/// The parts of a Taiwanese address that [taiwanese_addresses] reads.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct TaiwaneseAddress<'a> {
     /// The line before the house number, which ends with the street,
@@ -65,15 +66,6 @@ pub(crate) struct TaiwaneseAddress<'a> {
     pub(crate) floor_text: Option<&'a str>,
     /// The floor as OSM Taiwan's shops write it, as in `1` or `B1`.
     pub(crate) floor: Option<String>,
-}
-
-/// The ASCII digit of `c`, which may be a full-width digit.
-fn digit(c: char) -> Option<char> {
-    match c {
-        '0'..='9' => Some(c),
-        '０'..='９' => char::from_u32(c as u32 - '０' as u32 + '0' as u32),
-        _ => None,
-    }
 }
 
 /// The digits at the start of `s` in ASCII, and their length in bytes;
@@ -342,7 +334,7 @@ fn taiwanese_address(line: &str) -> Option<TaiwaneseAddress<'_>> {
     if found.len() == 1 { found.pop() } else { None }
 }
 
-/// The addresses in the Taiwanese `line`, as [taiwanese_address] reads
+/// The addresses in the Taiwanese `line`, as [taiwanese_addresses] reads
 /// them, in their order: usually one, but two for a corner shop, as in
 /// `高雄市鳳山區維新路97號光明路111號`. The head of each is the line
 /// before its house number, so the head of the second one holds the

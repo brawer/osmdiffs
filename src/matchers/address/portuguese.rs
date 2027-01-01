@@ -8,6 +8,7 @@
 //! Afonso Pala`). See "Brazil and Portugal" in
 //! `docs/notes/2026-12-11-address-formats.md`.
 
+use super::text::words_at;
 use crate::matchers::street::{StreetWords, match_key, same_words, street_key};
 
 /// Words that start a street's name, by the type they stand for, as
@@ -438,12 +439,6 @@ pub(crate) struct PortugueseLine<'a> {
     pub(crate) street: &'a str,
     /// The house number: `3010`, `112/122`, `3.370`.
     pub(crate) housenumber: Option<&'a str>,
-}
-
-/// The words of `s`, split at whitespace, with their byte offsets.
-fn words_at(s: &str) -> impl Iterator<Item = (usize, &str)> {
-    s.split_whitespace()
-        .map(move |w| (w.as_ptr() as usize - s.as_ptr() as usize, w))
 }
 
 /// `word` folded and without punctuation, as [DETAIL_WORDS] are.

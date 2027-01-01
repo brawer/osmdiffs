@@ -4,10 +4,10 @@
 //! Ouest`
 //! ([brawer/osmdiffs#1273](https://github.com/brawer/osmdiffs/issues/1273)).
 //! French puts the type before the name and the direction after it,
-//! English puts both after the name; [french_key] reads either into
+//! English puts both after the name; [french_keys] reads either into
 //! the same key.
 
-use super::street::words;
+use crate::matchers::street::words;
 
 /// Street types, French and English, by the French type they stand
 /// for in Québec: `Blvd` and `Boul` are `boulevard`, `Street` is `rue`,

@@ -17,6 +17,8 @@
 //! Older lot-number addresses (지번주소), as in `경기도 시흥시 신천동
 //! 712-7`, name a neighbourhood and a lot instead, and are left alone.
 
+use super::text::ascii_digit as digit;
+
 /// Whether `s` holds a Hangul syllable.
 pub(crate) fn has_hangul(s: &str) -> bool {
     s.chars().any(is_hangul)
@@ -78,15 +80,6 @@ fn words(line: &str) -> Vec<Word<'_>> {
         });
     }
     out
-}
-
-/// The ASCII digit of `c`, which may be a full-width digit.
-fn digit(c: char) -> Option<char> {
-    match c {
-        '0'..='9' => Some(c),
-        '０'..='９' => char::from_u32(c as u32 - '０' as u32 + '0' as u32),
-        _ => None,
-    }
 }
 
 /// `s` in ASCII if it is a building number, as in `223`, `13-8` or

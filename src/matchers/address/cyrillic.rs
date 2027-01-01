@@ -7,6 +7,8 @@
 //! (`г. Москва`), so these lines get their own rule. See
 //! `docs/notes/2026-12-11-address-formats.md`.
 
+use super::text::words_at;
+
 /// Words that start a settlement or region, lowercase, without a
 /// trailing dot: `г. Москва`, `пгт Уразово`, `с. Лозно`, `м. Київ`,
 /// `ж.к. Сердика`. `д` (деревня) counts only if no number follows it,
@@ -475,12 +477,6 @@ pub(super) fn number_alone(seg: &str) -> Option<&str> {
     // six digits.
     let postcode = number.len() >= 5 && number.bytes().all(|b| b.is_ascii_digit());
     (house_number_len(number) == number.len() && !number.is_empty() && !postcode).then_some(number)
-}
-
-/// The words of `s`, split at whitespace, with their byte offsets.
-pub(super) fn words_at(s: &str) -> impl Iterator<Item = (usize, &str)> {
-    s.split_whitespace()
-        .map(move |w| (w.as_ptr() as usize - s.as_ptr() as usize, w))
 }
 
 /// The street and house number of one part that ends in a number:

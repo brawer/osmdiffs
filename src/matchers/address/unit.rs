@@ -5,6 +5,7 @@
 //! and "Units" in `docs/notes/2026-12-11-address-formats.md`.
 
 use super::portuguese::FLOOR_WORDS;
+use super::text::is_separator;
 
 /// Words that start a unit, before its number: `Shop 22`, `Suite 100`,
 /// `LOJA 01`, `Local 3`, `lok. U1`. Lowercase, without a trailing dot.
@@ -67,11 +68,6 @@ pub(crate) struct Unit<'a> {
     /// The unit's numbers as written, without its word: `L48`, or `7`
     /// and `8` for `Shop No. 7 & 8`.
     pub(crate) values: Vec<&'a str>,
-}
-
-/// Characters that end a word in addition to whitespace.
-fn is_separator(c: char) -> bool {
-    matches!(c, ',' | ';' | '(' | ')' | '[' | ']' | '|')
 }
 
 /// Whether `word`, without a trailing `.` or `:`, is a unit number:

@@ -23,7 +23,8 @@
 //! in OSM, through titles (`Jenderal`, `KH`, `Ir.`), initials (`A.
 //! Yani`), and the spelling before 1972 (`Soekarno`).
 
-use super::street::match_key;
+use super::text::words_at;
+use crate::matchers::street::match_key;
 
 /// Words that start a street in Malay and Indonesian: *jalan* (road),
 /// *lorong* (lane), *gang* (alley), *persiaran* (drive), *lebuh*
@@ -223,7 +224,7 @@ const LOT_WORDS: &[&str] = &["lot", "pt", "ptd"];
 /// `LOT 5211 JALAN TUN FATIMAH`. `s` and `None` if it doesn't start
 /// with one.
 fn strip_lot(s: &str) -> (Option<&str>, &str) {
-    let mut words = word_offsets(s);
+    let mut words = words_at(s);
     let (Some((_, word)), Some((at, number))) = (words.next(), words.next()) else {
         return (None, s);
     };
@@ -271,7 +272,7 @@ fn cut_street(street: &str) -> &str {
         end = hash;
     }
     let mut first = true;
-    for (at, word) in word_offsets(&street[..end]) {
+    for (at, word) in words_at(&street[..end]) {
         if !first {
             let folded = fold(word);
             let digits = word.trim_end_matches([',', '.']);
@@ -294,12 +295,6 @@ fn cut_street(street: &str) -> &str {
     }
     street[..end]
         .trim_end_matches(|c: char| c.is_whitespace() || matches!(c, ',' | '-' | '.' | '/'))
-}
-
-/// The words of `s` with their byte offsets.
-fn word_offsets(s: &str) -> impl Iterator<Item = (usize, &str)> {
-    s.split_whitespace()
-        .map(move |w| (w.as_ptr() as usize - s.as_ptr() as usize, w))
 }
 
 /// The comma-separated parts of `line`, trimmed, as slices of it,
@@ -401,7 +396,7 @@ pub(crate) fn malay_splits<'a>(line: &'a str) -> Vec<MalaySplit<'a>> {
             }
         }
         // `Jl. Sunset Road No. 99X`, `JL. VETERAN RT. 21 NO.393`
-        for (at, _) in word_offsets(part).skip(1) {
+        for (at, _) in words_at(part).skip(1) {
             let (word, rest) = strip_number_word(&part[at..]);
             if let Some(word) = word
                 && !fold(word).starts_with("bl")

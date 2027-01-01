@@ -14,6 +14,8 @@
 //! `Térreo`) are `0`, and basements (`Basement`, `UG`, `B1F`) `-1`, the
 //! most common values that OSM gives them.
 
+use super::text::is_separator;
+
 /// A floor found in a line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Floor<'a> {
@@ -170,11 +172,6 @@ const ORDINAL_ENDINGS: &[&str] = &[
 /// Words between the numbers of several floors: `Ground & 1st Floor`,
 /// `1st and 2nd Floors`, Finnish `3. ja 4. krs`. Lowercase.
 const JOIN_WORDS: &[&str] = &["&", "+", "and", "e", "et", "ja", "och", "y"];
-
-/// Characters that end a word in addition to whitespace.
-fn is_separator(c: char) -> bool {
-    matches!(c, ',' | ';' | '(' | ')' | '[' | ']' | '|')
-}
 
 /// A word of the line, as a byte range. `glued` is whether the next
 /// word follows without a space, as `Kat` in `1.Kat` or `2` in `Kat:2`.
@@ -399,7 +396,7 @@ impl<'l> Parser<'l, '_> {
     }
 
     /// A value before a floor word, and the last word it takes: `2nd`,
-    /// `2.`, `First`; or, as [Ground], `Ground`, `Lower Ground`, `Zemin`.
+    /// `2.`, `First`; or, as [Before::Ground], `Ground`, `Lower Ground`, `Zemin`.
     fn value_before(&self, k: usize) -> Option<(usize, Before)> {
         let word = self.lower(k);
         if let Some(n) = ordinal(self.text(k), false) {
