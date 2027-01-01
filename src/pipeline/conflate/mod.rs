@@ -65,6 +65,7 @@ macro_rules! info_with_memory {
 }
 
 mod address;
+pub(super) use address::{Agreement, compare as compare_address};
 mod address_context;
 mod admin_units;
 mod city_names;

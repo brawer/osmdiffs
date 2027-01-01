@@ -104,7 +104,11 @@ these topics:
   street as OpenStreetMap does, and only if every AllThePlaces
   feature with an address gives the same one. Turned on country by
   country, once a labelled sample shows that the suggestions are
-  right often enough; no country is on yet. Street furniture, such as
+  right often enough: so far in Switzerland, Germany, France and the
+  United Kingdom (see
+  [the evaluation](../notes/2026-12-31-address-suggestion-precision.md)).
+  An address with only a street, or with a placeholder house number
+  such as `0` or `99999`, is never pre-approved. Street furniture, such as
   post boxes, vending machines, benches or bus stops, gets
   `object:street` and `object:housenumber` instead, since
   AllThePlaces gives it the address of a nearby building. These are

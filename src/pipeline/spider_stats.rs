@@ -19,6 +19,7 @@ use super::brand_totals;
 use super::conflate::deletion::{atp_names, candidate_names};
 use super::conflate::diagnostics::{self, SpiderDiagnostics};
 use super::conflate::evidence::{compared_tags, has_compared_tag};
+use super::conflate::{Agreement, compare_address};
 use super::edits::spill::Spill;
 use super::wikidata_ids::WIKIDATA_KEYS;
 use crate::make_progress_bar;
@@ -319,6 +320,10 @@ struct RowInfo {
     /// What became of the ATP address, or `None` if `conflated.parquet`
     /// is from before its `address` column.
     address: Option<AddressState>,
+    /// For a `same` row with an `address` that has `addr:street`, how
+    /// it compares with the OSM feature's `addr:street` and
+    /// `addr:housenumber`, or `None` if OSM lacks either.
+    address_agreement: Option<Agreement>,
 }
 
 /// What became of the address of an ATP feature in `conflated.parquet`,
@@ -353,13 +358,19 @@ pub(super) enum AddressState {
 
 impl AddressState {
     /// The names of the counts in `addresses`. The first four add up
-    /// to the rows; the last counts some of `fine` again.
-    pub(super) const NAMES: [&str; 5] = [
+    /// to the rows; `partly_parsed` counts some of `fine` again, and
+    /// the last three count `same` rows whose OSM feature already has
+    /// `addr:street` and `addr:housenumber`, by how ours compares; see
+    /// [AGREEMENT_OFFSET].
+    pub(super) const NAMES: [&str; 8] = [
         "no_address",
         "coarse",
         "fine_unparsed",
         "fine",
         "partly_parsed",
+        "osm_same",
+        "osm_other_street",
+        "osm_other_housenumber",
     ];
 
     /// The positions in [AddressState::NAMES] of the counts that a row
@@ -373,6 +384,20 @@ impl AddressState {
             AddressState::Parsed => &[3],
         }
     }
+}
+
+/// The position in [AddressState::NAMES] of `osm_same`, followed by
+/// `osm_other_street` and `osm_other_housenumber`.
+const AGREEMENT_OFFSET: usize = 5;
+
+/// The position in [AddressState::NAMES] of the count for `agreement`.
+fn agreement_index(agreement: Agreement) -> usize {
+    AGREEMENT_OFFSET
+        + match agreement {
+            Agreement::Same => 0,
+            Agreement::OtherStreet => 1,
+            Agreement::OtherHousenumber => 2,
+        }
 }
 
 /// Keys of ATP or `address` tags that name an area, not a building;
@@ -578,6 +603,9 @@ impl Spider {
             let counts = self.addresses.entry(row.country).or_default();
             for &i in state.counts() {
                 counts[i] += 1;
+            }
+            if let Some(agreement) = row.address_agreement {
+                counts[agreement_index(agreement)] += 1;
             }
         }
         let ids = if row.wikidata.is_empty() {
@@ -1016,7 +1044,37 @@ fn row_info(batch: &RecordBatch, row: usize) -> Result<RowInfo> {
             .find(|(k, v)| *k == "ref" && !v.trim().is_empty())
             .map(|(_, v)| v.to_string()),
         address: address_state(batch, row, &atp_tags, get_address_line(atp, row)?.as_ref())?,
+        address_agreement: match relation {
+            Relation::Same => address_agreement(batch, row, osm_tag_refs())?,
+            _ => None,
+        },
     })
+}
+
+/// How the `address` of `row`, if it has `addr:street`, compares with
+/// `osm`, the tags of the matched OSM feature; `None` if either lacks
+/// a street and house number, or `batch` has no `address` column.
+fn address_agreement<'t>(
+    batch: &RecordBatch,
+    row: usize,
+    osm: impl Iterator<Item = (&'t str, &'t str)>,
+) -> Result<Option<Agreement>> {
+    let Some(address) = batch.column_by_name("address") else {
+        return Ok(None);
+    };
+    let address = address
+        .as_any()
+        .downcast_ref::<arrow::array::StructArray>()
+        .context("address is not a struct")?;
+    if address.is_null(row) {
+        return Ok(None);
+    }
+    let tags = get_tags(address, "tags", row)?;
+    let has = |key: &str| tags.iter().any(|(k, v)| k == key && !v.trim().is_empty());
+    if !has("addr:street") || !has("addr:housenumber") {
+        return Ok(None);
+    }
+    Ok(compare_address(&tags, osm))
 }
 
 /// What became of the address of the ATP feature of `row`, whose tags
@@ -2024,6 +2082,11 @@ mod tests {
             location: Some((8.5 + f64::from(distance_m) / 1024.0, 47.375)),
             atp_ref: None,
             address: Some(AddressState::Parsed),
+            address_agreement: match osm_ref {
+                1 => Some(Agreement::Same),
+                2 => Some(Agreement::OtherStreet),
+                _ => None,
+            },
         }
     }
 
@@ -2119,8 +2182,10 @@ mod tests {
         assert_eq!(s.brands[&(ch, 379911)].same, 4);
         assert_eq!(s.brands[&(None, 0)].missing_in_osm, 2);
         assert_eq!(s.addresses.len(), 2);
-        assert_eq!(s.addresses[&ch], [0, 0, 0, 4, 0]);
-        assert_eq!(s.addresses[&None], [1, 0, 0, 0, 0]);
+        // Of the four, OSM has the same address for one, and another
+        // street for one.
+        assert_eq!(s.addresses[&ch], [0, 0, 0, 4, 0, 1, 1, 0]);
+        assert_eq!(s.addresses[&None], [1, 0, 0, 0, 0, 0, 0, 0]);
         assert_eq!(Spider::default().opening_hours_top_share(), None);
         // Four features at positions 1, 2, 3, 3 all of one kind and
         // brand: the two at 3 stack.
@@ -2217,6 +2282,22 @@ mod tests {
         assert_eq!(state(3, &city, Some(line("The Mall", &[0])))?, unparsed);
         assert_eq!(state(3, &[("addr:housenumber", "5")], None)?, unparsed);
         assert_eq!(state(4, &[], parsed.clone())?, unparsed);
+        // How the `address` compares with the OSM feature's.
+        let agreement =
+            |row: usize, osm: &[(&str, &str)]| address_agreement(&batch, row, osm.iter().copied());
+        assert_eq!(agreement(0, &found)?, Some(Agreement::Same));
+        let other_street = [("addr:housenumber", "5"), ("addr:street", "Bahnhofstrasse")];
+        assert_eq!(agreement(0, &other_street)?, Some(Agreement::OtherStreet));
+        let other_number = [("addr:housenumber", "7"), ("addr:street", "Hauptstrasse")];
+        assert_eq!(
+            agreement(0, &other_number)?,
+            Some(Agreement::OtherHousenumber)
+        );
+        // OSM has no house number, ours names only a street, or we
+        // found no address.
+        assert_eq!(agreement(0, &[("addr:street", "Hauptstrasse")])?, None);
+        assert_eq!(agreement(2, &found)?, None);
+        assert_eq!(agreement(3, &found)?, None);
         // Before brawer/osmdiffs#1318: the runs in `address.unparsed`,
         // and the line in `atp.tags` where no street matched.
         let old =
@@ -2480,6 +2561,7 @@ mod tests {
         stats.add(RowInfo {
             camera_corrected: true,
             address: Some(AddressState::FineUnparsed),
+            address_agreement: None,
             ..same("denner", 3.0, 2)
         });
         let counts = spider_counts::SpiderCounts {
@@ -2748,8 +2830,9 @@ mod tests {
                 .unwrap()
                 .value(0)
         });
-        // One fine and parsed, one fine but unparsed.
-        assert_eq!(counts, [0, 0, 1, 1, 0]);
+        // One fine and parsed, whose address OSM has too, and one fine
+        // but unparsed.
+        assert_eq!(counts, [0, 0, 1, 1, 0, 1, 0, 0]);
         assert_eq!(addresses.value(1).len(), 0);
 
         // The only brand of denner's features names it; `unknown` has

@@ -6337,8 +6337,8 @@ fn tidy_housenumber(housenumber: &str) -> String {
 }
 
 /// How a found address compares with the matched OSM feature's.
-#[derive(Debug, PartialEq, Eq)]
-enum Agreement {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Agreement {
     Same,
     OtherStreet,
     OtherHousenumber,
@@ -6346,7 +6346,7 @@ enum Agreement {
 
 /// Compares `found` with `osm`'s `addr:street` and `addr:housenumber`;
 /// `None` if OSM lacks either.
-fn compare<'t>(
+pub(crate) fn compare<'t>(
     found: &[(String, String)],
     osm: impl Iterator<Item = (&'t str, &'t str)>,
 ) -> Option<Agreement> {
