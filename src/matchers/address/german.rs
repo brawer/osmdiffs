@@ -6,8 +6,8 @@
 //! ([compound_key]). See "Germany, Austria and Switzerland" in
 //! `docs/notes/2026-12-11-address-formats.md`.
 
-use super::street::match_key;
 use super::unit::{Unit, is_unit_number};
+use crate::matchers::street::match_key;
 
 /// German street types, lowercase and without a trailing dot, that end
 /// a street name, as a word of their own (`Wiener Straße`) or joined

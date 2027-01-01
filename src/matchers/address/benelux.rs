@@ -14,7 +14,8 @@
 //!   `Burgemeester Colijnstraat`, `Stationstraat` for
 //!   `Stationsstraat`, `Rue De Bailli` for `Rue du Bailli`.
 
-use super::street::match_key;
+use super::text::words_at;
+use crate::matchers::street::match_key;
 
 /// Words that mark a Belgian box (*bus*, *boîte*) after the house
 /// number: `Luikersteenweg 151 bus 25`, `Route de Florenville 1 Bte
@@ -54,13 +55,6 @@ pub(crate) struct BeneluxSplit<'a> {
     /// Other slices that the split understood: the first number of
     /// `Dorpsstraat 37 37`, the `NR.` of `Rijksweg A59 NR. 5`.
     pub(crate) understood: Vec<&'a str>,
-}
-
-/// The words of `s` with their byte offsets.
-fn words_at(s: &str) -> Vec<(usize, &str)> {
-    s.split_whitespace()
-        .map(|w| (w.as_ptr() as usize - s.as_ptr() as usize, w))
-        .collect()
 }
 
 /// Whether `word` is a house number as Benelux addresses write one:
@@ -143,7 +137,7 @@ pub(crate) fn benelux_splits(line: &str) -> Vec<BeneluxSplit<'_>> {
     {
         seg = seg[..open].trim_end();
     }
-    let words = words_at(seg);
+    let words: Vec<(usize, &str)> = words_at(seg).collect();
     let mut out = Vec::new();
     if words.len() < 2 && !seg.contains(|c: char| c.is_ascii_digit()) {
         return out;
@@ -508,7 +502,7 @@ fn key_words(name: &str) -> Vec<String> {
 }
 
 /// A Dutch or Belgian street name as [Self::same], [Self::same_stem]
-/// and [Self::same_but_first] compare it: its words folded, with `ij`
+/// and [Self::same_but_one] compare it: its words folded, with `ij`
 /// as `y`, ordinals as numbers (`2e` and `Tweede`), abbreviations
 /// written out (`Burg.`), and without articles, prepositions
 /// ([PARTICLES]), titles ([TITLES]) and initials.

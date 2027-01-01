@@ -12,6 +12,7 @@
 //! Traian`), or none (`Aurel Vlaicu nr 218`). See "Romania" in
 //! `docs/notes/2026-12-11-address-formats.md`.
 
+use super::text::words_at;
 use crate::matchers::street::match_key;
 
 /// Words that start a street's name in Romania, folded as
@@ -247,13 +248,6 @@ fn first_name_word(s: &str, types: usize) -> usize {
     0
 }
 
-/// The words of `s`, split at whitespace, with their byte offsets.
-fn words_at(s: &str) -> Vec<(usize, &str)> {
-    s.split_whitespace()
-        .map(|w| (w.as_ptr() as usize - s.as_ptr() as usize, w))
-        .collect()
-}
-
 /// Whether `word` is a house number: digits, maybe a letter or two
 /// after them (`35A`, `4H1`), or a range or list of them (`39-41`,
 /// `99-101`, `118-118bis-120`, `158/F`). At most four digits each, so
@@ -282,7 +276,7 @@ fn is_house_number(word: &str) -> bool {
 /// `None` if `s` doesn't start with one.
 fn number_at_start(s: &str) -> Option<&str> {
     let s = s.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, ':' | '.'));
-    let words = words_at(s);
+    let words: Vec<(usize, &str)> = words_at(s).collect();
     let &(_, first) = words.first()?;
     let first = first.trim_end_matches([',', ';', ')', '(']);
     // `39/Pod Grant`, `7A.Palas`, `3Bloc`: the number and a word.
@@ -414,7 +408,7 @@ fn number_after_sign(s: &str) -> Option<&str> {
 /// number, maybe after a number sign: `FN` of `FN`, `F.N.` of `Nr.
 /// F.N.`, `fn.` of `fn., Lugoj`. `None` if it doesn't say so.
 fn no_number(s: &str) -> Option<&str> {
-    let words = words_at(s);
+    let words: Vec<(usize, &str)> = words_at(s).collect();
     let mut i = 0;
     if let Some(&(_, w)) = words.first()
         && NUMBER_SIGNS.contains(&plain(w).as_str())
@@ -435,7 +429,7 @@ fn no_number(s: &str) -> Option<&str> {
 /// Decembrie 1918`, `DN1 Km 23`). The name ends where a detail starts
 /// (`Str. Libertatii Bl. L7`).
 fn split_part(text: &str, skip: usize) -> (&str, Option<&str>, Option<&str>) {
-    let words = words_at(text);
+    let words: Vec<(usize, &str)> = words_at(text).collect();
     let folded: Vec<String> = words.iter().map(|(_, w)| plain(w)).collect();
     let trim = |s: &'_ str| -> usize {
         s.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, ':' | '-' | '(' | ','))
@@ -515,7 +509,7 @@ pub(crate) fn split_romanian(line: &str) -> Vec<RomanianLine<'_>> {
         .map(Part::new)
         .collect();
     let village = parts.iter().find(|p| p.kind == Kind::Village).map(|p| {
-        let words = words_at(p.text);
+        let words: Vec<(usize, &str)> = words_at(p.text).collect();
         let (name, _, _) = split_part(p.text, 1);
         let start = words.get(1).map_or(0, |(at, _)| *at);
         name.get(start..)
