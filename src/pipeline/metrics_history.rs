@@ -3,7 +3,8 @@
 //! all the weekly metrics cubes ([brawer/osmdiffs#1437]). The app reads
 //! it with range requests, as it reads `edits-by-key.zip`: the first
 //! entry, `index.json`, has the releases, the series for the world,
-//! every country and every class, and where the other entries are; see
+//! every country and every class, which countries are in which region,
+//! and where the other entries are; see
 //! [docs/outputs/METRICS_HISTORY.md](../../docs/outputs/METRICS_HISTORY.md).
 //!
 //! Every series is columnar JSON: the dates of the releases in which
@@ -16,11 +17,12 @@
 
 use super::edits_by_key::{DosDateTime, PADDING_EXTRA_ID, common_header, deflate};
 use super::metrics::{COUNTERS, Release, string_column};
+use crate::utils::world_regions::world_region_of;
 use anyhow::{Context, Result, ensure};
 use arrow::array::{Array, UInt64Array};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use serde_json::{Map, Value, json};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
@@ -34,8 +36,8 @@ const INDEX_NAME: &str = "index.json";
 /// Length of a local file header without its name and extra field.
 const LOCAL_HEADER_LEN: usize = 30;
 
-/// The counters that the directories and the country files give for a
-/// key's latest release, for list pages and sorting.
+/// The counters that the directories and the country and region files
+/// give for a key's latest release, for list pages and sorting.
 const HEADLINE: [&str; 5] = [
     "dump_features",
     "rows",
@@ -218,12 +220,55 @@ struct History {
     spider_totals: BTreeMap<String, Series>,
     /// The totals of each Wikidata ID.
     wikidata_totals: BTreeMap<String, Series>,
-    /// By country, then class.
-    country_classes: BTreeMap<String, BTreeMap<String, Series>>,
-    /// By country, then spider.
-    country_spiders: BTreeMap<String, BTreeMap<String, Series>>,
-    /// By country, then Wikidata ID.
-    country_wikidata: BTreeMap<String, BTreeMap<String, Series>>,
+    /// By country.
+    country_breakdowns: BTreeMap<String, Breakdown>,
+    /// By region, such as `419`; see [world_region_of].
+    region_breakdowns: BTreeMap<String, Breakdown>,
+    /// The countries in the history, by region.
+    regions: BTreeMap<String, BTreeSet<String>>,
+}
+
+/// What a country or a region has, by each of the other dimensions.
+#[derive(Default)]
+struct Breakdown {
+    /// By class, `""` for none.
+    classes: BTreeMap<String, Series>,
+    spiders: BTreeMap<String, Series>,
+    wikidata: BTreeMap<String, Series>,
+}
+
+impl Breakdown {
+    fn add(&mut self, r: usize, row: &Row) {
+        let c = &row.counts;
+        if let Some(qid) = &row.wikidata {
+            self.wikidata.entry(qid.clone()).or_default().add(r, c);
+            return;
+        }
+        // The rows without a Wikidata ID count every feature once.
+        let class = row.class.clone().unwrap_or_default();
+        self.classes.entry(class).or_default().add(r, c);
+        self.spiders
+            .entry(row.spider.clone())
+            .or_default()
+            .add(r, c);
+    }
+
+    /// The series by class, and the latest numbers of the spiders and
+    /// Wikidata IDs.
+    fn to_json(&self, history: &History) -> String {
+        let latest = |m: &BTreeMap<String, Series>| -> Value {
+            m.iter()
+                .map(|(k, s)| (k.clone(), json!({ "latest": s.latest(history) })))
+                .collect::<Map<_, _>>()
+                .into()
+        };
+        json!({
+            "classes": history.series_map(&self.classes),
+            "spiders": latest(&self.spiders),
+            "wikidata": latest(&self.wikidata),
+        })
+        .to_string()
+    }
 }
 
 impl History {
@@ -255,31 +300,33 @@ impl History {
             .entry(spider_dims)
             .or_default()
             .add(r, c);
+        if let Some(country) = &row.country {
+            self.country_breakdowns
+                .entry(country.clone())
+                .or_default()
+                .add(r, row);
+            if let Some(region) = world_region_of(country) {
+                self.region_breakdowns
+                    .entry(region.to_string())
+                    .or_default()
+                    .add(r, row);
+                self.regions
+                    .entry(region.to_string())
+                    .or_default()
+                    .insert(country.clone());
+            }
+        }
         let country = row.country.clone().unwrap_or_default();
         let class = row.class.clone().unwrap_or_default();
         let Some(qid) = &row.wikidata else {
             // The rows without a Wikidata ID count every feature once.
             self.world.add(r, c);
-            self.countries.entry(country.clone()).or_default().add(r, c);
-            self.classes.entry(class.clone()).or_default().add(r, c);
+            self.countries.entry(country).or_default().add(r, c);
+            self.classes.entry(class).or_default().add(r, c);
             self.spider_totals
                 .entry(row.spider.clone())
                 .or_default()
                 .add(r, c);
-            if row.country.is_some() {
-                self.country_classes
-                    .entry(country.clone())
-                    .or_default()
-                    .entry(class)
-                    .or_default()
-                    .add(r, c);
-                self.country_spiders
-                    .entry(country)
-                    .or_default()
-                    .entry(row.spider.clone())
-                    .or_default()
-                    .add(r, c);
-            }
             return;
         };
         let wikidata_dims = (
@@ -297,14 +344,6 @@ impl History {
             .entry(qid.clone())
             .or_default()
             .add(r, c);
-        if row.country.is_some() {
-            self.country_wikidata
-                .entry(country)
-                .or_default()
-                .entry(qid.clone())
-                .or_default()
-                .add(r, c);
-        }
     }
 
     /// The JSON value of counter `c` in release `r`, `null` if that
@@ -339,24 +378,6 @@ impl History {
             })
             .collect();
         json!({ "series": series }).to_string()
-    }
-
-    /// A country's series by class, and the latest numbers of its
-    /// spiders and Wikidata IDs.
-    fn country_json(&self, country: &str) -> String {
-        let latest = |m: Option<&BTreeMap<String, Series>>| -> Value {
-            m.into_iter()
-                .flatten()
-                .map(|(k, s)| (k.clone(), json!({ "latest": s.latest(self) })))
-                .collect::<Map<_, _>>()
-                .into()
-        };
-        json!({
-            "classes": self.country_classes.get(country).map_or(json!({}), |c| self.series_map(c)),
-            "spiders": latest(self.country_spiders.get(country)),
-            "wikidata": latest(self.country_wikidata.get(country)),
-        })
-        .to_string()
     }
 }
 
@@ -437,13 +458,18 @@ fn build_archive(cubes: Vec<Cube>, names: &Names, modified: DosDateTime) -> Resu
     // Every entry but the index and the two directories, which say
     // where the others are; they come last, after the slices.
     let mut body: Vec<Entry> = Vec::new();
-    for country in history.country_classes.keys() {
-        body.push(Entry::of(
-            format!("country/{country}.json"),
-            &history.country_json(country),
-        )?);
+    for (kind, breakdowns) in [
+        ("country", &history.country_breakdowns),
+        ("region", &history.region_breakdowns),
+    ] {
+        for (key, breakdown) in breakdowns {
+            body.push(Entry::of(
+                format!("{kind}/{key}.json"),
+                &breakdown.to_json(&history),
+            )?);
+        }
     }
-    let num_countries = body.len();
+    let num_places = body.len();
     for (spider, slice) in &history.spider_slices {
         body.push(Entry::of(
             format!("spider/{spider}.json"),
@@ -487,8 +513,8 @@ fn build_archive(cubes: Vec<Cube>, names: &Names, modified: DosDateTime) -> Resu
                 })
                 .collect()
         };
-        let spiders = keyed(num_countries..num_countries + num_spiders, "spider/");
-        let wikidata = keyed(num_countries + num_spiders..body.len(), "wikidata/");
+        let spiders = keyed(num_places..num_places + num_spiders, "spider/");
+        let wikidata = keyed(num_places + num_spiders..body.len(), "wikidata/");
         let spider_dir = Entry::of(
             "spider.json".into(),
             &directory_json(&history, &history.spider_totals, &spiders, |s| {
@@ -502,7 +528,7 @@ fn build_archive(cubes: Vec<Cube>, names: &Names, modified: DosDateTime) -> Resu
             }),
         )?;
         let mut files = Map::new();
-        for (entry, l) in body[..num_countries].iter().zip(&locations) {
+        for (entry, l) in body[..num_places].iter().zip(&locations) {
             files.insert(entry.name.clone(), l.clone());
         }
         files.insert("spider.json".into(), location(offset, &spider_dir));
@@ -527,6 +553,7 @@ fn build_archive(cubes: Vec<Cube>, names: &Names, modified: DosDateTime) -> Resu
             "world": Value::Object(history.world.to_json(&history)),
             "countries": history.series_map(&history.countries),
             "classes": history.series_map(&history.classes),
+            "regions": history.regions,
             "files": files,
         })
         .to_string();
@@ -840,8 +867,48 @@ mod tests {
         // and the central directory starts where it says.
         let end = zip.len() - 22;
         assert_eq!(u32_at(&zip, end), 0x0605_4b50);
-        assert_eq!(u16_at(&zip, end + 10), 1 + 2 + 2 + 1 + 2);
+        assert_eq!(u16_at(&zip, end + 10), 1 + 2 + 1 + 2 + 1 + 2);
         assert_eq!(u32_at(&zip, u32_at(&zip, end + 16)), 0x0201_4b50);
+        Ok(())
+    }
+
+    #[test]
+    fn test_regions() -> Result<()> {
+        let zip = build_archive(
+            vec![
+                cube("2026-12-23", vec![row(Some("PE"), Some("food"), "a", None)]),
+                cube(
+                    "2026-12-30",
+                    vec![
+                        row(Some("CO"), Some("food"), "a", None),
+                        row(Some("CO"), Some("food"), "a", Some("Q1")),
+                        row(Some("PE"), Some("food"), "a", None),
+                        row(Some("PE"), Some("food"), "a", Some("Q1")),
+                        row(Some("CH"), Some("food"), "a", None),
+                        row(None, Some("food"), "a", None),
+                    ],
+                ),
+            ],
+            &Names::default(),
+            modified(),
+        )?;
+        let index = read_index(&zip)?;
+        assert_eq!(
+            index["regions"],
+            json!({"150": ["CH"], "419": ["CO", "PE"]})
+        );
+        let latam = read_at(&zip, &index["files"]["region/419.json"])?;
+        // The Wikidata rows come on top, so they are not in the classes.
+        assert_eq!(
+            latam["classes"]["food"]["dates"],
+            json!(["2026-12-23", "2026-12-30"])
+        );
+        assert_eq!(latam["classes"]["food"]["same"], json!([5, 10]));
+        assert_eq!(latam["spiders"]["a"]["latest"]["same"], 10);
+        assert_eq!(latam["wikidata"]["Q1"]["latest"]["same"], 10);
+        let europe = read_at(&zip, &index["files"]["region/150.json"])?;
+        assert_eq!(europe["spiders"]["a"]["latest"]["same"], 5);
+        assert_eq!(europe["wikidata"], json!({}));
         Ok(())
     }
 

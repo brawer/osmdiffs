@@ -70,8 +70,16 @@ Always the first entry. An object with:
   code, such as `CH`; `""` for the features without a country.
 - `classes` — a series for every class, such as `food`; `""` for the
   features without a class.
-- `files` — where `spider.json`, `wikidata.json` and
-  `country/<CC>.json` are, each as an `offset` and `length`.
+- `regions` — the countries in the history, by region: UN M49 codes,
+  such as `"419": ["AR", "BR", ...]` for Latin America and the
+  Caribbean. The regions are Africa (`002`), Oceania (`009`), Northern
+  America (`021`), Asia (`142`), Europe (`150`) and `419`, and every
+  country is in one, as in
+  [Unicode CLDR](https://www.unicode.org/cldr/charts/latest/supplemental/territory_containment_un_m_49.html).
+  For the series of a region, add up those of its countries; for a
+  region of a spider or Wikidata ID, filter its slice by them.
+- `files` — where `spider.json`, `wikidata.json`, `country/<CC>.json`
+  and `region/<M49>.json` are, each as an `offset` and `length`.
 
 ## `spider.json` and `wikidata.json`
 
@@ -117,3 +125,11 @@ combinations), but an object with:
 - `spiders` — for each spider with features in the country, its
   `latest` numbers there, as in the directories, for a top list.
 - `wikidata` — likewise for each Wikidata ID.
+
+## `region/<M49>.json`
+
+The same object as for a country, for every region in `regions`, such
+as `region/419.json`: its series by class, and the `latest` numbers of
+its spiders and Wikidata IDs, each summed over the region's countries.
+`latest` is of the last release in which the key had features anywhere
+in the region.
