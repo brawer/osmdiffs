@@ -3220,6 +3220,17 @@ A letter after the dot of the house number (`SOPRONI UT 66.H`, `Váci
 `1/a`, as OSM Hungary writes them ([#1426](https://github.com/brawer/osmdiffs/issues/1426)). Outside Hungary, such a
 number splits as written.
 
+A line that names a street but no house number (`Kossuth Lajos utca`,
+`2045 Törökbálint, Tópark u.`, about 1,260 of the 2,733 lines that
+gave no address) gives the street alone, as `addr:street`. The street
+must end with a Hungarian street type, and neither it nor what follows
+it in the line may have a digit, which might be a house number that
+the rules didn't read. It is looked up as the streets with a number
+are, with `utca` and `út` for one another and first names shortened,
+and counted as `hungarian_street_only`
+([#1426](https://github.com/brawer/osmdiffs/issues/1426)). Not yet
+measured on an extract.
+
 ### Not yet handled
 
 - Roads and kilometres (`11-es út 17. km`, `M1 autópálya 93. kmsz`,

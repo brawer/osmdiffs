@@ -130,8 +130,8 @@ pub(crate) use greek::{
     same_greek_road, same_greek_street, split_greek_line,
 };
 pub(crate) use hungarian::{
-    MAX_EXTRA_WORDS as HUNGARIAN_EXTRA_WORDS, hungarian_tails, other_hungarian_type,
-    same_hungarian_street, same_hungarian_type,
+    MAX_EXTRA_WORDS as HUNGARIAN_EXTRA_WORDS, hungarian_street_only, hungarian_tails,
+    other_hungarian_type, same_hungarian_street, same_hungarian_type,
 };
 pub(crate) use icelandic::{icelandic_dative, icelandic_street_part};
 pub(crate) use indian::{indian_localities, indian_streets, is_indian_postcode};
