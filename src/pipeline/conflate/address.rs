@@ -168,6 +168,9 @@ use crate::matchers::address::{
     other_hungarian_type, polish_flat, polish_postcode, polish_street_head, same_czech_street,
     same_hungarian_street, same_hungarian_type, same_polish_street, strip_conscription_marker,
 };
+use crate::matchers::address::{
+    IsraeliFit, IsraeliSplit, israeli_house_number, israeli_street, israeli_street_part,
+};
 use crate::matchers::address::{PostBoxFound, post_boxes};
 use crate::matchers::address::{
     ascii_number, taiwanese_addresses, taiwanese_neighbourhood, taiwanese_place_in,
@@ -653,6 +656,10 @@ pub(super) struct Counts {
     /// `რუსთაველის ქ.` for `შოთა რუსთაველის ქუჩა`; see
     /// [same_georgian_street].
     georgian_street: AtomicU64,
+    /// Streets found in Israel or Palestine as [israeli_street] folds
+    /// their names, as in `Sheinkin St` for `Shenkin` or `רחוב הרצל`
+    /// for `הרצל`; see [Streets::find_israeli].
+    israeli_street: AtomicU64,
     /// Found outside Czechia and Slovakia with initials or words cut
     /// short; see [Streets::find_shortened_street].
     shortened: AtomicU64,
@@ -3378,6 +3385,10 @@ impl<'a> Streets<'a> {
             Err(Lookup::NoStreet) => {}
             found => return found,
         }
+        match self.find_israeli(atp, street) {
+            Err(Lookup::NoStreet) => {}
+            found => return found,
+        }
         // `Петко Каравелов` for `ул. Петко Каравелов`: OSM Bulgaria
         // names streets without `ул.`, but keeps `бул.` and the like.
         if let Some(name) = without_bulgarian_street_type(street)
@@ -3456,6 +3467,50 @@ impl<'a> Streets<'a> {
                         self.counts.georgian_street.fetch_add(1, Ordering::Relaxed);
                     }
                     return found;
+                }
+            }
+        }
+        Err(Lookup::NoStreet)
+    }
+
+    /// The OSM name of the one street near `atp` in Israel or Palestine
+    /// that `street` names, as [israeli_street] folds the names: without
+    /// street types, the article and vowel letters in Hebrew, and by
+    /// the consonants in Latin letters, so that `רחוב הרצל` is `הרצל`,
+    /// `שד' ירושלים` is `שדרות ירושלים` and `Sheinkin St` is the
+    /// `name:en` `Shenkin`. The better fits are tried first (see
+    /// [IsraeliFit]): the same words and street types, then the same
+    /// words, then a name without the first name of the person, as
+    /// `Jabotinsky` for `Zeev Jabotinsky`. First among the roads, then
+    /// among OSM's addresses. See "Israel" in
+    /// `docs/notes/2026-12-11-address-formats.md`.
+    fn find_israeli(&self, atp: &Place, street: &str) -> Result<&'a str, Lookup> {
+        if !in_israel(atp) {
+            return Err(Lookup::NoStreet);
+        }
+        let Some(wanted) = israeli_street(street) else {
+            return Err(Lookup::NoStreet);
+        };
+        let cell = CellID(atp.s2_cell_id);
+        for least in [IsraeliFit::Same, IsraeliFit::Untyped, IsraeliFit::Shortened] {
+            let same = |name: &str| {
+                israeli_street(name)
+                    .and_then(|osm| wanted.fit(&osm))
+                    .is_some_and(|fit| fit >= least)
+            };
+            for (table, addresses) in [
+                (self.table.as_ref(), self.addr_streets.as_ref()),
+                (self.addr_streets.as_ref(), None),
+            ] {
+                let Some(table) = table else { continue };
+                match Self::find_in(table, cell, same, addresses) {
+                    Err(Lookup::NoStreet) => {}
+                    found => {
+                        if found.is_ok() {
+                            self.counts.israeli_street.fetch_add(1, Ordering::Relaxed);
+                        }
+                        return found;
+                    }
                 }
             }
         }
@@ -5833,6 +5888,7 @@ impl<'a> Streets<'a> {
             icelandic_dative = get(&c.icelandic_dative),
             georgian_line = get(&c.georgian_line),
             georgian_street = get(&c.georgian_street),
+            israeli_street = get(&c.israeli_street),
             shortened = get(&c.shortened),
             czech_other_number = get(&c.czech_other_number),
             czech_number_ambiguous = get(&c.czech_number_ambiguous),
@@ -6087,6 +6143,19 @@ fn split(atp: &Place) -> Result<(Parts<'_>, Option<&str>), Lookup> {
     {
         return Ok((Parts::Street(street, housenumber), Some(line)));
     }
+    // `14 Berel Kazanelson, 4440514 Kfar Saba, Israel`, which would
+    // otherwise split as the street `Kfar Saba` and the house number
+    // `4440514`, the postcode; `הדקל 52 א'` and `ז'בוטינסקי 137 בני
+    // ברק`, which the general rules leave unsplit.
+    if in_israel(atp) {
+        match israeli_street_part(line) {
+            Some(IsraeliSplit::Street(street, housenumber)) => {
+                return Ok((Parts::Street(street, housenumber), Some(line)));
+            }
+            Some(IsraeliSplit::NoStreet) => return Err(Lookup::Unsplit),
+            None => {}
+        }
+    }
     // `ESTR REGIONAL 222, 151`, which would otherwise split as the
     // street `ESTR REGIONAL` and the house number `222`.
     if in_country(atp, "PT")
@@ -6258,6 +6327,14 @@ fn in_brazil_or_portugal(atp: &Place) -> bool {
 /// location, whatever its `addr:country` says: Iceland is an island,
 /// and some spiders give its places another country, as
 /// `insta_volt_gb` gives `GB`.
+/// Whether `atp` is in Israel or Palestine, by `addr:country` or else
+/// by its location.
+fn in_israel(atp: &Place) -> bool {
+    let ll = s2::latlng::LatLng::from(CellID(atp.s2_cell_id));
+    ["IL", "PS"].iter().any(|code| in_country(atp, code))
+        || country(ll.lng.deg(), ll.lat.deg()).is_some_and(|c| matches!(c.code(), "IL" | "PS"))
+}
+
 fn in_iceland(atp: &Place) -> bool {
     let ll = s2::latlng::LatLng::from(CellID(atp.s2_cell_id));
     in_country(atp, "IS") || country(ll.lng.deg(), ll.lat.deg()).is_some_and(|c| c.code() == "IS")
@@ -6624,6 +6701,12 @@ fn osm_housenumber(atp: &Place, housenumber: &str) -> String {
     // `24 გ` as `24გ`.
     if in_country(atp, "GE")
         && let Some(number) = georgian_house_number(housenumber)
+    {
+        return number;
+    }
+    // `52 א'` as `52א`.
+    if let Some(number) = israeli_house_number(housenumber)
+        && in_israel(atp)
     {
         return number;
     }
