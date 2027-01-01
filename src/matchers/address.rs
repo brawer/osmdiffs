@@ -24,6 +24,7 @@ mod hungarian;
 mod icelandic;
 mod indian;
 mod iranian;
+mod irish;
 mod japanese;
 mod korean;
 mod loose;
@@ -87,6 +88,7 @@ pub(crate) use iranian::{
     fold_char as persian_fold_char, has_arabic, iranian_address, iranian_street_distance,
     is_arabic_letter,
 };
+pub(crate) use irish::{IrishSplit, irish_splits};
 pub(crate) use japanese::{district_start, explicit_numbers, japanese_key, short_numbers};
 pub(crate) use korean::{has_hangul, korean_addresses};
 pub(crate) use loose::loose_key;
