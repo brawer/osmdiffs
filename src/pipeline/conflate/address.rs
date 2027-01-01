@@ -172,6 +172,10 @@ use crate::matchers::address::{
     taiwanese_street_in,
 };
 use crate::matchers::address::{
+    danish_floor, danish_house_number_floor, danish_post_towns, danish_street_keys,
+    same_danish_street,
+};
+use crate::matchers::address::{
     finnish_apartment, nordic_street_without_number, two_streets, without_estonian_street_type,
 };
 use crate::matchers::address::{
@@ -620,6 +624,16 @@ pub(super) struct Counts {
     /// `Aslak Boltsgt.` for `Aslak Bolts gate`; see
     /// [Streets::find_scandinavian_street].
     scandinavian_spelling: AtomicU64,
+    /// Found in Denmark with another spelling of the street, as in
+    /// `Oestergade` for `Østergade` or `Gl. Køgelandevej` for `Gammel
+    /// Køge Landevej`; see [Streets::find_danish_street].
+    danish_spelling: AtomicU64,
+    /// Lines in Denmark with a floor after the house number, as in
+    /// `Algade 6, st. tv.` or `Bredgade 25, 1. sal`; see [danish_floor].
+    danish_floor: AtomicU64,
+    /// Lines in Denmark with the town of a postal district after the
+    /// postcode, as in `8000 Aarhus C`; see [danish_post_towns].
+    danish_post_town: AtomicU64,
     /// Streets found in Iceland in the dative case, as in `Kringlunni
     /// 4-12` for `Kringlan`; see [icelandic_dative].
     icelandic_dative: AtomicU64,
@@ -1239,7 +1253,23 @@ impl<'a> Streets<'a> {
             } else {
                 &[]
             };
-            let found = floors_with(line, &used, short);
+            let mut found = floors_with(line, &used, short);
+            // `Algade 6, st. tv.`, `Bredgade 25, 1. sal`: the floor
+            // and side after a Danish house number. The side (`tv`,
+            // `th`, `mf`) counts as understood, but gets no tag, since
+            // OSM in Denmark has no `addr:door`.
+            if code == "DK"
+                && found.is_empty()
+                && let Some(danish) = danish_floor(line, &used)
+            {
+                if let Some((side, _)) = danish.side {
+                    used.push(side);
+                }
+                if let Some(floor) = danish.floor {
+                    c.danish_floor.fetch_add(1, Ordering::Relaxed);
+                    found.push(floor);
+                }
+            }
             if !found.is_empty() {
                 c.floor.fetch_add(1, Ordering::Relaxed);
                 let atp_floor = atp
@@ -1497,6 +1527,17 @@ impl<'a> Streets<'a> {
                             PostBoxFound::LookAlike(_) => None,
                         }),
                 );
+                // `8000 Aarhus C`, `6230 Rødekro`: the postal district
+                // after a Danish postcode. Where the line has it, not
+                // as a name that may stand elsewhere in the line too
+                // (`Ejby` of `Gl Ejby, 5592 Ejby`).
+                if code == "DK" {
+                    let towns = danish_post_towns(line);
+                    if !towns.is_empty() {
+                        c.danish_post_town.fetch_add(1, Ordering::Relaxed);
+                    }
+                    used.extend(towns);
+                }
                 let found = unparsed(line, &used, &known, &mut is_place);
                 if place_found {
                     c.line_place.fetch_add(1, Ordering::Relaxed);
@@ -3253,6 +3294,14 @@ impl<'a> Streets<'a> {
                 found => return found,
             }
         }
+        // `Østergade` for `Oestergade`, `Gammel Køge Landevej` for `Gl.
+        // Køgelandevej`.
+        if in_country(atp, "DK") {
+            match self.find_danish_street(atp, street) {
+                Err(Lookup::NoStreet) => {}
+                found => return found,
+            }
+        }
         match self.find_icelandic(atp, street) {
             Err(Lookup::NoStreet) => {}
             found => return found,
@@ -3605,6 +3654,35 @@ impl<'a> Streets<'a> {
                     self.counts
                         .scandinavian_spelling
                         .fetch_add(1, Ordering::Relaxed);
+                    return Ok(name);
+                }
+                Err(Lookup::Ambiguous) => result = Err(Lookup::Ambiguous),
+                Err(_) => {}
+            }
+        }
+        result
+    }
+
+    /// The OSM name of the one street near `atp` in Denmark that
+    /// `street` spells another way, by [same_danish_street]:
+    /// `Østergade` for `Oestergade`, `Faaborgvej` for `Fåborgvej`,
+    /// `Frederikssundsvej` for `Frederikssundvej`, `Nørre Viumvej` for
+    /// `Nr. Viumvej`. First among the roads, then among OSM's
+    /// addresses. If several streets nearby fit, none is taken.
+    fn find_danish_street(&self, atp: &Place, street: &str) -> Result<&'a str, Lookup> {
+        if danish_street_keys(street, true).is_empty() {
+            return Err(Lookup::NoStreet);
+        }
+        let cell = CellID(atp.s2_cell_id);
+        let same = |name: &str| same_danish_street(street, name);
+        let mut result = Err(Lookup::NoStreet);
+        for table in [self.table.as_ref(), self.addr_streets.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            match Self::find_in(table, cell, same, None) {
+                Ok(name) => {
+                    self.counts.danish_spelling.fetch_add(1, Ordering::Relaxed);
                     return Ok(name);
                 }
                 Err(Lookup::Ambiguous) => result = Err(Lookup::Ambiguous),
@@ -5515,6 +5593,9 @@ impl<'a> Streets<'a> {
             nordic_no_number = get(&c.nordic_no_number),
             estonian_untyped = get(&c.estonian_untyped),
             scandinavian_spelling = get(&c.scandinavian_spelling),
+            danish_spelling = get(&c.danish_spelling),
+            danish_floor = get(&c.danish_floor),
+            danish_post_town = get(&c.danish_post_town),
             icelandic_dative = get(&c.icelandic_dative),
             shortened = get(&c.shortened),
             czech_other_number = get(&c.czech_other_number),
@@ -5801,6 +5882,14 @@ fn split(atp: &Place) -> Result<(Parts<'_>, Option<&str>), Lookup> {
     // unsplit.
     if in_sweden_or_norway(atp)
         && let Some((street, housenumber)) = glued_house_number(line)
+        && matches!(split_street_address(line), SplitAddress::Unsplit)
+    {
+        return Ok((Parts::Street(street, housenumber), Some(line)));
+    }
+    // `Kingosgade 17 st tv`, `Øster Farimagsgade 32st`, which the
+    // general rules leave unsplit.
+    if in_country(atp, "DK")
+        && let Some((street, housenumber)) = danish_house_number_floor(line)
         && matches!(split_street_address(line), SplitAddress::Unsplit)
     {
         return Ok((Parts::Street(street, housenumber), Some(line)));
@@ -8861,6 +8950,106 @@ mod tests {
             streets.counts.scandinavian_spelling.load(Ordering::Relaxed),
             7
         );
+    }
+
+    #[test]
+    fn test_denmark() {
+        let dir = tempfile::tempdir().unwrap();
+        // Aarhus.
+        let (lat, lng) = (56.15, 10.2);
+        let streets = Streets::new(
+            Some(table(
+                dir.path(),
+                &[
+                    (lat, lng, "Østergade", "Østergade"),
+                    (lat, lng, "Faaborgvej", "Faaborgvej"),
+                    (lat, lng, "Frederikssundsvej", "Frederikssundsvej"),
+                    (lat, lng, "Nørre Viumvej", "Nørre Viumvej"),
+                    (lat, lng, "Gammel Køge Landevej", "Gammel Køge Landevej"),
+                    (lat, lng, "Kingosgade", "Kingosgade"),
+                    (lat, lng, "Algade", "Algade"),
+                    (lat, lng, "Bredgade", "Bredgade"),
+                    (lat, lng, "Mindet", "Mindet"),
+                    (lat, lng, "Skolevej", "Skolevej"),
+                    (lat, lng, "Skolevejen", "Skolevejen"),
+                ],
+            )),
+            None,
+        );
+        let address = |country: &str, line: &str| {
+            streets
+                .address(
+                    &place(
+                        lat,
+                        lng,
+                        &[("addr:country", country), ("addr:street_address", line)],
+                    ),
+                    None::<std::iter::Empty<_>>,
+                )
+                .map(|a| {
+                    let unparsed: Vec<String> = a.unparsed.into_iter().map(|u| u.text).collect();
+                    (a.tags, unparsed)
+                })
+        };
+        let found = |found: &[(&str, &str)]| {
+            Some((
+                found
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect::<Vec<_>>(),
+                Vec::<String>::new(),
+            ))
+        };
+        let street = |street: &str, number: &str| {
+            found(&[("addr:housenumber", number), ("addr:street", street)])
+        };
+        let floor = |street: &str, number: &str, floor: &str| {
+            found(&[
+                ("addr:floor", floor),
+                ("addr:housenumber", number),
+                ("addr:street", street),
+            ])
+        };
+        assert_eq!(address("DK", "Oestergade 4"), street("Østergade", "4"));
+        assert_eq!(address("DK", "Fåborgvej 108"), street("Faaborgvej", "108"));
+        assert_eq!(
+            address("DK", "Frederikssundvej 52"),
+            street("Frederikssundsvej", "52")
+        );
+        assert_eq!(
+            address("DK", "Nr. Viumvej 1A"),
+            street("Nørre Viumvej", "1A")
+        );
+        assert_eq!(
+            address("DK", "Gl. Køgelandevej 9"),
+            street("Gammel Køge Landevej", "9")
+        );
+        // Two streets nearby fit.
+        assert_eq!(address("DK", "Skolesvej 3"), None);
+        // Floors and sides.
+        assert_eq!(
+            address("DK", "Kingosgade 17 st tv"),
+            floor("Kingosgade", "17", "0")
+        );
+        assert_eq!(
+            address("DK", "Algade 6, st. tv."),
+            floor("Algade", "6", "0")
+        );
+        assert_eq!(
+            address("DK", "Bredgade 25, 1. sal"),
+            floor("Bredgade", "25", "1")
+        );
+        // The postal district after the postcode.
+        assert_eq!(
+            address("DK", "Mindet 6, 8000 Aarhus C"),
+            found(&[
+                ("addr:housenumber", "6"),
+                ("addr:postcode", "8000"),
+                ("addr:street", "Mindet"),
+            ])
+        );
+        // Not outside Denmark.
+        assert_eq!(address("NO", "Oestergade 4"), None);
     }
 
     #[test]

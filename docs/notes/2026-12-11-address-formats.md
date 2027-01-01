@@ -4591,6 +4591,150 @@ number, compared with OSM's house addresses within 500 m:
   `Fridtjof Nansens gate`, `V Järnvägsg.` for `Västra Järnvägsgatan`.
 - **County roads** as `Fv60 330`, and a number written twice,
   `Lyngveien 34 34`.
+## Denmark
+
+### The format
+
+In AllThePlaces run 2026-12-26-13-32-33, 14,619 one-line addresses
+lie in Denmark. On `main`, 87.5% of them parsed fully, 4.4% partly
+and 8.0% not at all. Of the 790 lines that split into a street and
+number that OSM didn't have, the streets were compared with the
+named highways and `addr:street` values of OSM within 5 km. Sorted
+by why:
+
+- **`ø`, `æ` and `å` spelt another way**: `Oestergade` for
+  `Østergade`, `Industrivaenget` for `Industrivænget`, `Norrevanget`
+  for `Nørrevænget`, mostly from `maes_dkv`; and the old `aa` for the
+  `å` of today, either way round: `Fåborgvej` for OSM's
+  `Faaborgvej`, `Alborgvej` for `Aalborgvej`, `Møllegårdsvej` for
+  `Møllegaardsvej`. With spaces left out (`Kongenskvarter` for
+  `Kongens Kvarter`) and the type's article added or dropped
+  (`Hovedgaden` for `Hovedgade`), 191 lines.
+- **The genitive `s`**, there or not (`Frederikssundvej` for
+  `Frederikssundsvej`, `Gunnar Clausen Vej` for `Gunnar Clausens
+  Vej`), and the **shortenings before the name**: `Gl.` for `Gammel`,
+  `Nr.` for `Nørre`, `Sdr.` for `Søndre`, `Skt.` and `Sct.` for
+  `Sankt`, `St.` for `Store` or `Sankt` (`Gl. Køgelandevej` for
+  `Gammel Køge Landevej`, `St. Graabroedrestræde` for `Store
+  Gråbrødrestræde`). 85 lines.
+- **Misspellings**, 236 lines with a street within 1 km that is
+  close but not the same (`Krieersvej` for `Kriegersvej`, `Berdgade`
+  for `Bredgade`, `Tolbodvej` for `Toldbodvej`). These are left as
+  they are.
+- **Nothing like it within 5 km**, 213 lines: airports, malls and
+  towns (`Lufthavnsvej`, `Fisketorvet Shopping`, `Randers`).
+- **The floor and side after the house number**: `Kingosgade 17 st
+  tv`, `Amagerbrogade 55 st. th.`, `Øster Farimagsgade 32st`, `Algade
+  6, st. tv.`, `Bredgade 25, 1. sal`. `st.` (*stuen*) is the ground
+  floor, `1. sal` the first floor, and `tv`, `th` and `mf` (*til
+  venstre*, *til højre*, *midt for*) the door on the left, on the
+  right or in the middle. 62 lines didn't split, and about 90 more
+  kept the floor unparsed.
+- **The postal district after the postcode**. Danish postcodes name a
+  postal district, whose name is often not a place in OSM: a town
+  with a letter for its part (`8000 Aarhus C`, `2450 København SV`,
+  `5220 Odense SØ`, `7470 Karup J`, `4800 Nykøbing F`), or a village
+  far from the address (`Kirkegade 59, Hjordkær, 6230 Rødekro`,
+  mostly from `ok_dk`). These made most of the 648 partly parsed
+  lines.
+
+### The rule
+
+In `danish.rs` and `conflate`, in Denmark (by `addr:country`, or else
+by location):
+
+- A street that isn't found otherwise is compared by a key that
+  leaves out spaces and punctuation, writes `ae`, `oe` and `aa` as
+  one letter each (as `æ`, `ø` and `å` fold to), writes out `Gl.`,
+  `Gml.`, `Gamle`, `Nr.`, `Sdr.`, `Ndr.`, `Skt.`, `Sct.`, `Kgs.` and
+  `Ll.` before a name, and `St.` as both `Store` and `Sankt`, and,
+  if the name ends in a street type, takes a genitive `s` off the
+  name before the type and takes the type as its kind: `vej` and
+  `vejen`, `gade` and `gaden`, `allé` and `alléen`, `plads` and
+  `pladsen`, `stræde` and `strædet`, `torv` and `torvet`, `vænge` and
+  `vænget`, `boulevard` and `boulevarden`, and `kvarter`. Only the
+  address may shorten the type (`Pl.`, `Str.`, `Kvt.`, `Blvd.`). The
+  name before the type keeps at least three letters, a name without a
+  type five. If several streets nearby fit, as `Skolevej` and
+  `Skolevejen` may, none is taken.
+- A line whose first part ends with a house number, a floor and maybe
+  a side (`Kingosgade 17 st tv`, `Classensgade 11 A. St. Tv.`,
+  `Øster Farimagsgade 32st`) splits before the floor if the general
+  rules leave it unsplit.
+- A floor right after the house number, or as the next part of the
+  line, goes to `addr:floor`, as written: `st`, `st.`, `stuen` are
+  `0`, `kld.` is `-1`, `1. sal`, `1.sal`, `2. etage` and a bare `1.`
+  are their number. The side after it (`tv`, `th`, `mf`, also joined
+  as in `st.tv.`) counts as understood, but gets no tag: OSM in
+  Denmark has no `addr:door` on any feature with a house number
+  (Denmark extract of 31 December 2026), and it would say which door
+  of a building a shop has, not where the shop is. `St 1`, `St. 170
+  Kronen` (shop numbers in malls) and `Tommerup St` (a station) are
+  no floor, since more follows or precedes in their part.
+- The name after a postcode of four digits, the rest of its part of
+  at most four words, counts as understood: `Aarhus C`, `Rødekro`.
+  It is masked where the line has it, so that `Gl Ejby` in
+  `Nørregade 129, Gl Ejby, 5592 Ejby` is still looked up as a place
+  of its own.
+
+### How we measured
+
+Pipeline runs of `main` (a48268f) and of the change, on the
+openstreetmap.fr extract of Denmark of 31 December 2026, and the
+AllThePlaces features of run 2026-12-26-13-32-33 in a box around
+Denmark, keeping those whose `addr:country` is `DK` or empty. Rows
+count for Denmark by their `addr:country`, or else by
+`address.context`. Each new address with a house number was compared
+with OSM's house addresses within 500 m; OSM Denmark has nearly all
+of the national address register's (DAR) addresses. Scripts: `address-dk/` in the project files.
+
+### Results
+
+| | main | change |
+|---|---:|---:|
+| one-line addresses | 14,619 | 14,619 |
+| parsed fully | 87.5% | 92.3% |
+| parsed partly | 4.4% | 1.8% |
+| not parsed | 8.0% | 5.9% |
+
+No address that was found on `main` is lost or changed, other than
+by a new `addr:floor` (67 of them). 298 addresses are new, all with
+a house number, and 44 of them have a floor; 390 lines that parsed
+partly now parse fully. Of the new ones, compared with OSM's house
+addresses within 500 m:
+
+| | new | found on `main` |
+|---|---:|---:|
+| OSM has this street and number | 261 (87.6%) | 86.8% |
+| OSM has the street, not the number | 34 | 12.4% |
+| another street has the number within 100 m | 1 | 0.4% |
+| neither | 2 | 0.4% |
+
+- **The street, not the number** is mostly a range (`Faaborgvej
+  108-118`, `Dronningmølle Strandvej 556-558`), which OSM gives
+  number by number, as for the addresses found on `main`.
+- **Another street with the number** is `Abenravej 118`, which is
+  `Aabenraavej`, though OSM's addresses there give another road.
+- The spelling rule found 272 streets, the floor rule 112 floors,
+  and 1,403 lines have a postal district after their postcode.
+
+### Not yet handled
+
+- **Misspelt streets**, 236 lines with a close street nearby
+  (`Krieersvej`, `Berdgade`, `Lyngby Storsenter`). An edit distance
+  would find most, but also take `Nybovej` for `Nyborgvej`.
+- **Malls and centres before or after the address**: `Tarupcentret,
+  Rugvang 36`, `Skovvangen 42, Kolding Storcenter`, `Lyngby Storcenter
+  1`. They stay unparsed, as elsewhere.
+- **Shop numbers after the floor** in malls: `Frederiksborgvej 221,
+  st. 11`, `Herlev Hovedgade 25, St 1`, `Merkurvej 1, A st, 14 Herning
+  Centret`.
+- **A floor glued to a number that the general rules split**:
+  `Vesterbrogade 167st. tv`.
+- **Districts after a postcode in another part**: `Vesterbrogade 2B,
+  1620, Kbh V`, `Grønnegade 38 st. tv, 1107, København K`.
+- **Motorway service areas**: `Sønderjyske Motorvej 685, Øst`.
+
 ## Iceland
 
 ### The format
