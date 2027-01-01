@@ -9,6 +9,7 @@ use super::street;
 // [brawer/osmdiffs#1158](https://github.com/brawer/osmdiffs/issues/1158).
 mod australian;
 mod benelux;
+mod colombian;
 mod corner;
 mod cyrillic;
 mod czech;
@@ -55,6 +56,7 @@ pub(crate) use australian::{
 pub(crate) use benelux::{
     BELGIAN_BOX_WORDS, BeneluxKey, benelux_house_number, benelux_splits, bilingual_names,
 };
+pub(crate) use colombian::{colombian_street_names, split_colombian};
 pub(crate) use corner::{Crossing, split_two_streets};
 pub(crate) use cyrillic::{block_number, estate_key, osm_house_number, village_key};
 pub(crate) use czech::{

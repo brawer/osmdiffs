@@ -6808,3 +6808,150 @@ was the street `القدس` at the postcode as house number.
   (`Menachen Begin`, `Haplmahch`).
 - **Arabic street names** in Arab towns, which OSM often names in
   Hebrew or Arabic only.
+
+## Colombia
+
+### The format
+
+Colombian cities are laid out on a grid of numbered streets: *calles*
+run one way, *carreras* the other, and *diagonales* and
+*transversales* at an angle. An address names the street the
+building is on, then, after `#` or `No.`, the number of the nearest
+cross street and the distance from it in metres: `Calle 5 # 10-20` is
+on Calle 5, 20 m from Carrera 10. Streets and cross streets may have
+letters (`Calle 19A`, `79BB`), `Bis` (`Carrera 3A Bis`) and a side of
+the city (`Calle 36 Sur`, `Carrera 1 Este`, `Avenida 3 Norte`).
+
+OSM keeps the street in `addr:street`, spelled out, and the rest in
+`addr:housenumber`, without the sign. Of the 79,752 OSM features with
+`addr:housenumber` in the geo2day extract of 31 December 2026, 62,562
+have `addr:street`. 26,268 of these start with `Carrera`, 25,955 with
+`Calle`, 4,005 with `Avenida`, 947 with `Transversal` and 819 with
+`Diagonal`. 38,826 house numbers look like `28-30` and 7,883 like
+`19A-40`; a side stays in the house number where it belongs to the
+cross street (`25 Sur - 81`, `13-22 Este`).
+
+AllThePlaces gives 4,739 one-line addresses in Colombia (by
+`address.context`), a third of them from Terpel, then Texaco,
+MoneyGram and the bike-share stations of `gbfs`. They write them in
+many ways:
+
+- The sign as `#`, `No.`, `No`, `Nº`, `N°`, `N.`, `Nro.`, `numero`,
+  glued or not (`#5-20`, `No.17-35`), after a comma or not, or none:
+  `Carrera 7 6-13`, `Calle 50 50A-50`.
+- Terpel without sign or dash, as three numbers: `CR 8 10 06`, `CL 18
+  18 143`, `CR 13 1 SUR 14`.
+- The street type abbreviated: `Cl`, `Cll`, `Cra`, `Cr`, `Kr`, `Kra`,
+  `Dg`, `Tv`, `Tr`, `Av`, and Bogotá's `AK` and `AC` (*Avenida
+  Carrera*, *Avenida Calle*).
+- Letters apart or together, in either case: `Calle 19 A`, `calle
+  45b`, `151 C-84`, `46-B-120`; spaces around the dash: `122 -05`,
+  `27a - 9`.
+- A shop or mall before the street, a unit, district or city after it:
+  `MANGO TESORO Cra 25A # 1A Sur-45 Local 3006`, `Carrera 27, No.
+  22A-32, Barrio San Antonio, Sincelejo`.
+
+The general rules split only 3.4% of these lines. They took the `#`
+for a unit, as in the US, or the street's number for the house
+number: `Calle 10 # 6-17` became `addr:street=calle` and
+`addr:housenumber=10`.
+
+### The rule
+
+`src/matchers/address/colombian.rs` handles the lines of features in
+Colombia before the general rules:
+
+- A street is a type, spelled out or abbreviated, and a number of at
+  most three digits, with a letter, `Bis` and a side: `Cra 43 A SUR`
+  gives `Carrera 43A Sur`. A letter apart from the number must be `A`
+  to `H`, so that `N` in `CL 6 N 43 27` stays the sign and `Y` in
+  `Calle 10 Y 11` isn't one. An avenue may have a name instead of a
+  number (`Avenida Boyacá # 74B-31`), but then needs a sign.
+- The house number follows, after a sign or a comma or nothing: the
+  cross street with its letter, `Bis` and side, a dash, and the
+  distance, with a side after it: `1A Sur-45`, `3-115 Este`, `18N-06`
+  (Cali's *norte*). Without a dash, it takes two numbers, which makes
+  three with the street's. Letters are written in capitals and glued
+  to the number, as most of OSM has them, and the spaces around the
+  dash dropped.
+- The street may come after other words (`MANGO TESORO Cra 25A …`) and
+  anything may follow the house number. `Calle 93 entre Carrera 19b y
+  Diagonal 92`, two streets, isn't an address, nor is `Calle 49 11`,
+  with only two numbers.
+- The street is looked up near the feature as written, then with the
+  letter apart (`Calle 19 A`), with `N` for `Norte` or the other way,
+  and as an avenue or not (`Avenida Carrera 7` for `Carrera 7`, `Calle
+  26` for `Avenida Calle 26`, `Avenida Calle 145` for `Avenida 145`),
+  since OSM names Bogotá's main roads both ways. A line that splits
+  but whose street isn't found gets no address, rather than the
+  general rules' guess.
+
+The run log counts the lines split so (`colombian`), those whose
+street OSM has under another name (`colombian_other_name`) and those
+whose street wasn't found (`colombian_no_street`).
+
+### How we measured
+
+Pipeline runs of `main` (a48268f) and of the change, on the geo2day
+extract of Colombia with data up to 2026-12-31 (with the
+`osmosis_replication_timestamp` header added by `osmium cat`), and the
+AllThePlaces features of run 2026-12-26-13-32-33 in a box around
+Colombia. As for Romania, each one-line address with a digit is paired
+with the nearest OSM address within 60 m whose house number's digits
+all appear in the line. OSM Colombia has few addresses, so only 318
+lines have such a reference. We also read 160 of the lines that the
+change gave an address, at random, against the line itself. Scripts:
+`address-colombia/` in the project files.
+
+### Results
+
+| | `main` | change |
+|---|---:|---:|
+| one-line addresses | 4,739 | 4,739 |
+| with a street and house number | 169 | 2,726 |
+| with text left unparsed | 4,579 | 2,628 |
+| run log: split by the Colombian rules | | 2,671 |
+| run log: street found under another name | | 77 |
+| run log: split, but no street found | | 318 |
+
+Against the 318 nearby OSM addresses, with a street compared after
+folding case, accents and spaces, and a house number after dropping
+`#`, spaces and leading zeros:
+
+| | `main` | change |
+|---|---:|---:|
+| street as the reference | 6.3% | 58.2% |
+| street and house number as the reference | 5.7% | 45.6% |
+| no address | 89.6% | 16.7% |
+
+The references are often another building: 120 of the 265 lines that
+got an address differ from the reference, but nearly all read the line
+right. The nearest OSM address is at the next door (`Calle 99 52-50`
+against OSM's `52`), at the corner on the cross street (`Calle 13 #
+15-17` against `Carrera 15`), or OSM has the house number in
+`addr:street` or the street in `addr:housenumber` (`Carrera 9 #
+35-104` against `addr:street=35-104 anillo vial`). All 160 lines read
+by hand have the street and house number that the line gives.
+
+Three lines lost the street they had on `main`. Two of them were
+wrong (`Calle 39, No 48-36` gave `calle` and `39`); the third,
+`Via Mamonal Km. 3 – Kra 56 # 15 - 46`, had only `Vía Mamonal`, and
+now has nothing, as Carrera 56 isn't near it in OSM. 20 lines
+changed their address, all for the better: `Calle 10 # 6-17` from
+`calle` and `10` to `Calle 10` and `6-17`, `Carrera 58D No. 146 - 51`
+from `146` to `146-51`. Venezuela, Ecuador and Panama, in the same
+box, are unchanged.
+
+### Not yet handled
+
+- **Streets missing from OSM**: most of the 318 lines that split but
+  found no street have no road with that number within 150 m.
+- **Two streets, no number**: the bike-share stations of `gbfs`
+  (`Carrera 9 entre Calle 82 y Calle 84A`, 257 lines) and Terpel's
+  corners (`CR 4 CL 13 ESQ`).
+- **A cross street with its type**: `CL 73 DG 20 20`, `Calle 22 cra 18
+  esq`, `Carrera 59 Calle 40-51`.
+- **Sides written as one letter apart**: `Carrera 6 N, 17-04`, `AV 6N
+  N 37 A 12`, where `N` may be *norte* or the sign.
+- **Rural addresses**: `Vía al Mar Cartagena-Barranquilla, Km. 82`,
+  `Vereda Limoncito`, `Lote denominado La Camera`.
