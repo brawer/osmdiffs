@@ -177,6 +177,7 @@ use crate::matchers::address::{
 use crate::matchers::address::{
     glued_house_number, same_scandinavian_street, scandinavian_street_key,
 };
+use crate::matchers::address::{has_arabic, iranian_address, iranian_street_distance};
 use crate::matchers::address::{has_hangul, korean_addresses};
 use crate::matchers::address::{indian_localities, indian_streets, is_indian_postcode};
 use crate::matchers::address::{
@@ -418,6 +419,17 @@ pub(super) struct Counts {
     /// split into `addr:unit` and `addr:housenumber`; see
     /// [australian_unit_number].
     australian_unit: AtomicU64,
+    /// Found in Iran from a Persian line, as [iranian_address] takes it
+    /// apart: the street the place is on, among the streets and
+    /// landmarks around it (`میدان امام حسین، خیابان معلم، جنب
+    /// آموزشگاه شاهد`).
+    iranian_street: AtomicU64,
+    /// Of these, with a house number after `پلاک` (`پلاک 126`).
+    iranian_housenumber: AtomicU64,
+    /// Of these, a street found only by [iranian_street_distance], with
+    /// another type or without a title (`خیابان جام جم` for `بلوار جام
+    /// جم`, `خیابان بهشتی` for `شهید بهشتی`).
+    iranian_loose: AtomicU64,
     /// Found in Malaysia, Singapore, Brunei or Indonesia from a line
     /// that the general rules don't take apart (`No. 5, Jalan Sejambak
     /// 14`, `Blk 26 Teck Whye Lane, #01-180`, `Jalan Sambu, Pandau
@@ -1728,6 +1740,13 @@ impl<'a> Streets<'a> {
             && let Some(found) = self.lookup_korean(one_line(atp), atp, used)
         {
             return (found, one_line(atp), Vec::new());
+        }
+        // `میدان امام حسین، خیابان معلم، جنب آموزشگاه شاهد`
+        if in_country(atp, "IR")
+            && let Some(line) = one_line(atp)
+            && let Some(found) = self.lookup_iranian(atp, line, used)
+        {
+            return (found, Some(line), Vec::new());
         }
         // `Str. Henri Ford, Nr. 29`, `Bd. 1 Decembrie 1918, Nr. 56`.
         if in_country(atp, "RO")
@@ -4281,6 +4300,85 @@ impl<'a> Streets<'a> {
         found
     }
 
+    /// The address of `atp` in Iran from the Persian `line`, as
+    /// [iranian_address] takes it apart: the street the place is on, as
+    /// OSM names it nearby, with the house number after `پلاک` if any.
+    /// `None` if no street is found, with `used` left empty.
+    fn lookup_iranian<'p>(
+        &self,
+        atp: &Place,
+        line: &'p str,
+        used: &mut Vec<&'p str>,
+    ) -> Option<Lookup> {
+        if !has_arabic(line) {
+            return None;
+        }
+        let address = iranian_address(line)?;
+        let street = self.find_iranian_street(atp, &address.street).ok()?;
+        self.counts.iranian_street.fetch_add(1, Ordering::Relaxed);
+        used.push(address.text);
+        let mut tags = Vec::new();
+        if let Some(housenumber) = address.housenumber {
+            self.counts
+                .iranian_housenumber
+                .fetch_add(1, Ordering::Relaxed);
+            used.push(housenumber);
+            let ascii: String = housenumber
+                .chars()
+                .filter_map(crate::matchers::address::persian_fold_char)
+                .collect();
+            tags.push(("addr:housenumber".to_string(), osm_housenumber(atp, &ascii)));
+        }
+        tags.push(("addr:street".to_string(), street.to_string()));
+        Some(Lookup::Found(tags))
+    }
+
+    /// The OSM street nearby that is the Persian `street`: as
+    /// [Self::find_street] finds it, or else the one closest by
+    /// [iranian_street_distance] among the streets and the
+    /// `addr:street`s nearby, if no other is as close.
+    fn find_iranian_street(&self, atp: &Place, street: &str) -> Result<&'a str, Lookup> {
+        match self.find_street(atp, street) {
+            Err(Lookup::NoStreet) => {}
+            found => return found,
+        }
+        let wanted = match_key(street);
+        let cell = CellID(atp.s2_cell_id);
+        // The closest distance, and the names at it, with their keys.
+        let mut best: Option<(u8, Vec<(&'a str, &'a str)>)> = None;
+        let tables = [self.table.as_ref(), self.addr_streets.as_ref()];
+        for table in tables.into_iter().flatten() {
+            for candidate in table.near_cell(cell) {
+                let Some(d) = iranian_street_distance(&wanted, candidate.match_name) else {
+                    continue;
+                };
+                match &mut best {
+                    Some((b, _)) if d > *b => {}
+                    Some((b, names)) if d == *b => {
+                        if !names.iter().any(|(n, _)| *n == candidate.name) {
+                            names.push((candidate.name, candidate.match_name));
+                        }
+                    }
+                    _ => best = Some((d, vec![(candidate.name, candidate.match_name)])),
+                }
+            }
+            // A street wins over the `addr:street`s.
+            if best.is_some() {
+                break;
+            }
+        }
+        let Some((_, names)) = best else {
+            return Err(Lookup::NoStreet);
+        };
+        let (first, first_key) = names[0];
+        if names.iter().all(|(_, k)| *k == first_key) {
+            self.counts.iranian_loose.fetch_add(1, Ordering::Relaxed);
+            Ok(first)
+        } else {
+            Err(Lookup::Ambiguous)
+        }
+    }
+
     /// The address of `atp` in Romania from `line`, as [split_romanian]
     /// splits it: the first of its streets that OSM has nearby, with
     /// the house number after it, or with `nohousenumber=yes` after
@@ -5448,6 +5546,9 @@ impl<'a> Streets<'a> {
             australian_split = get(&c.australian_split),
             australian_street_only = get(&c.australian_street_only),
             australian_unit = get(&c.australian_unit),
+            iranian_street = get(&c.iranian_street),
+            iranian_housenumber = get(&c.iranian_housenumber),
+            iranian_loose = get(&c.iranian_loose),
             malay = get(&c.malay),
             malay_street = get(&c.malay_street),
             benelux_street = get(&c.benelux_street),
@@ -7380,6 +7481,76 @@ mod tests {
             2
         );
         assert_eq!(streets.counts.australian_unit.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn test_iranian() {
+        let dir = tempfile::tempdir().unwrap();
+        let (lat, lng) = (35.70, 51.40); // Tehran
+        let roads = [
+            "خیابان معلم",
+            "میدان امام حسین",
+            "شهید بهشتی",
+            "بلوار جام جم",
+            "میدان فرهنگیان",
+            "خیابان ۱۷ شهریور",
+            "بلوار امام خمینی",
+            "خیابان حافظ",
+            "بلوار حافظ",
+        ];
+        let rows: Vec<(f64, f64, &str, &str)> = roads.iter().map(|n| (lat, lng, *n, *n)).collect();
+        let streets = Streets::new(Some(table(dir.path(), &rows)), None);
+        let address = |line: &str| {
+            let atp = place(lat, lng, &[("addr:country", "IR"), ("addr:full", line)]);
+            let a = streets.address(&atp, None::<std::iter::Empty<_>>)?;
+            let tag = |key: &str| {
+                a.tags
+                    .iter()
+                    .find(|(k, _)| k == key)
+                    .map(|(_, v)| v.clone())
+            };
+            let unparsed: Vec<String> = a.unparsed.iter().map(|u| u.text.clone()).collect();
+            Some((tag("addr:street"), tag("addr:housenumber"), unparsed))
+        };
+        let found = |street: &str, number: Option<&str>, unparsed: &[&str]| {
+            Some((
+                Some(street.to_string()),
+                number.map(str::to_string),
+                unparsed.iter().map(|u| u.to_string()).collect::<Vec<_>>(),
+            ))
+        };
+        assert_eq!(
+            address("میدان امام حسین، خیابان معلم، جنب آموزشگاه شاهد"),
+            found(
+                "خیابان معلم",
+                None,
+                &["میدان امام حسین", "جنب آموزشگاه شاهد"]
+            )
+        );
+        assert_eq!(
+            address("خیابان بهشتی، نبش کوچه 7، پلاک ۱۲۶"),
+            found("شهید بهشتی", Some("126"), &["نبش کوچه 7"])
+        );
+        assert_eq!(
+            address("خیابان جام جم، روبروی پارک جام جم"),
+            found("بلوار جام جم", None, &["روبروی پارک جام جم"])
+        );
+        assert_eq!(
+            address("ابتدای خیابان 17 شهریور"),
+            found("خیابان ۱۷ شهریور", None, &[])
+        );
+        assert_eq!(
+            address("بلوار امام خمینی بعد از مصلی امام"),
+            found("بلوار امام خمینی", None, &["بعد از مصلی امام"])
+        );
+        // A square is no boulevard.
+        assert_eq!(address("بلوار فرهنگیان").and_then(|a| a.0), None);
+        assert_eq!(streets.counts.iranian_street.load(Ordering::Relaxed), 5);
+        assert_eq!(
+            streets.counts.iranian_housenumber.load(Ordering::Relaxed),
+            1
+        );
+        assert_eq!(streets.counts.iranian_loose.load(Ordering::Relaxed), 2);
     }
 
     #[test]
