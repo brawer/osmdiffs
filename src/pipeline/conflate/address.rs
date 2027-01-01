@@ -135,7 +135,8 @@ use super::evidence::house_number;
 use super::post_boxes::PostBoxCounts;
 use super::warning::{Warning, osm_element};
 use crate::matchers::address::{
-    AustralianSplit, australian_house_number, australian_splits, australian_unit_number,
+    AustralianSplit, IrishSplit, australian_house_number, australian_splits,
+    australian_unit_number, irish_splits,
 };
 use crate::matchers::address::{
     BELGIAN_BOX_WORDS, BeneluxKey, benelux_house_number, benelux_splits, bilingual_names,
@@ -145,14 +146,15 @@ use crate::matchers::address::{
     PORTUGUESE_PLOT_WORDS, PORTUGUESE_UNIT_WORDS, Parcel, PortugueseLine, PortugueseName,
     SplitAddress, TailKind, Unit, after_short_postcode, austrian_door, austrian_doors, bare_name,
     bare_units, block_number, buildings, canadian_unit_civic, compound_key, directions,
-    district_start, estate_key, explicit_numbers, floors, floors_with, greek_key, greek_km_number,
-    greek_road_key, greek_road_within, greek_street_parts, greek_street_within, hash_units,
-    highway, host_before_street, icelandic_dative, icelandic_street_part, is_town_centre,
-    japanese_key, later_streets, letter_before_street, loose_key, malay_splits,
-    mend_turkish_street, microdistrict_key, named_floors, neighbourhood_base, neighbourhood_key,
-    number_after_km, number_after_street_number, number_and_street, numbered, numbered_road,
-    only_directions, osm_house_number, osm_postcode, osm_unit, portuguese_numbered_road,
-    portuguese_ref_key, postcodes, ref_key, ref_keys, road_names, same_french_street,
+    district_start, estate_key, explicit_numbers, floors, floors_with, georgian_house_number,
+    georgian_key, georgian_streets, greek_key, greek_km_number, greek_road_key, greek_road_within,
+    greek_street_parts, greek_street_within, hash_units, highway, host_before_street,
+    icelandic_dative, icelandic_street_part, is_town_centre, japanese_key, later_streets,
+    letter_before_street, loose_key, malay_splits, mend_turkish_street, microdistrict_key,
+    named_floors, neighbourhood_base, neighbourhood_key, number_after_km,
+    number_after_street_number, number_and_street, numbered, numbered_road, only_directions,
+    osm_house_number, osm_postcode, osm_unit, portuguese_numbered_road, portuguese_ref_key,
+    postcodes, ref_key, ref_keys, road_names, same_french_street, same_georgian_street,
     same_greek_road, same_greek_street, same_malay_street, same_microdistrict, second_number,
     several_numbers, short_numbers, split_greek_line, split_greek_milestone, split_no_number,
     split_portuguese, split_street_address, split_two_streets, street_base, street_before_tail,
@@ -165,6 +167,9 @@ use crate::matchers::address::{
     HUNGARIAN_EXTRA_WORDS, czech_numbers, hungarian_tails, number_then_village,
     other_hungarian_type, polish_flat, polish_postcode, polish_street_head, same_czech_street,
     same_hungarian_street, same_hungarian_type, same_polish_street, strip_conscription_marker,
+};
+use crate::matchers::address::{
+    IsraeliFit, IsraeliSplit, israeli_house_number, israeli_street, israeli_street_part,
 };
 use crate::matchers::address::{PostBoxFound, post_boxes};
 use crate::matchers::address::{
@@ -181,6 +186,7 @@ use crate::matchers::address::{
 use crate::matchers::address::{
     glued_house_number, same_scandinavian_street, scandinavian_street_key,
 };
+use crate::matchers::address::{has_arabic, iranian_address, iranian_street_distance};
 use crate::matchers::address::{has_hangul, korean_addresses};
 use crate::matchers::address::{indian_localities, indian_streets, is_indian_postcode};
 use crate::matchers::address::{
@@ -422,6 +428,24 @@ pub(super) struct Counts {
     /// split into `addr:unit` and `addr:housenumber`; see
     /// [australian_unit_number].
     australian_unit: AtomicU64,
+    /// Found in Iran from a Persian line, as [iranian_address] takes it
+    /// apart: the street the place is on, among the streets and
+    /// landmarks around it (`میدان امام حسین، خیابان معلم، جنب
+    /// آموزشگاه شاهد`).
+    iranian_street: AtomicU64,
+    /// Of these, with a house number after `پلاک` (`پلاک 126`).
+    iranian_housenumber: AtomicU64,
+    /// Of these, a street found only by [iranian_street_distance], with
+    /// another type or without a title (`خیابان جام جم` for `بلوار جام
+    /// جم`, `خیابان بهشتی` for `شهید بهشتی`).
+    iranian_loose: AtomicU64,
+    /// Addresses found in Ireland by [irish_splits].
+    irish_split: AtomicU64,
+    /// ... of these, those without a house number.
+    irish_street_only: AtomicU64,
+    /// Irish streets found by [Self::find_irish_street], without an
+    /// apostrophe or with `Upper` or `Lower` first.
+    irish_respelled: AtomicU64,
     /// Found in Malaysia, Singapore, Brunei or Indonesia from a line
     /// that the general rules don't take apart (`No. 5, Jalan Sejambak
     /// 14`, `Blk 26 Teck Whye Lane, #01-180`, `Jalan Sambu, Pandau
@@ -637,6 +661,19 @@ pub(super) struct Counts {
     /// Streets found in Iceland in the dative case, as in `Kringlunni
     /// 4-12` for `Kringlan`; see [icelandic_dative].
     icelandic_dative: AtomicU64,
+    /// Lines in Georgia split by [georgian_streets], as in `ბათუმი,
+    /// რუსთაველის ქ. 28` or `ილია ჭავჭავაძის N43`; see
+    /// [Streets::lookup_georgian].
+    georgian_line: AtomicU64,
+    /// Streets found in Georgia with the type shortened or left out,
+    /// the first name left out or shortened, or in another case, as in
+    /// `რუსთაველის ქ.` for `შოთა რუსთაველის ქუჩა`; see
+    /// [same_georgian_street].
+    georgian_street: AtomicU64,
+    /// Streets found in Israel or Palestine as [israeli_street] folds
+    /// their names, as in `Sheinkin St` for `Shenkin` or `רחוב הרצל`
+    /// for `הרצל`; see [Streets::find_israeli].
+    israeli_street: AtomicU64,
     /// Found outside Czechia and Slovakia with initials or words cut
     /// short; see [Streets::find_shortened_street].
     shortened: AtomicU64,
@@ -1770,6 +1807,20 @@ impl<'a> Streets<'a> {
         {
             return (found, one_line(atp), Vec::new());
         }
+        // `میدان امام حسین، خیابان معلم، جنب آموزشگاه شاهد`
+        if in_country(atp, "IR")
+            && let Some(line) = one_line(atp)
+            && let Some(found) = self.lookup_iranian(atp, line, used)
+        {
+            return (found, Some(line), Vec::new());
+        }
+        // `ბათუმი, რუსთაველის ქ. 28`, `ჭავჭავაძის გამზ. #7`.
+        if in_country(atp, "GE")
+            && let Some(line) = one_line(atp)
+            && let Some(found) = self.lookup_georgian(atp, line, used)
+        {
+            return (found, Some(line), Vec::new());
+        }
         // `Str. Henri Ford, Nr. 29`, `Bd. 1 Decembrie 1918, Nr. 56`.
         if in_country(atp, "RO")
             && let Some(line) = one_line(atp)
@@ -1797,6 +1848,10 @@ impl<'a> Streets<'a> {
                 }
                 // `Shop 1122, Westfield Shopping Centre 1151 Creek Rd`
                 if let Some(found) = self.lookup_australian(atp, one_line(atp), used) {
+                    return (found, one_line(atp), Vec::new());
+                }
+                // `LISTOWEL POST OFFICE, CONVENT STREET, LISTOWEL, CO. KERRY`
+                if let Some(found) = self.lookup_irish(atp, one_line(atp), used) {
                     return (found, one_line(atp), Vec::new());
                 }
                 // `Legnicka 49 Chorzów`
@@ -1932,6 +1987,13 @@ impl<'a> Streets<'a> {
         if !matches!(lookup, Lookup::Found(_)) {
             used.clear();
             if let Some(found) = self.lookup_australian(atp, line, used) {
+                lookup = found;
+            }
+        }
+        // `Costa Coffee, Lakelands Retail Park, Dublin Road, Cavan`
+        if !matches!(lookup, Lookup::Found(_)) {
+            used.clear();
+            if let Some(found) = self.lookup_irish(atp, line, used) {
                 lookup = found;
             }
         }
@@ -2112,6 +2174,66 @@ impl<'a> Streets<'a> {
                 if housenumber.is_none() {
                     self.counts
                         .australian_street_only
+                        .fetch_add(1, Ordering::Relaxed);
+                }
+                return Some(lookup);
+            }
+        }
+        used.clear();
+        None
+    }
+
+    /// The address of `atp` in Ireland from the first of
+    /// [irish_splits] whose street is found: a street, maybe with the
+    /// house number before it, among the parts of the line. The county,
+    /// Eircode and Dublin district go into `used`. `None` otherwise,
+    /// with `used` left empty.
+    fn lookup_irish<'p>(
+        &self,
+        atp: &Place,
+        line: Option<&'p str>,
+        used: &mut Vec<&'p str>,
+    ) -> Option<Lookup> {
+        let line = line?;
+        if !in_country(atp, "IE") {
+            return None;
+        }
+        for split in irish_splits(line) {
+            used.clear();
+            let IrishSplit {
+                street,
+                housenumber,
+                understood,
+            } = split;
+            let parts = match housenumber {
+                Some(housenumber) => Parts::Street(street, housenumber),
+                None => Parts::StreetOnly(street),
+            };
+            let mut lookup = self.lookup_parts(atp, parts, used);
+            // `Harolds Cross Road` for `Harold's Cross Road`, `Lower Castle
+            // Street` for `Castle Street Lower`.
+            if matches!(lookup, Lookup::NoStreet)
+                && let Ok(name) = self.find_irish_street(atp, street)
+            {
+                used.clear();
+                used.push(street);
+                let mut tags = vec![("addr:street".to_string(), name.to_string())];
+                if let Some(housenumber) = housenumber {
+                    used.push(housenumber);
+                    tags.push((
+                        "addr:housenumber".to_string(),
+                        osm_housenumber(atp, housenumber),
+                    ));
+                }
+                tags.sort();
+                lookup = Lookup::Found(tags);
+            }
+            if matches!(lookup, Lookup::Found(_)) {
+                used.extend(understood);
+                self.counts.irish_split.fetch_add(1, Ordering::Relaxed);
+                if housenumber.is_none() {
+                    self.counts
+                        .irish_street_only
                         .fetch_add(1, Ordering::Relaxed);
                 }
                 return Some(lookup);
@@ -3244,6 +3366,12 @@ impl<'a> Streets<'a> {
                 }
             }
         }
+        // Before the guesses of other countries, which may find several
+        // streets where the Georgian rules find one.
+        match self.find_georgian(atp, street) {
+            Err(Lookup::NoStreet) => {}
+            found => return found,
+        }
         match self.find_highway(atp, street) {
             Err(Lookup::NoStreet) => {}
             found => return found,
@@ -3306,6 +3434,10 @@ impl<'a> Streets<'a> {
             Err(Lookup::NoStreet) => {}
             found => return found,
         }
+        match self.find_israeli(atp, street) {
+            Err(Lookup::NoStreet) => {}
+            found => return found,
+        }
         // `Петко Каравелов` for `ул. Петко Каравелов`: OSM Bulgaria
         // names streets without `ул.`, but keeps `бул.` and the like.
         if let Some(name) = without_bulgarian_street_type(street)
@@ -3350,6 +3482,112 @@ impl<'a> Streets<'a> {
             }
         }
         Err(Lookup::NoStreet)
+    }
+
+    /// The OSM name of the one street near `atp` in Georgia that
+    /// `street` names as Georgian addresses write names, by
+    /// [same_georgian_street]: `შოთა რუსთაველის ქუჩა` for `რუსთაველის
+    /// ქ.`, `ილია ჭავჭავაძის გამზირი` for `ი. ჭავჭავაძის გამზ.`,
+    /// `Javakheti Street` for `Javakhetis Street`. First among the roads,
+    /// then among OSM's addresses. See "Georgia" in
+    /// `docs/notes/2026-12-11-address-formats.md`.
+    fn find_georgian(&self, atp: &Place, street: &str) -> Result<&'a str, Lookup> {
+        if !in_country(atp, "GE") {
+            return Err(Lookup::NoStreet);
+        }
+        let cell = CellID(atp.s2_cell_id);
+        let wanted = georgian_key(street);
+        let same = |name: &str| same_georgian_street(&wanted, &georgian_key(name));
+        // `Shota Rustaveli Avenue` and `Rustavelis Gamziri`, the names
+        // of two ways of one avenue in Tbilisi.
+        let alike = |a: &str, b: &str| {
+            let (a, b) = (georgian_key(a), georgian_key(b));
+            same_georgian_street(&a, &b) || same_georgian_street(&b, &a)
+        };
+        for (table, addresses) in [
+            (self.table.as_ref(), self.addr_streets.as_ref()),
+            (self.addr_streets.as_ref(), None),
+        ] {
+            let Some(table) = table else { continue };
+            match Self::find_in_by(table, cell, same, alike, addresses) {
+                Err(Lookup::NoStreet) => {}
+                found => {
+                    if found.is_ok() {
+                        self.counts.georgian_street.fetch_add(1, Ordering::Relaxed);
+                    }
+                    return found;
+                }
+            }
+        }
+        Err(Lookup::NoStreet)
+    }
+
+    /// The OSM name of the one street near `atp` in Israel or Palestine
+    /// that `street` names, as [israeli_street] folds the names: without
+    /// street types, the article and vowel letters in Hebrew, and by
+    /// the consonants in Latin letters, so that `רחוב הרצל` is `הרצל`,
+    /// `שד' ירושלים` is `שדרות ירושלים` and `Sheinkin St` is the
+    /// `name:en` `Shenkin`. The better fits are tried first (see
+    /// [IsraeliFit]): the same words and street types, then the same
+    /// words, then a name without the first name of the person, as
+    /// `Jabotinsky` for `Zeev Jabotinsky`. First among the roads, then
+    /// among OSM's addresses. See "Israel" in
+    /// `docs/notes/2026-12-11-address-formats.md`.
+    fn find_israeli(&self, atp: &Place, street: &str) -> Result<&'a str, Lookup> {
+        if !in_israel(atp) {
+            return Err(Lookup::NoStreet);
+        }
+        let Some(wanted) = israeli_street(street) else {
+            return Err(Lookup::NoStreet);
+        };
+        let cell = CellID(atp.s2_cell_id);
+        for least in [IsraeliFit::Same, IsraeliFit::Untyped, IsraeliFit::Shortened] {
+            let same = |name: &str| {
+                israeli_street(name)
+                    .and_then(|osm| wanted.fit(&osm))
+                    .is_some_and(|fit| fit >= least)
+            };
+            for (table, addresses) in [
+                (self.table.as_ref(), self.addr_streets.as_ref()),
+                (self.addr_streets.as_ref(), None),
+            ] {
+                let Some(table) = table else { continue };
+                match Self::find_in(table, cell, same, addresses) {
+                    Err(Lookup::NoStreet) => {}
+                    found => {
+                        if found.is_ok() {
+                            self.counts.israeli_street.fetch_add(1, Ordering::Relaxed);
+                        }
+                        return found;
+                    }
+                }
+            }
+        }
+        Err(Lookup::NoStreet)
+    }
+
+    /// The address of `atp` in Georgia from the first of the
+    /// [georgian_streets] of `line` whose street is found: `რუსთაველის
+    /// ქ.` and `28` of `ბათუმი, რუსთაველის ქ. 28`, `დიმიტრი გულიას
+    /// ქუჩა` and `22` of `ქალაქი თბილისი, დიმიტრი გულიას ქუჩა, N 22`.
+    /// `None` otherwise, with `used` left empty, so that the general
+    /// rules still run.
+    fn lookup_georgian<'p>(
+        &self,
+        atp: &Place,
+        line: &'p str,
+        used: &mut Vec<&'p str>,
+    ) -> Option<Lookup> {
+        for (street, housenumber) in georgian_streets(line) {
+            used.clear();
+            let found = self.lookup_parts(atp, Parts::Street(street, housenumber), used);
+            if matches!(found, Lookup::Found(_)) {
+                self.counts.georgian_line.fetch_add(1, Ordering::Relaxed);
+                return Some(found);
+            }
+        }
+        used.clear();
+        None
     }
 
     /// The OSM name of the one street near `atp` in Brazil or Portugal
@@ -3596,6 +3834,53 @@ impl<'a> Streets<'a> {
     /// does. Each step only
     /// if just one street nearby fits; first among the roads, then
     /// among OSM's addresses.
+    /// The street nearby that `street` names in Ireland, where one
+    /// leaves out an apostrophe that the other has, or puts `Upper`,
+    /// `Lower` or `Middle` first where OSM Ireland puts it last:
+    /// `Harolds Cross Road` for `Harold's Cross Road`, `William OBrien
+    /// Street` for `William O'Brien Street`, `Lower Castle Street` for
+    /// `Castle Street Lower`.
+    fn find_irish_street(&self, atp: &Place, street: &str) -> Result<&'a str, Lookup> {
+        if !street.chars().any(char::is_alphanumeric) {
+            return Err(Lookup::NoStreet);
+        }
+        let quotes = ['\'', '’', '‘'];
+        let unquoted = |s: &str| s.replace(quotes, "");
+        // `Castle Street Lower` for `Lower Castle Street`.
+        let turned = |s: &str| -> Option<String> {
+            let (first, rest) = s.trim().split_once(char::is_whitespace)?;
+            let side = match first.to_lowercase().trim_end_matches('.') {
+                "upper" | "upr" => "Upper",
+                "lower" | "lwr" => "Lower",
+                "middle" => "Middle",
+                _ => return None,
+            };
+            Some(format!("{} {side}", rest.trim()))
+        };
+        let written = unquoted(street);
+        let wanted = street_key(&turned(&written).unwrap_or_else(|| written.clone()));
+        let reordered = turned(&written).is_some();
+        let same = |name: &str| {
+            (reordered || name.contains(quotes) || street.contains(quotes))
+                && same_words(&wanted, &street_key(&unquoted(name)))
+        };
+        let mut result = Err(Lookup::NoStreet);
+        for table in [self.table.as_ref(), self.addr_streets.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            match Self::find_in(table, CellID(atp.s2_cell_id), same, None) {
+                Ok(name) => {
+                    self.counts.irish_respelled.fetch_add(1, Ordering::Relaxed);
+                    return Ok(name);
+                }
+                Err(Lookup::Ambiguous) => result = Err(Lookup::Ambiguous),
+                Err(_) => {}
+            }
+        }
+        result
+    }
+
     fn find_benelux_street(&self, atp: &Place, street: &str) -> Result<&'a str, Lookup> {
         let Some(wanted) = BeneluxKey::new(street) else {
             return Err(Lookup::NoStreet);
@@ -4357,6 +4642,85 @@ impl<'a> Streets<'a> {
                 .fetch_add(1, Ordering::Relaxed);
         }
         found
+    }
+
+    /// The address of `atp` in Iran from the Persian `line`, as
+    /// [iranian_address] takes it apart: the street the place is on, as
+    /// OSM names it nearby, with the house number after `پلاک` if any.
+    /// `None` if no street is found, with `used` left empty.
+    fn lookup_iranian<'p>(
+        &self,
+        atp: &Place,
+        line: &'p str,
+        used: &mut Vec<&'p str>,
+    ) -> Option<Lookup> {
+        if !has_arabic(line) {
+            return None;
+        }
+        let address = iranian_address(line)?;
+        let street = self.find_iranian_street(atp, &address.street).ok()?;
+        self.counts.iranian_street.fetch_add(1, Ordering::Relaxed);
+        used.push(address.text);
+        let mut tags = Vec::new();
+        if let Some(housenumber) = address.housenumber {
+            self.counts
+                .iranian_housenumber
+                .fetch_add(1, Ordering::Relaxed);
+            used.push(housenumber);
+            let ascii: String = housenumber
+                .chars()
+                .filter_map(crate::matchers::address::persian_fold_char)
+                .collect();
+            tags.push(("addr:housenumber".to_string(), osm_housenumber(atp, &ascii)));
+        }
+        tags.push(("addr:street".to_string(), street.to_string()));
+        Some(Lookup::Found(tags))
+    }
+
+    /// The OSM street nearby that is the Persian `street`: as
+    /// [Self::find_street] finds it, or else the one closest by
+    /// [iranian_street_distance] among the streets and the
+    /// `addr:street`s nearby, if no other is as close.
+    fn find_iranian_street(&self, atp: &Place, street: &str) -> Result<&'a str, Lookup> {
+        match self.find_street(atp, street) {
+            Err(Lookup::NoStreet) => {}
+            found => return found,
+        }
+        let wanted = match_key(street);
+        let cell = CellID(atp.s2_cell_id);
+        // The closest distance, and the names at it, with their keys.
+        let mut best: Option<(u8, Vec<(&'a str, &'a str)>)> = None;
+        let tables = [self.table.as_ref(), self.addr_streets.as_ref()];
+        for table in tables.into_iter().flatten() {
+            for candidate in table.near_cell(cell) {
+                let Some(d) = iranian_street_distance(&wanted, candidate.match_name) else {
+                    continue;
+                };
+                match &mut best {
+                    Some((b, _)) if d > *b => {}
+                    Some((b, names)) if d == *b => {
+                        if !names.iter().any(|(n, _)| *n == candidate.name) {
+                            names.push((candidate.name, candidate.match_name));
+                        }
+                    }
+                    _ => best = Some((d, vec![(candidate.name, candidate.match_name)])),
+                }
+            }
+            // A street wins over the `addr:street`s.
+            if best.is_some() {
+                break;
+            }
+        }
+        let Some((_, names)) = best else {
+            return Err(Lookup::NoStreet);
+        };
+        let (first, first_key) = names[0];
+        if names.iter().all(|(_, k)| *k == first_key) {
+            self.counts.iranian_loose.fetch_add(1, Ordering::Relaxed);
+            Ok(first)
+        } else {
+            Err(Lookup::Ambiguous)
+        }
     }
 
     /// The address of `atp` in Romania from `line`, as [split_romanian]
@@ -5526,6 +5890,12 @@ impl<'a> Streets<'a> {
             australian_split = get(&c.australian_split),
             australian_street_only = get(&c.australian_street_only),
             australian_unit = get(&c.australian_unit),
+            iranian_street = get(&c.iranian_street),
+            iranian_housenumber = get(&c.iranian_housenumber),
+            iranian_loose = get(&c.iranian_loose),
+            irish_split = get(&c.irish_split),
+            irish_street_only = get(&c.irish_street_only),
+            irish_respelled = get(&c.irish_respelled),
             malay = get(&c.malay),
             malay_street = get(&c.malay_street),
             benelux_street = get(&c.benelux_street),
@@ -5597,6 +5967,9 @@ impl<'a> Streets<'a> {
             danish_floor = get(&c.danish_floor),
             danish_post_town = get(&c.danish_post_town),
             icelandic_dative = get(&c.icelandic_dative),
+            georgian_line = get(&c.georgian_line),
+            georgian_street = get(&c.georgian_street),
+            israeli_street = get(&c.israeli_street),
             shortened = get(&c.shortened),
             czech_other_number = get(&c.czech_other_number),
             czech_number_ambiguous = get(&c.czech_number_ambiguous),
@@ -5851,6 +6224,19 @@ fn split(atp: &Place) -> Result<(Parts<'_>, Option<&str>), Lookup> {
     {
         return Ok((Parts::Street(street, housenumber), Some(line)));
     }
+    // `14 Berel Kazanelson, 4440514 Kfar Saba, Israel`, which would
+    // otherwise split as the street `Kfar Saba` and the house number
+    // `4440514`, the postcode; `הדקל 52 א'` and `ז'בוטינסקי 137 בני
+    // ברק`, which the general rules leave unsplit.
+    if in_israel(atp) {
+        match israeli_street_part(line) {
+            Some(IsraeliSplit::Street(street, housenumber)) => {
+                return Ok((Parts::Street(street, housenumber), Some(line)));
+            }
+            Some(IsraeliSplit::NoStreet) => return Err(Lookup::Unsplit),
+            None => {}
+        }
+    }
     // `ESTR REGIONAL 222, 151`, which would otherwise split as the
     // street `ESTR REGIONAL` and the house number `222`.
     if in_country(atp, "PT")
@@ -6030,6 +6416,14 @@ fn in_brazil_or_portugal(atp: &Place) -> bool {
 /// location, whatever its `addr:country` says: Iceland is an island,
 /// and some spiders give its places another country, as
 /// `insta_volt_gb` gives `GB`.
+/// Whether `atp` is in Israel or Palestine, by `addr:country` or else
+/// by its location.
+fn in_israel(atp: &Place) -> bool {
+    let ll = s2::latlng::LatLng::from(CellID(atp.s2_cell_id));
+    ["IL", "PS"].iter().any(|code| in_country(atp, code))
+        || country(ll.lng.deg(), ll.lat.deg()).is_some_and(|c| matches!(c.code(), "IL" | "PS"))
+}
+
 fn in_iceland(atp: &Place) -> bool {
     let ll = s2::latlng::LatLng::from(CellID(atp.s2_cell_id));
     in_country(atp, "IS") || country(ll.lng.deg(), ll.lat.deg()).is_some_and(|c| c.code() == "IS")
@@ -6390,6 +6784,18 @@ fn osm_housenumber(atp: &Place, housenumber: &str) -> String {
     if housenumber.contains(char::is_whitespace)
         && in_benelux(atp)
         && let Some(number) = benelux_house_number(housenumber)
+    {
+        return number;
+    }
+    // `24 გ` as `24გ`.
+    if in_country(atp, "GE")
+        && let Some(number) = georgian_house_number(housenumber)
+    {
+        return number;
+    }
+    // `52 א'` as `52א`.
+    if let Some(number) = israeli_house_number(housenumber)
+        && in_israel(atp)
     {
         return number;
     }
@@ -7355,6 +7761,73 @@ mod tests {
     }
 
     #[test]
+    fn test_irish() {
+        let dir = tempfile::tempdir().unwrap();
+        let (lat, lng) = (52.66, -8.63); // Limerick
+        let roads = [
+            "Convent Street",
+            "Dublin Road",
+            "Castle Street Lower",
+            "Opera Lane",
+            "Gort Road",
+            "Harold's Cross Road",
+            "Brackernagh",
+            "Ennis",
+        ];
+        let rows: Vec<(f64, f64, &str, &str)> = roads.iter().map(|n| (lat, lng, *n, *n)).collect();
+        let streets = Streets::new(Some(table(dir.path(), &rows)), None);
+        let address = |line: &str| {
+            let atp = place(
+                lat,
+                lng,
+                &[("addr:country", "IE"), ("addr:street_address", line)],
+            );
+            let a = streets.address(&atp, None::<std::iter::Empty<_>>)?;
+            let tag = |key: &str| {
+                a.tags
+                    .iter()
+                    .find(|(k, _)| k == key)
+                    .map(|(_, v)| v.clone())
+            };
+            Some((tag("addr:street"), tag("addr:housenumber")))
+        };
+        let found = |street: &str, number: Option<&str>| {
+            Some((Some(street.to_string()), number.map(str::to_string)))
+        };
+        assert_eq!(
+            address(
+                "LISTOWEL POST OFFICE, SUPERVALU SHOPPING CENTRE, CONVENT STREET, LISTOWEL, CO. KERRY"
+            ),
+            found("Convent Street", None)
+        );
+        assert_eq!(
+            address("Costa Coffee, Lakelands Retail Park, Dublin Road, Cavan, Co. Cavan, H12 FW70"),
+            found("Dublin Road", None)
+        );
+        assert_eq!(
+            address("Bank of Ireland, 8 Lower Castle Street, Tralee, Co Kerry V92 XC66"),
+            found("Castle Street Lower", Some("8"))
+        );
+        assert_eq!(
+            address("Unit 13 Opera Lane, Cork, T12 XH98"),
+            found("Opera Lane", None)
+        );
+        assert_eq!(address("Gort Road Ennis"), found("Gort Road", None));
+        assert_eq!(
+            address("245 Harolds Cross Rd, Dublin 6W"),
+            found("Harold's Cross Road", Some("245"))
+        );
+        assert_eq!(address("Brackernagh"), found("Brackernagh", None));
+        // The town isn't taken for a street.
+        assert!(
+            address("CLONROADMORE POST OFFICE, CLONROAD MORE, ENNIS, CO. CLARE")
+                .is_none_or(|(street, _)| street.is_none())
+        );
+        assert_eq!(streets.counts.irish_split.load(Ordering::Relaxed), 7);
+        assert_eq!(streets.counts.irish_respelled.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
     fn test_australian() {
         let dir = tempfile::tempdir().unwrap();
         let (lat, lng) = (-27.47, 153.02); // Brisbane
@@ -7469,6 +7942,76 @@ mod tests {
             2
         );
         assert_eq!(streets.counts.australian_unit.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn test_iranian() {
+        let dir = tempfile::tempdir().unwrap();
+        let (lat, lng) = (35.70, 51.40); // Tehran
+        let roads = [
+            "خیابان معلم",
+            "میدان امام حسین",
+            "شهید بهشتی",
+            "بلوار جام جم",
+            "میدان فرهنگیان",
+            "خیابان ۱۷ شهریور",
+            "بلوار امام خمینی",
+            "خیابان حافظ",
+            "بلوار حافظ",
+        ];
+        let rows: Vec<(f64, f64, &str, &str)> = roads.iter().map(|n| (lat, lng, *n, *n)).collect();
+        let streets = Streets::new(Some(table(dir.path(), &rows)), None);
+        let address = |line: &str| {
+            let atp = place(lat, lng, &[("addr:country", "IR"), ("addr:full", line)]);
+            let a = streets.address(&atp, None::<std::iter::Empty<_>>)?;
+            let tag = |key: &str| {
+                a.tags
+                    .iter()
+                    .find(|(k, _)| k == key)
+                    .map(|(_, v)| v.clone())
+            };
+            let unparsed: Vec<String> = a.unparsed.iter().map(|u| u.text.clone()).collect();
+            Some((tag("addr:street"), tag("addr:housenumber"), unparsed))
+        };
+        let found = |street: &str, number: Option<&str>, unparsed: &[&str]| {
+            Some((
+                Some(street.to_string()),
+                number.map(str::to_string),
+                unparsed.iter().map(|u| u.to_string()).collect::<Vec<_>>(),
+            ))
+        };
+        assert_eq!(
+            address("میدان امام حسین، خیابان معلم، جنب آموزشگاه شاهد"),
+            found(
+                "خیابان معلم",
+                None,
+                &["میدان امام حسین", "جنب آموزشگاه شاهد"]
+            )
+        );
+        assert_eq!(
+            address("خیابان بهشتی، نبش کوچه 7، پلاک ۱۲۶"),
+            found("شهید بهشتی", Some("126"), &["نبش کوچه 7"])
+        );
+        assert_eq!(
+            address("خیابان جام جم، روبروی پارک جام جم"),
+            found("بلوار جام جم", None, &["روبروی پارک جام جم"])
+        );
+        assert_eq!(
+            address("ابتدای خیابان 17 شهریور"),
+            found("خیابان ۱۷ شهریور", None, &[])
+        );
+        assert_eq!(
+            address("بلوار امام خمینی بعد از مصلی امام"),
+            found("بلوار امام خمینی", None, &["بعد از مصلی امام"])
+        );
+        // A square is no boulevard.
+        assert_eq!(address("بلوار فرهنگیان").and_then(|a| a.0), None);
+        assert_eq!(streets.counts.iranian_street.load(Ordering::Relaxed), 5);
+        assert_eq!(
+            streets.counts.iranian_housenumber.load(Ordering::Relaxed),
+            1
+        );
+        assert_eq!(streets.counts.iranian_loose.load(Ordering::Relaxed), 2);
     }
 
     #[test]
@@ -9097,6 +9640,73 @@ mod tests {
         );
         assert!(address("IS", "Kringlunni 4-12, 103 Reykjavík").is_some());
         assert_eq!(streets.counts.icelandic_dative.load(Ordering::Relaxed), 4);
+    }
+
+    #[test]
+    fn test_georgia() {
+        let dir = tempfile::tempdir().unwrap();
+        // Tbilisi.
+        let (lat, lng) = (41.70, 44.80);
+        let rustaveli = "შოთა რუსთაველის გამზირი";
+        let streets = Streets::new(
+            Some(table(
+                dir.path(),
+                &[
+                    (lat, lng, rustaveli, rustaveli),
+                    (lat, lng, rustaveli, "Shota Rustaveli Avenue"),
+                    (lat, lng, "რუსთაველის გამზირი", "Rustavelis Gamziri"),
+                    (lat, lng, "დიმიტრი გულიას ქუჩა", "დიმიტრი გულიას ქუჩა"),
+                    (lat, lng, "კოსტავას ქუჩა", "კოსტავას ქუჩა"),
+                    (
+                        lat,
+                        lng,
+                        "ილია ჭავჭავაძის გამზირი",
+                        "ილია ჭავჭავაძის გამზირი",
+                    ),
+                    (
+                        lat,
+                        lng,
+                        "ილია ჭავჭავაძის II ჩიხი",
+                        "ილია ჭავჭავაძის II ჩიხი",
+                    ),
+                    (lat, lng, "Javakheti Street", "Javakheti Street"),
+                ],
+            )),
+            None,
+        );
+        let address = |line: &str| {
+            streets
+                .address(
+                    &place(lat, lng, &[("addr:country", "GE"), ("addr:full", line)]),
+                    None::<std::iter::Empty<_>>,
+                )
+                .map(|a| a.tags)
+        };
+        let found = |street: &str, number: &str| {
+            Some(vec![
+                ("addr:housenumber".to_string(), number.to_string()),
+                ("addr:street".to_string(), street.to_string()),
+            ])
+        };
+        assert_eq!(address("რუსთაველის გამზ. #13"), found(rustaveli, "13"));
+        assert_eq!(address("Rustaveli Avenue 13"), found(rustaveli, "13"));
+        assert_eq!(
+            address("დიმიტრი გულიას ქუჩა, N 22"),
+            found("დიმიტრი გულიას ქუჩა", "22")
+        );
+        assert_eq!(address("კოსტავა ქ.#15 გ"), found("კოსტავას ქუჩა", "15გ"));
+        assert_eq!(
+            address("ი. ჭავჭავაძის გამზ. #29"),
+            found("ილია ჭავჭავაძის გამზირი", "29")
+        );
+        assert_eq!(
+            address("Javakhetis Street 122"),
+            found("Javakheti Street", "122")
+        );
+        // Towns and villages have no number.
+        assert_eq!(address("სოფელი შინდისი"), None);
+        assert!(streets.counts.georgian_street.load(Ordering::Relaxed) >= 4);
+        assert!(streets.counts.georgian_line.load(Ordering::Relaxed) >= 5);
     }
 
     #[test]

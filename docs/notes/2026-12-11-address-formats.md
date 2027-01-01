@@ -6272,3 +6272,539 @@ the domain radiology`, `lower`), the shop for the house number (`shop
 - **Suburbs after the street** stay unparsed (`Gawler` in `95 Murray
   St Gawler SA 5118`), as do the centres' names (`Westfield Shopping
   Centre`) and floors such as `Ground Floor`.
+
+## Iran
+
+### The format
+
+Iranian addresses are written in Persian and lead the way from a
+large street to a smaller one, then give landmarks around the place,
+and rarely a house number, the *plaque* (`پلاک`): `میدان امام حسین،
+خیابان معلم، جنب آموزشگاه شاهد` (Imam Hossein Square, Moallem
+Street, next to Shahed School), `بلوار امام خمینی، بین خیابان 43 و
+41، روبروی دبستان قدس` (Imam Khomeini Boulevard, between streets 43
+and 41, opposite Qods school), `خیابان شهید اندرزگو، کوچه تابان، پلاک
+۳`. Words before a street or a landmark say how the place lies to it:
+`نبش` (at the corner of), `روبروی` (opposite), `جنب` and `کنار` (next
+to), `بین` and `حدفاصل` (between), `بعد از` and `نرسیده به` (after,
+before), `تقاطع` and `چهارراه` (crossing); `ابتدای`, `انتهای` and
+`اواسط` put it at the start, end or middle of the street after them.
+
+In the AllThePlaces run of 26 December 2026, 3,645 of the 4,019
+features with `addr:country=IR` come from Ofogh Kourosh, all with
+such lines in `addr:full`. The rest have no address, or an English
+one.
+
+OSM Iran, in the Geofabrik extract of 31 December 2026, names most
+streets with their type (`بلوار`, `خیابان`, `کوچه`, `میدان`), but
+many without (`حجاب`, `شهید بهشتی`), and the same street may be a
+`خیابان` in an address and a `بلوار` in OSM (`خیابان جام جم`, `بلوار
+جام جم`). Titles before a person's name come and go: `خیابان بهشتی`
+for `شهید بهشتی`, `بلوار چمران` for `بلوار شهید چمران`. Some names
+have Persian digits, some ASCII ones (`خیابان ۱۷ شهریور`, `خیابان 17
+شهریور`), and some the Arabic `ي` and `ك` for the Persian `ی` and
+`ک`.
+
+### The rule
+
+`match_key`, everywhere: the Arabic `ي`, `ى` and `ك` become `ی` and
+`ک`, the Persian and Arabic digits ASCII digits, the tatweel `ـ` is
+dropped, and a space goes between Arabic letters and digits (`کوچه۴`
+is `کوچه 4`). `MATCH_KEY_VERSION` is now 4.
+
+In `iranian.rs` and `conflate`, only in Iran and for lines with
+Arabic letters, before the general splitting:
+
+- The line is cut at `،`, `,`, `؛`, `;` and ` - `, and a part again
+  before a word of the list above (`بلوار امام خمینی بعد از مصلی
+  امام`).
+- The place is on the last part that starts with a street type
+  (`خیابان`, `خ`, `بلوار`, `بولوار`, `کوچه`, `ک`, `میدان`, `فلکه`,
+  `بزرگراه`, `اتوبان`, `آزادراه`, `جاده`, `کوی`, `کنارگذر`), maybe
+  after `ابتدای`, `انتهای` or `اواسط`. A part that starts with a word
+  of the list is only near the place. `بلوارفرحزادی` is `بلوار
+  فرحزادی`.
+- The number after `پلاک` is `addr:housenumber`, in ASCII digits;
+  `12/1` too, but not `125.1`.
+- The street is looked up as usual, and if not found, among the
+  streets and `addr:street`s nearby with the same name, once its type
+  and the titles before it (`شهید`, `دکتر`, `آیت الله`, `استاد`,
+  `سردار`, ...) are left out: best with the same type, then with no
+  type on one side, then a `خیابان` for a `بلوار`. Squares only fit
+  squares, a name without a letter (`کوچه 7`) only the same type, and
+  `امام` is not a title. If names that differ fit equally well, the
+  address is ambiguous.
+
+The landmarks stay in `address.unparsed`; `پلاک`, `ابتدای`, `انتهای`
+and `اواسط` count as understood, and `،` and `؛` as separators.
+
+### How we measured
+
+Pipeline runs of `main` (a48268f) and of the change on the Geofabrik
+extract of Iran of 31 December 2026 and the AllThePlaces features of
+run 2026-12-26-13-32-33 in a box around Iran.
+
+### Results
+
+`main` found no street for any of the 3,645 Ofogh Kourosh lines. The
+change finds 1,804 (49%), 129 of them with a house number; 988 of the
+streets are found only by the looser comparison. No feature outside
+Iran changed, in that box also none in Iraq, the Gulf states, Turkey
+or Armenia.
+
+Of 50 found addresses drawn at random, all 50 named a street that the
+line puts the place on or at the start of. Of the 37 found addresses
+whose matched OSM feature has an `addr:street`, 23 agree; most of the
+others give the cross street of a corner, or the square, where the
+line gives the other.
+
+### Not yet handled
+
+- About 740 lines have no part with a street type: `چهارراه امام
+  خمینی، جنب حسینیه علی اصغر`, `اشکنان، کنار بانک تجارت`, or streets
+  by width, `بیست متری جانبازان` (20-metre Janbazan).
+- A corner street alone (`شهرک نسابه، نبش خیابان سید ضیا کمانه`) is
+  not taken, since the place may be on either street.
+- Neighbourhoods and towns before the streets (`سعادت آباد`, `شهرستان
+  جم، شهر ریز`) aren't looked up as `addr:suburb` or `addr:city`.
+
+## Georgia
+
+### The format
+
+Georgian names a street by the genitive of a person or place and a
+street type after it: `შოთა რუსთაველის ქუჩა` (Shota Rustaveli Street),
+`ილია ჭავჭავაძის გამზირი` (Ilia Chavchavadze Avenue), `თავისუფლების
+მოედანი` (Freedom Square). OSM Georgia names streets so, mostly with
+`name:en` and `name:ru` (`Shota Rustaveli Street`, `улица Шота
+Руставели`), which the street-name index holds too.
+
+In a pipeline run of `main` on the Georgia extract of 1 January 2027,
+AllThePlaces gave 2,054 one-line addresses in Georgia, and 82.2% of
+them split into no address at all. Nearly all come from Georgian
+spiders: Bank of Georgia (774), Liberty Bank (343), Gulf (152), Wissol
+(147), Rompetrol (83) and Georgian Post (78), and Wildberries and
+Lukoil write in English or Russian. Sorted by why:
+
+- **The number after a sign**: `#`, `N` or `№`, sometimes glued to the
+  street, sometimes in a part of its own: `ჭავჭავაძის გამზ. #7`,
+  `გამსახურდიას ქ.#23`, `ილია ჭავჭავაძის N43`, `თბილისი, ვახტანგ
+  გორგასლის ქუჩა №4`, `ქალაქი თბილისი, დიმიტრი გულიას ქუჩა, N 22`, and
+  a letter apart: `ყაზბეგის გამზირი #24 გ` for OSM's `24გ`. The
+  general rules left most of these unsplit.
+- **The type shortened or left out**: `ქ.` for `ქუჩა`, `გამზ.` for
+  `გამზირი`, `შეს.` for `შესახვევი`, `მოედ.` for `მოედანი`: `ბათუმი,
+  რუსთაველის ქ. 28`, `ჭავჭავაძის N43`.
+- **The first name left out, or an initial**: `რუსთაველის ქ.` for
+  `შოთა რუსთაველის ქუჩა`, `ი. ჭავჭავაძის გამზ.` for `ილია ჭავჭავაძის
+  გამზირი`, `ალ. ლობჟანიძის` for `ალექსანდრე ლობჟანიძის`. In English
+  too: `Rustaveli str` for `Shota Rustaveli Street`, and Lukoil's `ул.
+  Агмашенебели` for `улица Давида Агмашенебели`.
+- **The nominative for the genitive**: `კოსტავა ქ.` for `კოსტავას
+  ქუჩა`, and Gulf's type first, as Russian does: `ქუჩა თავისუფლება` for
+  `თავისუფლების ქუჩა`. English-language spiders do the opposite, and
+  keep the genitive that OSM's `name:en` drops: `Javakhetis Street` for
+  `Javakheti Street`.
+- **The town, district or municipality first**: `ქალაქი ბათუმი`,
+  `სამტრედიის რაიონი`, `ზესტაფონის მუნიციპალიტეტი`, `დ. ჩოხატაური`.
+- **No address**: villages (`სოფელი შინდისი`, `ხულო, სოფელი
+  ვაშლოვანი`), metro stations (`მეტრო "ავლაბარი"`), "near" notes
+  (`სუხიშვილის ქუჩის მიმდებარედ`), kilometres of a road (`თბილისი-
+  სენაკი-ლესელიძის მაგისტრალი მე-204 კმ`), microdistricts and blocks
+  (`გლდანი, IV მ/რ, კორპუსი #99`). Most of the lines still without an
+  address are of these kinds.
+
+### The rule
+
+In `georgian.rs` and `conflate`, for places in Georgia by
+`addr:country`, or else by location:
+
+- A line is cut into comma-separated parts, without a note in
+  parentheses. A part gives a street and a house number if it ends
+  with a number, maybe after `#`, `N`, `№` or `No`, maybe glued to the
+  street, and maybe with a letter after a space; or if it is a street
+  and the next part only a number (`გულიას ქუჩა, N 22`), or only a
+  number and the next part a street (`31, Shota Rustaveli Avenue`); or
+  if it starts with a number and a street not in Georgian script
+  (`2 Chovelidze Street`), since Georgian names may start with a
+  number (`26 მაისის ქუჩა`, 26 May Street). Not a number before `კმ`
+  or `km`, after `მე-` (an ordinal), with `-ის`, or of four digits, a
+  postcode (`0108`, `6000`); and not a building (`კორპუსი 310`). The
+  candidates are tried in order, and the first whose street is found
+  wins; if none is, the general rules still run. Towns, districts and
+  villages have no number, so they are passed over.
+- A street that isn't found as written is compared with the streets
+  nearby by its type and the stems of its other words. The type may be
+  shortened (`ქ.`, `გამზ.`, `St`, `ул.`), and may come first or last;
+  if both names have one, it must be the same. A stem is a word without
+  the ending of its case: `-ის` (after which the stem's final `-ა`,
+  `-ე` or `-ი` is gone), or `-ს` after a vowel, and then a final `-ა`,
+  `-ე` or `-ი`; so `რუსთაველის` and `რუსთაველი` are both `რუსთაველ`,
+  `კოსტავას` and `კოსტავა` both `კოსტავ`, and `Javakhetis` and
+  `Javakheti` both `javakhet`. In Latin script `gh` is also `g`
+  (`Aghmashenebeli`, `Agmashenebeli`). The address may leave out up to
+  two words at the start of OSM's name, but no number or street type
+  (`აღმაშენებლის ქ.` is no `მე-3 აღმაშენებლის ქუჩა`), and may shorten
+  a word but the last to one or two letters that start it. Only one
+  street nearby may fit, where two names that fit each other count as
+  one (`Shota Rustaveli Avenue` and `Rustavelis Gamziri`, two ways of
+  one avenue); first among the roads, then among OSM's addresses. This
+  runs before the guesses for other countries, which found several
+  streets where this finds one.
+- A house number with a letter after a space is written without it,
+  as OSM Georgia does: `24გ` for `24 გ`.
+
+In `unparsed.rs`, everywhere: `ქალაქი`, `ქ.`, `დაბა`, `დ.`, `სოფელი`,
+`რაიონი`, `მუნიციპალიტეტი` and `საქართველო` count as understood
+around a place, as `г.` and `с.` do.
+
+### How we measured
+
+Pipeline runs of `main` (a48268f) and of the change, on the
+openstreetmap.fr extract of Georgia of 1 January 2027 and the
+AllThePlaces features of run 2026-12-26-13-32-33 in a box around
+Georgia (10,645 features, 7,862 with `addr:country=GE`). Rows count
+for Georgia by `addr:country`, or else by the address context. Each line was compared, as for
+Australia, with the nearest OSM address within 60 m whose house number
+the line holds (714 lines), and each row whose address changed with
+the OSM feature it matched, where that has an `addr:street`. Scripts:
+`address-georgia/` in the project files.
+
+### Results
+
+| | main | change |
+|---|---:|---:|
+| one-line addresses | 2,054 | 2,054 |
+| parsed fully | 15.4% | 49.4% |
+| parsed partly | 2.4% | 2.9% |
+| not parsed | 82.2% | 47.7% |
+
+Against the nearest OSM address (714 lines):
+
+| | main | change |
+|---|---:|---:|
+| same street | 24.5% | 67.4% |
+| same house number | 21.1% | 57.6% |
+| both right | 19.9% | 53.8% |
+| no street | 73.8% | 28.2% |
+| another street | 1.7% | 4.5% |
+
+No line that `main` got right is wrong in the change. Of the
+"another street" lines that the change added, most are OSM's spelling
+of the same street in another language or form (`Vladimer Vekua
+Street` for `ვლადიმერ ვეკუას ქუჩა`, `რაფაელ აგლაძე` for `რაფიელ
+აგლაძის ქუჩა`) or a corner building numbered on the cross street. A
+few are real doubts, where the address gives another type than the
+street nearby has: `ჭავჭავაძის ქ. #50`, taken for `ზურაბ ჭავჭავაძის
+ქუჩა`, is at `ილია ჭავჭავაძის გამზირი 50` in OSM.
+
+Of the 77 changed rows whose matched OSM feature has an
+`addr:street`, 59 give the same street, and 35 of the 49 with a house
+number on both sides the same number too.
+
+By spider, parsed fully: Bank of Georgia 12% → 58%, Liberty Bank
+20% → 42%, Gulf 1% → 37%, Wissol 12% → 46%, Rompetrol 6% → 28%,
+Georgian Post 3% → 65%, Wildberries 38% → 56%, Lukoil 20% → 32%.
+
+### Not yet handled
+
+- **Villages**: `სოფელი კაზრეთი`, `ზესტაფონის რაიონი, სოფელი შროშა`,
+  mostly from Liberty Bank and Gulf, without a number. They could
+  become `addr:place` where OSM's place node has the name.
+- **Microdistricts and blocks**: `გლდანი, IV მ/რ, კორპუსი #99`,
+  `ვაზისუბნის 3 მ/რ, 2 კვ, კორპ #16`, as OSM tags them in Tbilisi
+  (`ვარკეთილი-3 III მიკრო რაიონი`), like the Cyrillic microdistricts.
+- **Kilometres**: `აღმაშენებლის ხეივანი მე-14 კმ`, `რუსთავი, წითელი
+  ხიდის გზატკეცილი 20 კმ.`, for `addr:milestone`.
+- **Russian genitives and translations**: `ул. В. Староселски`,
+  `Алея Давида Агмашенебели`, `Шоссе Цхнети` where OSM's `name:ru`
+  has another form, and English translations (`Airport Highway`,
+  `University Street`).
+- **Streets without a type whose name fits several streets nearby**,
+  as `აღმაშენებლის #38` with `აღმაშენებლის ქუჩა` and `აღმაშენებლის
+  გამზირი` in one town.
+
+## Ireland
+
+### The format
+
+Most Irish addresses have no house number. OSM Ireland gives
+`addr:street` to nearly all of its addresses (387,918 of the 402,602
+with `addr:housenumber` in the openstreetmap.fr extract of the island
+of 31 December 2026, where 387,597 house numbers are plain numbers),
+but a shop in a town is on its `Main Street` and a filling station on
+the `Dublin Road` out of it, and AllThePlaces mostly gives no number.
+Street names end with a type (`Road`, `Park`, `Avenue`, `Drive`,
+`Street`, `Court`, `Grove`, `Crescent`, ...), or start with `The`
+(`The Square`, `The Mall`, `The Diamond`); many housing estates and
+rural roads have a name without a type (`Cois Cairn`, `Bohermore`,
+`Brackernagh`). Irish-language names are in `name`, with the English
+one in `name:en`, in the Gaeltacht.
+
+AllThePlaces gives 11,077 one-line addresses in Ireland (by
+`address.context`), on `main` 1,231 of them (11%) with a street. The
+lines are comma-separated parts, with the street among the business,
+a shopping centre or retail park, the townland, the town, the county
+and the Eircode:
+
+- `LISTOWEL POST OFFICE, SUPERVALU SHOPPING CENTRE, CONVENT STREET,
+  LISTOWEL, CO. KERRY`, as An Post gives its 3,100 post offices and
+  post points, the largest spider here;
+- `Costa Coffee, Lakelands Retail Park, Dublin Road, Cavan, Co. Cavan,
+  H12 FW70`, `Tralee Road, Killarney, Kerry, V93 HNN1`, `Main St,
+  Newbridge, Kildare`;
+- the street alone: `Cork Road`, `Galway Rd.`, `JAMES FINTAN LALOR
+  AVENUE`;
+- a number, where there is one, before the street, maybe after a
+  unit: `Bank of Ireland, 8 Lower Castle Street, Tralee`, `Unit 13
+  Opera Lane, Cork, T12 XH98`, `Units 1 + 2, Leopardstown Shopping
+  Centre, Ballyogan Avenue`;
+- the street before the town without a comma: `Gort Road Ennis`,
+  `Swords Road Santry`.
+
+The general rules need a house number, so only the 1,864 lines with a
+digit besides the Eircode and Dublin district could split. Of the
+9,846 lines without a street on `main`, 3,846 have a part with a
+street type that names a street within about 1 km in OSM, 332 an
+untyped part that does, and the rest name no street OSM has nearby:
+mostly a townland and a town (`KILCRUTTIN, TULLAMORE, CO. OFFALY`,
+`BALLYNADOCK, ARAGLIN, MALLOW, CO. CORK`), which is how rural Irish
+addresses go.
+
+### The rule
+
+In `irish.rs` and `conflate`, only where the feature is in Ireland
+(by `addr:country`, or else by its location), once the general rules
+have found nothing:
+
+- The line is cut at commas. The county (`Co. Cork`, `County Kerry`),
+  the Eircode (`D02 Y062`, `H12 FW70`), the Dublin postal district
+  (`Dublin 15`, `Dublin 6W`), `Ireland` and `N/A` count as understood.
+  An Post's office names (`BRIDGE STREET POST OFFICE`, `CLONAKILTY
+  DELIVERY SERVICE UNIT`) aren't tried as streets.
+- A unit and its code at the start of a part (`Unit 4`, `Units 23-25`,
+  `Unit 3 & 4`, `Units 1&2`, `Shop 2`) are skipped; a number there is
+  the unit's. Otherwise a number at the start (`8`, `21A`, `48-49`),
+  or alone in the part before, is the house number.
+- The street candidates, in this order: parts that end with a street
+  type (maybe followed by `Upper`, `Lower`, `North`, `South`, `East`,
+  `West` or `Middle`), first those with a house number; then the start
+  of a part up to a street type (`Gort Road` of `Gort Road Ennis`);
+  then untyped parts of up to four words without a digit, but not the
+  last part that needs a tag, which is mostly the town. Between parts,
+  the order of the line.
+- Each is looked up as the general rules look up a street, with or
+  without a number, until one is found. If none is found as written,
+  one that differs only by an apostrophe is (`Harolds Cross Road` for
+  `Harold's Cross Road`, `William OBrien Street` for `William O'Brien
+  Street`), or by `Upper`, `Lower` or `Middle` put first, where OSM
+  Ireland puts it last (`Lower Castle Street` for `Castle Street
+  Lower`): 119 lines.
+
+### How we measured
+
+Pipeline runs of `main` (7d2c22f) and of the change, on the
+openstreetmap.fr extract of Ireland of 31 December 2026 (the whole
+island), and the AllThePlaces features of run 2026-12-26-13-32-33 in a
+box around it (22,787). Since most lines have no number, the nearest
+OSM address is a reference for few of them, so we used two:
+
+- The `addr:street` of the OSM feature that `main` matched the ATP
+  feature with, for the 2,884 lines where it has one. A name is right
+  if it equals the reference's after folding case and punctuation.
+- As for the other countries, of the lines with a digit besides the
+  Eircode and Dublin district, a sample (811, no spider more than a
+  tenth), each paired with the nearest OSM address within 60 m whose
+  house number's digits all appear in the line.
+
+Scripts: `address-ireland/` in the project files.
+
+### Results
+
+Against the street of the matched OSM feature:
+
+| | `main` | change |
+|---|---:|---:|
+| lines | 2,884 | 2,884 |
+| the reference's street | 16.1% | 58.4% |
+| another street | 2.2% | 13.8% |
+| no street | 81.7% | 27.8% |
+
+None of the 2,884 was right on `main` and isn't with the change, and
+none of the 811 of the second table either. Most
+of the lines that get another street than the reference give that
+street themselves, and the OSM feature has another: a shop on a
+corner, or a retail park or shopping centre that OSM gives as the
+street where the line gives the road (`UNIT 2, ARDKEEN RETAIL PARK,
+DUNMORE ROAD`, OSM's `Ardkeen Retail Park`; `Old Youghal Road, Mayfield
+Business Park`, OSM's `Mayfield Business Park`). Of the lines whose
+reference street is in the line too, 39 got another street of the
+line, as in `Spar Five Lamps, ALDBOROUGH COURT, NORTH STRAND ROAD`,
+where `Aldborough Court` is a building.
+
+Against the nearest OSM address, for lines with a number:
+
+| | `main` | change |
+|---|---:|---:|
+| sampled | 811 | 811 |
+| right (name and house number as the reference) | 47.7% | 52.5% |
+| name as the reference | 59.9% | 71.5% |
+| house number as the reference | 53.8% | 58.8% |
+| another street | 8.6% | 14.8% |
+| no address | 31.4% | 13.7% |
+
+Over all rows of the two runs:
+
+| | `main` | change |
+|---|---:|---:|
+| one-line addresses | 11,077 | 11,077 |
+| with a street | 1,231 | 6,007 |
+| ... found by the Irish rules | | 4,777 |
+| ... of these, without a house number | | 4,693 |
+| with a house number | 1,227 | 1,311 |
+| with nothing unparsed | 798 | 3,379 |
+
+### Left open
+
+Tracked in [brawer/osmdiffs#1454](https://github.com/brawer/osmdiffs/issues/1454).
+
+- Lines of a townland and a town only, with no street OSM has nearby:
+  about 5,000, most of An Post's rural post points. They want
+  `addr:place` or nothing, as OSM Ireland's own rural addresses mostly
+  give a townland in `addr:street`.
+- Apache Pizza's lines give the house number after the town, `Ashe
+  Street, Cloonalour 4, V92 CP29 Tralee`, and the number stays
+  unparsed.
+- A number before a building's name, then the street: `35 Curzon
+  House, Abbey Street lower`.
+- Northern Ireland is in Great Britain by `addr:country`, and keeps
+  the general rules.
+
+## Israel
+
+### The format
+
+On the AllThePlaces features of run 2026-12-26-13-32-33 in a box
+around Israel and Palestine, 4,469 one-line addresses are in Israel
+by `addr:country` or location, and `main` parsed 20.2% of them fully
+and 78.0% not at all. Sorted by why:
+
+- **Street types that OSM leaves out, or keeps.** OSM Israel names
+  most streets without `רחוב` (street), but keeps `שדרות`
+  (boulevard) and `דרך` (road) where the street sign has them.
+  Addresses write `רחוב הרצל 5` and `רח' הרצל 5` for OSM's `הרצל`,
+  `שד' ירושלים` for `שדרות ירושלים`, and `יגאל אלון 94` for `שדרות
+  יגאל אלון` or `דרך משה דיין 3` for `משה דיין`, as they please.
+- **Hebrew spellings.** Hebrew writes some vowels as the letters `י`
+  and `ו`, or leaves them out (`התעשייה` and `התעשיה`, `התקווה` and
+  `התקוה`, `דיזינגוף` and `דיזנגוף`), puts the article `ה` before a
+  name or not (`החיטה`, `חיטה`), and marks abbreviations with a
+  gershayim or not (`האשל"ג`, `האשלג`; `ביל"ו`, `בילו`).
+- **Latin transliterations.** Many chains write the streets in Latin
+  letters, and spell the Hebrew in many ways: `Sheinkin St 60` for
+  OSM's `name:en` `Shenkin`, `Jabotinski St` and `Jebotinski` for
+  `Jabotinsky`, `HA-SATAT ST`, `Ha-Stat St.` and `HA'SATAT` for
+  `HaSatat`, `Ha-Palmakh St` for `HaPalmach`, `Tzahal St.` for
+  `Tsahal`, `David Tuviyahu Ave` for `Sderot David Tuviyahu`. The
+  Tel Aviv bike stations (`gbfs`), 1,756 lines, are mostly so.
+- **First names and titles.** OSM has `דוד בן גוריון`, `אבא
+  אחימאיר`, `הרב מנחם פרוש`, where addresses write `בן גוריון`,
+  `אחימאיר`, `מנחם פרוש`, or the other way round: `Zeev Jabotinsky St`
+  for `Jabotinsky`.
+- **The postcode before the town.** Israeli postcodes have seven
+  digits: `14 Berel Kazanelson, 4440514 Kfar Saba, Israel`. The
+  general rules took `Kfar Saba` for the street and the postcode for
+  its house number, and in `New Beer Sheba, 8400711 Beer Sheba,
+  Israel` the street `Beer Sheba` at number `8400711`.
+- **A letter after the house number**: `הדקל 52 א'`, `הרצל 63 א`,
+  where OSM writes `52א`.
+- **The town after the house number, without a comma**: `ז'בוטינסקי
+  137 בני ברק`, `Yoseftal 92 Bat-Yam`, mostly from Dor Alon.
+- **No street**: junctions (`צומת עין המפרץ`), roads (`כביש 4 אחרי
+  צומת קדימה`), kibbutzim and malls (`קניון עזריאלי`), mostly from
+  the fuel stations of Paz, Dor Alon and Delek. About 1,700 lines.
+
+### The rule
+
+In `israeli.rs` and `conflate`, for places in Israel or Palestine by
+`addr:country` or by location:
+
+- A street that isn't found as written is looked up by
+  `israeli_street`, which folds a name so that the ways of writing it
+  compare equal. A Hebrew name loses its street type in front (`רחוב`,
+  `רח'`, `שדרות`, `שד'`, `דרך`, `סמטה`), the article `ה` before each
+  word, and the letters `י` and `ו` after the first of a word. A name
+  in Latin letters loses its street types anywhere (`St`, `Street`,
+  `Blvd`, `Ave`, `Sderot`, `Derech`, `Road`) and `Ha` before a word,
+  makes one of the letters that spell one Hebrew letter (`ch` and `kh`
+  are `h`, `tz` and `ts` are `z`, `c` and `q` are `k`, `w` is `v`) and
+  keeps the first letter and the consonants of each word. Words of a
+  single letter, as `match_key` leaves them from `ז'בוטינסקי`, `קק"ל`
+  and `Ze'ev`, are joined to the word before. Only names in the same
+  script are compared: Hebrew with OSM's `name`, Latin with its
+  `name:en` and other names in Latin letters.
+- Three fits are tried in turn, and the first that finds streets must
+  find a single one: the same words and street types (`שד' ירושלים`
+  for `שדרות ירושלים`, where a `ירושלים` is nearby too), then the same
+  words, then one name being the other's last words (`בן גוריון` for
+  `דוד בן גוריון`), which in Hebrew must agree with the vowel letters
+  too (`אפיקים` is no `נחל אופקים`), needs four letters, and five
+  where OSM's name is the shorter, so that `RAMAT HASHARON 1` isn't
+  `HaSharon`. First among the roads, then among OSM's addresses.
+- A line with a part that is a postcode, a postcode and a town, or
+  the country (`4440514 Kfar Saba`, `Israel`, `ישראל`), takes its
+  street and house number from the first other part that has them;
+  if none has, and the general rules would have taken the postcode
+  for the house number, the line gives none.
+- A house number with a Hebrew letter after a space is split off
+  (`הדקל` and `52 א'`), and written as OSM writes it (`52א`).
+- A line that the general rules leave unsplit, with a number between
+  words, gives the words before as the street and the number
+  (`ז'בוטינסקי 137 בני ברק`), unless they are a road (`כביש 35`) or a
+  post box. The street must then be found nearby.
+
+### How we measured
+
+Pipeline runs of `main` (14ec1d1) and of the change, on the
+openstreetmap.fr extract of Israel and Palestine of 1 January 2027 and
+the AllThePlaces features of run 2026-12-26-13-32-33 in the box
+34.2–35.95°E, 29.4–33.45°N. Each row whose address is new was compared
+with OSM's addresses within 150 m: whether one has the same street
+and number, the same street, or a street that `israeli_street` fits.
+Scripts: `address-israel/` in the project files.
+
+### Results
+
+| | main | change |
+|---|---:|---:|
+| one-line addresses | 4,469 | 4,469 |
+| parsed fully | 20.2% | 52.2% |
+| parsed partly | 1.7% | 8.3% |
+| not parsed | 78.0% | 39.5% |
+
+The bike stations went from 8.2% to 56.7% parsed fully, the other
+spiders from 28.0% to 49.2%. 1,726 addresses are new. Of these, 796
+have an OSM address within 150 m with the same street and number, 432
+one with the same street, and 41 one whose street is spelled
+otherwise but fits (`Koifman Street` for `קויפמן יחזקאל`); 183 have
+no OSM address nearby. The other 274 have OSM addresses nearby only
+on other streets; in a sample of 60 of them, the street found was the
+one that the line names, as a road nearby, but for two lines of
+`דרך חיפה`, found as `דשנים`, a road nearby that OSM also names so.
+A third, `RAMAT HASHARON 1` as `HaSharon`, is why OSM's name must be
+longer when it is the shorter one. One address that `main` found is gone: `Al Quds 3010000`
+was the street `القدس` at the postcode as house number.
+
+### Not yet handled
+
+- **Roads by number**: `כביש 4`, `כביש מס' 71`, with a junction or a
+  place after it, as fuel stations give them. OSM has the roads' `ref`,
+  but the lines rarely say where on the road.
+- **Junctions, kibbutzim and malls** without a street (`צומת גבעת
+  זאב`, `קיבוץ שפיים`, `קניון עזריאלי`).
+- **Transliterations that OSM's `name:en` doesn't share**, where the
+  Hebrew name has none or another (`King David St` for `המלך דוד`,
+  `Hapalmach` where OSM has no `name:en`), and misspellings
+  (`Menachen Begin`, `Haplmahch`).
+- **Arabic street names** in Arab towns, which OSM often names in
+  Hebrew or Arabic only.

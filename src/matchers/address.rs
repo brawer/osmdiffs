@@ -16,6 +16,7 @@ mod danish;
 mod finnish;
 mod floor;
 mod french;
+mod georgian;
 mod german;
 mod greek;
 mod highway;
@@ -23,6 +24,9 @@ mod host;
 mod hungarian;
 mod icelandic;
 mod indian;
+mod iranian;
+mod irish;
+mod israeli;
 mod japanese;
 mod korean;
 mod loose;
@@ -70,6 +74,9 @@ pub(crate) use french::{
     street_without_number, untyped_street, with_letter, without_city, without_lieu_dit,
     without_particles, without_street_type,
 };
+pub(crate) use georgian::{
+    georgian_house_number, georgian_key, georgian_streets, same_georgian_street,
+};
 pub(crate) use german::{austrian_door, austrian_doors, compound_key, street_number_head};
 pub(crate) use greek::{
     greek_key, greek_road_key, greek_road_within, greek_street_parts, greek_street_within,
@@ -83,6 +90,14 @@ pub(crate) use hungarian::{
 };
 pub(crate) use icelandic::{icelandic_dative, icelandic_street_part};
 pub(crate) use indian::{indian_localities, indian_streets, is_indian_postcode};
+pub(crate) use iranian::{
+    fold_char as persian_fold_char, has_arabic, iranian_address, iranian_street_distance,
+    is_arabic_letter,
+};
+pub(crate) use irish::{IrishSplit, irish_splits};
+pub(crate) use israeli::{
+    IsraeliFit, IsraeliSplit, israeli_house_number, israeli_street, israeli_street_part,
+};
 pub(crate) use japanese::{district_start, explicit_numbers, japanese_key, short_numbers};
 pub(crate) use korean::{has_hangul, korean_addresses};
 pub(crate) use loose::loose_key;
