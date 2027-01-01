@@ -6955,3 +6955,104 @@ box, are unchanged.
   N 37 A 12`, where `N` may be *norte* or the sign.
 - **Rural addresses**: `Vía al Mar Cartagena-Barranquilla, Km. 82`,
   `Vereda Limoncito`, `Lote denominado La Camera`.
+
+## Latvia
+
+### The format
+
+AllThePlaces gave 2,801 one-line addresses in Latvia in run
+2026-12-26-13-32-33. On `main`, 61.0% of them split fully, 23.8% only
+partly, and 15.2% into no address at all. OSM Latvia names streets as
+the state address register (VZD's *Valsts adrešu reģistrs*) does, with
+the type at the end and first names in full: `Krišjāņa Barona iela`,
+`Brīvības gatve`, `Andreja Saharova iela`; a building of a house
+(*korpuss*) is `31 k-3` in `addr:housenumber`. Sorted by why:
+
+- **The municipality and parish after the town**, as Latvijas Pasts
+  and its letter boxes write them, abbreviated and in the genitive:
+  `Ceriņu iela 3, Jumprava, Jumpravas pag., Ogres nov., LV-5022`,
+  where the units are `Jumpravas pagasts` and `Ogres novads`. Virši
+  writes them in English: `Rīgas street 2, Valle, Valles parish,
+  Bauskas district`. 700 lines have `nov.` or `pag.`, 31 `parish` or
+  `district`.
+- **Riga's districts**, which OSM has no boundaries for: `Gaiļezera
+  iela 8, Vidzemes priekšpilsēta, Rīga`, `Kurzemes rajons`. 27 lines.
+- **A street without its type**, as in `Maskavas 240`, `Rigas 107`,
+  `Piebalgas 99A`, or with an English type: `Stacijas Street 13B`,
+  `DURBES STR 10`, `Lielirbes st.29`, `Brivibas av. 372`, mostly
+  Virši, Maes DKV, Shimano and fashion brands.
+- **A first name as a short form**, as `Kr. Barona iela 4` for
+  `Krišjāņa Barona iela`, `A. Saharova iela` or `K. Ulmana Ave`, or
+  left out, as `Saharova iela 23a`, `Barona 97`. OSM Ainaži has
+  `Valdemāra iela` where Swedbank writes `Kr. Valdemāra iela 36`.
+- **A house name in quotes**, as rural addresses have no street:
+  `"Mazie Melderi", Valle, Valles pag., Bauskas nov., LV-5106`. OSM
+  has 226,000 such addresses in Latvia, with `addr:housename`, the
+  village in `addr:city`, the parish in `addr:subdistrict` and the
+  municipality in `addr:district`. 107 lines.
+- **Russian**: Fix Price writes its Latvian shops in Cyrillic, as
+  `г.Рига, ул.Стурманю, д.25-2`. 20 lines.
+
+### The rule
+
+In `latvian.rs` and `conflate`:
+
+- In Latvia (by `addr:country`, or else by location), a street that
+  isn't found as written is compared with the nearby OSM streets by
+  [same_latvian_street]: the type may be left out, in English
+  (`street`, `str`, `st`, `avenue`, `av`, `highway`, ...) or
+  abbreviated, and must then fit the Latvian type of the OSM name; a
+  first name may be a short form of OSM's (`Kr.` for `Krišjāņa`), or
+  left out in OSM if it is a short form; and the last word of the name
+  must be the same, in full. Only if just one street nearby fits.
+  Then, if none does, OSM's name may have up to two first names more
+  (`Barona` for `Krišjāņa Barona iela`), so that `Lāčplēša 5` is
+  `Lāčplēša iela` and not also `Mazā Lāčplēša iela`.
+
+In `unparsed.rs`, everywhere:
+
+- `nov.` and `pag.`, `parish` and `district` after a name count as
+  understood if that name with `novads` or `pagasts` is a place
+  nearby: `Ogres nov.` with `Ogres novads`. `nov`, `novads`, `pag` and
+  `pagasts` also count after a known place, for names that are their
+  own genitive, as `Jēkabpils nov.`.
+- Riga's six districts, in Latvian or as Virši's `Vidzeme Suburb`,
+  count as understood.
+
+### How we measured
+
+Pipeline runs of `main` (a48268f) and of the change, on the Geofabrik
+extract of Latvia of 31 December 2026 and the AllThePlaces features of
+run 2026-12-26-13-32-33 in a box around Latvia. Rows count for Latvia
+by their `addr:country`, or else by `address.context`. Each row whose
+address changed was compared with the OSM feature it matched, where
+that feature has an `addr:street`. Scripts: `address-latvia/` in the
+project files.
+
+### Results
+
+| | main | change |
+|---|---:|---:|
+| one-line addresses | 2,801 | 2,801 |
+| parsed fully | 61.0% | 87.0% |
+| parsed partly | 23.8% | 2.6% |
+| not parsed | 15.2% | 10.4% |
+
+No address that was found on `main` is lost or changed. 130 addresses
+are new; of the 91 whose matched OSM feature has an `addr:street`, 90
+have OSM's street and 78 its house number. The one other street is
+Europcar's `KRISJANA VALDEMARA 8`, matched to a building on `Torņa
+iela`. Of the 13 numbers that differ, 11 differ only in the case of
+the letter (`11a` for OSM's `11A`) or a space before it (`1 A`); one
+is OSM's `145 k-1` for the written `145/1`.
+
+### Not yet handled
+
+- **House names in quotes**, the largest group left: we don't write
+  `addr:housename` yet.
+- **Russian lines** from Fix Price, which would need OSM's Latvian
+  names transliterated.
+- **A house number and building with a slash**, as `Kr. Valdemāra
+  iela 145/1`, where OSM has `145 k-1`.
+- **Floors** as `1.stāvs` (*stāvs*, floor), and shopping centres after
+  the street, as `KC Kauguri`, `T/C Apelsīns`, stay unparsed.

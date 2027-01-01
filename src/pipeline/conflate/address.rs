@@ -134,6 +134,7 @@
 use super::evidence::house_number;
 use super::post_boxes::PostBoxCounts;
 use super::warning::{Warning, osm_element};
+use crate::matchers::address::same_latvian_street;
 use crate::matchers::address::{
     AustralianSplit, IrishSplit, australian_house_number, australian_splits,
     australian_unit_number, irish_splits,
@@ -684,6 +685,11 @@ pub(super) struct Counts {
     /// their names, as in `Sheinkin St` for `Shenkin` or `רחוב הרצל`
     /// for `הרצל`; see [Streets::find_israeli].
     israeli_street: AtomicU64,
+    /// Streets found in Latvia without their type, with an English
+    /// type or with a first name shortened or left out, as in `Maskavas
+    /// 240`, `Stacijas Street 13B` or `Kr. Barona iela 4`; see
+    /// [same_latvian_street].
+    latvian_street: AtomicU64,
     /// Found outside Czechia and Slovakia with initials or words cut
     /// short; see [Streets::find_shortened_street].
     shortened: AtomicU64,
@@ -3451,6 +3457,10 @@ impl<'a> Streets<'a> {
             Err(Lookup::NoStreet) => {}
             found => return found,
         }
+        match self.find_latvian(atp, street) {
+            Err(Lookup::NoStreet) => {}
+            found => return found,
+        }
         match self.find_israeli(atp, street) {
             Err(Lookup::NoStreet) => {}
             found => return found,
@@ -3605,6 +3615,40 @@ impl<'a> Streets<'a> {
         }
         used.clear();
         None
+    }
+
+    /// The OSM name of the one street near `atp` in Latvia that
+    /// `street` names without its type, with an English type or with a
+    /// first name shortened or left out, as [same_latvian_street]
+    /// allows: `Maskavas iela` for `Maskavas`, `Stacijas iela` for
+    /// `Stacijas Street`, `Krišjāņa Barona iela` for `Kr. Barona iela`.
+    /// First among the roads, then among OSM's addresses, and only then
+    /// with first names left out (`Krišjāņa Barona iela` for `Barona`).
+    /// See "Latvia" in `docs/notes/2026-12-11-address-formats.md`.
+    fn find_latvian(&self, atp: &Place, street: &str) -> Result<&'a str, Lookup> {
+        if !in_latvia(atp) {
+            return Err(Lookup::NoStreet);
+        }
+        let cell = CellID(atp.s2_cell_id);
+        for (table, addresses, drop) in [
+            (self.table.as_ref(), self.addr_streets.as_ref(), false),
+            (self.addr_streets.as_ref(), None, false),
+            (self.table.as_ref(), self.addr_streets.as_ref(), true),
+            (self.addr_streets.as_ref(), None, true),
+        ] {
+            let Some(table) = table else { continue };
+            let same = |name: &str| same_latvian_street(street, name, drop);
+            match Self::find_in(table, cell, same, addresses) {
+                Err(Lookup::NoStreet) => {}
+                found => {
+                    if found.is_ok() {
+                        self.counts.latvian_street.fetch_add(1, Ordering::Relaxed);
+                    }
+                    return found;
+                }
+            }
+        }
+        Err(Lookup::NoStreet)
     }
 
     /// The OSM name of the one street near `atp` in Brazil or Portugal
@@ -6040,6 +6084,7 @@ impl<'a> Streets<'a> {
             georgian_line = get(&c.georgian_line),
             georgian_street = get(&c.georgian_street),
             israeli_street = get(&c.israeli_street),
+            latvian_street = get(&c.latvian_street),
             shortened = get(&c.shortened),
             czech_other_number = get(&c.czech_other_number),
             czech_number_ambiguous = get(&c.czech_number_ambiguous),
@@ -6480,6 +6525,12 @@ fn greek_rules(atp: &Place) -> bool {
 /// else by its location.
 fn in_brazil_or_portugal(atp: &Place) -> bool {
     in_country(atp, "BR") || in_country(atp, "PT")
+}
+
+/// Whether `atp` is in Latvia, by `addr:country` or by its location.
+fn in_latvia(atp: &Place) -> bool {
+    let ll = s2::latlng::LatLng::from(CellID(atp.s2_cell_id));
+    in_country(atp, "LV") || country(ll.lng.deg(), ll.lat.deg()).is_some_and(|c| c.code() == "LV")
 }
 
 /// Whether `atp` is in Iceland, by its `addr:country` or by its
@@ -9718,6 +9769,64 @@ mod tests {
         );
         // Not outside Denmark.
         assert_eq!(address("NO", "Oestergade 4"), None);
+    }
+
+    #[test]
+    fn test_latvia() {
+        let dir = tempfile::tempdir().unwrap();
+        // Rīga.
+        let (lat, lng) = (56.95, 24.11);
+        let streets = Streets::new(
+            Some(table(
+                dir.path(),
+                &[
+                    (lat, lng, "Maskavas iela", "Maskavas iela"),
+                    (lat, lng, "Stacijas iela", "Stacijas iela"),
+                    (lat, lng, "Brīvības gatve", "Brīvības gatve"),
+                    (lat, lng, "Brīvības iela", "Brīvības iela"),
+                    (lat, lng, "Krišjāņa Barona iela", "Krišjāņa Barona iela"),
+                    (lat, lng, "Lāčplēša iela", "Lāčplēša iela"),
+                    (lat, lng, "Mazā Lāčplēša iela", "Mazā Lāčplēša iela"),
+                ],
+            )),
+            None,
+        );
+        let address = |country: &str, line: &str| {
+            streets
+                .address(
+                    &place(lat, lng, &[("addr:country", country), ("addr:full", line)]),
+                    None::<std::iter::Empty<_>>,
+                )
+                .map(|a| a.tags)
+        };
+        let found = |street: &str, number: &str| {
+            Some(vec![
+                ("addr:housenumber".to_string(), number.to_string()),
+                ("addr:street".to_string(), street.to_string()),
+            ])
+        };
+        assert_eq!(address("LV", "Maskavas 240"), found("Maskavas iela", "240"));
+        assert_eq!(
+            address("LV", "Stacijas Street 13B"),
+            found("Stacijas iela", "13B")
+        );
+        assert_eq!(
+            address("LV", "Brivibas av. 372"),
+            found("Brīvības gatve", "372")
+        );
+        assert_eq!(
+            address("LV", "Kr. Barona iela 4"),
+            found("Krišjāņa Barona iela", "4")
+        );
+        assert_eq!(
+            address("LV", "Barona 97"),
+            found("Krišjāņa Barona iela", "97")
+        );
+        // `Brīvības iela` and `Brīvības gatve` are both nearby.
+        assert_eq!(address("LV", "Brīvības 146c"), None);
+        // Found as written, not as `Mazā Lāčplēša iela`.
+        assert_eq!(address("LV", "Lāčplēša 5"), found("Lāčplēša iela", "5"));
+        assert_eq!(streets.counts.latvian_street.load(Ordering::Relaxed), 6);
     }
 
     #[test]

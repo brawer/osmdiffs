@@ -30,6 +30,7 @@ mod irish;
 mod israeli;
 mod japanese;
 mod korean;
+mod latvian;
 mod loose;
 mod malay;
 mod microdistrict;
@@ -102,6 +103,7 @@ pub(crate) use israeli::{
 };
 pub(crate) use japanese::{district_start, explicit_numbers, japanese_key, short_numbers};
 pub(crate) use korean::{has_hangul, korean_addresses};
+pub(crate) use latvian::same_latvian_street;
 pub(crate) use loose::loose_key;
 pub(crate) use malay::{malay_splits, same_malay_street};
 pub(crate) use microdistrict::{microdistrict_key, same_microdistrict};
