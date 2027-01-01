@@ -3215,13 +3215,16 @@ address on `main`, 440 lost the dot of their house number and one got
 another street (`Füredi u.37.` gives `Füredi utca` instead of `Füredi
 út`); no other address changed, and no feature outside Hungary.
 
+A letter after the dot of the house number (`SOPRONI UT 66.H`, `Váci
+út 119./C`, `Király utca 1.a.`, 34 lines) gives `66/H`, `119/C` and
+`1/a`, as OSM Hungary writes them ([#1426](https://github.com/brawer/osmdiffs/issues/1426)). Outside Hungary, such a
+number splits as written.
+
 ### Not yet handled
 
 - Roads and kilometres (`11-es út 17. km`, `M1 autópálya 93. kmsz`,
   `M7 autópálya I. 83 km`) and numbered main roads (`4.sz. fkl. út`,
   `26. sz. főút`), which have no house number.
-- A letter after a dot (`SOPRONI UT 66.H`, `Váci út 119./C`,
-  `Király utca 1.a.`, 34 lines).
 - English lines with the number first, from shopping centres (`Duna
   Pláza, 178 Váci St.`, `Corvin, 47-53 Futó St.`), and a mangled `ú`
   (`Kvassay Jenöüt 3`, `Halasiüt 1`).
@@ -4718,6 +4721,10 @@ addresses within 500 m:
 - The spelling rule found 272 streets, the floor rule 112 floors,
   and 1,403 lines have a postal district after their postcode.
 
+A floor glued to the house number, which the general rules split off,
+is a floor too: `Vesterbrogade 167st. tv` gives `167` and the ground
+floor ([#1456](https://github.com/brawer/osmdiffs/issues/1456)).
+
 ### Not yet handled
 
 - **Misspelt streets**, 236 lines with a close street nearby
@@ -4729,8 +4736,6 @@ addresses within 500 m:
 - **Shop numbers after the floor** in malls: `Frederiksborgvej 221,
   st. 11`, `Herlev Hovedgade 25, St 1`, `Merkurvej 1, A st, 14 Herning
   Centret`.
-- **A floor glued to a number that the general rules split**:
-  `Vesterbrogade 167st. tv`.
 - **Districts after a postcode in another part**: `Vesterbrogade 2B,
   1620, Kbh V`, `Grønnegade 38 st. tv, 1107, København K`.
 - **Motorway service areas**: `Sønderjyske Motorvej 685, Øst`.
@@ -5393,13 +5398,15 @@ the project files.
   for `Wäistrooss`, which has `name:fr` on some of its ways only) or
   another type (`Rue de Bastogne` for `Bastnicherstrooss`).
 
+A letter before the street in Belgium and Luxembourg belongs to the
+house number, as in France, but joined to it as OSM writes it there:
+`24 A avenue de la Porte Neuve` gives `24A` ([#1427](https://github.com/brawer/osmdiffs/issues/1427)).
+
 ### Not yet handled
 
 - **Two numbers that differ**: `Kapelstraat 100 127`, `Bergstraat 57
   59`, `Bosstraat 51 53`, which may be a range or a list
   (`addr:housenumber=51-53` or `51;53` in OSM).
-- **A letter before the street** in Belgium and Luxembourg (`24 A
-  avenue de la Porte Neuve`), as France has it.
 - **Another French type**: `Route de Mons` for `Rue de Mons`, `Route de
   Neufchâteau` for `Rue de Neufchâteau`, frequent in maes_dkv's and
   TotalEnergies' lines.
@@ -6795,6 +6802,10 @@ A third, `RAMAT HASHARON 1` as `HaSharon`, is why OSM's name must be
 longer when it is the shorter one. One address that `main` found is gone: `Al Quds 3010000`
 was the street `القدس` at the postcode as house number.
 
+A spider writes the gershayim as a broken HTML entity, `התרנ"e;א`
+for `התרנ"א`, from `&quote;`. The street matching reads `"e;` and
+`&quot;` as `"` ([#1455](https://github.com/brawer/osmdiffs/issues/1455)).
+
 ### Not yet handled
 
 - **Roads by number**: `כביש 4`, `כביש מס' 71`, with a junction or a
@@ -7045,6 +7056,12 @@ Europcar's `KRISJANA VALDEMARA 8`, matched to a building on `Torņa
 iela`. Of the 13 numbers that differ, 11 differ only in the case of
 the letter (`11a` for OSM's `11A`) or a space before it (`1 A`); one
 is OSM's `145 k-1` for the written `145/1`.
+
+A letter after a space or in lower case (`Cukura 1 A`, `Brīvības
+146c`) is now joined to the number in upper case, as `1A` and `146C`,
+as the address register and OSM Latvia write it
+([#1458](https://github.com/brawer/osmdiffs/issues/1458)). This takes
+care of the 11 numbers above that differ only so from OSM's.
 
 ### Not yet handled
 

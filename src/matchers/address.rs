@@ -37,7 +37,7 @@ pub(crate) use milestone::{
     greek_km_number, ref_key, ref_keys, road_names, split_greek_milestone, tidy_milestone,
 };
 pub(crate) use nonumber::{NoNumber, split_no_number};
-pub(crate) use split::{SplitAddress, split_street_address};
+pub(crate) use split::{SplitAddress, is_dotted_letter, split_street_address};
 pub(crate) use unparsed::unparsed;
 
 // Parts of an address besides street and house number.

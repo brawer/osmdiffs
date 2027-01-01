@@ -522,6 +522,10 @@ mod tests {
             floor("Algade", "6", "0")
         );
         assert_eq!(
+            address("DK", "Kingosgade 17st. tv"),
+            floor("Kingosgade", "17", "0")
+        );
+        assert_eq!(
             address("DK", "Bredgade 25, 1. sal"),
             floor("Bredgade", "25", "1")
         );

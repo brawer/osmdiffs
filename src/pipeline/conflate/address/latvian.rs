@@ -99,6 +99,20 @@ mod tests {
         assert_eq!(address("LV", "Brīvības 146c"), None);
         // Found as written, not as `Mazā Lāčplēša iela`.
         assert_eq!(address("LV", "Lāčplēša 5"), found("Lāčplēša iela", "5"));
+        // A letter apart from the number, or in lower case, as OSM
+        // Latvia writes it.
+        assert_eq!(
+            address("LV", "Maskavas iela 8 A"),
+            found("Maskavas iela", "8A")
+        );
+        assert_eq!(
+            address("LV", "Maskavas iela 11a"),
+            found("Maskavas iela", "11A")
+        );
+        assert_eq!(
+            address("LV", "Maskavas iela 145/1"),
+            found("Maskavas iela", "145/1")
+        );
         assert_eq!(streets.counts.latvian_street.load(Ordering::Relaxed), 6);
     }
 }
