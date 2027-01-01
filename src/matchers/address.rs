@@ -15,6 +15,7 @@ mod czech;
 mod finnish;
 mod floor;
 mod french;
+mod georgian;
 mod german;
 mod greek;
 mod highway;
@@ -65,6 +66,9 @@ pub(crate) use french::{
     bare_name, letter_before_street, number_and_street, several_numbers, street_before_tail,
     street_without_number, untyped_street, with_letter, without_city, without_lieu_dit,
     without_particles, without_street_type,
+};
+pub(crate) use georgian::{
+    georgian_house_number, georgian_key, georgian_streets, same_georgian_street,
 };
 pub(crate) use german::{austrian_door, austrian_doors, compound_key, street_number_head};
 pub(crate) use greek::{

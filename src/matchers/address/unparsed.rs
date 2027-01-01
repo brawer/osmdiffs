@@ -66,6 +66,7 @@ fn is_syntax_word(word: &str) -> bool {
             super::cyrillic::NUMBER_SIGNS,
             super::cyrillic::SETTLEMENT_WORDS,
             super::cyrillic::REGION_WORDS,
+            super::georgian::SETTLEMENT_WORDS,
             super::cyrillic::COUNTRIES,
             super::turkish::MAHALLE_WORDS,
             OTHER,
