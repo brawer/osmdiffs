@@ -547,10 +547,19 @@ const ESTONIAN_PLACE_WORDS: &[&str] = &[
 /// their own genitive, as in `Jēkabpils nov.`.
 const LATVIAN_PLACE_WORDS: &[&str] = &["nov", "novads", "pag", "pagasts"];
 
+/// Words after the name of a place in Nigeria and Ghana that say what
+/// kind of place it is, lowercase and without dots: `Lagos State`,
+/// `Udu LGA` and `Obingwa L.G.A.` (local government area), `Ashanti
+/// Region`, `Atiwa District`, `Presteahuni Valley Municipal District`.
+/// OSM names most of these places without the word.
+const WEST_AFRICAN_PLACE_WORDS: &[&str] = &["state", "lga", "region", "district", "municipal"];
+
 /// Where the words of a part go on after a place that ends at `j`,
 /// skipping what only qualifies the place: the number of a district
 /// or post office, as in `Praha 12` or `Brno 2`, a word for its kind
-/// in Estonia, as in `Harju maakond` ([ESTONIAN_PLACE_WORDS]), and a Czech or Slovak
+/// in Estonia, as in `Harju maakond` ([ESTONIAN_PLACE_WORDS]), or in
+/// Nigeria and Ghana, as in `Lagos State` ([WEST_AFRICAN_PLACE_WORDS]),
+/// and a Czech or Slovak
 /// post office's `u` (*near*) and the town it is near, at the end of
 /// the part, as in `Hrádek u Rokycan` or `Ovčáry u Kostelce nad
 /// Labem`, whose genitive names no place index has.
@@ -568,6 +577,16 @@ fn after_place(words: &[&str], j: usize) -> usize {
     // `Jēkabpils nov.`, `Salaspils novads`, `Mālpils pag.`: Latvian
     // places whose genitive is their name.
     if LATVIAN_PLACE_WORDS.contains(&fold(next).trim_end_matches('.')) {
+        return j + 1;
+    }
+    // `Lagos State`, `Udu LGA`, `Obingwa L.G.A.`, `Ashanti Region`,
+    // `Atiwa Municipal District`.
+    let word = fold(next).replace('.', "");
+    if WEST_AFRICAN_PLACE_WORDS.contains(&word.as_str()) {
+        let then = words.get(j + 1).map(|w| fold(w).replace('.', ""));
+        if word == "municipal" && then.as_deref() == Some("district") {
+            return j + 2;
+        }
         return j + 1;
     }
     let rest = &words[j + 1..];
@@ -876,6 +895,37 @@ mod tests {
             .map(|u| u.text)
             .collect();
         assert_eq!(found, ["Kuusiku küla"]);
+    }
+
+    #[test]
+    fn west_african_place_words() {
+        let mut places =
+            |name: &str| ["Udu", "Delta", "Atiwa", "Presteahuni Valley"].contains(&name);
+        let line = "90 Udu Road, Udu LGA, Delta State";
+        let used = [&line[..2], &line[3..11]];
+        assert_eq!(
+            unparsed(line, &used, &[], &mut places),
+            Vec::<Unparsed>::new()
+        );
+        let line = "Mgboko Obete, Udu L.G.A., Delta State.";
+        let found: Vec<&str> = unparsed(line, &[&line[..12]], &[], &mut places)
+            .into_iter()
+            .map(|u| u.text)
+            .collect();
+        assert_eq!(found, Vec::<&str>::new());
+        let line = "Akyem Akrofufu, Atiwa District, Presteahuni Valley Municipal District";
+        let found: Vec<&str> = unparsed(line, &[&line[..14]], &[], &mut places)
+            .into_iter()
+            .map(|u| u.text)
+            .collect();
+        assert_eq!(found, Vec::<&str>::new());
+        // Only after a place.
+        let line = "Mgboko Obete, Western Region";
+        let found: Vec<&str> = unparsed(line, &[&line[..12]], &[], &mut places)
+            .into_iter()
+            .map(|u| u.text)
+            .collect();
+        assert_eq!(found, ["Western Region"]);
     }
 
     #[test]

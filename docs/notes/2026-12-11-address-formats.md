@@ -7287,3 +7287,133 @@ another street, and three where OSM's street is tagged differently
   `Zhongzhou Middle Road`).
 - **Hong Kong and Macau**, where OSM's streets are bilingual
   (`彌敦道 Nathan Road`).
+
+## Nigeria and Ghana
+
+### The format
+
+AllThePlaces gave 1,097 one-line addresses in Ghana and 904 in
+Nigeria in run 2026-12-26-13-32-33. On `main`, 17 of the Ghanaian
+(1.5%) and 68 of the Nigerian (7.5%) gave an address. Like Indian
+lines, most name a road without a house number, among landmarks,
+localities and the town, and the general rules want a number next to
+the street:
+
+```
+Spintex Road, Accra, Ghana
+Along Oron Road, Opposite Water Board, IFA ATAI, UYO L.G.A.
+11B Kachia Road Opposite Deeper Life Church, Kaduna State
+53 Ojo Street Off Uwasota Road, Benin City, Edo State
+Graphic Road PO Box KN 501, Kaneshie
+Plot 206 Bende Street, Port Harcourt, Rivers State
+Opposite Abidjan Hotel, DICHEMSO
+Tema, Community 12
+```
+
+Shell, TotalEnergies and MoneyGram give most Ghanaian lines, and the
+Church of Jesus Christ of Latter-day Saints most Nigerian ones. Shell
+in Ghana mostly gives the town alone (`Obuasi`), which is no address.
+
+- **Landmarks come inside a part**, not only as a part of their own:
+  a street then `Opposite`, `Off`, `By`, `Beside`, `After` or `Btw`
+  (*between*) something else. `Off X Road` at the start names the
+  road that the place's street leaves, not its own.
+- **`Along` and `On the`** in front of a road say the place is on it.
+- **Plot numbers**, as `Plot 388 Constitution Avenue`, are mostly no
+  house numbers in OSM: 106 of OSM Nigeria's 8,451 house numbers are
+  written `Plot 903` and the like.
+- **Post office boxes** follow the street without a comma: `Graphic
+  Road PO Box KN 501`, `Nwaniba Road PMB 1200`.
+- **States, LGAs and regions** end most Nigerian and many Ghanaian
+  lines: `Lagos State`, `Udu LGA`, `Obingwa L.G.A.`, `Ashanti Region`,
+  `Atiwa District`.
+- **Localities without a street**: `Dzorwulu`, `Airport City, Accra`,
+  `Tema, Community 12`. OSM Ghana has 32,652 addresses with
+  `addr:suburb` (of 53,662 with an address key); OSM Nigeria only 12
+  of 22,136, and 181 with `addr:place`.
+- Ghana's digital addresses (GhanaPostGPS, `GA-037-5792`) and plus
+  codes (`MQ67+R5C`). OSM Ghana has 971 `addr:ghanapostgps`, and some
+  in `addr:housenumber` or `addr:postcode`.
+
+### The rule
+
+India's rules (see "India" above) now take Nigeria and Ghana too, in a
+style of their own (`Style::WestAfrican` in
+`src/matchers/address/indian.rs`), by `addr:country`, or else by
+location:
+
+- **Street words** are `Road`, `Rd`, `Street`, `St`, `Str`,
+  `Avenue`, `Ave`, `Av`, `Way`, `Close`, `Cl`, `Crescent`, `Cres`,
+  `Lane`, `Ln`, `Link`, `Loop`, `Boulevard`, `Blvd`, `Bypass`,
+  `Highway`, `Hwy` and `Expressway`; not India's `Main` and `Cross`,
+  nor `Estate`, `Junction` or `Roundabout`.
+- **Landmark words** are India's and `By`, `After`, `Before`, `Btw`,
+  `Between`, `Inside`, `Within` and `Close to`. A part that starts with
+  one is skipped, as in India; a part is also cut where one follows
+  the street, or `Along`, or a post office box (`PO Box`, `P.O. Box`,
+  `P. O. Box`, `PMB`): `Kachia Road` for `Kachia Road Opposite Deeper
+  Life Church`.
+- `Along`, `Alongside` and `On the` in front of the street are left
+  out.
+- `Plot 206` in front of the street is left out, and is no house
+  number.
+- A house number comes with the street as in India (`No. 1`, `#5`,
+  `56,`).
+- Localities, as in India: a part that is the one suburb, quarter or
+  neighbourhood of its name nearby goes into `addr:suburb`, with a
+  street or without; a village or hamlet within about 2 km, into
+  `addr:place`, if the line has no street.
+
+In `unparsed.rs`, everywhere: `State`, `LGA` (`L.G.A.`), `Region`,
+`District` and `Municipal District` after a place count as
+understood.
+
+### How we measured
+
+Pipeline runs of `main` (b80d5b5) and of the change, on the
+openstreetmap.fr extracts of Nigeria and Ghana of 1 January 2027 and
+the AllThePlaces features of run 2026-12-26-13-32-33 in a box around
+each country. Rows count for a country by their `addr:country`, or
+else by `address.context`. Each new street was compared with the
+OSM road of that name, by the distance from the feature to the
+road's nearest sampled node, and with the matched OSM feature where
+that has `addr:street`. Scripts: `address-ng-gh/` in the project
+files.
+
+### Results
+
+| | GH main | GH change | NG main | NG change |
+|---|---:|---:|---:|---:|
+| one-line addresses | 1,097 | 1,097 | 904 | 904 |
+| with an address | 17 (1.5%) | 251 (22.9%) | 68 (7.5%) | 188 (20.8%) |
+| parsed fully | 1.3% | 14.0% | 4.9% | 7.2% |
+| parsed partly | 0.3% | 8.8% | 2.7% | 13.6% |
+| not parsed | 98.5% | 77.1% | 92.5% | 79.2% |
+| with `addr:street` | 17 | 165 | 68 | 155 |
+| with `addr:housenumber` | 17 | 24 | 62 | 76 |
+| `addr:suburb` | – | 78 | – | 18 |
+| `addr:place` | – | 25 | – | 17 |
+
+No address that was found on `main` is lost or changed; 354 are new.
+Of the new streets that are a road's name in OSM, 99 of 121 in Ghana
+and 43 of 58 in Nigeria lie within 300 m of the feature, and all but
+9 within 1 km; those 9 are long roads (`Nsawam Road`, `Oron Road`).
+Only 13 of the matched OSM features have an `addr:street`; 10 of them
+agree. Checked by hand, the localities name a part of the line's town
+(`Osu`, `Adabraka`, `Community 12` in Tema, `Jibowu` in Yaba); a few
+name the town itself where OSM has it as a suburb (`Takoradi`), or a
+village with another name (`Tantum` for `Otuam`).
+
+### Not yet handled
+
+- **Town only**, as Shell Ghana gives it (`Obuasi`, `Tarkwa`).
+- **Roads that OSM doesn't have by that name**, mostly roads between
+  two towns: `Kumasi - Ejisu Road`, `Techiman-Tamale Rd` in Kintampo,
+  where OSM has only a `ref`.
+- **Plot numbers as house numbers.** Some OSM addresses in Abuja and
+  Lagos have the plot (`Plot 502`, `1292` on `Akin Adesola Street`),
+  most don't.
+- **Ghana's digital addresses and plus codes**, which could go to
+  `addr:ghanapostgps`, or be dropped as understood.
+- **Landmarks and malls** (`Jabi Lake Mall`, `Tetteh Quarshie
+  Interchange`, `By Union Bank Junction`) stay unparsed, as in India.

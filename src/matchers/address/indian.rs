@@ -4,6 +4,50 @@
 //! Navalgund Ron Road`, `Shop No. 1, Espee Tower, Dattapada Road,
 //! Borivali East`, `485, Sri Krishna Complex, Amruthahalli Main Road,
 //! Betrayanapura`. See "India" in `docs/notes/2026-12-11-address-formats.md`.
+//!
+//! Nigeria and Ghana write their addresses in much the same way, with
+//! landmarks in the middle of a part and words such as `Along` in
+//! front of the street: `Along Oron Road, Opposite Water Board, Uyo`,
+//! `Kachia Road Opposite Deeper Life Church`, `Plot 206 Bende Street,
+//! Port Harcourt`, `Spintex Road, Accra`. The same rules take them, in
+//! the [Style::WestAfrican] style; see "Nigeria and Ghana" in the same
+//! notes.
+
+/// How a country writes its one-line addresses, for [landmark_streets]
+/// and [landmark_localities].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Style {
+    /// India: [STREET_WORDS] and [LANDMARK_WORDS].
+    Indian,
+    /// Nigeria and Ghana: [WEST_AFRICAN_STREET_WORDS] and
+    /// [WEST_AFRICAN_LANDMARK_WORDS]. A landmark may also follow the
+    /// street within its part (`Ojo Street Off Uwasota Road`), and so
+    /// may a post office box (`Graphic Road PO Box KN 501`); `Along`
+    /// and `On the` before the street are left out; and a plot number
+    /// in front of it (`Plot 206 Bende Street`) is no house number,
+    /// but doesn't hide the street.
+    WestAfrican,
+}
+
+impl Style {
+    fn street_words(self) -> &'static [&'static str] {
+        match self {
+            Style::Indian => STREET_WORDS,
+            Style::WestAfrican => WEST_AFRICAN_STREET_WORDS,
+        }
+    }
+
+    fn landmark_words(self) -> &'static [&'static str] {
+        match self {
+            Style::Indian => LANDMARK_WORDS,
+            Style::WestAfrican => WEST_AFRICAN_LANDMARK_WORDS,
+        }
+    }
+
+    fn is_street_word(self, word: &str) -> bool {
+        self.street_words().contains(&word)
+    }
+}
 
 /// The last words of Indian street names, lowercase and without a dot:
 /// `Tilak Road`, `LBS Marg`, `Anna Salai`, `Gali No 9` is left out
@@ -32,6 +76,65 @@ const STREET_WORDS: &[&str] = &[
     "sarani",
     "st",
     "street",
+];
+
+/// The last words of street names in Nigeria and Ghana, lowercase and
+/// without a dot: `Bala Sokoto Way`, `Adjuma Crescent`, `Degema Close`,
+/// `Tombia Str`, `Lekki-Epe Expressway`. Not `Main` and `Cross`, which
+/// only Bengaluru uses so, and not `Estate`, `Junction` or
+/// `Roundabout`, which name places along a road.
+const WEST_AFRICAN_STREET_WORDS: &[&str] = &[
+    "av",
+    "ave",
+    "avenue",
+    "boulevard",
+    "blvd",
+    "bypass",
+    "cl",
+    "close",
+    "cres",
+    "crescent",
+    "expressway",
+    "highway",
+    "hwy",
+    "lane",
+    "link",
+    "ln",
+    "loop",
+    "rd",
+    "road",
+    "st",
+    "str",
+    "street",
+    "way",
+];
+
+/// Words that start a landmark in Nigeria and Ghana, lowercase, as
+/// [LANDMARK_WORDS] and also `By`, `After`, `Before`, `Btw`,
+/// `Between`, `Inside` and `Within`: `By Union Bank Junction`, `After
+/// Kpone police barrier`, `Btw Okhoro & Medical Stores Road`.
+const WEST_AFRICAN_LANDMARK_WORDS: &[&str] = &[
+    "above",
+    "adj",
+    "adjacent",
+    "adjoining",
+    "after",
+    "before",
+    "behind",
+    "beside",
+    "besides",
+    "between",
+    "btw",
+    "by",
+    "facing",
+    "inside",
+    "near",
+    "next",
+    "nr",
+    "off",
+    "opp",
+    "opposite",
+    "within",
 ];
 
 /// Words that start a landmark that the place is near, opposite or
@@ -65,7 +168,7 @@ const NOT_HOUSE_WORDS: &[&str] = &[
 ];
 
 /// A street that an Indian one-line address names, as slices of the
-/// line, for [indian_streets].
+/// line, for [landmark_streets].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct IndianStreet<'a> {
     /// The street, as written: `Dattapada Road`, `16th Main`.
@@ -80,15 +183,16 @@ pub(crate) struct IndianStreet<'a> {
     pub(crate) needs_road: bool,
 }
 
-/// The streets that the Indian one-line address `line` may name, in
-/// the order they come: each part between commas, semicolons or `|`
-/// whose last word is a street word ([STREET_WORDS]), with a house
-/// number in front of it or alone in the part before, and a postcode
-/// after it left out. Where the line gives several numbers, as in
-/// `112, 113, Commercial Street`, the street comes without one. Parts that start with a landmark word
+/// The streets that the one-line address `line`, written in `style`,
+/// may name, in the order they come: each part between commas,
+/// semicolons or `|` whose last word is a street word of the style
+/// ([STREET_WORDS]), with a house number in front of it or alone in the
+/// part before, and a postcode after it left out. Where the line gives
+/// several numbers, as in `112, 113, Commercial Street`, the street
+/// comes without one. Parts that start with a landmark word
 /// ([LANDMARK_WORDS]) are skipped, since `Near Bus Stand Road` isn't
 /// on that road. The caller takes the first that OSM has nearby.
-pub(crate) fn indian_streets(line: &str) -> Vec<IndianStreet<'_>> {
+pub(crate) fn landmark_streets(line: &str, style: Style) -> Vec<IndianStreet<'_>> {
     let parts: Vec<&str> = line
         .split([',', ';', '|'])
         .map(str::trim)
@@ -96,18 +200,22 @@ pub(crate) fn indian_streets(line: &str) -> Vec<IndianStreet<'_>> {
         .collect();
     let mut found = Vec::new();
     for (i, part) in parts.iter().enumerate() {
-        if starts_with_landmark(part) {
+        if starts_with_landmark(part, style) {
             continue;
         }
-        let part = without_postcode(part);
+        let mut part = without_postcode(part);
+        if style == Style::WestAfrican {
+            part = without_tail(without_along(part));
+        }
         let (housenumber, street) = match number_head(part) {
             Some((number, rest)) => (Some(number), rest),
+            None if style == Style::WestAfrican => (None, without_plot(part)),
             None => (None, part),
         };
         let Some(last) = last_word(street) else {
             continue;
         };
-        if !STREET_WORDS.contains(&last.as_str()) || !has_name(street) {
+        if !style.is_street_word(&last) || !has_name(street, style) {
             continue;
         }
         // `112, 113, Commercial Street` and `No 49, 50 Whites Road`
@@ -123,10 +231,67 @@ pub(crate) fn indian_streets(line: &str) -> Vec<IndianStreet<'_>> {
         found.push(IndianStreet {
             street,
             housenumber,
-            needs_road: last == "main" || last == "cross",
+            needs_road: style == Style::Indian && (last == "main" || last == "cross"),
         });
     }
     found
+}
+
+/// `part` without `Along`, `Alongside` or `On the` in front, as Nigeria
+/// and Ghana write a place on a road: `Oron Road` for `Along Oron
+/// Road`, `NKAWKAW ROAD` for `ON THE NKAWKAW ROAD`.
+fn without_along(part: &str) -> &str {
+    for prefix in ["along ", "alongside ", "on the "] {
+        if part.len() > prefix.len()
+            && part.is_char_boundary(prefix.len())
+            && part[..prefix.len()].eq_ignore_ascii_case(prefix)
+        {
+            return part[prefix.len()..].trim_start();
+        }
+    }
+    part
+}
+
+/// `part` up to a landmark word ([WEST_AFRICAN_LANDMARK_WORDS]),
+/// `Along`, or a post office box (`PO Box`, `P.O. Box`, `P. O. Box`,
+/// `PMB`) after its first word: `Kachia Road` for `Kachia Road
+/// Opposite Deeper Life Church`, `Ojo Street` for `Ojo Street Off
+/// Uwasota Road`, `Graphic Road` for `Graphic Road PO Box KN 501`.
+fn without_tail(part: &str) -> &str {
+    let words: Vec<(usize, &str)> = part
+        .split_whitespace()
+        .map(|w| (w.as_ptr() as usize - part.as_ptr() as usize, w))
+        .collect();
+    for (i, &(at, word)) in words.iter().enumerate().skip(1) {
+        let lower = word.trim_matches('.').to_lowercase();
+        let next = words
+            .get(i + 1)
+            .map(|(_, w)| w.trim_matches('.').to_lowercase());
+        let pobox = lower == "pmb"
+            || lower.replace('.', "") == "po" && next.as_deref().is_some_and(|n| n == "box")
+            || lower == "p" && next.as_deref() == Some("o")
+            || lower == "p.o.box";
+        if WEST_AFRICAN_LANDMARK_WORDS.contains(&lower.as_str()) || lower == "along" || pobox {
+            return part[..at].trim_end();
+        }
+    }
+    part
+}
+
+/// `part` without a plot number in front, as Nigeria writes it: `Bende
+/// Street` for `Plot 206 Bende Street`, `CONSTITUTION AVENUE` for
+/// `PLOT 388 CONSTITUTION AVENUE`. The plot is no house number.
+fn without_plot(part: &str) -> &str {
+    let mut words = part.splitn(3, char::is_whitespace);
+    let (Some(word), Some(number), Some(rest)) = (words.next(), words.next(), words.next()) else {
+        return part;
+    };
+    if !word.trim_end_matches('.').eq_ignore_ascii_case("plot")
+        || !number.starts_with(|c: char| c.is_ascii_digit())
+    {
+        return part;
+    }
+    rest.trim_start()
 }
 
 /// Words that start an Indian village's name in a line, lowercase:
@@ -134,20 +299,21 @@ pub(crate) fn indian_streets(line: &str) -> Vec<IndianStreet<'_>> {
 /// office*). The name after them is the village.
 const VILLAGE_WORDS: &[&str] = &["village", "vill", "vpo"];
 
-/// The parts of the Indian one-line address `line` that may name a
-/// locality, a suburb or a village, as slices of the line, in the
-/// order they come: `Saket` in `IGNOU Road, Vishal Mega Mart, Saket,
-/// Delhi`, `Kuthipara` in `Village Kuthipara, Post Office Bagula`.
-/// A part is left out if it names a street ([indian_streets]) or a
-/// landmark, starts with a digit, a shop, plot or floor word, or `No`,
-/// ends in `Block` (`C Block, Anna Nagar`), or has fewer than three
-/// letters. A postcode at its end is dropped.
-/// The caller looks them up among OSM's places nearby, which most of
-/// these parts, such as `Hdfc Bank Ltd` or `Espee Tower`, aren't.
-pub(crate) fn indian_localities(line: &str) -> Vec<&str> {
+/// The parts of the one-line address `line`, written in `style`, that
+/// may name a locality, a suburb or a village, as slices of the line,
+/// in the order they come: `Saket` in `IGNOU Road, Vishal Mega Mart,
+/// Saket, Delhi`, `Kuthipara` in `Village Kuthipara, Post Office
+/// Bagula`, `Airport City` in `Airport City, Accra, Ghana`. A part is
+/// left out if it names a street ([landmark_streets]) or a landmark,
+/// starts with a digit, a shop, plot or floor word, or `No`, ends in
+/// `Block` (`C Block, Anna Nagar`), or has fewer than three letters. A
+/// postcode at its end is dropped. The caller looks them up among
+/// OSM's places nearby, which most of these parts, such as `Hdfc Bank
+/// Ltd` or `Espee Tower`, aren't.
+pub(crate) fn landmark_localities(line: &str, style: Style) -> Vec<&str> {
     line.split([',', ';', '|'])
         .map(str::trim)
-        .filter(|p| !p.is_empty() && !starts_with_landmark(p))
+        .filter(|p| !p.is_empty() && !starts_with_landmark(p, style))
         .map(without_postcode)
         .map(without_village_word)
         .filter(|part| {
@@ -162,8 +328,7 @@ pub(crate) fn indian_localities(line: &str) -> Vec<&str> {
                 && !NOT_HOUSE_WORDS.contains(&first.as_str())
                 && !matches!(first.as_str(), "no" | "ground" | "first" | "floor" | "gf")
                 && !part.to_lowercase().contains("floor")
-                && last_word(part)
-                    .is_none_or(|w| !STREET_WORDS.contains(&w.as_str()) && w != "block")
+                && last_word(part).is_none_or(|w| !style.is_street_word(&w) && w != "block")
         })
         .collect()
 }
@@ -201,15 +366,18 @@ pub(crate) fn is_indian_postcode(line: &str, housenumber: &str) -> bool {
             .ends_with(['-', '–', ':'])
 }
 
-/// Whether `part` starts with a landmark word, such as `Near`, `Opp.`
-/// or `B/H` (*behind*).
-fn starts_with_landmark(part: &str) -> bool {
+/// Whether `part` starts with a landmark word of `style`, such as
+/// `Near`, `Opp.` or `B/H` (*behind*), or with `Close to`.
+fn starts_with_landmark(part: &str, style: Style) -> bool {
     let lower = part.to_lowercase();
     if lower.starts_with("b/h ") || lower.starts_with("in front of ") {
         return true;
     }
+    if style == Style::WestAfrican && lower.starts_with("close to ") {
+        return true;
+    }
     let first: String = lower.chars().take_while(|c| c.is_alphabetic()).collect();
-    LANDMARK_WORDS.contains(&first.as_str())
+    style.landmark_words().contains(&first.as_str())
 }
 
 /// `part` without a postcode at its end: `Kamarajar Salai` for
@@ -344,10 +512,10 @@ fn last_word(street: &str) -> Option<String> {
         .then(|| word.to_lowercase())
 }
 
-/// Whether `street` has a name besides its street words, so that
-/// `Road` or `Main Road` alone doesn't pass, and doesn't start with a
-/// word for a shop or plot, as `Shop No 1 Main Road` does.
-fn has_name(street: &str) -> bool {
+/// Whether `street` has a name besides the street words of `style`, so
+/// that `Road` or `Main Road` alone doesn't pass, and doesn't start
+/// with a word for a shop or plot, as `Shop No 1 Main Road` does.
+fn has_name(street: &str, style: Style) -> bool {
     let words: Vec<String> = street
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
@@ -358,12 +526,20 @@ fn has_name(street: &str) -> bool {
     };
     !NOT_HOUSE_WORDS.contains(&first.as_str())
         && first != "no"
-        && words.iter().any(|w| !STREET_WORDS.contains(&w.as_str()))
+        && words.iter().any(|w| !style.is_street_word(w))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn indian_streets(line: &str) -> Vec<IndianStreet<'_>> {
+        landmark_streets(line, Style::Indian)
+    }
+
+    fn indian_localities(line: &str) -> Vec<&str> {
+        landmark_localities(line, Style::Indian)
+    }
 
     fn streets(line: &str) -> Vec<(&str, Option<&str>)> {
         indian_streets(line)
@@ -461,6 +637,87 @@ mod tests {
         assert_eq!(
             streets("Survey No 28/A, Inner Ring Road, Attapur"),
             [("Inner Ring Road", None)]
+        );
+    }
+
+    fn west_african(line: &str) -> Vec<(&str, Option<&str>)> {
+        landmark_streets(line, Style::WestAfrican)
+            .into_iter()
+            .map(|s| (s.street, s.housenumber))
+            .collect()
+    }
+
+    #[test]
+    fn test_west_african_streets() {
+        assert_eq!(
+            west_african("Spintex Road, Accra, Ghana"),
+            [("Spintex Road", None)]
+        );
+        assert_eq!(
+            west_african("Along Oron Road, Opposite Water Board, IFA ATAI, UYO L.G.A."),
+            [("Oron Road", None)]
+        );
+        assert_eq!(
+            west_african("ON THE NKAWKAW ROAD"),
+            [("NKAWKAW ROAD", None)]
+        );
+        assert_eq!(
+            west_african("11B Kachia Road Opposite Deeper Life Church, Kaduna State"),
+            [("Kachia Road", Some("11B"))]
+        );
+        assert_eq!(
+            west_african("53 Ojo Street Off Uwasota Road, Benin City"),
+            [("Ojo Street", Some("53"))]
+        );
+        assert_eq!(
+            west_african("Graphic Road PO Box KN 501, Kaneshie"),
+            [("Graphic Road", None)]
+        );
+        assert_eq!(
+            west_african("Ground Floor, Opeibea House Liberation Road P.O. Box KIA 9031"),
+            [("Opeibea House Liberation Road", None)]
+        );
+        assert_eq!(
+            west_african("Plot 206 Bende Street, Port Harcourt"),
+            [("Bende Street", None)]
+        );
+        assert_eq!(
+            west_african("Plot 97B, Ahmadu Bello Way"),
+            [("Ahmadu Bello Way", None)]
+        );
+        assert_eq!(
+            west_african("#5 Freetown Street, Port Harcourt Township"),
+            [("Freetown Street", Some("5"))]
+        );
+        assert_eq!(
+            west_african("56, Seriki Aro Avenue, Box 6762"),
+            [("Seriki Aro Avenue", Some("56"))]
+        );
+        assert_eq!(
+            west_african("13 Abimbola Okulaja Cl, Lekki Phase I"),
+            [("Abimbola Okulaja Cl", Some("13"))]
+        );
+        assert_eq!(
+            west_african("Murtala Mohammed Express Way"),
+            [("Murtala Mohammed Express Way", None)]
+        );
+        // Landmarks, in front or as a part of their own.
+        assert_eq!(west_african("Off Lekki Express Way, Lekki"), []);
+        assert_eq!(west_african("By Nike Lake Road, Enugu"), []);
+        assert_eq!(west_african("Close to Gateway Street, Accra"), []);
+        // `Main` and `Cross` end no street here.
+        assert_eq!(west_african("Cross River, Calabar"), []);
+    }
+
+    #[test]
+    fn test_west_african_localities() {
+        assert_eq!(
+            landmark_localities("Liberation Road, Airport City, Accra", Style::WestAfrican),
+            ["Airport City", "Accra"]
+        );
+        assert_eq!(
+            landmark_localities("Opposite Abidjan Hotel, DICHEMSO", Style::WestAfrican),
+            ["DICHEMSO"]
         );
     }
 

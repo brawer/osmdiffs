@@ -138,7 +138,7 @@ pub(crate) use hungarian::{
     other_hungarian_type, same_hungarian_street, same_hungarian_type,
 };
 pub(crate) use icelandic::{icelandic_dative, icelandic_street_part};
-pub(crate) use indian::{indian_localities, indian_streets, is_indian_postcode};
+pub(crate) use indian::{Style, is_indian_postcode, landmark_localities, landmark_streets};
 pub(crate) use iranian::{
     fold_char as persian_fold_char, has_arabic, iranian_address, iranian_street_distance,
     is_arabic_letter,
