@@ -26,6 +26,15 @@ impl<'a> Streets<'a> {
         used: &mut Vec<&'p str>,
     ) -> Option<Lookup> {
         let c = &self.counts;
+        // Mainland China writes its lines in the same order, as in
+        // `浙江省杭州市拱墅区莫干山路813号5F`, with a province, a
+        // prefecture-level city and a district or county instead.
+        let mainland = in_country(atp, "CN");
+        let (found_count, no_street_count) = if mainland {
+            (&c.china_found, &c.china_no_street)
+        } else {
+            (&c.taiwan_found, &c.taiwan_no_street)
+        };
         // The first address whose street OSM knows, for a corner shop
         // with two, as in `高雄市鳳山區維新路97號光明路111號`; the other
         // one stays in the line.
@@ -59,14 +68,14 @@ impl<'a> Streets<'a> {
                         (address, start, "addr:place", place.to_string())
                     }
                     None => {
-                        c.taiwan_no_street.fetch_add(1, Ordering::Relaxed);
+                        no_street_count.fetch_add(1, Ordering::Relaxed);
                         return Some(Lookup::NoStreet);
                     }
                 }
             }
         };
         let head = address.head.trim_end();
-        c.taiwan_found.fetch_add(1, Ordering::Relaxed);
+        found_count.fetch_add(1, Ordering::Relaxed);
         used.extend([&head[start..], address.number_text]);
         // `15鄰`, the neighbourhood of a village, right before the
         // street; OSM's import has it in `addr:neighbourhood`.
@@ -89,21 +98,48 @@ impl<'a> Streets<'a> {
                 .any(|(k, v)| k == key && !v.trim().is_empty())
         };
         let mut village = None;
-        for (key, levels, counter) in [
-            ("addr:city", &[4][..], &c.taiwan_city),
-            ("addr:district", &[7, 8][..], &c.taiwan_district),
-            ("addr:hamlet", &[9][..], &c.taiwan_hamlet),
-        ] {
-            let Some((text, name)) = self.taiwanese_unit(atp, prefix, levels) else {
+        // In mainland China, `浙江省`, `宁波市` and `高新区`, the
+        // province (`admin_level=4`), the prefecture-level city (5) and
+        // the district or county (6), as OSM's addresses there tag them
+        // in `addr:province`, `addr:city` and `addr:district`. A
+        // municipality (`上海市`) is a province of its own, with its
+        // districts at 6.
+        let units: &[(&str, &[u8], &AtomicU64)] = if mainland {
+            &[
+                ("addr:province", &[4], &c.china_province),
+                ("addr:city", &[5], &c.china_city),
+                ("addr:district", &[6], &c.china_district),
+            ]
+        } else {
+            &[
+                ("addr:city", &[4], &c.taiwan_city),
+                ("addr:district", &[7, 8], &c.taiwan_district),
+                ("addr:hamlet", &[9], &c.taiwan_hamlet),
+            ]
+        };
+        // Where the first unit that OSM confirms starts in `prefix`.
+        let mut first_unit: Option<usize> = None;
+        let mut province = false;
+        for &(key, levels, counter) in units {
+            let Some((text, name)) = self.taiwanese_unit(atp, prefix, levels, mainland) else {
                 continue;
             };
             counter.fetch_add(1, Ordering::Relaxed);
             used.push(text);
+            let at = text.as_ptr() as usize - prefix.as_ptr() as usize;
+            first_unit = Some(first_unit.map_or(at, |f| f.min(at)));
+            province |= key == "addr:province";
             if key == "addr:hamlet" {
                 village = Some(text);
             }
             if !given(key) {
                 tags.push((key.to_string(), name));
+            }
+        }
+        if mainland {
+            used.extend(chinese_repeated_head(prefix));
+            if !province && let Some(at) = first_unit {
+                used.extend(chinese_province_before(&prefix[..at]));
             }
         }
         // `15` of `15鄰`, the neighbourhood of the village, right after a
@@ -153,6 +189,29 @@ impl<'a> Streets<'a> {
         Some(Lookup::Found(tags))
     }
 
+    /// The address of `atp` in mainland China from the first of the
+    /// [numbered_english_streets] of `line` whose street OSM has nearby,
+    /// usually by its `name:en`: `华北路` and `379` of `No.379 Huabei
+    /// Road, Shahekou District`. `None` otherwise, with `used` left
+    /// empty, so that the general rules still run.
+    pub(super) fn lookup_chinese_english<'p>(
+        &self,
+        atp: &Place,
+        line: &'p str,
+        used: &mut Vec<&'p str>,
+    ) -> Option<Lookup> {
+        for (street, housenumber) in numbered_english_streets(line) {
+            used.clear();
+            let found = self.lookup_parts(atp, Parts::Street(street, housenumber), used);
+            if matches!(found, Lookup::Found(_)) {
+                self.counts.china_english.fetch_add(1, Ordering::Relaxed);
+                return Some(found);
+            }
+        }
+        used.clear();
+        None
+    }
+
     /// The unit of Taiwan at one of `levels` that `atp` lies in, if
     /// `prefix`, the line before the street, names it, as
     /// [taiwanese_place_in] compares them, by its `name` or a name in
@@ -165,6 +224,7 @@ impl<'a> Streets<'a> {
         atp: &Place,
         prefix: &'p str,
         levels: &[u8],
+        mainland: bool,
     ) -> Option<(&'p str, String)> {
         let admin = self.admin.as_ref()?;
         let ll = s2::latlng::LatLng::from(CellID(atp.s2_cell_id));
@@ -175,7 +235,8 @@ impl<'a> Streets<'a> {
             };
             let names = std::iter::once(unit.name()).chain(unit.localized_names().map(|(_, n)| n));
             for name in names {
-                if let Some((start, end)) = taiwanese_place_in(prefix, name, level < 7) {
+                if let Some((start, end)) = taiwanese_place_in(prefix, name, mainland || level < 7)
+                {
                     return Some((&prefix[start..end], unit.name().to_string()));
                 }
             }
@@ -264,6 +325,37 @@ impl<'a> Streets<'a> {
             .max_by(|(a, m), (b, n)| (m, b).cmp(&(n, a)))?;
         Some((start, name, lane))
     }
+}
+
+/// The first part of `prefix`, a mainland Chinese line before its
+/// street, and its copy, if the line repeats it after a comma, as
+/// `starbucks_cn` does with the province and city of its `addr:full`:
+/// `浙江省宁波市` twice in `浙江省宁波市, 浙江省宁波市高新区`.
+fn chinese_repeated_head(prefix: &str) -> Vec<&str> {
+    let Some((first, rest)) = prefix.split_once([',', '，']) else {
+        return Vec::new();
+    };
+    let first = first.trim();
+    let rest = rest.trim_start();
+    if first.chars().count() < 2 || !rest.starts_with(first) {
+        return Vec::new();
+    }
+    vec![first, &rest[..first.len()]]
+}
+
+/// The province that `before`, a mainland Chinese line up to the first
+/// unit that OSM confirms, ends with, as `江苏省` in `江苏省如皋市`,
+/// where OSM doesn't confirm the province itself: a name of two to
+/// eight characters that ends with `省` or `自治区` and starts the line
+/// or follows a comma.
+fn chinese_province_before(before: &str) -> Option<&str> {
+    let text = before.trim_end();
+    let start = text.rfind([',', '，']).map_or(0, |at| {
+        at + text[at..].chars().next().map_or(1, char::len_utf8)
+    });
+    let name = text[start..].trim();
+    let chars = name.chars().count();
+    ((2..=8).contains(&chars) && (name.ends_with('省') || name.ends_with("自治区"))).then_some(name)
 }
 
 #[cfg(test)]
@@ -398,5 +490,139 @@ mod tests {
         assert_eq!(get(&streets.counts.taiwan_place), 2);
         assert_eq!(get(&streets.counts.taiwan_lane_added), 1);
         assert_eq!(get(&streets.counts.taiwan_no_street), 1);
+    }
+
+    #[test]
+    fn test_mainland_china() {
+        let dir = tempfile::tempdir().unwrap();
+        // Hangzhou.
+        let (lat, lng) = (30.27, 120.15);
+        let streets = Streets::new(
+            Some(table_at(
+                dir.path(),
+                "streets.table",
+                &[
+                    (lat, lng, "莫干山路", "莫干山路"),
+                    (lat, lng, "磊石路", "磊石路"),
+                    (lat, lng, "梅墟路", "梅墟路"),
+                    (lat, lng, "通惠南路", "通惠南路"),
+                    (lat, lng, "华北路", "华北路"),
+                    (lat, lng, "华北路", "Huabei Road"),
+                    (lat, lng, "沪南路", "沪南路"),
+                ],
+            )),
+            None,
+        );
+        let address = |atp: &[(&str, &str)]| {
+            let mut tags = vec![("addr:country", "CN")];
+            tags.extend_from_slice(atp);
+            let p = place(lat, lng, &tags);
+            streets
+                .address(&p, None::<std::iter::Empty<(&str, &str)>>)
+                .map(|a| {
+                    (
+                        a.tags,
+                        a.unparsed.into_iter().map(|u| u.text).collect::<Vec<_>>(),
+                    )
+                })
+        };
+        let line = |line: &str| address(&[("addr:street_address", line)]);
+        let tags = |found: &[(&str, &str)]| {
+            found
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect::<Vec<_>>()
+        };
+        let (found, unparsed) = line("浙江省杭州市拱墅区莫干山路813号5F").unwrap();
+        assert_eq!(
+            found,
+            tags(&[
+                ("addr:floor", "5"),
+                ("addr:housenumber", "813"),
+                ("addr:street", "莫干山路"),
+            ])
+        );
+        // Without admin units, the province before the city stays.
+        assert_eq!(unparsed, ["浙江省杭州市拱墅区"]);
+        // After a county-level city, and after a subdistrict.
+        let (found, _) = line("湖南省长沙市浏阳市磊石路29号一层").unwrap();
+        assert_eq!(
+            found,
+            tags(&[
+                ("addr:floor", "1"),
+                ("addr:housenumber", "29"),
+                ("addr:street", "磊石路"),
+            ])
+        );
+        let (found, _) = line("杭州市萧山区新塘街道通惠南路667号").unwrap();
+        assert_eq!(
+            found,
+            tags(&[("addr:housenumber", "667"), ("addr:street", "通惠南路")])
+        );
+        // A Shanghai lane, as OSM's addresses write it.
+        let (found, _) = line("上海市闵行区沪南路2727弄5号").unwrap();
+        assert_eq!(
+            found,
+            tags(&[("addr:housenumber", "5"), ("addr:street", "沪南路2727弄")])
+        );
+        // `starbucks_cn`: the street address holds only the province
+        // and city, `addr:full` the address, and repeats them.
+        let (found, unparsed) = address(&[
+            ("addr:street_address", "浙江省宁波市"),
+            (
+                "addr:full",
+                "浙江省宁波市, 浙江省宁波市高新区梅墟路496号1-257商铺, 宁波市, 315000",
+            ),
+        ])
+        .unwrap();
+        assert_eq!(
+            found,
+            tags(&[
+                ("addr:housenumber", "496"),
+                ("addr:postcode", "315000"),
+                ("addr:street", "梅墟路"),
+            ])
+        );
+        assert!(!unparsed.iter().any(|u| u == "浙江省宁波市"));
+        // A floor right after the number, and another one later: only
+        // the first goes to `addr:floor`.
+        let (found, _) = line("莫干山路813号5F大悦城5楼").unwrap();
+        assert_eq!(found.iter().filter(|(k, _)| k == "addr:floor").count(), 1);
+        // English, with `No.`, by the street's `name:en`.
+        let (found, unparsed) = line("No.379 Huabei Road, Gongshu District").unwrap();
+        assert_eq!(
+            found,
+            tags(&[("addr:housenumber", "379"), ("addr:street", "华北路")])
+        );
+        assert_eq!(unparsed, ["Gongshu District"]);
+        let (found, _) = line("No. 379, Huabei Road").unwrap();
+        assert_eq!(
+            found,
+            tags(&[("addr:housenumber", "379"), ("addr:street", "华北路")])
+        );
+        // A street that OSM doesn't have nearby.
+        assert_eq!(line("浙江省杭州市西湖区文三路478号"), None);
+        let get = |a: &AtomicU64| a.load(Ordering::Relaxed);
+        assert_eq!(get(&streets.counts.china_found), 6);
+        assert_eq!(get(&streets.counts.china_no_street), 1);
+        assert_eq!(get(&streets.counts.china_english), 2);
+        assert_eq!(get(&streets.counts.taiwan_found), 0);
+    }
+
+    #[test]
+    fn test_chinese_head() {
+        assert_eq!(
+            chinese_repeated_head("浙江省宁波市, 浙江省宁波市高新区"),
+            ["浙江省宁波市", "浙江省宁波市"]
+        );
+        assert!(chinese_repeated_head("浙江省宁波市, 高新区").is_empty());
+        assert!(chinese_repeated_head("浙江省宁波市高新区").is_empty());
+        assert_eq!(chinese_province_before("江苏省"), Some("江苏省"));
+        assert_eq!(
+            chinese_province_before("苏州市, 广西壮族自治区"),
+            Some("广西壮族自治区")
+        );
+        assert_eq!(chinese_province_before("苏州市"), None);
+        assert_eq!(chinese_province_before("省"), None);
     }
 }
