@@ -39,6 +39,70 @@ the planet of 2026-12-07). Its `conflate.address: street lookups`
 line counts 1,393,261 unsplit lines, against 1,551,279 in v0.9.8,
 and 2,929,700 addresses with a street found, against 2,765,329.
 
+### Measured on the planet (v0.10.3)
+
+v0.10.3 brought the rules for most of the countries below. Its
+release (2026-12-30, planet 2026-12-28) used the same AllThePlaces
+run as v0.10.2 (2026-12-26), so the differences between the two
+releases' `conflated.parquet` are the code, plus one week of
+OpenStreetMap. `conflate.address: street lookups` found 3,792,865
+addresses, against 3,639,539, and left 1,161,621 lines unsplit,
+against 1,241,108. The conflate step took 44 minutes, against 46.
+
+Shares are of the rows with a one-line address
+(`atp.address_line`), by `address.context.country`: a street
+(`addr:street` or `addr:place`), a house number, and the whole line
+understood (`unparsed` empty).
+
+| country | lines | street | house number | whole line |
+|---|---:|---:|---:|---:|
+| Poland | 105,885 | 63.6 → 91.0% | 63.5 → 90.9% | 62.6 → 89.3% |
+| India | 100,782 | 1.3 → 13.2% | 1.3 → 2.4% | 0.5 → 1.7% |
+| Australia | 75,791 | 78.1 → 89.5% | 72.1 → 78.9% | 61.9 → 66.7% |
+| Brazil | 51,730 | 74.9 → 79.1% | 66.4 → 70.1% | 62.7 → 67.4% |
+| Netherlands | 47,035 | 89.7 → 93.0% | 89.7 → 93.0% | 89.0 → 91.9% |
+| Korea | 43,515 | 2.7 → 86.8% | 2.7 → 86.8% | 2.2 → 45.4% |
+| Sweden | 36,749 | 76.4 → 79.2% | 76.4 → 77.1% | 75.3 → 77.9% |
+| China | 32,124 | 2.3 → 36.2% | 2.2 → 36.2% | 1.6 → 8.0% |
+| Belgium | 30,056 | 81.3 → 85.4% | 81.2 → 85.3% | 80.0 → 83.3% |
+| Portugal | 25,892 | 68.5 → 71.8% | 43.4 → 45.1% | 49.0 → 52.6% |
+| Norway | 25,571 | 87.2 → 92.6% | 87.1 → 91.4% | 85.1 → 90.4% |
+| Romania | 20,766 | 60.5 → 75.7% | 58.9 → 69.8% | 45.4 → 54.8% |
+| Hungary | 16,600 | 62.1 → 88.9% | 61.1 → 82.4% | 56.8 → 82.3% |
+| Denmark | 14,667 | 91.9 → 94.1% | 91.9 → 94.1% | 87.5 → 92.4% |
+| Greece | 13,748 | 54.6 → 60.0% | 52.5 → 53.5% | 51.6 → 53.1% |
+| Ireland | 11,800 | 11.0 → 54.5% | 11.0 → 11.8% | 6.9 → 29.7% |
+| Indonesia | 10,848 | 17.0 → 41.8% | 15.5 → 26.1% | 9.8 → 19.8% |
+| Malaysia | 9,735 | 13.9 → 41.7% | 13.5 → 20.8% | 8.4 → 13.6% |
+| Colombia | 4,766 | 4.6 → 58.6% | 3.6 → 57.6% | 3.4 → 44.7% |
+| Israel | 4,436 | 22.0 → 60.8% | 21.5 → 59.8% | 20.2 → 52.4% |
+| Iran | 3,728 | 0.1 → 48.5% | 0.1 → 3.5% | 0.1 → 3.7% |
+| Latvia | 3,044 | 85.4 → 90.2% | 85.4 → 90.2% | 62.8 → 87.1% |
+| Singapore | 2,697 | 75.8 → 87.8% | 75.7 → 82.9% | 37.6 → 40.4% |
+| Luxembourg | 2,653 | 46.0 → 47.2% | 45.3 → 46.5% | 43.7 → 45.0% |
+| Georgia | 2,062 | 17.9 → 60.2% | 17.9 → 52.2% | 15.6 → 56.2% |
+| Ghana | 1,117 | 1.7 → 17.5% | 1.6 → 2.2% | 1.3 → 14.0% |
+| Cyprus | 1,059 | 24.9 → 54.2% | 24.1 → 51.9% | 19.1 → 43.6% |
+| Nigeria | 916 | 7.4 → 18.8% | 6.8 → 8.3% | 4.8 → 7.1% |
+| Iceland | 422 | 55.5 → 73.5% | 55.5 → 73.5% | 54.7 → 71.8% |
+
+Countries without new rules barely moved: the US, France, Germany,
+Switzerland, Austria, the UK and Bulgaria stayed within 0.1 points
+for the street. In India, Iran, Ireland and Ghana most addresses have
+no house number, so the street alone is the gain. Greece now has 613
+addresses on a road at a kilometre (none before), and Cyprus 574
+with a street (264). The narrow fixes held too: French `19 et 21`
+gives `19;21`, not `19-21` (#1399); Bulgarian `бл.38 и 39` no longer
+gives `бл. 38и` (#1231); New Brunswick's 1,856 `addr:province` are
+`New Brunswick` (#1369); and `amazon_locker_us` lines with the host
+before the street are understood whole in 11,182 of 14,013 rows,
+against 4,455 (#1274).
+
+Ten rows had an internal marker, `\0warning=direction_differs`, in
+`address.tags`, from lookups for single countries that return before
+the warnings are taken out (Netherlands, Poland, US); fixed in
+[#1469](https://github.com/brawer/osmdiffs/pull/1469).
+
 ## Turkey
 
 ### The format
