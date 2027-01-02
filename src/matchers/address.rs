@@ -96,6 +96,7 @@ mod polish;
 mod portuguese;
 mod romanian;
 mod scandinavian;
+mod spanish;
 mod taiwanese;
 mod turkish;
 pub(crate) use australian::{
@@ -168,6 +169,7 @@ pub(crate) use romanian::{
 pub(crate) use scandinavian::{
     glued_house_number, same_scandinavian_street, scandinavian_street_key,
 };
+pub(crate) use spanish::SpanishName;
 pub(crate) use taiwanese::{
     ascii_number, numbered_english_streets, taiwanese_addresses, taiwanese_key,
     taiwanese_neighbourhood, taiwanese_place_in, taiwanese_street_in,

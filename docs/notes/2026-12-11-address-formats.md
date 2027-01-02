@@ -7481,3 +7481,123 @@ village with another name (`Tantum` for `Otuam`).
   `addr:ghanapostgps`, or be dropped as understood.
 - **Landmarks and malls** (`Jabi Lake Mall`, `Tetteh Quarshie
   Interchange`, `By Union Bank Junction`) stay unparsed, as in India.
+
+## Spain
+
+### The format
+
+AllThePlaces gave 102,745 one-line addresses in Spain in run
+2026-12-26-13-32-33. On `main`, 30,058 of them (29.3%) gave an
+address. Most lines split well into street and number, as in `CALLE
+DE LAS DALIAS 12`, but their street wasn't found: of the lines that
+split, 51,436 found no street of that name nearby. Correos (post
+boxes, offices and Citypaq lockers) gives a quarter of these, then
+Maes DKV, the bike-sharing feeds, Amazon lockers and the banks.
+Compared with the OSM names within about 1 km:
+
+```
+Calle de la Iglesia 14        Calle la Iglesia
+PZ. CONSTITUCION, 5           Plaza de la Constitución
+CL VILADOMAT, 201             Carrer de Viladomat
+CL PRINCIPAL, 58              Rúa Principal
+Calle Aralar 4                Aralar kalea
+SANTA CLARA, 10               Calle de Santa Clara
+Ausias March 3                Carrer d'Ausiàs March
+CALLE DEL DOCTOR FERRANT 41   Rúa Doutor Ferrant
+```
+
+- **Prepositions and articles** (`de`, `del`, `de la`, `d'`, `dels`,
+  `sa`, `da`) are added or left out, on either side: 29% of the misses
+  differ from an OSM street nearby in nothing else, once the type's
+  abbreviation (`CL`, `C/`, `AVDA.`, `PZ.`, `Pº`) is read.
+- **The type is in Spanish** where OSM names the street in Catalan,
+  Galician or Basque (`Carrer`, `Avinguda`, `Plaça`, `Passeig`, `Rúa`,
+  `Praza`, `kalea`, `etorbidea`), and Basque puts it last.
+- **No type at all**, in 16% of the misses (`SANTA CLARA, 10`,
+  `Rafael Finat, 68`), most from Correos offices, Ruralvía, Maes DKV
+  and Inditex. Repsol puts `CL` before every street, even an avenue
+  (`CL AVENIDA VALENCIA`).
+- **Titles** are written out, shortened or left out (`Dr`, `Doctor`,
+  Galician `Doutor`; `Ingeniero`, `Poeta`).
+
+### The rule
+
+In Spain, by `addr:country` or else by location, a street that the
+general rules don't find is compared once more as `SpanishName` in
+`src/matchers/address/spanish.rs` takes it apart (see
+`Streets::find_spanish`):
+
+- **The type** at the start, in Spanish, Catalan or Galician and in
+  their abbreviations, stands for one type: `Calle`, `C/`, `CL`,
+  `Carrer` and `Rúa` are one, as are `Plaza`, `Plaça`, `Praza`, `PZ`
+  and `Pl`. A Basque type at the end (`kalea`, `etorbidea`, `bidea`)
+  counts too. A second type right after the first wins (`CL AVENIDA
+  VALENCIA`).
+- **The name** is folded, with titles spelled out (`Dr` and `Doutor`
+  as `Doctor`, `Sta` as `Santa`) and without prepositions and
+  articles. A letter at the end stays (`Rúa da Devesa A`), and the
+  Catalan `l·l` is one letter (`Col·legi`).
+- A street **with a type** is the OSM street of that type and name; one
+  **without a type**, of any type, but not if two streets of another
+  type have the name (`MAYOR 5` for `Calle Mayor` and `Plaza Mayor`),
+  nor if the name is the town of `addr:city` or a place nearby
+  (`Roquetas de Mar`).
+- Then the same **but for titles** (`Avenida del Ingeniero José
+  Alegría` for `Avenida José Alegría`), if at least two words are left.
+- First among the roads, then among the streets of OSM's addresses,
+  and, for a street with a type, among the streets of single
+  addresses. As elsewhere, the column holds the street as OSM spells
+  it.
+
+Streets of another type (`Carretera de Pinto` for `Calle de Pinto`) or
+in another language (`Calle Mayor` for `Carrer Major`, `Lérida` for
+`Lleida`) aren't guessed.
+
+### How we measured
+
+Pipeline runs of `main` (344f8eb) and of the change, on the
+openstreetmap.fr extract of Spain of 1 January 2027 (with the Canary
+Islands, Ceuta and Melilla) and the AllThePlaces features of run
+2026-12-26-13-32-33 in boxes around them. Rows count for Spain by their
+`addr:country`, or else by `address.context`. Each new street was
+compared with the OSM road of that name, by the distance from the
+feature to the road's nearest sampled node (or to an OSM address on
+that street), and with the matched OSM feature where that has
+`addr:street`. Scripts: `address-spain/` in the project files.
+
+### Results
+
+| | main | change |
+|---|---:|---:|
+| one-line addresses | 102,745 | 102,745 |
+| with an address | 30,058 (29.3%) | 56,377 (54.9%) |
+| parsed fully | 26.1% | 49.7% |
+| parsed partly | 3.1% | 5.1% |
+| not parsed | 70.7% | 45.1% |
+| with `addr:housenumber` | 25,905 | 50,390 |
+| with `nohousenumber` | 1,948 | 3,641 |
+
+No address that was found on `main` is lost; 26,319 are new. Of the
+old ones, 6 get another street, where the general rules had guessed a
+wrong type (`Callejón de Preciados` for `C. de Preciados`, where OSM
+has `Calle Preciados`) or taken a shopping centre for the street, and
+about 45 gain the corner street of `esquina` (`addr:street:corner`). Of the new streets, 92.3% lie within 100 m of
+the feature and 96.7% within 300 m; most of the 0.6% farther than 3
+km are squares, which OSM maps as areas that the check didn't sample.
+Of the 4,086 matched OSM features with an `addr:street`, 3,330 spell
+the same street; most of the others name another street or give a
+whole address there (`AVENIDA EXTREMADURA, S/N`).
+
+### Not yet handled
+
+- **Names in another language**: `Calle Mayor` for `Carrer Major`,
+  `San Antonio` for `Sant Antoni`, `Avenida de Lérida` for `Avinguda de
+  Lleida`. About a quarter of the misses on `main` have no OSM
+  street nearby with like words.
+- **Another type**, as `Carretera de Pinto` for `Calle de Pinto`, or
+  words left out (`Avenida de Andrés de Cerezo` for `Avenida Andrés
+  Gutiérrez de Cerezo`).
+- **Lines split wrongly**, where a floor or unit follows the number
+  (`C/ Bao, 5 Bajo Izq.`, `Av. DIAGONAL, 557 local: 3.33/3.34`), or
+  an industrial estate comes first (`PG P.IND.PEDROCHES, PAR.8S
+  I-2`).
