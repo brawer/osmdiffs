@@ -185,4 +185,49 @@ mod tests {
         assert_eq!(c.benelux_street.load(Ordering::Relaxed), 6);
         assert_eq!(c.benelux_split.load(Ordering::Relaxed), 8);
     }
+
+    /// A warning that a Benelux split finds goes to `warnings`, and is
+    /// not left among the tags, as `\0warning` was in v0.10.3 for
+    /// `W. DE ZWIJGERLAAN 62 NOORD` in Leiden.
+    #[test]
+    fn test_benelux_warning_not_in_tags() {
+        let dir = tempfile::tempdir().unwrap();
+        let leiden = (52.16, 4.49);
+        let rows = [(
+            leiden.0,
+            leiden.1,
+            "Willem de Zwijgerlaan",
+            "Willem de Zwijgerlaan",
+        )];
+        let streets = Streets::new(Some(table(dir.path(), &rows)), None);
+        let a = streets
+            .address(
+                &place(
+                    leiden.0,
+                    leiden.1,
+                    &[("addr:street_address", "W. DE ZWIJGERLAAN 62 NOORD")],
+                ),
+                None::<std::iter::Empty<_>>,
+            )
+            .expect("found");
+        assert!(
+            a.tags.iter().all(|(k, _)| k.starts_with("addr:")),
+            "{:?}",
+            a.tags
+        );
+        assert!(
+            a.tags
+                .iter()
+                .any(|(k, v)| k == "addr:street" && v == "Willem de Zwijgerlaan"),
+            "{:?}",
+            a.tags
+        );
+        assert_eq!(
+            a.warnings
+                .iter()
+                .map(|w| w.code.as_str())
+                .collect::<Vec<_>>(),
+            [DIRECTION_DIFFERS]
+        );
+    }
 }
