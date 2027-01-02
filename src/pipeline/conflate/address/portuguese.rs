@@ -290,10 +290,10 @@ mod tests {
     #[test]
     fn test_portuguese() {
         let dir = tempfile::tempdir().unwrap();
-        // Lisbon, São Paulo, and Madrid, where the rules don't apply.
+        // Lisbon, São Paulo, and Rome, where the rules don't apply.
         let (lat, lng) = (38.72, -9.14);
         let (blat, blng) = (-23.55, -46.64);
-        let (mlat, mlng) = (40.42, -3.70);
+        let (mlat, mlng) = (41.90, 12.50);
         let row = |lat, lng, name| (lat, lng, name, name);
         let streets = Streets::new(
             Some(table_at(

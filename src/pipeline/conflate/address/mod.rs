@@ -65,6 +65,13 @@
 //! `addr:block` and `addr:plot`
 //! ([brawer/osmdiffs#1400](https://github.com/brawer/osmdiffs/issues/1400)).
 //!
+//! In Spain, a street that isn't found as written is tried again with
+//! or without prepositions and articles, with its type in another of
+//! Spain's languages, without a type, and without titles (`CL
+//! VILADOMAT` for `Carrer de Viladomat`, `SANTA CLARA` for `Calle de
+//! Santa Clara`); see [Streets::find_spanish] and "Spain" in
+//! `docs/notes/2026-12-11-address-formats.md`.
+//!
 //! Units in a one-line address, such as `Shop 22` or `Ste 100`, go to
 //! `addr:unit` ([units]), unless ATP gives `addr:unit` itself; then
 //! ATP's goes there ([osm_unit]). Units keep their word, in one
@@ -150,6 +157,7 @@
 use super::evidence::house_number;
 use super::post_boxes::PostBoxCounts;
 use super::warning::{Warning, osm_element};
+use crate::matchers::address::SpanishName;
 use crate::matchers::address::is_dotted_letter;
 use crate::matchers::address::same_latvian_street;
 use crate::matchers::address::{
@@ -256,6 +264,7 @@ mod north_american;
 mod polish;
 mod portuguese;
 mod romanian;
+mod spanish;
 mod taiwanese;
 mod turkish;
 
@@ -534,6 +543,12 @@ pub(super) struct Counts {
     portuguese: AtomicU64,
     /// Lines in Brazil and Portugal that only their own rules split.
     portuguese_rest: AtomicU64,
+    /// Streets in Spain found with or without prepositions and
+    /// articles, in another of Spain's languages, or without their type;
+    /// see [Streets::find_spanish].
+    spanish: AtomicU64,
+    /// Of these, the ones found but for titles.
+    spanish_titles: AtomicU64,
     /// Of these, the ones whose street lacks its type.
     portuguese_untyped: AtomicU64,
     /// Lines in Colombia that their own rules split; see
@@ -2699,6 +2714,10 @@ impl<'a> Streets<'a> {
             Err(Lookup::NoStreet) => {}
             found => return found,
         }
+        match self.find_spanish(atp, street) {
+            Err(Lookup::NoStreet) => {}
+            found => return found,
+        }
         // Not ambiguous, so that the later guesses still run.
         if let Ok(name) = self.find_romanian(atp, street, true) {
             self.counts
@@ -3033,6 +3052,8 @@ impl<'a> Streets<'a> {
             portuguese_street_number = get(&c.portuguese_street_number),
             portuguese_road = get(&c.portuguese_road),
             portuguese_other_type = get(&c.portuguese_other_type),
+            spanish = get(&c.spanish),
+            spanish_titles = get(&c.spanish_titles),
             portuguese_shortened = get(&c.portuguese_shortened),
             single_addr_street = get(&c.single_addr_street),
             greek = get(&c.greek),
