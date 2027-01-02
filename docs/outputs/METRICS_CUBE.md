@@ -14,13 +14,17 @@ bucket (`INTERNAL_S3_*`, next to the run logs) as
 release date and `<hash8>` the first eight hex digits of the file's
 SHA-256. Garbage collection only cleans `data/` in the public bucket,
 so the cubes are kept for good. There is no backfill: the history
-starts with the first release that wrote a cube.
+starts with the first release that wrote a cube, 2026-12-30
+(v0.10.3). Two runs whose release date is the same, such as a rerun,
+write two cubes of that date, and the history takes the newer one.
 
 ## Rows
 
 One row per (country, class, spider, Wikidata ID) that has any
 features, sorted by country, class, spider and Wikidata ID, in a
-single row group.
+single row group. The first cube, of the release of 2026-12-30
+(v0.10.3), has 55,633 rows for 6,197 spiders and 254 countries, in
+602KB.
 
 - `country`: ISO 3166-1 alpha-2 code, such as `CH`, of the country at
   the feature's centroid, where AllThePlaces put it (after converting a

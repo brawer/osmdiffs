@@ -43,9 +43,10 @@ these topics:
   Likewise, a phone number, fax number or website that AllThePlaces
   gives for many places far apart, such as a brand hotline or home
   page, is suggested only where OpenStreetMap has none of that kind
-  and no source gives one of the place's own. It comes unapproved,
-  with the warning `shared_contact`, on modifies and on new places
-  alike, and never replaces a value
+  and no source gives one of the place's own. It comes with the
+  warning `shared_contact`, on modifies and on new places alike, and
+  never replaces a value. On a modify it is unapproved; on a new
+  place, like every tag of a create, it is approved
   ([#1411](https://github.com/brawer/osmdiffs/issues/1411)).
 - `wikidata`: the Wikidata IDs of `brand`, `operator` and `network`.
   An ID that the name-suggestion-index no longer has becomes
@@ -286,7 +287,7 @@ editor should start the line as *edited*, with `new` filled in, and
 `false` if it should show the line as *different*, with the change's
 `reason`, for a mapper to decide
 ([#1175](https://github.com/brawer/osmdiffs/issues/1175)). For now,
-every change is approved except `needs_review`, `contact:pobox` with the box's `contact:postcode` and `contact:city`, and
+every change is approved except `needs_review`, `contact:pobox` with the box's `contact:postcode` and `contact:city`, a shared phone, fax or website on a modify (`shared_contact`), and
 some changes of the `address` topic: `object:*` tags outside Germany,
 and any tag on a feature that already has an address:
 

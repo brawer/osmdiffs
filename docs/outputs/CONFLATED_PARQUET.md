@@ -627,6 +627,19 @@ AllThePlaces name no other floor:
 
 See [the note on address formats](../notes/2026-12-11-address-formats.md).
 
+Many more countries have rules of their own for the one-line address,
+each described and measured in a section of that note: Korea
+(road-name addresses), mainland China, Colombia (`Calle 5 # 10-20`),
+Hungary (streets, roads at a kilometre, parcel numbers), Poland,
+Romania, Denmark, Sweden and Norway, Iceland (streets in the dative),
+Latvia (streets, municipalities and parishes), Ireland, Israel, Iran,
+Georgia (villages and microdistricts as `addr:place`), India
+(streets, localities as `addr:suburb`, villages as `addr:place`),
+Nigeria and Ghana, Australia, Malaysia, Singapore and Indonesia,
+Greece and Cyprus, and the Netherlands, Belgium and Luxembourg. How
+much of the lines each of them understands on the planet is in
+"Measured on the planet (v0.10.3)" there.
+
 If AllThePlaces gives `addr:city`, `address` also has `addr:city`,
 spelled as OpenStreetMap's own addresses spell that city around the
 feature ([#1188](https://github.com/brawer/osmdiffs/issues/1188)):

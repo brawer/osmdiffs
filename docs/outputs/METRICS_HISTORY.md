@@ -9,7 +9,10 @@ notice. The long-term record is the internal
 [metrics cubes](METRICS_CUBE.md), and every run rebuilds this file from
 all of them: the cubes in the internal bucket, and the one of the run
 itself. Where several cubes are of the same release, as after a rerun,
-the one uploaded last wins. Without an internal bucket, as in a local
+or when the AllThePlaces run didn't move and a newer planet gave the
+same release date
+([#1230](https://github.com/brawer/osmdiffs/issues/1230)), the one
+uploaded last wins, so that week drops out of the history. Without an internal bucket, as in a local
 run, the history has the run's own release only.
 
 ## Container
@@ -112,14 +115,15 @@ cube has none:
   top.
 - for a Wikidata ID: `country`, `class` and `spider`.
 
-The dimensions are strongly correlated, so slices are small: a spider
-has 5 combinations of country and Wikidata ID on average, and a few
-hundred at most.
+The dimensions are strongly correlated, so slices are small: in the
+first release with a cube (2026-12-30), a spider had 9 combinations
+of country and Wikidata ID on average, and 895 at most
+(`marriott_hotels`).
 
 ## `country/<CC>.json`
 
-For every country, not a full slice (the US alone has about 2,000
-combinations), but an object with:
+For every country, not a full slice (the US alone has about 4,100
+rows in the cube), but an object with:
 
 - `classes` — the country's series by class, `""` for none.
 - `spiders` — for each spider with features in the country, its
