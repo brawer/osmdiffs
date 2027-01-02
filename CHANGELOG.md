@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.10.4](https://github.com/brawer/osmdiffs/compare/v0.10.3...v0.10.4) (2027-01-02)
+
+
+### 🆕 Enhancements
+
+* **address:** find Turkish streets that OSM spells otherwise ([#1472](https://github.com/brawer/osmdiffs/issues/1472)) ([f503856](https://github.com/brawer/osmdiffs/commit/f503856feef46987c91fd0f0e6ce79acad77dfad))
+* **address:** parse Italian addresses ([#1473](https://github.com/brawer/osmdiffs/issues/1473)) ([ca5f1c8](https://github.com/brawer/osmdiffs/commit/ca5f1c8ac81a843d7f5ab6ad2a823f3aec128caf))
+
+
+### 🐞 Bug Fixes
+
+* **conflate:** keep the warning marker out of address.tags ([#1469](https://github.com/brawer/osmdiffs/issues/1469)) ([20cde4b](https://github.com/brawer/osmdiffs/commit/20cde4b73259dbe239507b2bea34a1270692d6d6))
+
+
+### 📚 Documentation
+
+* measurements from the v0.10.3 planet run ([#1470](https://github.com/brawer/osmdiffs/issues/1470)) ([344f8eb](https://github.com/brawer/osmdiffs/commit/344f8eb2a96c12153202780df14ad6b41b48ea82))
+
 ## [0.10.3](https://github.com/brawer/osmdiffs/compare/v0.10.2...v0.10.3) (2027-01-02)
 
 

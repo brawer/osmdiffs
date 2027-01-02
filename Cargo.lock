@@ -2039,7 +2039,7 @@ dependencies = [
 
 [[package]]
 name = "osmdiffs"
-version = "0.10.3"
+version = "0.10.4"
 dependencies = [
  "anyhow",
  "arrow",
