@@ -4,21 +4,35 @@
 use super::*;
 
 impl<'a> Streets<'a> {
-    /// The address of `atp` in India from the first street of `line`,
-    /// by [indian_streets], that OSM has nearby, with its house number
-    /// if the line gives one. A street written `16th Main` or `2nd
-    /// Cross` is also looked for as `16th Main Road`. `None` outside
-    /// India, or if no street is found, with `used` left empty.
+    /// The address of `atp` in India, Nigeria or Ghana from the first
+    /// street of `line`, by [landmark_streets], that OSM has nearby,
+    /// with its house number if the line gives one. A street written
+    /// `16th Main` or `2nd Cross` is also looked for as `16th Main
+    /// Road`. `None` elsewhere, or if no street is found, with `used`
+    /// left empty.
     pub(super) fn lookup_indian_rest<'p>(
         &self,
         atp: &Place,
         line: &'p str,
         used: &mut Vec<&'p str>,
     ) -> Option<Lookup> {
-        if !in_country(atp, "IN") {
-            return None;
-        }
-        for candidate in indian_streets(line) {
+        let style = landmark_style(atp)?;
+        let c = &self.counts;
+        let (rest, housenumbers, places, suburbs) = match style {
+            Style::Indian => (
+                &c.indian_rest,
+                &c.indian_housenumber,
+                &c.indian_place,
+                &c.indian_suburb,
+            ),
+            Style::WestAfrican => (
+                &c.west_african_rest,
+                &c.west_african_housenumber,
+                &c.west_african_place,
+                &c.west_african_suburb,
+            ),
+        };
+        for candidate in landmark_streets(line, style) {
             let found = self.find_street(atp, candidate.street).or_else(|err| {
                 if candidate.needs_road {
                     self.find_street(atp, &format!("{} Road", candidate.street))
@@ -29,13 +43,11 @@ impl<'a> Streets<'a> {
             let Ok(street) = found else {
                 continue;
             };
-            self.counts.indian_rest.fetch_add(1, Ordering::Relaxed);
+            rest.fetch_add(1, Ordering::Relaxed);
             used.push(candidate.street);
             let mut tags = Vec::new();
             if let Some(housenumber) = candidate.housenumber {
-                self.counts
-                    .indian_housenumber
-                    .fetch_add(1, Ordering::Relaxed);
+                housenumbers.fetch_add(1, Ordering::Relaxed);
                 used.push(housenumber);
                 tags.push((
                     "addr:housenumber".to_string(),
@@ -48,13 +60,9 @@ impl<'a> Streets<'a> {
         // `C-6, Lohia Nagar`, `Village Kuthipara, Post Office Bagula`:
         // no street, but a locality, as `addr:suburb`, or a village, as
         // `addr:place`, without a house number.
-        for part in indian_localities(line) {
+        for part in landmark_localities(line, style) {
             if let Some((key, name)) = self.find_indian_locality(atp, part) {
-                let counter = if key == "addr:place" {
-                    &self.counts.indian_place
-                } else {
-                    &self.counts.indian_suburb
-                };
+                let counter = if key == "addr:place" { places } else { suburbs };
                 counter.fetch_add(1, Ordering::Relaxed);
                 used.push(part);
                 return Some(Lookup::Found(vec![(key.to_string(), name)]));
@@ -64,7 +72,7 @@ impl<'a> Streets<'a> {
     }
 
     /// The key and OSM name of the locality or village `written` that
-    /// `atp` in India lies in or near, for [indian_localities]: as
+    /// `atp` in India, Nigeria or Ghana lies in or near, for [landmark_localities]: as
     /// `addr:suburb`, the one name that fits in the neighbourhood-name
     /// index nearby, which has OSM's suburbs, quarters and
     /// neighbourhoods; or else as `addr:place`, the one village or
@@ -183,6 +191,73 @@ mod tests {
                 "Shop No. 1, Espee Tower, Dattapada Road, Borivali East"
             ),
             None
+        );
+    }
+
+    #[test]
+    fn test_nigeria_and_ghana() {
+        let dir = tempfile::tempdir().unwrap();
+        // Lagos.
+        let (lat, lng) = (6.45, 3.42);
+        let streets = Streets::new(
+            Some(table(
+                dir.path(),
+                &[
+                    (lat, lng, "Ahmadu Bello Way", "Ahmadu Bello Way"),
+                    (lat, lng, "Kachia Road", "Kachia Road"),
+                    (lat, lng, "Uwasota Road", "Uwasota Road"),
+                    (lat, lng, "Cross Street", "Cross Street"),
+                ],
+            )),
+            None,
+        );
+        let tags = |country: &str, line: &str| {
+            streets
+                .address(
+                    &place(
+                        lat,
+                        lng,
+                        &[("addr:country", country), ("addr:street_address", line)],
+                    ),
+                    None::<std::iter::Empty<_>>,
+                )
+                .map(|a| {
+                    a.tags
+                        .into_iter()
+                        .filter(|(k, _)| k == "addr:street" || k == "addr:housenumber")
+                        .collect::<Vec<_>>()
+                })
+        };
+        let found = |found: &[(&str, &str)]| {
+            Some(
+                found
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(
+            tags("NG", "Plot 97B, Ahmadu Bello Way, Victoria Island"),
+            found(&[("addr:street", "Ahmadu Bello Way")])
+        );
+        assert_eq!(
+            tags("NG", "11B Kachia Road Opposite Deeper Life Church"),
+            found(&[("addr:housenumber", "11B"), ("addr:street", "Kachia Road")])
+        );
+        assert_eq!(
+            tags("GH", "Along Kachia Road, Accra"),
+            found(&[("addr:street", "Kachia Road")])
+        );
+        // The road that the street is off isn't the place's own.
+        assert_eq!(tags("NG", "Ojo Street Off Uwasota Road"), None);
+        assert_eq!(tags("NG", "Off Uwasota Road, Benin City"), None);
+        assert_eq!(streets.counts.west_african_rest.load(Ordering::Relaxed), 3);
+        assert_eq!(
+            streets
+                .counts
+                .west_african_housenumber
+                .load(Ordering::Relaxed),
+            1
         );
     }
 

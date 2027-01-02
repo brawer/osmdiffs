@@ -193,6 +193,7 @@ use crate::matchers::address::{
     IsraeliFit, IsraeliSplit, israeli_house_number, israeli_street, israeli_street_part,
 };
 use crate::matchers::address::{PostBoxFound, post_boxes};
+use crate::matchers::address::{Style, is_indian_postcode, landmark_localities, landmark_streets};
 use crate::matchers::address::{
     ascii_number, numbered_english_streets, taiwanese_addresses, taiwanese_neighbourhood,
     taiwanese_place_in, taiwanese_street_in,
@@ -213,7 +214,6 @@ use crate::matchers::address::{
 };
 use crate::matchers::address::{has_arabic, iranian_address, iranian_street_distance};
 use crate::matchers::address::{has_hangul, korean_addresses};
-use crate::matchers::address::{indian_localities, indian_streets, is_indian_postcode};
 use crate::matchers::street::{
     StreetWords, has_shortened_words, is_unspaced, match_key, name_words,
     same_but_trailing_direction, same_shortened_street, same_words, street_key,
@@ -560,18 +560,30 @@ pub(super) struct Counts {
     /// both; see [second_number].
     portuguese_several: AtomicU64,
     /// Lines in India whose street only the Indian rule finds, among
-    /// shops, landmarks and localities; see [indian_streets].
+    /// shops, landmarks and localities; see [landmark_streets].
     indian_rest: AtomicU64,
     /// Of these, the ones with a house number too.
     indian_housenumber: AtomicU64,
     /// Lines in India without a street that name a village that OSM
     /// has nearby, which went into `addr:place`; see
-    /// [indian_localities].
+    /// [landmark_localities].
     indian_place: AtomicU64,
     /// Lines in India that name a suburb, quarter or neighbourhood that
     /// OSM has nearby, which went into `addr:suburb`, with a street or
     /// without.
     indian_suburb: AtomicU64,
+    /// Lines in Nigeria and Ghana whose street only the rule of
+    /// [Style::WestAfrican] finds, as [Self::indian_rest] for India.
+    west_african_rest: AtomicU64,
+    /// Of these, the ones with a house number too.
+    west_african_housenumber: AtomicU64,
+    /// Lines in Nigeria and Ghana without a street that name a village
+    /// that OSM has nearby, which went into `addr:place`.
+    west_african_place: AtomicU64,
+    /// Lines in Nigeria and Ghana that name a suburb, quarter or
+    /// neighbourhood that OSM has nearby, which went into
+    /// `addr:suburb`, with a street or without.
+    west_african_suburb: AtomicU64,
     /// Of [Self::portuguese_rest], the lines in Portugal with a name
     /// before the street; see [later_streets].
     portuguese_after_name: AtomicU64,
@@ -1076,15 +1088,16 @@ impl<'a> Streets<'a> {
             None => {}
         }
         // `IGNOU Road, Vishal Mega Mart, Saket, Delhi`: a locality
-        // after the street, in India, as `addr:suburb`.
-        if in_country(atp, "IN")
+        // after the street, in India, Nigeria and Ghana, as
+        // `addr:suburb`.
+        if let Some(style) = landmark_style(atp)
             && let Some(line) = line
             && tags.iter().any(|(k, _)| k == "addr:street")
             && !tags
                 .iter()
                 .any(|(k, _)| k == "addr:suburb" || k == "addr:place")
         {
-            let suburb = indian_localities(line)
+            let suburb = landmark_localities(line, style)
                 .into_iter()
                 .filter(|part| !used.iter().any(|u| overlaps(u, part)))
                 .find_map(|part| match self.find_indian_locality(atp, part)? {
@@ -1092,7 +1105,11 @@ impl<'a> Streets<'a> {
                     _ => None,
                 });
             if let Some((part, name)) = suburb {
-                c.indian_suburb.fetch_add(1, Ordering::Relaxed);
+                match style {
+                    Style::Indian => &c.indian_suburb,
+                    Style::WestAfrican => &c.west_african_suburb,
+                }
+                .fetch_add(1, Ordering::Relaxed);
                 used.push(part);
                 tags.push(("addr:suburb".to_string(), name));
                 tags.sort();
@@ -2989,6 +3006,10 @@ impl<'a> Streets<'a> {
             indian_housenumber = get(&c.indian_housenumber),
             indian_place = get(&c.indian_place),
             indian_suburb = get(&c.indian_suburb),
+            west_african_rest = get(&c.west_african_rest),
+            west_african_housenumber = get(&c.west_african_housenumber),
+            west_african_place = get(&c.west_african_place),
+            west_african_suburb = get(&c.west_african_suburb),
             portuguese_street_number = get(&c.portuguese_street_number),
             portuguese_road = get(&c.portuguese_road),
             portuguese_other_type = get(&c.portuguese_other_type),
@@ -3487,6 +3508,19 @@ fn country_code(atp: &Place) -> String {
 
 /// Whether `atp` is in the country of the ISO code `code`: by its
 /// `addr:country`, or else by where it lies.
+/// How the country of `atp` writes one-line addresses among shops,
+/// landmarks and localities, for [Streets::lookup_indian_rest]: India,
+/// or Nigeria and Ghana. `None` elsewhere.
+fn landmark_style(atp: &Place) -> Option<Style> {
+    if in_country(atp, "IN") {
+        Some(Style::Indian)
+    } else if in_country(atp, "NG") || in_country(atp, "GH") {
+        Some(Style::WestAfrican)
+    } else {
+        None
+    }
+}
+
 fn in_country(atp: &Place, code: &str) -> bool {
     match atp
         .tags
