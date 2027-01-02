@@ -219,7 +219,7 @@ fn leading_chinese_number(s: &str) -> Option<(u32, usize)> {
 }
 
 /// One floor at the start of `s`, as in `1樓`, `一樓`, `壹樓`, `十二樓`,
-/// `1F`, `B1`, `B1樓`, `地下1樓` or a bare `1`, after spaces: as OSM
+/// mainland China's `1层` and `一层`, `1F`, `B1`, `B1樓`, `地下1樓` or a bare `1`, after spaces: as OSM
 /// Taiwan's shops write it in `addr:floor` (`1`, `12`, `B1`), its
 /// length in bytes, and whether it says that it is a floor (with `樓`,
 /// `F` or as a basement), which a bare `1` doesn't.
@@ -238,7 +238,7 @@ fn one_floor(s: &str) -> Option<(String, usize, bool)> {
         rest_trimmed
             .chars()
             .next()
-            .filter(|c| matches!(c, '樓' | '楼' | 'F' | 'f' | 'Ｆ'))
+            .filter(|c| matches!(c, '樓' | '楼' | '层' | '層' | 'F' | 'f' | 'Ｆ'))
             .map(|c| rest.len() - rest_trimmed.len() + c.len_utf8())
     };
     // `B1`, `B1樓`, `B1F`, `地下1樓`, `地下一樓`.
@@ -311,6 +311,112 @@ fn floors(s: &str) -> Option<(String, usize)> {
     }
     values.truncate(count);
     Some((values.join(";"), end))
+}
+
+/// The `No.` of a number at the start of `s`, as Chinese addresses in
+/// English write it (`No.379`, `No. 505`, `No 32`, `NO.1`), and its
+/// length in bytes with the spaces after it.
+fn numero_mark(s: &str) -> Option<usize> {
+    let rest = s
+        .strip_prefix("No")
+        .or_else(|| s.strip_prefix("NO"))
+        .or_else(|| s.strip_prefix("no"))?;
+    let rest = rest.strip_prefix(['.', '．']).unwrap_or(rest);
+    let trimmed = rest.trim_start();
+    trimmed
+        .starts_with(|c: char| c.is_ascii_digit())
+        .then_some(s.len() - trimmed.len())
+}
+
+/// A house number at the start of `s` after [numero_mark], as `379`,
+/// `1-3` or `18A`: its length in bytes, if a space, a comma or the end
+/// follows it.
+fn numero_number(s: &str) -> Option<usize> {
+    let digits = s.bytes().take_while(u8::is_ascii_digit).count();
+    if digits == 0 {
+        return None;
+    }
+    let mut end = digits;
+    if let Some(rest) = s[end..].strip_prefix('-') {
+        let more = rest.bytes().take_while(u8::is_ascii_digit).count();
+        if more > 0 {
+            end += 1 + more;
+        }
+    }
+    if s[end..].starts_with(|c: char| c.is_ascii_uppercase())
+        && !s[end + 1..].starts_with(|c: char| c.is_ascii_alphabetic())
+    {
+        end += 1;
+    }
+    s[end..]
+        .chars()
+        .next()
+        .is_none_or(|c| c.is_whitespace() || matches!(c, ',' | '，'))
+        .then_some(end)
+}
+
+/// The streets and house numbers that the mainland Chinese `line`
+/// writes in English with `No.`, as hotels and shops there do, in their
+/// order: `Huabei Road` and `379` of `No.379 Huabei Road, Shahekou
+/// District`, of `No. 245, Zhongzhouzhong Road` (the street in the next
+/// part), and of `Jingyuan road no.15`. Parts are separated by commas.
+/// A street must be Latin text of two words or more, without digits
+/// but in ordinals (`Chengnan 1st Road`), so that `No. 3777 Block A1`
+/// isn't read as a street.
+pub(crate) fn numbered_english_streets(line: &str) -> Vec<(&str, &str)> {
+    let mut found = Vec::new();
+    if line.chars().any(is_han) {
+        return found;
+    }
+    let parts: Vec<&str> = line.split([',', '，']).map(str::trim).collect();
+    // Digits only in ordinals, as `1st` of `Chengnan 1st Road`.
+    let is_ordinal = |w: &str| {
+        let digits = w.bytes().take_while(u8::is_ascii_digit).count();
+        digits > 0
+            && ["st", "nd", "rd", "th"]
+                .iter()
+                .any(|s| w[digits..].eq_ignore_ascii_case(s))
+    };
+    let is_street = |s: &str| {
+        s.chars().any(|c| c.is_ascii_alphabetic())
+            && s.chars().all(|c| {
+                c.is_ascii_alphanumeric()
+                    || c.is_whitespace()
+                    || matches!(c, '.' | '\'' | '’' | '-')
+            })
+            && s.split_whitespace()
+                .all(|w| !w.contains(|c: char| c.is_ascii_digit()) || is_ordinal(w))
+            && s.split_whitespace().count() >= 2
+    };
+    for (i, part) in parts.iter().enumerate() {
+        // `No.379 Huabei Road`, `No. 245` and the next part.
+        if let Some(mark) = numero_mark(part)
+            && let Some(len) = numero_number(&part[mark..])
+        {
+            let number = &part[mark..mark + len];
+            let rest = part[mark + len..].trim();
+            if rest.is_empty() {
+                if let Some(next) = parts.get(i + 1).filter(|n| is_street(n)) {
+                    found.push((*next, number));
+                }
+            } else if is_street(rest) {
+                found.push((rest, number));
+            }
+            continue;
+        }
+        // `Jingyuan road no.15`.
+        if let Some(at) = part.rfind([' ']).map(|at| at + 1)
+            && let Some(mark) = numero_mark(&part[at..])
+            && let Some(len) = numero_number(&part[at + mark..])
+            && at + mark + len == part.len()
+        {
+            let street = part[..at].trim();
+            if is_street(street) {
+                found.push((street, &part[at + mark..]));
+            }
+        }
+    }
+    found
 }
 
 /// Whether `c` is a Han character, as Chinese addresses write them.
@@ -562,11 +668,17 @@ fn is_lane(rest: &[char]) -> bool {
 /// Whether a street may start right after `c`: after the end of a city
 /// or county, a district, a village or its neighbourhood (`13鄰`), a
 /// postcode (also in parentheses, as in `(24149)`), a comma, or another
-/// address (`維新路97號光明路111號`, `光明路258號1樓旭光二路1號`).
+/// address (`維新路97號光明路111號`, `光明路258號1樓旭光二路1號`). In
+/// mainland China also after a province (`省`), an autonomous
+/// prefecture (`州`) or a banner (`旗`); see [is_subdistrict_end] for
+/// a subdistrict (`街道`).
 fn is_street_boundary(c: char) -> bool {
     matches!(
         c,
         '市' | '縣'
+            | '省'
+            | '州'
+            | '旗'
             | '县'
             | '區'
             | '区'
@@ -589,6 +701,14 @@ fn is_street_boundary(c: char) -> bool {
             | ')'
             | '）'
     ) || c.is_ascii_digit()
+}
+
+/// Whether the key `before` ends with a subdistrict of mainland China,
+/// as `巴川街道` or `巴川街道办事处` (its office), after which a street
+/// may start: `道` alone ends many streets (`江湾道`).
+fn is_subdistrict_end(before: &[char]) -> bool {
+    let s: String = before.iter().collect();
+    s.ends_with("街道") || s.ends_with("街道办事处") || s.ends_with("街道办")
 }
 
 /// Where the street `name` lies in `head`, the line before the house
@@ -617,7 +737,10 @@ pub(crate) fn taiwanese_street_in(head: &str, name: &str) -> Option<(usize, Stri
         if !rest.is_empty() && !is_lane(rest) {
             continue;
         }
-        if start > 0 && !is_street_boundary(chars[start - 1]) {
+        if start > 0
+            && !is_street_boundary(chars[start - 1])
+            && !is_subdistrict_end(&chars[..start])
+        {
             continue;
         }
         return Some((head[start].1, rest.iter().collect()));
@@ -644,7 +767,10 @@ pub(crate) fn taiwanese_place_in(prefix: &str, name: &str, more: bool) -> Option
         if !chars[start..].starts_with(&wanted) {
             continue;
         }
-        if start > 0 && !is_street_boundary(chars[start - 1]) {
+        if start > 0
+            && !is_street_boundary(chars[start - 1])
+            && !is_subdistrict_end(&chars[..start])
+        {
             continue;
         }
         let end = start + wanted.len();
@@ -692,6 +818,45 @@ pub(crate) fn taiwanese_neighbourhood(prefix: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_numbered_english_streets() {
+        let streets = numbered_english_streets;
+        assert_eq!(
+            streets("No.379 Huabei Road, Shahekou District, Dalian City, 116000 DALIAN"),
+            [("Huabei Road", "379")]
+        );
+        assert_eq!(
+            streets("No. 505 East Nanjing Road, Huangpu District"),
+            [("East Nanjing Road", "505")]
+        );
+        assert_eq!(
+            streets("No 32 Dongcheng Middle Road, Dongcheng District"),
+            [("Dongcheng Middle Road", "32")]
+        );
+        assert_eq!(
+            streets("No. 245, Zhongzhouzhong Road"),
+            [("Zhongzhouzhong Road", "245")]
+        );
+        assert_eq!(
+            streets("Floor 7th, Zhubao building, Jingyuan road no.15, Jida avenue"),
+            [("Jingyuan road", "15")]
+        );
+        assert_eq!(
+            streets("Shop L156, No. 1881 Baoan South Road, Luohu District"),
+            [("Baoan South Road", "1881")]
+        );
+        assert!(streets("No. 3777 Block A1, Minyoun Financial Plaza").is_empty());
+        assert_eq!(
+            streets("No.1 Chengnan 1st Road, South District"),
+            [("Chengnan 1st Road", "1")]
+        );
+        assert_eq!(streets("No.18A Xinhua Road"), [("Xinhua Road", "18A")]);
+        assert_eq!(streets("No.1-3 Xinhua Road"), [("Xinhua Road", "1-3")]);
+        // Not `Nottingham`, nor Chinese lines.
+        assert!(streets("Nottingham Road 5").is_empty());
+        assert!(streets("上海市黄浦区南京东路505号, No. 505 East Nanjing Road").is_empty());
+    }
 
     #[test]
     fn test_taiwanese_address() {

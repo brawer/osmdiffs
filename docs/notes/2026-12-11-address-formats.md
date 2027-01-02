@@ -7084,3 +7084,122 @@ care of the 11 numbers above that differ only so from OSM's.
   iela 145/1`, where OSM has `145 k-1`.
 - **Floors** as `1.stāvs` (*stāvs*, floor), and shopping centres after
   the street, as `KC Kauguri`, `T/C Apelsīns`, stay unparsed.
+
+## China
+
+### The format
+
+AllThePlaces gave 29,700 one-line addresses in mainland China in run
+2026-12-26-13-32-33. On `main`, 1.7% of them split fully, 0.8% only
+partly, and 97.5% into no address at all. Hong Kong, Macau and Taiwan
+don't count here. OSM China has about 186,000 house numbers; most are
+plain numbers (`496`), 8,000 are written with `号` (`496号`). Streets
+are in Chinese, with `name:en` on about a third of the named roads
+(`华北路`, `Huabei Road`). OSM's addresses tag the province, the
+prefecture-level city and the district in `addr:province`,
+`addr:city` and `addr:district`, and Shanghai's lanes go into the
+street, as Taiwan's do (`沪南路2727弄`). Sorted by why the lines
+didn't split:
+
+- **Chinese order**, as in Taiwan but in simplified characters and
+  with a province in front: `浙江省杭州市拱墅区莫干山路813号大悦城5F`,
+  `湖南省长沙市浏阳市西北环线磊石路29号`. Nothing read these outside
+  Taiwan. About 20,000 lines, mostly `starbucks_cn`, `skechers`,
+  `nike` and `shell`.
+- **The wrong line**: `starbucks_cn` gives only the province and city
+  in `addr:street_address` (`浙江省宁波市`), and the whole address in
+  `addr:full`, which starts with them again: `浙江省宁波市,
+  浙江省宁波市高新区梅墟路496号1-257、1-258商铺, 宁波市, 315000`. 8,470
+  lines.
+- **`No.` before the number**, as hotels write addresses in English:
+  `No.379 Huabei Road, Shahekou District`, `No. 245, Zhongzhouzhong
+  Road`, `Jingyuan road no.15`. About 3,600 lines, mostly IHG, Marriott,
+  Hilton, Accor and Wyndham. `379 Huabei Road` did split.
+- **Provinces that OSM doesn't confirm**: in the extract we used, the
+  boundaries of Jiangsu and Shandong don't come out as areas, so
+  `江苏省` in `江苏省如皋市中山路418号` wasn't understood.
+- **What follows the number**: malls, floors, shop units and counters,
+  as `大悦城5F`, `万达广场一层1078号铺位`, `耐克专柜`, and, in
+  `skechers`, the same address again in English.
+
+### The rule
+
+In `taiwanese.rs` and `conflate`:
+
+- In mainland China (by `addr:country`, or else by location), a line
+  in Chinese order is read as in Taiwan ([Streets::lookup_taiwanese]):
+  the street before the house number must be one that OSM has nearby,
+  and becomes `addr:street` as OSM spells it, with `addr:housenumber`
+  without `号` and `addr:floor` right after the number. A street may
+  also start after a province (`省`), an autonomous prefecture (`州`),
+  a banner (`旗`) or a subdistrict (`街道`); a floor may also be
+  written with `层` (`1层`, `一层`).
+- The province (`admin_level=4`), the prefecture-level city (5) and
+  the district or county (6) that the feature lies in count as
+  understood if the line names them, and go to `addr:province`,
+  `addr:city` and `addr:district` as OSM names the units, unless ATP
+  gives those tags itself. A name that ends with `省` or `自治区` right
+  before the first of them counts as understood too, without a tag.
+- A first part that the line repeats after a comma, as the
+  `浙江省宁波市` of `starbucks_cn`, counts as understood.
+- An English line in mainland China with `No.` before a number is read
+  as that number and the street next to it (`numbered_english_streets`),
+  if OSM has the street nearby, usually by its `name:en`;
+  `addr:street` is then OSM's `name` (`华北路`).
+
+In `mod.rs`, everywhere:
+
+- A Chinese `addr:street_address` without a digit gives way to an
+  `addr:full` that holds it and more, with a digit.
+- A floor that the lookup found stops the later search for floors in
+  the rest of the line, so that a second one isn't added as a second
+  `addr:floor` (`珞喻路6号5F … 5楼`).
+
+### How we measured
+
+Pipeline runs of `main` (b80d5b5) and of the change, on the geo2day
+extract of China of 1 January 2027 (which also holds Hong Kong and
+Macau, and strips of neighbouring countries) and the AllThePlaces
+features of run 2026-12-26-13-32-33 in a box around China, without
+those whose `addr:country` is another country. Rows count for mainland
+China by their `addr:country`, or else by `address.context`. Each row
+whose address changed was compared with the OSM feature it matched,
+where that feature has an `addr:street`. Scripts: `address-china/` in
+the project files.
+
+### Results
+
+| | main | change |
+|---|---:|---:|
+| one-line addresses | 29,700 | 29,700 |
+| parsed fully | 1.7% | 7.5% |
+| parsed partly | 0.8% | 27.2% |
+| not parsed | 97.5% | 65.3% |
+
+Of the lines in Chinese script, 8,846 of 19,990 now give an address;
+3,097 more are in Chinese order, but name no street that OSM has
+nearby. 932 English lines are found by their `No.`.
+
+No address that was found on `main` is lost. About 4,200 addresses are
+new; of the 232 whose matched OSM feature has an `addr:street`, 195
+have OSM's street, and 11 more the same street as OSM's address writes
+it in English or pinyin (`East Nanjing Road` for `南京东路`). The other
+26 are mostly shops in malls, matched to a mall that OSM maps on
+another street, and three where OSM's street is tagged differently
+(`黄兴路中路`, `张杨路` with `2389弄4号` as the number).
+
+### Not yet handled
+
+- **What follows the number**, the reason most lines parse only
+  partly: malls, shop units (`1-257商铺`, `101室`), counters
+  (`耐克专柜`), floors after a mall's name (`万达广场一层`), and the
+  English copy of the address after the Chinese one.
+- **Lines without a number**, as `鹤壁市淇滨区鹤煤大道爱之城耐克专柜`, and
+  street corners (`永庆路与永敏路十字西北角`).
+- **Development zones** (`经济技术开发区`, `高新区`, `工业园区`), which
+  aren't admin units in OSM.
+- **English lines without `No.`** whose street OSM doesn't have in
+  English, or spells otherwise (`Zhongzhouzhong Road` for OSM's
+  `Zhongzhou Middle Road`).
+- **Hong Kong and Macau**, where OSM's streets are bilingual
+  (`彌敦道 Nathan Road`).

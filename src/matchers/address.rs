@@ -165,8 +165,8 @@ pub(crate) use scandinavian::{
     glued_house_number, same_scandinavian_street, scandinavian_street_key,
 };
 pub(crate) use taiwanese::{
-    ascii_number, taiwanese_addresses, taiwanese_key, taiwanese_neighbourhood, taiwanese_place_in,
-    taiwanese_street_in,
+    ascii_number, numbered_english_streets, taiwanese_addresses, taiwanese_key,
+    taiwanese_neighbourhood, taiwanese_place_in, taiwanese_street_in,
 };
 pub(crate) use turkish::{
     mend_turkish_street, neighbourhood_base, neighbourhood_key, turkish_neighbourhood,

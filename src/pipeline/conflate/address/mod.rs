@@ -118,6 +118,16 @@
 //! [Streets::lookup_taiwanese] and
 //! [brawer/osmdiffs#1362](https://github.com/brawer/osmdiffs/issues/1362).
 //!
+//! Mainland China writes its lines in the same order, in simplified
+//! characters and with a province first, as in
+//! `浙江省杭州市拱墅区莫干山路813号5F`; they are read the same way, but
+//! with `addr:province`, `addr:city` and `addr:district` for the
+//! province, the prefecture-level city and the district or county. An
+//! English line there with `No.` before the number, as in `No.379
+//! Huabei Road`, is read by [Streets::lookup_chinese_english], which
+//! finds OSM's street by its `name:en`. See "China" in
+//! `docs/notes/2026-12-11-address-formats.md`.
+//!
 //! A Korean road-name address, as in `경기도 안산시 단원구 선부로 223
 //! 1층`, is written from the province down, with spaces, and ends with
 //! the road (`로`, `대로`, `길`, `번길`) and the building number (`223`,
@@ -182,8 +192,8 @@ use crate::matchers::address::{
 };
 use crate::matchers::address::{PostBoxFound, post_boxes};
 use crate::matchers::address::{
-    ascii_number, taiwanese_addresses, taiwanese_neighbourhood, taiwanese_place_in,
-    taiwanese_street_in,
+    ascii_number, numbered_english_streets, taiwanese_addresses, taiwanese_neighbourhood,
+    taiwanese_place_in, taiwanese_street_in,
 };
 use crate::matchers::address::{
     colombian_street_names, romanian_house_number, romanian_street_core, romanian_street_type,
@@ -878,6 +888,22 @@ pub(super) struct Counts {
     taiwan_hamlet: AtomicU64,
     /// ... and the neighbourhood (`鄰`) right after the village.
     taiwan_neighbourhood: AtomicU64,
+    /// Found in mainland China from a line in Chinese order, as in
+    /// `浙江省杭州市拱墅区莫干山路813号`; see [Streets::lookup_taiwanese].
+    china_found: AtomicU64,
+    /// A line in mainland China in Chinese order whose street OSM
+    /// doesn't have nearby, nor its place.
+    china_no_street: AtomicU64,
+    /// Found in mainland China from a line in English with `No.`, as in
+    /// `No.379 Huabei Road`; see [Streets::lookup_chinese_english].
+    china_english: AtomicU64,
+    /// Found in mainland China, and the line names the province that
+    /// the feature lies in.
+    china_province: AtomicU64,
+    /// ... or the prefecture-level city.
+    china_city: AtomicU64,
+    /// ... or the district or county.
+    china_district: AtomicU64,
     /// Found in Korea from a road-name address in Hangul; see
     /// [Streets::lookup_korean].
     korea_found: AtomicU64,
@@ -1341,8 +1367,12 @@ impl<'a> Streets<'a> {
             tags.push(("addr:unit".to_string(), unit));
             tags.sort();
         }
-        // `2. OG`, `Ground Floor`: as numbers, as the line writes them.
-        if let Some(line) = line {
+        // `2. OG`, `Ground Floor`: as numbers, as the line writes them,
+        // unless the lookup found a floor already, as a Chinese line's
+        // floor right after its number (`珞喻路6号5F`).
+        if let Some(line) = line
+            && !tags.iter().any(|(k, _)| k == "addr:floor")
+        {
             // `1 AND`, `2 PAV` in Brazil.
             let short = if code == "BR" {
                 BRAZILIAN_FLOOR_WORDS
@@ -1762,9 +1792,16 @@ impl<'a> Streets<'a> {
             let line = one_line(atp);
             return (self.lookup_japanese(line, atp, used), line, Vec::new());
         }
-        if in_country(atp, "TW")
+        if (in_country(atp, "TW") || in_country(atp, "CN"))
             && let Some(line) = one_line(atp)
             && let Some(found) = self.lookup_taiwanese(line, atp, used)
+        {
+            return (found, Some(line), Vec::new());
+        }
+        // `No.379 Huabei Road, Shahekou District`.
+        if in_country(atp, "CN")
+            && let Some(line) = one_line(atp)
+            && let Some(found) = self.lookup_chinese_english(atp, line, used)
         {
             return (found, Some(line), Vec::new());
         }
@@ -3042,6 +3079,12 @@ impl<'a> Streets<'a> {
             taiwan_district = get(&c.taiwan_district),
             taiwan_hamlet = get(&c.taiwan_hamlet),
             taiwan_neighbourhood = get(&c.taiwan_neighbourhood),
+            china_found = get(&c.china_found),
+            china_no_street = get(&c.china_no_street),
+            china_english = get(&c.china_english),
+            china_province = get(&c.china_province),
+            china_city = get(&c.china_city),
+            china_district = get(&c.china_district),
             korea_found = get(&c.korea_found),
             korea_floor = get(&c.korea_floor),
             korea_no_street = get(&c.korea_no_street),
@@ -3124,6 +3167,10 @@ fn one_line(atp: &Place) -> Option<&str> {
 /// apart, or none of them. It is the line that an [Address] is split
 /// from, and goes into `atp.address_line` of `conflated.parquet`.
 ///
+/// A Chinese `addr:street_address` without a number, such as the
+/// `浙江省宁波市` of `starbucks_cn`, gives way to an `addr:full` that
+/// holds it and more, with a digit.
+///
 /// Many spiders give only the street in `addr:street`, without its
 /// number, and the whole address in `addr:full`: `六股路` and
 /// `台中市霧峰區六股路２９２號`, `Rue de Lyon` and `12 Rue de Lyon,
@@ -3139,7 +3186,25 @@ pub(super) fn address_line(tags: &[(String, String)]) -> Option<&str> {
     if tag("addr:housenumber").is_some() && tag("addr:street").is_some() {
         return None;
     }
-    let longer = || tag("addr:street_address").or_else(|| tag("addr:full"));
+    let longer = || match (tag("addr:street_address"), tag("addr:full")) {
+        // `浙江省宁波市` and `浙江省宁波市, 浙江省宁波市高新区梅墟路496号,
+        // 宁波市, 315000`: a Chinese street address without a number,
+        // which only names the province and city, and the whole address
+        // in `addr:full` (`starbucks_cn`).
+        (Some(short), Some(full))
+            if short
+                .chars()
+                .any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c))
+                && !short.chars().any(|c| c.is_numeric())
+                && full.len() > short.len()
+                && full.contains(short)
+                && full.chars().any(|c| c.is_numeric()) =>
+        {
+            Some(full)
+        }
+        (Some(short), _) => Some(short),
+        (None, full) => full,
+    };
     match tag("addr:street") {
         Some(street) if !has_number(street) => Some(
             ["addr:street_address", "addr:full"]
