@@ -28,7 +28,100 @@ pub(super) fn split_milestone(line: &str) -> Option<(&str, &str)> {
     if super::cyrillic::is_cyrillic(line) {
         return split_cyrillic_milestone(line);
     }
-    split_road_km(line)
+    split_road_km(line).or_else(|| split_hungarian_milestone(line))
+}
+
+/// Words for a kilometre after its number in Hungarian lines,
+/// lowercase, without a trailing dot: `km` and `kmsz`
+/// (*kilométerszelvény*, the kilometre post).
+pub(super) const HUNGARIAN_KM_WORDS: &[&str] = &["km", "kmsz"];
+
+/// The side of the road, in Hungarian lines after the kilometre:
+/// `bal` (left) and `jobb` (right), as in `M6 autópálya 166.km, bal`.
+/// OSM has no key for it, so it only counts as understood.
+pub(super) const HUNGARIAN_SIDE_WORDS: &[&str] = &["bal", "jobb"];
+
+/// Last words of a Hungarian road, folded as [match_key] folds them:
+/// `út` (road), `főút` (main road), `autópálya` (motorway), `autóút`
+/// (expressway), `körgyűrű` (ring road), `elkerülő` (bypass).
+///
+/// [match_key]: crate::matchers::street::match_key
+const HUNGARIAN_ROAD_WORDS: &[&str] = &[
+    "ut",
+    "utja",
+    "fout",
+    "autopalya",
+    "autout",
+    "korgyuru",
+    "elkerulo",
+];
+
+/// The road and the kilometre of a Hungarian line, which puts the
+/// number before `km`, with both as written: `11-es út` and `17` for
+/// `11-es út 17. km`, `M1 autópálya` and `93` for `M1 autópálya 93.
+/// kmsz`, `M6 autópálya` and `166` for `M6 autópálya 166.km hrsz:
+/// 120/118, bal`. A carriageway in Roman numerals between the road and
+/// the number is left out: `M7 autópálya` for `M7 autópálya I. 83 km`.
+/// The road must end with one of [HUNGARIAN_ROAD_WORDS], or be a
+/// motorway's number (`M0`). `None` otherwise.
+pub(crate) fn split_hungarian_milestone(line: &str) -> Option<(&str, &str)> {
+    let words: Vec<(usize, &str)> = super::text::words_at(line).collect();
+    for (i, &(at, word)) in words.iter().enumerate() {
+        let lower = word.trim_end_matches(['.', ',']).to_lowercase();
+        // `17km`, `166.km`: the number glued to its word.
+        let digits = lower.bytes().take_while(u8::is_ascii_digit).count();
+        let (number_at, number) = if digits > 0
+            && HUNGARIAN_KM_WORDS.contains(&lower[digits..].trim_start_matches('.'))
+        {
+            (at, &line[at..at + digits])
+        } else if HUNGARIAN_KM_WORDS.contains(&lower.as_str()) && i > 0 {
+            let (prev_at, prev) = words[i - 1];
+            let n = prev.trim_end_matches('.');
+            if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
+                continue;
+            }
+            (prev_at, &line[prev_at..prev_at + n.len()])
+        } else {
+            continue;
+        };
+        let mut road = line[..number_at].trim_end_matches(|c: char| c.is_whitespace() || is_sep(c));
+        // `M7 autópálya I.`: the carriageway.
+        if let Some((head, last)) = road.rsplit_once(' ')
+            && roman(last.trim_end_matches('.')).is_some()
+            && last.chars().all(|c| c == '.' || c.is_ascii_uppercase())
+        {
+            road = head.trim_end();
+        }
+        let road = road.rsplit(',').next().unwrap_or(road).trim();
+        let last = crate::matchers::street::match_key(road.split_whitespace().last()?);
+        let motorway = road.len() >= 2
+            && road.starts_with(['M', 'm'])
+            && road[1..].bytes().all(|b| b.is_ascii_digit());
+        if motorway || HUNGARIAN_ROAD_WORDS.contains(&last.as_str()) {
+            return Some((road, number));
+        }
+    }
+    None
+}
+
+/// The number of a Hungarian main road as OSM's `ref` has it, from the
+/// ways lines write it: `11` for `11-es út`, `8-as főút` or `11. sz.
+/// főút`, `4` for `4.sz. fkl. út`. `None` for a road without such a
+/// number in front, as `M1 autópálya`, whose `ref` [ref_keys] finds.
+pub(crate) fn hungarian_road_ref(road: &str) -> Option<String> {
+    let digits = road.bytes().take_while(u8::is_ascii_digit).count();
+    if digits == 0 || digits > 3 {
+        return None;
+    }
+    let rest = road[digits..].to_lowercase();
+    // `-es`, `-as`, `-os`, `-ös`, `-ős`, `-s` (`1-es`, `8-as`, `6-os`,
+    // `2-es`, `7-es`), or the ordinal dot (`11.`, `4.sz.`).
+    let suffixed = rest
+        .strip_prefix('-')
+        .and_then(|r| r.split_whitespace().next())
+        .is_some_and(|s| matches!(s, "es" | "as" | "os" | "ös" | "ős" | "s" | "ik"));
+    let ordinal = rest.starts_with('.') || rest.starts_with(" sz");
+    (suffixed || ordinal).then(|| road[..digits].trim_start_matches('0').to_string())
 }
 
 fn split_road_km(line: &str) -> Option<(&str, &str)> {
@@ -1286,6 +1379,35 @@ mod tests {
         assert_eq!(greek_km_number("23,1 χλμ."), Some("23,1"));
         assert_eq!(greek_km_number("15km Marathonos"), None);
         assert_eq!(greek_km_number("12"), None);
+    }
+
+    #[test]
+    fn hungarian_milestones() {
+        let s = split_milestone;
+        assert_eq!(s("11-es út 17. km"), Some(("11-es út", "17")));
+        assert_eq!(s("M1 autópálya 93. kmsz"), Some(("M1 autópálya", "93")));
+        assert_eq!(s("M7 autópálya I. 83 km"), Some(("M7 autópálya", "83")));
+        assert_eq!(
+            s("M6 autópálya 166.km hrsz: 120/118, bal"),
+            Some(("M6 autópálya", "166"))
+        );
+        assert_eq!(s("M0 körgyűrű 6 km"), Some(("M0 körgyűrű", "6")));
+        assert_eq!(s("Pécs, 6-os főút 12 km"), Some(("6-os főút", "12")));
+        assert_eq!(s("M0 12 km"), Some(("M0", "12")));
+        // Not a road, or no number before `km`.
+        assert_eq!(s("Fő utca 5 km"), None);
+        assert_eq!(s("11-es út km"), None);
+    }
+
+    #[test]
+    fn hungarian_road_refs() {
+        assert_eq!(hungarian_road_ref("11-es út").as_deref(), Some("11"));
+        assert_eq!(hungarian_road_ref("8-as főút").as_deref(), Some("8"));
+        assert_eq!(hungarian_road_ref("6-os főút").as_deref(), Some("6"));
+        assert_eq!(hungarian_road_ref("4.sz. fkl. út").as_deref(), Some("4"));
+        assert_eq!(hungarian_road_ref("26. sz. főút").as_deref(), Some("26"));
+        assert_eq!(hungarian_road_ref("M1 autópálya"), None);
+        assert_eq!(hungarian_road_ref("Budaörsi út"), None);
     }
 
     #[test]

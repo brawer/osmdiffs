@@ -47,10 +47,16 @@ impl<'a> Streets<'a> {
                 key
             }
         };
-        let wanted_refs: Vec<String> = ref_keys(road)
+        let mut wanted_refs: Vec<String> = ref_keys(road)
             .into_iter()
             .map(|k| if portugal { portuguese_ref_key(&k) } else { k })
             .collect();
+        // `11` for `11-es út`, Hungary's main road 11.
+        if is_hungary(atp)
+            && let Some(number) = hungarian_road_ref(road)
+        {
+            wanted_refs.push(number);
+        }
         let mut by_name: Option<&str> = None;
         let mut by_ref: HashMap<&str, usize> = HashMap::new();
         // How often each street goes by each spelling of the ref.
@@ -239,6 +245,49 @@ mod tests {
         let c = &streets.counts;
         assert_eq!(c.milestone.load(Ordering::Relaxed), 1);
         assert_eq!(c.milestone_osm_other_street.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn test_hungarian_milestone() {
+        let dir = tempfile::tempdir().unwrap();
+        // Near Szentendre, on main road 11 and motorway M0.
+        let (lat, lng) = (47.66, 19.07);
+        let streets = Streets::new(
+            Some(table(
+                dir.path(),
+                &[
+                    (lat, lng, "11", "11"),
+                    (lat, lng, "Dunakanyar körút", "Dunakanyar körút"),
+                    (lat, lng, "Dunakanyar körút", "11"),
+                    (lat, lng, "M0", "M0"),
+                ],
+            )),
+            None,
+        );
+        let lookup = |line: &str, country: &str| {
+            streets.lookup(&place(
+                lat,
+                lng,
+                &[("addr:country", country), ("addr:street_address", line)],
+            ))
+        };
+        let found_ref = |street: &str, street_ref: &str, km: &str| {
+            tags(&[
+                ("addr:milestone", km),
+                ("addr:street", street),
+                ("addr:street:ref", street_ref),
+            ])
+        };
+        assert_eq!(
+            lookup("11-es út 17. km", "HU"),
+            found_ref("Dunakanyar körút", "11", "17")
+        );
+        assert_eq!(
+            lookup("M0 körgyűrű 6 km", "HU"),
+            tags(&[("addr:milestone", "6"), ("addr:street", "M0")])
+        );
+        // A bare number is a road's `ref` only in Hungary.
+        assert_eq!(lookup("11-es út 17. km", "AT"), Lookup::NoStreet);
     }
 
     #[test]
