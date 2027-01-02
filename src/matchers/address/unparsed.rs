@@ -55,6 +55,8 @@ fn is_syntax_word(word: &str) -> bool {
         let lists: &[&[&str]] = &[
             super::nonumber::NO_NUMBER_WORDS,
             super::milestone::KM_WORDS,
+            super::milestone::HUNGARIAN_KM_WORDS,
+            super::milestone::HUNGARIAN_SIDE_WORDS,
             super::milestone::CYRILLIC_KM_WORDS,
             super::milestone::CYRILLIC_ROAD_WORDS,
             super::milestone::CORNER_WORDS,

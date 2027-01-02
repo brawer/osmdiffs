@@ -3231,11 +3231,29 @@ and counted as `hungarian_street_only`
 ([#1426](https://github.com/brawer/osmdiffs/issues/1426)). Not yet
 measured on an extract.
 
+Roads and kilometres (`11-es út 17. km`, `M1 autópálya 93. kmsz`,
+`M6 autópálya 166.km hrsz: 120/118, bal`, about 225 lines) give
+`addr:street` and `addr:milestone`, as elsewhere in Europe
+([Roads and kilometres](#roads-and-kilometres)). Hungarian lines put
+the number before `km` or `kmsz` (*kilométerszelvény*), which the
+general rule doesn't read, so `split_hungarian_milestone` takes a
+number before either word, after a road that ends with `út`, `főút`,
+`autópálya`, `autóút`, `körgyűrű` or `elkerülő`, or that is a
+motorway's number (`M0`). A main road's number with its suffix or
+ordinal dot (`11-es`, `8-as`, `26. sz.`) is matched against OSM's
+`ref`, which is a bare number in Hungary (`ref=11`); a motorway's
+(`M1`) already was. `bal` and `jobb`, the side of the road, count as
+understood. Whether OSM Hungary's own addresses along roads use
+`addr:milestone` is not yet checked
+([#1426](https://github.com/brawer/osmdiffs/issues/1426)).
+
 ### Not yet handled
 
-- Roads and kilometres (`11-es út 17. km`, `M1 autópálya 93. kmsz`,
-  `M7 autópálya I. 83 km`) and numbered main roads (`4.sz. fkl. út`,
-  `26. sz. főút`), which have no house number.
+- Numbered main roads without a kilometre (`4.sz. fkl. út`, `26. sz.
+  főút`, `8-as főút`), which have no house number. These could give
+  `addr:street` from the road's `ref`, as the kilometres below do.
+- The carriageway before a kilometre (`I.` in `M7 autópálya I. 83 km`)
+  and a parcel after it (`hrsz: 120/118`) stay unparsed.
 - English lines with the number first, from shopping centres (`Duna
   Pláza, 178 Váci St.`, `Corvin, 47-53 Futó St.`), and a mangled `ú`
   (`Kvassay Jenöüt 3`, `Halasiüt 1`).

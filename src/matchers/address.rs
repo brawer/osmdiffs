@@ -34,7 +34,8 @@ mod unparsed;
 pub(crate) use corner::{Crossing, split_two_streets};
 pub(crate) use host::host_before_street;
 pub(crate) use milestone::{
-    greek_km_number, ref_key, ref_keys, road_names, split_greek_milestone, tidy_milestone,
+    greek_km_number, hungarian_road_ref, ref_key, ref_keys, road_names, split_greek_milestone,
+    tidy_milestone,
 };
 pub(crate) use nonumber::{NoNumber, split_no_number};
 pub(crate) use split::{SplitAddress, is_dotted_letter, split_street_address};
