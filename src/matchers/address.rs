@@ -34,7 +34,8 @@ mod unparsed;
 pub(crate) use corner::{Crossing, split_two_streets};
 pub(crate) use host::host_before_street;
 pub(crate) use milestone::{
-    greek_km_number, ref_key, ref_keys, road_names, split_greek_milestone, tidy_milestone,
+    greek_km_number, hungarian_road_ref, ref_key, ref_keys, road_names, split_greek_milestone,
+    tidy_milestone,
 };
 pub(crate) use nonumber::{NoNumber, split_no_number};
 pub(crate) use split::{SplitAddress, is_dotted_letter, split_street_address};
@@ -122,7 +123,10 @@ pub(crate) use french::{
     without_particles, without_street_type,
 };
 pub(crate) use georgian::{
-    georgian_house_number, georgian_key, georgian_streets, same_georgian_street,
+    georgian_house_number, georgian_key, georgian_streets, georgian_village, is_georgian_street,
+    microdistrict_building as georgian_microdistrict_building,
+    microdistrict_key as georgian_microdistrict_key, names_district as names_georgian_district,
+    same_georgian_street, same_microdistrict as same_georgian_microdistrict,
 };
 pub(crate) use german::{austrian_door, austrian_doors, compound_key, street_number_head};
 pub(crate) use greek::{

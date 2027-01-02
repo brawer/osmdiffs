@@ -165,14 +165,16 @@ use crate::matchers::address::{
     SplitAddress, TailKind, Unit, after_short_postcode, austrian_door, austrian_doors, bare_name,
     bare_units, block_number, buildings, canadian_unit_civic, compound_key, directions,
     district_start, estate_key, explicit_numbers, floors, floors_with, georgian_house_number,
-    georgian_key, georgian_streets, greek_key, greek_km_number, greek_road_key, greek_road_within,
+    georgian_key, georgian_microdistrict_building, georgian_microdistrict_key, georgian_streets,
+    georgian_village, greek_key, greek_km_number, greek_road_key, greek_road_within,
     greek_street_parts, greek_street_within, hash_units, highway, host_before_street,
-    icelandic_dative, icelandic_street_part, is_town_centre, japanese_key, later_streets,
-    letter_before_street, loose_key, malay_splits, mend_turkish_street, microdistrict_key,
-    named_floors, neighbourhood_base, neighbourhood_key, number_after_km,
-    number_after_street_number, number_and_street, numbered, numbered_road, only_directions,
-    osm_house_number, osm_postcode, osm_unit, portuguese_numbered_road, portuguese_ref_key,
-    postcodes, ref_key, ref_keys, road_names, same_french_street, same_georgian_street,
+    hungarian_road_ref, icelandic_dative, icelandic_street_part, is_georgian_street,
+    is_town_centre, japanese_key, later_streets, letter_before_street, loose_key, malay_splits,
+    mend_turkish_street, microdistrict_key, named_floors, names_georgian_district,
+    neighbourhood_base, neighbourhood_key, number_after_km, number_after_street_number,
+    number_and_street, numbered, numbered_road, only_directions, osm_house_number, osm_postcode,
+    osm_unit, portuguese_numbered_road, portuguese_ref_key, postcodes, ref_key, ref_keys,
+    road_names, same_french_street, same_georgian_microdistrict, same_georgian_street,
     same_greek_road, same_greek_street, same_malay_street, same_microdistrict, second_number,
     several_numbers, short_numbers, split_greek_line, split_greek_milestone, split_no_number,
     split_portuguese, split_street_address, split_two_streets, street_base, street_before_tail,
@@ -729,6 +731,14 @@ pub(super) struct Counts {
     /// რუსთაველის ქ. 28` or `ილია ჭავჭავაძის N43`; see
     /// [Streets::lookup_georgian].
     georgian_line: AtomicU64,
+    /// Lines in Georgia without a street whose village was found, as
+    /// in `ბოლნისის რაიონი, სოფელი კაზრეთი`; see
+    /// [Streets::lookup_georgian_village].
+    georgian_village: AtomicU64,
+    /// Lines in Georgia whose microdistrict or quarter was found, as
+    /// in `გლდანი, IV მ/რ, კორპუსი #99`; see
+    /// [Streets::lookup_georgian_microdistrict].
+    georgian_microdistrict: AtomicU64,
     /// Streets found in Georgia with the type shortened or left out,
     /// the first name left out or shortened, or in another case, as in
     /// `რუსთაველის ქ.` for `შოთა რუსთაველის ქუჩა`; see
@@ -3031,6 +3041,8 @@ impl<'a> Streets<'a> {
             danish_post_town = get(&c.danish_post_town),
             icelandic_dative = get(&c.icelandic_dative),
             georgian_line = get(&c.georgian_line),
+            georgian_village = get(&c.georgian_village),
+            georgian_microdistrict = get(&c.georgian_microdistrict),
             georgian_street = get(&c.georgian_street),
             israeli_street = get(&c.israeli_street),
             latvian_street = get(&c.latvian_street),

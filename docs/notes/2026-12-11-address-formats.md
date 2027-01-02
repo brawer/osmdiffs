@@ -3231,11 +3231,29 @@ and counted as `hungarian_street_only`
 ([#1426](https://github.com/brawer/osmdiffs/issues/1426)). Not yet
 measured on an extract.
 
+Roads and kilometres (`11-es út 17. km`, `M1 autópálya 93. kmsz`,
+`M6 autópálya 166.km hrsz: 120/118, bal`, about 225 lines) give
+`addr:street` and `addr:milestone`, as elsewhere in Europe
+([Roads and kilometres](#roads-and-kilometres)). Hungarian lines put
+the number before `km` or `kmsz` (*kilométerszelvény*), which the
+general rule doesn't read, so `split_hungarian_milestone` takes a
+number before either word, after a road that ends with `út`, `főút`,
+`autópálya`, `autóút`, `körgyűrű` or `elkerülő`, or that is a
+motorway's number (`M0`). A main road's number with its suffix or
+ordinal dot (`11-es`, `8-as`, `26. sz.`) is matched against OSM's
+`ref`, which is a bare number in Hungary (`ref=11`); a motorway's
+(`M1`) already was. `bal` and `jobb`, the side of the road, count as
+understood. Whether OSM Hungary's own addresses along roads use
+`addr:milestone` is not yet checked
+([#1426](https://github.com/brawer/osmdiffs/issues/1426)).
+
 ### Not yet handled
 
-- Roads and kilometres (`11-es út 17. km`, `M1 autópálya 93. kmsz`,
-  `M7 autópálya I. 83 km`) and numbered main roads (`4.sz. fkl. út`,
-  `26. sz. főút`), which have no house number.
+- Numbered main roads without a kilometre (`4.sz. fkl. út`, `26. sz.
+  főút`, `8-as főút`), which have no house number. These could give
+  `addr:street` from the road's `ref`, as the kilometres below do.
+- The carriageway before a kilometre (`I.` in `M7 autópálya I. 83 km`)
+  and a parcel after it (`hrsz: 120/118`) stay unparsed.
 - English lines with the number first, from shopping centres (`Duna
   Pláza, 178 Váci St.`, `Corvin, 47-53 Futó St.`), and a mangled `ú`
   (`Kvassay Jenöüt 3`, `Halasiüt 1`).
@@ -6524,14 +6542,80 @@ By spider, parsed fully: Bank of Georgia 12% → 58%, Liberty Bank
 20% → 42%, Gulf 1% → 37%, Wissol 12% → 46%, Rompetrol 6% → 28%,
 Georgian Post 3% → 65%, Wildberries 38% → 56%, Lukoil 20% → 32%.
 
+### Villages and microdistricts (#1452)
+
+After the rules above, 980 of the 2,054 lines still gave no address:
+182 name a village (`ზესტაფონის რაიონი, სოფელი შროშა`), 52 a
+microdistrict or quarter (`გლდანი, IV მ/რ, კორპუსი #99`), 50 a
+kilometre of a road, 49 say "near" something, 44 are metro stations,
+and most of the others name a mall or a place without an address.
+
+In the Georgia extract of 1 January 2027, 346 addresses give the name
+of a village's place node as `addr:place`, mostly without a house
+number; others give the village as `addr:city`. In Tbilisi and Rustavi,
+the blocks of the Soviet microdistricts are numbered within them, and
+most of the 1,940 addresses with `addr:place` and no `addr:street` give
+the microdistrict or quarter and the block's number:
+`addr:place=გლდანის მე-7 მიკრო რაიონი`, `addr:housenumber=18`, or
+`დიღმის მასივი, III კვარტალი`, `ვარკეთილი-3 II მიკრო რაიონი`, `მე-17
+მიკრორაიონი`. The spellings vary (`გლდანის მე-4 მიკრო რაიონი`,
+`გლდანი IV მ/რ`, `გლდანის IV მ/რ`), and many microdistricts, such as
+Mukhiani, Temka and Nutsubidze, have no such addresses yet.
+
+The rules, in `georgian.rs` and `conflate`, for places in Georgia, when
+no street of the line is found:
+
+- **Microdistricts and quarters.** The line's microdistrict (`მ/რ`,
+  `მკრ.`, `მიკრორაიონი`, `მიკრო რაიონი`, `Microdistrict`) and quarter
+  (`კვ.`, `კვარტალი`, `kvartali`) are read with their numbers, the
+  ordinal just before the word (`IV`, `მე-4`, `1-ლი`, `4-ე`, `3`,
+  `IIIა`), or else a Roman or Georgian one just after it (`მ/რ I`).
+  OSM's `addr:place` nearby, from the neighbourhood-name index, must
+  have the same numbers, and each of its other words, such as the
+  district, must be in the line, by its first four letters
+  (`ვაზისუბნის` and `ვაზისუბანი`). Of several spellings, the one in the
+  most cells wins. The block's number, after `კორპუსი` or `კორპ.`, or
+  alone at the end, is `addr:housenumber`, unless the line says the
+  place is only near it (`მიმდებარედ`, `403-ის მიმდებარედ`) or the
+  number is a plot's (`ნაკვეთი 14/430`).
+- **Villages.** In a line without a house number, a part with
+  `სოფელი`, `სოფ.` or `სოფელ` (village), `დაბა` (small town),
+  `დასახლება` (settlement), or the Russian `с.` or `село`, names a
+  village; so does a part that ends with `დასახლება`, as OSM's own
+  addresses spell some (`აეროპორტის დასახლება`). It is looked up
+  without the word, then with it, among OSM's `addr:place` nearby and
+  the place nodes within about 2 km, and then among the areas around
+  the feature; just one may fit, and the address is `addr:place` as
+  OSM spells it. The areas come last, since they give the name in the
+  line's language (`Мисакциели` for `მისაქციელი`). Not if another part
+  names a street without a number (`დაბა ასპინძა, ქუჩა ვარძია`), which
+  the village alone would leave out. The parts of the district or
+  municipality (`ზესტაფონის რაიონი`, `რაიონი ხონი`) count as understood.
+
+Measured as above, on the same extracts, against `main` (b80d5b5):
+
+| | main | change |
+|---|---:|---:|
+| parsed fully | 49.4% | 56.3% |
+| parsed partly | 2.9% | 4.1% |
+| not parsed | 47.7% | 39.6% |
+
+151 lines now give a village, mostly from Liberty Bank (87), Gulf (30),
+Bank of Georgia and Wissol; 15 of them keep a part we don't parse, such
+as a customs post (`საბაჟო გამშვები პუნქტი`). 16 give a microdistrict,
+7 of them with the block's number. Of the 714 lines with an OSM
+address nearby, none that `main` got right changed, and the 4
+microdistrict lines among them have OSM's place and number, if in
+another of its spellings in 2 of them (`გლდანი III მ/რ` for `გლდანის
+მე-3 მიკრო რაიონი`).
+
 ### Not yet handled
 
-- **Villages**: `სოფელი კაზრეთი`, `ზესტაფონის რაიონი, სოფელი შროშა`,
-  mostly from Liberty Bank and Gulf, without a number. They could
-  become `addr:place` where OSM's place node has the name.
-- **Microdistricts and blocks**: `გლდანი, IV მ/რ, კორპუსი #99`,
-  `ვაზისუბნის 3 მ/რ, 2 კვ, კორპ #16`, as OSM tags them in Tbilisi
-  (`ვარკეთილი-3 III მიკრო რაიონი`), like the Cyrillic microdistricts.
+- **Microdistricts that OSM has no addresses of**, as Mukhiani, Temka
+  and Nutsubidze, and English and Russian lines (`Tbilisi, Mukhiani I
+  kvartalshi 2`, `Тбилиси, 3-Й Квартал 11`), whose district OSM's
+  Georgian names don't share. A number after the full word
+  (`კვარტალი 5`) isn't read, since it may be the block's.
 - **Kilometres**: `აღმაშენებლის ხეივანი მე-14 კმ`, `რუსთავი, წითელი
   ხიდის გზატკეცილი 20 კმ.`, for `addr:milestone`.
 - **Russian genitives and translations**: `ул. В. Староселски`,
