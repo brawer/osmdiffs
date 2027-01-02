@@ -86,6 +86,7 @@ mod indian;
 mod iranian;
 mod irish;
 mod israeli;
+mod italian;
 mod japanese;
 mod korean;
 mod latvian;
@@ -146,6 +147,9 @@ pub(crate) use iranian::{
 pub(crate) use irish::{IrishSplit, irish_splits};
 pub(crate) use israeli::{
     IsraeliFit, IsraeliSplit, israeli_house_number, israeli_street, israeli_street_part,
+};
+pub(crate) use italian::{
+    italian_street_number_head, italian_street_without_number, same_italian_street,
 };
 pub(crate) use japanese::{district_start, explicit_numbers, japanese_key, short_numbers};
 pub(crate) use korean::{has_hangul, korean_addresses};

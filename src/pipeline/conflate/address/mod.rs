@@ -214,6 +214,9 @@ use crate::matchers::address::{
 };
 use crate::matchers::address::{has_arabic, iranian_address, iranian_street_distance};
 use crate::matchers::address::{has_hangul, korean_addresses};
+use crate::matchers::address::{
+    italian_street_number_head, italian_street_without_number, same_italian_street,
+};
 use crate::matchers::street::{
     StreetWords, has_shortened_words, is_unspaced, match_key, name_words,
     same_but_trailing_direction, same_shortened_street, same_words, street_key,
@@ -246,6 +249,7 @@ mod indian;
 mod iranian;
 mod irish;
 mod israeli;
+mod italian;
 mod japanese;
 mod korean;
 mod latvian;
@@ -772,6 +776,17 @@ pub(super) struct Counts {
     /// 240`, `Stacijas Street 13B` or `Kr. Barona iela 4`; see
     /// [same_latvian_street].
     latvian_street: AtomicU64,
+    /// Streets found in Italy with first names, titles or particles
+    /// left out or added, as in `Via Garibaldi 193` for `Via Giuseppe
+    /// Garibaldi`; see [same_italian_street].
+    italian_street: AtomicU64,
+    /// Found in Italy as a street without a house number, as in `Via
+    /// dei Musicisti`; see [italian_street_without_number].
+    italian_no_number: AtomicU64,
+    /// Found in Italy from a street and house number with more text
+    /// after them, as in `Via Ginori 77 Roma`; see
+    /// [italian_street_number_head].
+    italian_head: AtomicU64,
     /// Found outside Czechia and Slovakia with initials or words cut
     /// short; see [Streets::find_shortened_street].
     shortened: AtomicU64,
@@ -1906,6 +1921,12 @@ impl<'a> Streets<'a> {
                 if let Some(found) = self.lookup_german_head(atp, one_line(atp), used) {
                     return (found, one_line(atp), Vec::new());
                 }
+                // `Via Ginori 77 Roma`, `Via dei Musicisti`
+                if let Some(line) = one_line(atp)
+                    && let Some(found) = self.lookup_italian_rest(atp, line, used)
+                {
+                    return (found, Some(line), Vec::new());
+                }
                 // `Luikersteenweg 151/bus 27`, `Rijksweg A2 75`
                 if let Some(found) = self.lookup_benelux(atp, one_line(atp), used) {
                     return (found, one_line(atp), Vec::new());
@@ -2038,6 +2059,14 @@ impl<'a> Streets<'a> {
         if !matches!(lookup, Lookup::Found(_)) {
             used.clear();
             if let Some(found) = self.lookup_german_head(atp, line, used) {
+                lookup = found;
+            }
+        }
+        // `Via Roma 33 Azzano San Paolo`, which the general rules read
+        // as the street `Via Roma 33 Azzano San` and the number `Paolo`.
+        if let (Lookup::NoStreet | Lookup::Unsplit, Some(line)) = (&lookup, line) {
+            used.clear();
+            if let Some(found) = self.lookup_italian_rest(atp, line, used) {
                 lookup = found;
             }
         }
@@ -2760,6 +2789,11 @@ impl<'a> Streets<'a> {
             Err(Lookup::NoStreet) => {}
             found => return found,
         }
+        // Not ambiguous, so that [Self::find_shortened_street] still
+        // runs for `VIA L.GIUNTINI`.
+        if let Ok(name) = self.find_italian(atp, street) {
+            return Ok(name);
+        }
         match self.find_israeli(atp, street) {
             Err(Lookup::NoStreet) => {}
             found => return found,
@@ -3108,6 +3142,9 @@ impl<'a> Streets<'a> {
             georgian_street = get(&c.georgian_street),
             israeli_street = get(&c.israeli_street),
             latvian_street = get(&c.latvian_street),
+            italian_street = get(&c.italian_street),
+            italian_no_number = get(&c.italian_no_number),
+            italian_head = get(&c.italian_head),
             shortened = get(&c.shortened),
             czech_other_number = get(&c.czech_other_number),
             czech_number_ambiguous = get(&c.czech_number_ambiguous),
@@ -3602,6 +3639,13 @@ fn greek_rules(atp: &Place) -> bool {
 /// else by its location.
 fn in_brazil_or_portugal(atp: &Place) -> bool {
     in_country(atp, "BR") || in_country(atp, "PT")
+}
+
+/// Whether `atp` is in Italy, San Marino or Vatican City, which write
+/// their addresses alike: by its `addr:country`, or else by where it
+/// lies.
+fn in_italy(atp: &Place) -> bool {
+    ["IT", "SM", "VA"].iter().any(|code| in_country(atp, code))
 }
 
 /// Whether `atp` is in Latvia, by `addr:country` or by its location.

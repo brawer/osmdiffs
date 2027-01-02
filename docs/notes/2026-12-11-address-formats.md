@@ -7570,3 +7570,126 @@ village with another name (`Tantum` for `Otuam`).
   `addr:ghanapostgps`, or be dropped as understood.
 - **Landmarks and malls** (`Jabi Lake Mall`, `Tetteh Quarshie
   Interchange`, `By Union Bank Junction`) stay unparsed, as in India.
+
+## Italy
+
+### The format
+
+AllThePlaces gave 105,295 one-line addresses in Italy in run
+2026-12-26-13-32-33 (rows of `conflated.parquet` whose
+`address.context` is Italy). On `main`, 53.9% of them got a street and
+48.5% a house number. Italian addresses are regular, type first:
+`Via Roma, 102`, `PIAZZA DELLA VITTORIA, 83/A`, `C.so Garibaldi 68`.
+OSM Italy names streets as their signs do, with first names and
+titles in full: `Via Giuseppe Garibaldi`, `Via Camillo Benso Conte di
+Cavour`, `Via Papa Giovanni XXIII`, `Via Don Giovanni Minzoni`. We
+compared each line whose street wasn't found with the names of OSM's
+roads and addresses within about 1 km, and sorted the misses:
+
+- **First names and titles left out**, as people say the name:
+  `VIA GARIBALDI, 193` for `Via Giuseppe Garibaldi`, `Via Crispi, 43`
+  for `Via Francesco Crispi`, `VIA GIOVANNI XXIII` for `Via Papa
+  Giovanni XXIII`, `VIA D. ROOSEVELT` for `Via Franklin Delano
+  Roosevelt`. 9,300 of the 24,000 split lines whose street wasn't
+  found have a street nearby that OSM names so.
+- **First names that OSM leaves out**, or a name surname first, as
+  banks write some: `VIA ALCESTE COLITTA` for `Via Colitta`, `VIA
+  LOMBROSO CESARE` for `Via Cesare Lombroso`. 3,000 and 200.
+- **Articles and prepositions left out or added**: `Viale Resistenza`
+  for `Viale della Resistenza`, `Piazza Mercato` for `Piazza del
+  Mercato`, `Via di Prato` for `Via Prato`. Part of 2,700 lines that
+  share words with a street nearby; the others mostly give another
+  type (`Viale Stazione` for `Via Stazione`), which we leave alone.
+- **The street without a house number**: `Via dei Musicisti`,
+  `PIAZZA DUOMO`, `Loc. Pancole`, `Via delle Serre, Centro Commerciale
+  Le Vele`, from `piattaforma_unica_nazionale_it`, `chargepoint`,
+  `maes_dkv`, `ip_it_sm` and `q8_italia`. About 10,000 of the 19,800
+  lines that didn't split start with a street type and have no digit.
+- **The town after the number**, as Monte dei Paschi (`mps_it`)
+  writes it: `Via Ginori 77 Roma`, `Viale Margherita 30/32 Laureana Di
+  Borrello`. 1,300 lines.
+
+### The rule
+
+In `italian.rs` and `conflate`, in Italy, San Marino and the Vatican
+(by `addr:country`, or else by location):
+
+- A street that isn't found as written is compared with the nearby
+  OSM streets by [same_italian_street], after
+  [Streets::find_shortened_street] has had its go (so `VIA ANT.
+  CONSOLARE CAMPANA` stays `Via Antica Consolare Campana`). Both must
+  start with the same type, which may be a short form (`P.zza`,
+  `V.le`, `C.so`, `C.da`, `Loc.`, `Fraz.`). Articles and prepositions
+  (`di`, `della`, `dei`, `d'`, ...) don't count, nor does `S.` against
+  `San`, `Santo` or `Santa`. OSM's name may have up to three first
+  names or titles more, anywhere before the last word, which must be
+  the same; the line may give them as initials. The words left out
+  must not be ones that make another street of it: `Nuova`, `Vecchia`,
+  `Porta`, `Ponte`, `San`, `Madonna`, `Provinciale`, a street type,
+  `e` (two streets, as in `Via Milano e Don Antonio Villoresi`) or a
+  word with a digit. Only if just one street nearby fits.
+- Then, if none does, the line's name may have up to three first names
+  more than OSM's (`VIA ALCESTE COLITTA` for `Via Colitta`), give a
+  name of two words surname first, or have no type at all. Not if the
+  line gives an initial (`VIA G. GARIBALDI`), which names a first name
+  that OSM should have too.
+- A line that doesn't split, or whose street isn't found, is tried as
+  a street and house number with more text after them and no comma
+  between ([italian_street_number_head]), the street starting with a
+  type; the text after stays unparsed. Else, if the line has no digit
+  up to its first comma and starts there with a street type and a
+  name, of two to seven words and without `angolo`, `c/o`, ` - ` or a
+  slash, as a street alone ([italian_street_without_number]): the
+  address gets `addr:street` and no house number.
+
+### How we measured
+
+Pipeline runs of `main` (344f8eb) and of the change, on the
+openstreetmap.fr extract of Italy of 1 January 2027 (Geofabrik was not
+reachable from our sandbox) and the AllThePlaces features of run
+2026-12-26-13-32-33 in a box around Italy. Rows count for Italy by
+`address.context`. Each row whose address changed was compared with
+the OSM feature it matched, where that feature has an `addr:street`.
+Scripts: `address-italy/` in the project files.
+
+### Results
+
+| | main | change |
+|---|---:|---:|
+| one-line addresses | 105,295 | 105,295 |
+| with a street | 53.9% | 72.0% |
+| with a house number | 48.5% | 58.8% |
+| parsed fully | 50.2% | 65.4% |
+| parsed partly | 3.7% | 6.6% |
+| not parsed | 46.1% | 28.0% |
+
+`conflate.address: street lookups` counts 11,340 streets found by
+[same_italian_street], 7,730 streets without a house number, and
+2,024 streets and numbers with the town after them. No address that
+`main` found is lost or changed; 19,023 are new. Where the matched
+OSM feature has an `addr:street`, it agrees with ours:
+
+| rule | new | matched OSM has a street | the same |
+|---|---:|---:|---:|
+| first names, titles, particles | 9,642 | 2,088 | 1,840 (88%) |
+| street without a house number | 8,103 | 1,526 | 1,267 (83%) |
+| town after the number | 1,278 | 264 | 224 (85%) |
+
+Most of the others are a shop matched to the building next door, on
+another street. A few are wrong: `VIA SAN LORENZO 60` became `Via dei
+Casali di San Lorenzo`, because `Casali` passes for a first name.
+
+### Not yet handled
+
+- **Another type**: `Viale Stazione` where OSM has `Via Stazione`,
+  `Corso XXV Aprile` for `Via XXV Aprile`, 2,700 lines together with
+  other near misses. The type often names another street nearby.
+- **No type**: `Nocchieto`, `Libica, 19`, `DELLA REPUBBLICA`, and
+  places that are a frazione without a street.
+- **Corners and malls before the street**: `VIA BROSETA, 64/B ANG. VIA
+  ZENDRINI`, `c/o C.C. I Gigli - Via S. Quirico 165`.
+- **Roads by their number alone**, without a kilometre: `S.S. 64
+  Porrettana`, `SP 66 Via Modena 24`.
+- **Lines whose street is too far** from the ATP point for the
+  lookup: 1,460 lines have a street of that very name within about
+  1 km, but not near enough.
