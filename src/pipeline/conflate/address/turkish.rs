@@ -4,6 +4,77 @@
 use super::*;
 
 impl<'a> Streets<'a> {
+    /// The OSM name of the one street near `atp` in Turkey that
+    /// `street` names with other spaces, or with another type, by
+    /// [turkish_street_key]. ATP and OSM often join or split a name
+    /// differently (`NENEHATUN CAD.` and `Nene Hatun Caddesi`,
+    /// `Reşitpaşa Cd.` and `Reşit Paşa Caddesi`), `sok_tr` breaks
+    /// words inside the name (`MUSTAFA KE RİMOĞLU CADDESİ`), and the
+    /// type may differ (`Girne Caddesi` for OSM's `Girne Bulvarı`).
+    ///
+    /// A street of the type as written comes first. Another type
+    /// counts only between `Cadde` and `Bulvar`, or `Karayolu` and
+    /// `Yolu`, for a name without a number, and only if no two streets
+    /// nearby have that name with different types. First among the
+    /// roads, then among OSM's addresses.
+    pub(super) fn find_turkish(&self, atp: &Place, street: &str) -> Result<&'a str, Lookup> {
+        if !in_country(atp, "TR") {
+            return Err(Lookup::NoStreet);
+        }
+        let Some((name, kind)) = turkish_street_key(street) else {
+            return Err(Lookup::NoStreet);
+        };
+        let cell = CellID(atp.s2_cell_id);
+        let key = |osm: &str| turkish_street_key(osm);
+        let alike = |a: &str, b: &str| key(a).is_some() && key(a) == key(b);
+        let tables = [self.table.as_ref(), self.addr_streets.as_ref()];
+        for table in tables.iter().flatten() {
+            let same = |osm: &str| key(osm).is_some_and(|(n, k)| n == name && k == kind);
+            match Self::find_in_by(table, cell, same, alike, self.addr_streets.as_ref()) {
+                Err(Lookup::NoStreet) => {}
+                found => {
+                    if found.is_ok() {
+                        self.counts.turkish_spacing.fetch_add(1, Ordering::Relaxed);
+                    }
+                    return found;
+                }
+            }
+        }
+        // Only among the types of main roads, and not for a numbered
+        // street: `816. Cadde` and `816. Sokak` are two streets, and so
+        // are `Hastane Sokak` and `Hastane Caddesi`, more often than
+        // not.
+        let other = |k: &str| match kind {
+            "cadde" => k == "bulvar",
+            "bulvar" => k == "cadde",
+            "karayolu" => k == "yolu",
+            _ => false,
+        };
+        if name.starts_with(|c: char| c.is_ascii_digit()) {
+            return Err(Lookup::NoStreet);
+        }
+        for table in tables.iter().flatten() {
+            // Any type, so that a `Kayseri Sokak` nearby makes
+            // `Kayseri Caddesi` ambiguous for `Kayseri Bulvarı`.
+            let same = |osm: &str| key(osm).is_some_and(|(n, _)| n == name);
+            match Self::find_in_by(table, cell, same, alike, self.addr_streets.as_ref()) {
+                Err(Lookup::NoStreet) => {}
+                Ok(found) if !key(found).is_some_and(|(_, k)| other(k)) => {
+                    return Err(Lookup::NoStreet);
+                }
+                found => {
+                    if found.is_ok() {
+                        self.counts
+                            .turkish_other_type
+                            .fetch_add(1, Ordering::Relaxed);
+                    }
+                    return found;
+                }
+            }
+        }
+        Err(Lookup::NoStreet)
+    }
+
     /// The neighbourhood that the Turkish address `line` of `atp` names,
     /// spelled as OSM spells it around `atp`, or `None` if OSM doesn't
     /// know it there. OSM spells one neighbourhood in several ways,
@@ -182,6 +253,98 @@ mod tests {
         assert_eq!(get(&c.neighbourhood_unknown), 1);
         assert_eq!(get(&c.osm_same_neighbourhood), 1);
         assert_eq!(get(&c.osm_other_neighbourhood), 1);
+    }
+
+    #[test]
+    fn test_find_turkish() {
+        let dir = tempfile::tempdir().unwrap();
+        let (lat, lng) = (41.0255, 28.9744);
+        let streets = Streets::new(
+            Some(table(
+                dir.path(),
+                &[
+                    (lat, lng, "Nene Hatun Caddesi", "Nene Hatun Caddesi"),
+                    (lat, lng, "Girne Bulvarı", "Girne Bulvarı"),
+                    (lat, lng, "İstiklal Caddesi", "İstiklal Caddesi"),
+                    (lat, lng, "Hastane Caddesi", "Hastane Caddesi"),
+                    (lat, lng, "816. Sokak", "816. Sokak"),
+                    (lat, lng, "Atatürk Caddesi", "Atatürk Caddesi"),
+                    (lat, lng, "Atatürk Bulvarı", "Atatürk Bulvarı"),
+                    (lat, lng, "Kayseri Caddesi", "Kayseri Caddesi"),
+                    (lat, lng, "Kayseri Sokak", "Kayseri Sokak"),
+                    (lat, lng, "PTT Sokak", "PTT Sokak"),
+                    (lat, lng, "PTT Sokağı", "PTT Sokağı"),
+                ],
+            )),
+            None,
+        );
+        let street = |tags: &[(&str, &str)]| {
+            let mut tags = tags.to_vec();
+            tags.push(("addr:country", "TR"));
+            let p = place(lat, lng, &tags);
+            let address = streets.address(&p, None::<std::iter::Empty<(&str, &str)>>)?;
+            let get = |key: &str| {
+                address
+                    .tags
+                    .iter()
+                    .find(|(k, _)| k == key)
+                    .map(|(_, v)| v.clone())
+            };
+            Some((get("addr:street")?, get("addr:housenumber")))
+        };
+        let line = |line: &str| street(&[("addr:street_address", line)]).map(|(s, _)| s);
+        let found = |s: &str| Some(s.to_string());
+        // Other spaces, and a word that `sok_tr` broke.
+        assert_eq!(
+            line("Yayla Mah. NENEHATUN CAD. NO:63/A"),
+            found("Nene Hatun Caddesi")
+        );
+        assert_eq!(
+            line("Yayla Mah. NENE HA TUN CAD. NO:63"),
+            found("Nene Hatun Caddesi")
+        );
+        // `Cadde` and `Caddesi` are one type.
+        assert_eq!(
+            line("FIRAT MAHALLESİ İSTİKLAL CADDE No: 34 A"),
+            found("İstiklal Caddesi")
+        );
+        // `Caddesi` for `Bulvarı`, but not `Caddesi` for `Sokak`, a
+        // number, or a name that OSM has with two types.
+        assert_eq!(
+            line("Bahçelievler Mah. Girne Caddesi No: 170"),
+            found("Girne Bulvarı")
+        );
+        assert_eq!(line("Kiremitocağı Mah. Hastane Sok. No:1"), None);
+        assert_eq!(line("Cengizhan Mah. 816. Cadde No: 3"), None);
+        assert_eq!(line("Yeni Mah. Kayseri Bulvarı No: 3"), None);
+        assert_eq!(
+            line("Saray Mah. Atatürk Blv. No: 3"),
+            found("Atatürk Bulvarı")
+        );
+        // Both spellings nearby: the one as written.
+        assert_eq!(
+            line("Ahmetvefikpaşa Mah. PTT Sokak No: 1"),
+            found("PTT Sokak")
+        );
+        // The neighbourhood and street in `addr:street`, as
+        // `turk_telekom_tr` gives them, with a letter for a number.
+        assert_eq!(
+            street(&[
+                ("addr:street", "YILMAZ MAH. GİRNE CADDESİ"),
+                ("addr:housenumber", "A")
+            ]),
+            Some(("Girne Bulvarı".to_string(), None))
+        );
+        assert_eq!(
+            street(&[
+                ("addr:street", "YENİ MAH. İSTİKLAL CAD. TÜRK TELEKOM"),
+                ("addr:housenumber", "12")
+            ]),
+            Some(("İstiklal Caddesi".to_string(), Some("12".to_string())))
+        );
+        let c = &streets.counts;
+        assert_eq!(c.turkish_spacing.load(Ordering::Relaxed), 2);
+        assert_eq!(c.turkish_other_type.load(Ordering::Relaxed), 2);
     }
 
     #[test]

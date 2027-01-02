@@ -390,6 +390,55 @@ pub(crate) fn mend_turkish_street(street: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// A Turkish street name without its spaces and its type, and the
+/// type, for comparing an ATP street with the OSM streets nearby:
+/// `nenehatun` and `cadde` for `NENEHATUN CAD.`, `Nene Hatun Caddesi`
+/// and `MUSTAFA KE RİMOĞLU CADDESİ` alike, as `sok_tr` breaks words
+/// inside the name too. The type is the last of the name, in one form
+/// for all its spellings (`cadde` for `Cad.`, `Cd`, `Cadde` and
+/// `Caddesi`). A type before it stays in the name, so that `İpekyolu
+/// Cad.` is `İpek Yolu Caddesi`. Leading zeros of a numbered street
+/// are dropped (`09081.CADDE` for `9081. Cadde`). `None` for a name
+/// without a type, or only a type.
+pub(crate) fn turkish_street_key(name: &str) -> Option<(String, &'static str)> {
+    let words = words(name);
+    let types = street_types(name, &words);
+    let (i, t) = types
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(i, t)| Some((i, t.as_ref()?)))?;
+    if i == 0 || t.last + 1 != words.len() {
+        return None;
+    }
+    let kind = match t.kind.as_str() {
+        "bulvari" | "bulvar" | "bulv" | "bul" | "blv" => "bulvar",
+        "cadde" | "caddesi" | "cad" | "cd" => "cadde",
+        "sokagi" | "sokak" | "sok" | "sk" => "sokak",
+        "meydani" => "meydan",
+        "yolu" => "yolu",
+        "karayolu" => "karayolu",
+        "asfalti" => "asfalt",
+        "sosesi" => "sose",
+        "yokusu" => "yokus",
+        _ => return None,
+    };
+    // Numbers stay apart, so that `1202/6 Sokak` isn't `12026 Sokak`.
+    let mut key = String::new();
+    for w in &words[..i] {
+        let digit_first = w.folded.starts_with(|c: char| c.is_ascii_digit());
+        if digit_first && key.ends_with(|c: char| c.is_ascii_digit()) {
+            key.push('/');
+        }
+        key.push_str(&w.folded);
+    }
+    if key.bytes().all(|c| c.is_ascii_digit()) {
+        let digits = key.trim_start_matches('0');
+        key = if digits.is_empty() { "0" } else { digits }.to_string();
+    }
+    Some((key, kind))
+}
+
 /// At most this many words may come between a street and a `No:` sign
 /// for [number_after_building].
 const MAX_BUILDING_WORDS: usize = 8;
@@ -731,6 +780,32 @@ mod tests {
         );
         assert_eq!(n("Adnan Kahveci, Atakent Cd. No: 27A"), None);
         assert_eq!(n("Mah. Cad. No:5"), None);
+    }
+
+    #[test]
+    fn street_keys() {
+        let k = turkish_street_key;
+        let key = |name: &str, kind: &'static str| Some((name.to_string(), kind));
+        assert_eq!(k("NENEHATUN CAD."), key("nenehatun", "cadde"));
+        assert_eq!(k("Nene Hatun Caddesi"), key("nenehatun", "cadde"));
+        assert_eq!(
+            k("MUSTAFA KE RİMOĞLU CADDESİ"),
+            key("mustafakerimoglu", "cadde")
+        );
+        assert_eq!(k("BARBAROS CADDE Sİ"), key("barbaros", "cadde"));
+        assert_eq!(k("Reşit Paşa Cd"), key("resitpasa", "cadde"));
+        assert_eq!(k("İpekyolu Bul."), key("ipekyolu", "bulvar"));
+        assert_eq!(k("İpek Yolu Bulvarı"), key("ipekyolu", "bulvar"));
+        assert_eq!(k("Çeçen Sokağı"), key("cecen", "sokak"));
+        assert_eq!(k("09081.CADDE"), key("9081", "cadde"));
+        assert_eq!(k("9081. Cadde"), key("9081", "cadde"));
+        assert_eq!(k("1202/6 Sokak"), key("1202/6", "sokak"));
+        assert_eq!(k("12026 Sokak"), key("12026", "sokak"));
+        assert_eq!(k("Cumhuriyet Meydanı"), key("cumhuriyet", "meydan"));
+        // No type, only a type, or something after the type.
+        assert_eq!(k("Atatürk"), None);
+        assert_eq!(k("Caddesi"), None);
+        assert_eq!(k("Atatürk Cad. Burda AVM"), None);
     }
 
     #[test]

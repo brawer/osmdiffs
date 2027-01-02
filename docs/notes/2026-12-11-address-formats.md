@@ -385,6 +385,88 @@ file split differently, all Turkish ones: 17 in Northern Cyprus
 K.K.T.C.` and `0` before), and one each in Greece, Iraq, Kazakhstan
 and Azerbaijan.
 
+### Streets that OSM spells otherwise
+
+In a run on the openstreetmap.fr extract of Turkey of 1 January 2027
+and the ATP run of 26 December 2026, 27,692 of the 57,067 Turkish
+one-line addresses (48.5%) got a street. Of the rest, 25,265 split
+into a street, but no OSM street nearby had its name; 4,934 didn't
+split; and 5,777 (from `ziraat_bankasi_tr` and `ekomini_tr`) have no
+address at all. We compared the streets that weren't found with the
+names of the OSM roads within 500 m:
+
+| | lines |
+|---|---:|
+| no similar name nearby | 13,423 |
+| one name holds the other's words | 3,455 |
+| no named road within 500 m | 2,503 |
+| other spaces (`NENEHATUN` and `Nene Hatun`) | 1,580 |
+| another type (`Girne Caddesi` and `Girne Bulvarı`) | 1,421 |
+| the same name and type, spelled otherwise | 1,362 |
+
+So we added three rules:
+
+- **One type with and without its suffix.** libpostal's dictionary
+  takes `Cadde` and `Caddesi`, `Sokak` and `Sokağı`, and `Bulvar` and
+  `Bulvarı` for different types, but they are one word with and
+  without its possessive suffix, and ATP and OSM mix them: `ptt_tr`
+  writes `İSTİKLAL CADDE` for OSM's `İstiklal Caddesi`, and OSM
+  Istanbul has `Çeçen Sokağı` where ATP has `Çeçen Sokak`.
+  `street_abbreviations_extra.txt` now joins them, with `Bulv.` and
+  `Bul.` for `Bulvarı`, and also `Meydan`, `Yokuş` and `Çıkmaz`. Where
+  OSM has both spellings nearby in as many cells, as in `PTT Sokak`
+  and `PTT Sokağı`, the one written as in the line wins.
+- **Other spaces.** A Turkish street that isn't found as written is
+  compared without its spaces and with its type in one form
+  (`turkish_street_key`), so that `NENEHATUN CAD.` finds `Nene Hatun
+  Caddesi`, `Reşitpaşa Cd.` finds `Reşit Paşa Caddesi`, and `İpekyolu
+  Bul.` finds `İpek Yolu Bulvarı`. This also mends words that `sok_tr`
+  breaks inside the name (`MUSTAFA KE RİMOĞLU CADDESİ`), not only in
+  its type, and drops the leading zero of `09081.CADDE`.
+- **Another type.** If that finds nothing either, `Cadde` may stand
+  for `Bulvar` and the other way around, and `Karayolu` for `Yolu`,
+  as long as OSM has no other street of that name nearby, of any
+  type. We tried any other type first. Against the matched OSM
+  feature (see below), `Cadde` for `Bulvar` and back agreed in 44 of
+  53 cases (83%), but `Sokak` for `Cadde` and back in 18 of 27 (67%),
+  below the 76% of the streets with the type as written, a `Meydanı`
+  for a `Caddesi` in none of 3, and numbered streets in none of 8,
+  since `816. Cadde` and `816. Sokak` are two streets. So only `Cadde`
+  and `Bulvar` count, and `Karayolu` for `Yolu` (`Nevşehir Gülşehir
+  Karayolu` for `Nevşehir-Gülşehir yolu`), which we couldn't check:
+  none of its 12 lines had a matched feature with a street.
+
+`turk_telekom_tr` gives the neighbourhood and the street in
+`addr:street` (`YILMAZ MAH. EDİRNE CADDESİ`), and in
+`addr:housenumber` a number, a letter, an `X` or `UNKNOWN`. In Turkey,
+such an `addr:street` is now split as a line, and a house number
+without a digit is dropped. Of its 877 features, 41 got a street
+before and 580 after.
+
+| | one-line addresses with a street |
+|---|---:|
+| before | 27,692 (48.5%) |
+| after | 31,573 (55.3%) |
+
+In the run's log, `turkish_spacing` counts 1,791 streets found with
+other spaces and `turkish_other_type` 568 with another type. As
+before, we compared the new streets with the `addr:street` of the
+matched OSM feature, after folding case and Turkish letters and
+taking the type in one form. Of the streets found before, 2,142 of
+2,644 (81%) agree. Of the new ones, 215 of 278 (77%) agree: 170 of
+223 of those with the type as written, and 44 of 53 of those with
+another type. Where they differ, the matched feature mostly has the
+address of a mall or of another street at a corner (`Ziyafet
+Sokağı` and `Kebapçi Şerif Sokağı`). 127 streets changed their
+spelling, as in `Halk Sokak` to OSM's `Halk Sokağı`, and 6 lines lost
+their street, because OSM has two spellings nearby and neither is
+the one in the line (`ADLİYE CADDE` with `Adliye Cd.` and `Adliye
+Caddesi`).
+
+The numbers come from the extract alone, so features outside Turkey
+didn't change; the new dictionary words are Turkish, and the two
+lookups only run in Turkey.
+
 ### Not yet handled
 
 - About 7,500 Turkish lines still don't split. Most name no street
@@ -392,8 +474,15 @@ and Azerbaijan.
   a cadastral parcel), name two streets without a number
   (`RECEP PEKER CADDESİ SİNAN MAH.1257 SK`), or have a number between
   the street and a building (`Mithat Paşa Cad. 2 Köksal No:113/A`).
-- Misspelt types, as in `AĞRI CAD ESİ`, and words broken inside the
-  street name rather than its type (`SUNBATLA R`).
+- Misspelt types, as in `AĞRI CAD ESİ`. Words broken inside the
+  street name rather than its type (`SUNBATLA R`) are found since
+  the rules above.
+- 13,423 streets have no similar name among the OSM roads nearby.
+  Many are numbered streets (`6529.SOKAK`) that OSM hasn't named, and
+  some are spelt otherwise (`MİTATPAŞA` for `Mithatpaşa`). In 3,455
+  more, the street holds more than its name (`AYDINLI BAŞKOMUTAN CD.`,
+  a neighbourhood without `Mah.`) or OSM's does (`Yeni Etlik` and
+  `Etlik`).
 - The postal service publishes
   [a list of neighbourhoods with their postcodes](https://postakodu.ptt.gov.tr/Dosyalar/pk_list.zip),
   but we found no licence for it, so we don't vendor it.

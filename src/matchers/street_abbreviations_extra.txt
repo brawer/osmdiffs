@@ -28,3 +28,15 @@ word	fr	1er|ier|premier
 # Slovakia" in docs/notes/2026-12-11-address-formats.md.
 word	cs	československé|čsl|čs|ceskoslovenske|csl|cs
 word	cs	československých|čsl|čs|ceskoslovenskych|csl|cs
+# Turkish ones: libpostal takes `Cadde` and `Caddesi`, or `Sokak` and
+# `Sokağı`, for two types, but they are one word with and without its
+# suffix, and ATP and OSM mix them for the same street: PTT writes
+# `İSTİKLAL CADDE` for OSM's `İstiklal Caddesi`, and OSM Istanbul has
+# `Çeçen Sokağı` for ATP's `Çeçen Sokak`. See "Turkey" in
+# docs/notes/2026-12-11-address-formats.md.
+word	tr	caddesi|cadde|cd|cad
+word	tr	bulvarı|bulvar|bulvari|bulv|bul|blv|bl
+word	tr	sokağı|sokak|sokagi|sk|sok
+word	tr	meydanı|meydan|meydani|mey
+word	tr	yokuşu|yokuş|yokusu|yokus
+word	tr	çıkmazı|çıkmaz|cikmazi|cikmaz|çkm
