@@ -174,5 +174,5 @@ pub(crate) use taiwanese::{
 };
 pub(crate) use turkish::{
     mend_turkish_street, neighbourhood_base, neighbourhood_key, turkish_neighbourhood,
-    turkish_title_case,
+    turkish_street_key, turkish_title_case,
 };

@@ -179,9 +179,9 @@ use crate::matchers::address::{
     several_numbers, short_numbers, split_greek_line, split_greek_milestone, split_no_number,
     split_portuguese, split_street_address, split_two_streets, street_base, street_before_tail,
     street_number_head, street_side, street_without_number, tail_units, tidy_milestone,
-    turkish_neighbourhood, turkish_title_case, unit_labels, unit_tail, units, units_in_sequence,
-    units_with, unparsed, untyped_street, village_key, with_letter, without_city, without_lieu_dit,
-    without_particles, without_street_type, without_thousands_dot,
+    turkish_neighbourhood, turkish_street_key, turkish_title_case, unit_labels, unit_tail, units,
+    units_in_sequence, units_with, unparsed, untyped_street, village_key, with_letter,
+    without_city, without_lieu_dit, without_particles, without_street_type, without_thousands_dot,
 };
 use crate::matchers::address::{
     HUNGARIAN_EXTRA_WORDS, czech_numbers, hungarian_street_only, hungarian_tails,
@@ -556,6 +556,13 @@ pub(super) struct Counts {
     /// Streets in Romania found with another type than written, or
     /// none; see [Streets::find_romanian].
     romanian_other_type: AtomicU64,
+    /// Streets in Turkey found with other spaces than written, as
+    /// `Nene Hatun Caddesi` for `NENEHATUN CAD.`; see
+    /// [Streets::find_turkish].
+    turkish_spacing: AtomicU64,
+    /// Streets in Turkey found with another type than written, as
+    /// `Girne Bulvarı` for `Girne Caddesi`; see [Streets::find_turkish].
+    turkish_other_type: AtomicU64,
     /// Two house numbers in Brazil and Portugal, given as a range or
     /// both; see [second_number].
     portuguese_several: AtomicU64,
@@ -2656,6 +2663,14 @@ impl<'a> Streets<'a> {
         let same = |name: &str| same_words(&wanted, &Self::key(name));
         match Self::find_in(table, cell, same, self.addr_streets.as_ref()) {
             Err(Lookup::NoStreet) => {}
+            // `PTT Sokak` and `PTT Sokağı`, both in OSM nearby and in
+            // as many cells: the one spelled as written.
+            Err(Lookup::Ambiguous) if in_country(atp, "TR") => {
+                let written = match_key(&mend_turkish_street(street));
+                let exact = |name: &str| match_key(name) == written;
+                return Self::find_in(table, cell, exact, self.addr_streets.as_ref())
+                    .or(Err(Lookup::Ambiguous));
+            }
             found => return found,
         }
         if let Some(addr_streets) = &self.addr_streets {
@@ -2696,6 +2711,10 @@ impl<'a> Streets<'a> {
             found => return found,
         }
         match self.find_portuguese(atp, street) {
+            Err(Lookup::NoStreet) => {}
+            found => return found,
+        }
+        match self.find_turkish(atp, street) {
             Err(Lookup::NoStreet) => {}
             found => return found,
         }
@@ -3020,6 +3039,8 @@ impl<'a> Streets<'a> {
             colombian_other_name = get(&c.colombian_other_name),
             colombian_no_street = get(&c.colombian_no_street),
             romanian_other_type = get(&c.romanian_other_type),
+            turkish_spacing = get(&c.turkish_spacing),
+            turkish_other_type = get(&c.turkish_other_type),
             portuguese_several = get(&c.portuguese_several),
             portuguese_after_name = get(&c.portuguese_after_name),
             indian_rest = get(&c.indian_rest),
@@ -3338,6 +3359,19 @@ fn split(atp: &Place) -> Result<(Parts<'_>, Option<&str>), Lookup> {
             && house_number(h) == house_number(housenumber)
         {
             return Ok((Parts::Street(s, housenumber), None));
+        }
+        // `YILMAZ MAH. EDİRNE CADDESİ` and `A`, as `turk_telekom_tr`
+        // gives its addresses: the neighbourhood and the street in
+        // `addr:street`, and often no number but a letter, an `X` or
+        // `UNKNOWN` in `addr:housenumber`.
+        if in_country(atp, "TR")
+            && let SplitAddress::StreetOnly { street: s } = split_street_address(street)
+            && s.len() < street.len()
+        {
+            if housenumber.chars().any(|c| c.is_ascii_digit()) {
+                return Ok((Parts::Street(s, housenumber), None));
+            }
+            return Ok((Parts::StreetOnly(s), None));
         }
         // `Ν.Ε.Ο Αθηνών - Πατρών` and `80ο χλμ`: a road and kilometre.
         if greek_rules(atp)
