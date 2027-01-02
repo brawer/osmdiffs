@@ -16,10 +16,16 @@ impl<'a> Streets<'a> {
         used: &mut Vec<&'p str>,
     ) -> Option<Lookup> {
         let line = line?;
-        if !in_country(atp, "IE") {
+        let british = in_country(atp, "GB");
+        if !british && !in_country(atp, "IE") {
             return None;
         }
-        for split in irish_splits(line) {
+        let splits = if british {
+            british_splits(line)
+        } else {
+            irish_splits(line)
+        };
+        for split in splits {
             used.clear();
             let IrishSplit {
                 street,
@@ -51,11 +57,14 @@ impl<'a> Streets<'a> {
             }
             if matches!(lookup, Lookup::Found(_)) {
                 used.extend(understood);
-                self.counts.irish_split.fetch_add(1, Ordering::Relaxed);
+                let (split, street_only) = if british {
+                    (&self.counts.british_split, &self.counts.british_street_only)
+                } else {
+                    (&self.counts.irish_split, &self.counts.irish_street_only)
+                };
+                split.fetch_add(1, Ordering::Relaxed);
                 if housenumber.is_none() {
-                    self.counts
-                        .irish_street_only
-                        .fetch_add(1, Ordering::Relaxed);
+                    street_only.fetch_add(1, Ordering::Relaxed);
                 }
                 return Some(lookup);
             }
@@ -64,9 +73,10 @@ impl<'a> Streets<'a> {
         None
     }
 
-    /// The street nearby that `street` names in Ireland, where one
-    /// leaves out an apostrophe that the other has, or puts `Upper`,
-    /// `Lower` or `Middle` first where OSM Ireland puts it last:
+    /// The street nearby that `street` names in Ireland or the UK, where
+    /// one leaves out an apostrophe that the other has, or puts `Upper`,
+    /// `Lower`, `Middle`, `North`, `South`, `East` or `West` first where
+    /// OSM puts it last (`Station Road North` for `North Station Road`):
     /// `Harolds Cross Road` for `Harold's Cross Road`, `William OBrien
     /// Street` for `William O'Brien Street`, `Lower Castle Street` for
     /// `Castle Street Lower`.
@@ -83,6 +93,10 @@ impl<'a> Streets<'a> {
                 "upper" | "upr" => "Upper",
                 "lower" | "lwr" => "Lower",
                 "middle" => "Middle",
+                "north" => "North",
+                "south" => "South",
+                "east" => "East",
+                "west" => "West",
                 _ => return None,
             };
             Some(format!("{} {side}", rest.trim()))
@@ -182,5 +196,65 @@ mod tests {
         );
         assert_eq!(streets.counts.irish_split.load(Ordering::Relaxed), 7);
         assert_eq!(streets.counts.irish_respelled.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn test_british() {
+        let dir = tempfile::tempdir().unwrap();
+        let (lat, lng) = (52.63, -1.13); // Leicester
+        let roads = [
+            "Church Road",
+            "Lombard Street",
+            "Station Road North",
+            "Edge Lane",
+            "St Mary's Road",
+            "Welby",
+        ];
+        let rows: Vec<(f64, f64, &str, &str)> = roads.iter().map(|n| (lat, lng, *n, *n)).collect();
+        let streets = Streets::new(Some(table(dir.path(), &rows)), None);
+        let address = |line: &str| {
+            let atp = place(
+                lat,
+                lng,
+                &[("addr:country", "GB"), ("addr:street_address", line)],
+            );
+            let a = streets.address(&atp, None::<std::iter::Empty<_>>)?;
+            let tag = |key: &str| {
+                a.tags
+                    .iter()
+                    .find(|(k, _)| k == key)
+                    .map(|(_, v)| v.clone())
+            };
+            Some((tag("addr:street"), tag("addr:housenumber")))
+        };
+        let found = |street: &str, number: Option<&str>| {
+            Some((Some(street.to_string()), number.map(str::to_string)))
+        };
+        assert_eq!(address("Church Road"), found("Church Road", None));
+        assert_eq!(
+            address("Unit 4 Tannery Retail Park Lombard Street"),
+            found("Lombard Street", None)
+        );
+        assert_eq!(
+            address("Unit 39, Liverpool Shopping Park, Edge Lane, Leicestershire, LE1 1AA"),
+            found("Edge Lane", None)
+        );
+        assert_eq!(
+            address("6 North Station Road"),
+            found("Station Road North", Some("6"))
+        );
+        assert_eq!(
+            address("St Marys Road, Leicester"),
+            found("St Mary's Road", None)
+        );
+        // The town isn't taken for a street, nor the end of a street
+        // after `North`.
+        assert!(address("Welby Street, Leicester").is_none_or(|(street, _)| street.is_none()));
+        assert!(address("Harbour, North Edge Lane").is_none_or(|(street, _)| street.is_none()));
+        assert_eq!(streets.counts.british_split.load(Ordering::Relaxed), 5);
+        assert_eq!(
+            streets.counts.british_street_only.load(Ordering::Relaxed),
+            4
+        );
     }
 }

@@ -6843,8 +6843,8 @@ Tracked in [brawer/osmdiffs#1454](https://github.com/brawer/osmdiffs/issues/1454
   unparsed.
 - A number before a building's name, then the street: `35 Curzon
   House, Abbey Street lower`.
-- Northern Ireland is in Great Britain by `addr:country`, and keeps
-  the general rules.
+- Northern Ireland is in Great Britain by `addr:country`, and takes
+  the rules of the United Kingdom (below).
 
 ## Israel
 
@@ -7481,3 +7481,130 @@ village with another name (`Tantum` for `Otuam`).
   `addr:ghanapostgps`, or be dropped as understood.
 - **Landmarks and malls** (`Jabi Lake Mall`, `Tetteh Quarshie
   Interchange`, `By Union Bank Junction`) stay unparsed, as in India.
+
+## United Kingdom
+
+### The format
+
+Most British one-line addresses in AllThePlaces have no house number.
+Of the 411,882 in the UK (by `address.context`, AllThePlaces run
+2026-12-26-13-32-33), `main` gives 122,681 (30%) a street. Of the
+289,201 without one:
+
+| class | lines | mostly |
+|---|---:|---|
+| postcode only | 117,015 | `royal_mail_gb` post boxes (`BT33 0GB`) |
+| no digit, a part with a street type | 111,625 | schools (`gov_dfe_gias_gb`), churches, charge points, lockers: `Church Road`, `Stanley Terrace, Morpeth, NE61 1PA` |
+| a unit or shop and its code | 18,772 | `Unit 4 Tannery Retail Park Lombard Street`, `Unit 39, Liverpool Shopping Park, Edge Lane` |
+| no digit and no street type | 18,304 | a village or a site: `Llangynidr`, `Boldon Colliery`, `Freeport Leisure` |
+| other, with a digit | 20,125 | `Sisters Avenue opp No 39`, `No. 2 Anjou Boulevard`, `Superdrug 321/325, Green Street` |
+| a road number | 3,360 | `A43 North Bound`, `M1 J45 Skelton` |
+
+The general rules need a house number, so a bare street is left
+alone. The parts are as in Ireland: a unit, a retail park or
+shopping centre, the street, the village, the town, the county and
+the postcode, between commas, or the unit, the site and the street
+without a comma between them.
+
+### The rule
+
+Where the feature is in the UK (`addr:country=GB`, or else by its
+location), once the general rules have found nothing, the line is
+taken apart as an Irish one (see "Ireland"), in `british.rs`, with:
+
+- the postcode (`NE61 1PA`), the country (`United Kingdom`, `UK`,
+  `GB`, `England`, `Scotland`, `Wales`, `Northern Ireland`),
+  `Unknown`, and the counties as understood: England's ceremonial
+  counties and their abbreviations (`Hants`, `Lancs`), Wales's
+  principal areas, Scotland's council areas, the former counties
+  and regions that addresses still give (`Middlesex`, `Strathclyde`),
+  and `County Down` and `Co. Antrim` in Northern Ireland. A county
+  that is also a town (`Falkirk`, `Antrim`, `Swansea`) isn't there.
+- more street types: `Approach`, `Brae`, `Causeway`, `Chase`,
+  `Circus`, `Croft`, `Drove`, `Embankment`, `Gate`, `Loan`, `Meadow`,
+  `Meadows`, `Mews`, `Path`, `Promenade`, `Vale`, `Wharf`, `Wynd`,
+  `Yard`.
+- after the whole parts and the starts of parts, the ends of parts
+  that end with a street type: `Lombard Street` of `Tannery Retail
+  Park Lombard Street`, `Heath Road` of `Bedworth Service Station
+  Heath Road`. An end isn't cut after `North`, `Old`, `St`, `The` and
+  the like (not `Station Road` of `North Station Road`), nor where it
+  starts with `Retail`, `Shopping`, `Business` and the like (not
+  `Shopping Park`).
+
+For both countries, a street that OSM names with `North`, `South`,
+`East` or `West` last is found where the line puts it first, as
+`Upper` and `Lower` already were: `Station Road North` for `6 North
+Station Road`.
+
+### How we measured
+
+Pipeline runs of `main` (344f8eb) and of the change on the
+openstreetmap.fr extract of the UK of 1 January 2027, and the
+AllThePlaces features of run 2026-12-26-13-32-33 in a box around it
+(1,558,465). As for Ireland, two references:
+
+- The `addr:street` of the OSM feature that `main` matched the ATP
+  feature with, for the 106,965 lines where it has one, the same after
+  folding case and punctuation.
+- For lines with a digit besides the postcode, a sample of 5,000 (no
+  spider more than a tenth), each with the nearest OSM address within
+  60 m whose house number's digits all appear in the line.
+
+Scripts: `address-uk/` in the project files.
+
+### Results
+
+Against the street of the matched OSM feature:
+
+| | `main` | change |
+|---|---:|---:|
+| lines | 106,965 | 106,965 |
+| the reference's street | 44.0% | 82.8% |
+| another street | 1.7% | 5.5% |
+| no street | 54.3% | 11.7% |
+
+Against the nearest OSM address, for lines with a number:
+
+| | `main` | change |
+|---|---:|---:|
+| sampled | 5,000 | 5,000 |
+| right (name and house number as the reference) | 71.9% | 74.6% |
+| name as the reference | 81.1% | 87.0% |
+| another street | 5.3% | 7.1% |
+| no address | 13.6% | 5.8% |
+
+Over all rows:
+
+| | `main` | change |
+|---|---:|---:|
+| one-line addresses | 411,882 | 411,882 |
+| with a street | 122,681 | 247,755 |
+| ... found by the British rules | | 125,076 |
+| ... of these, without a house number | | 119,985 |
+| with a house number | 122,190 | 127,281 |
+| with nothing unparsed | 100,555 | 185,154 |
+
+No address that `main` found is lost or changed, in either table or
+over all rows. Most of the lines that get another street than the
+matched feature's name that street themselves, and the feature is on
+a corner or in a centre that OSM gives another street: `Touchwood
+Shopping Centre, Homer Road` (OSM's `Station Road`), `Kew Retail Park
+Mortlake Road` (`Bessant Drive`). A few are near misses of spelling
+on either side (`Illminster Road` in OSM, `Greetwell Gate` for
+`Greetwellgate`).
+
+### Not yet handled
+
+- **Post boxes with only a postcode** (117,015 lines, `royal_mail_gb`):
+  nothing to parse.
+- **Villages and sites without a street** (about 25,000): `Trevalga`,
+  `Unit 6, Abbey Retail Park`, `Bluewater Shopping Centre`,
+  `Multi-Storey Car Park`. They could give `addr:place`, as the
+  village addresses of OSM UK mostly do.
+- **A number that isn't the house's**: `Sisters Avenue opp No 39`,
+  `Side of 1 Higham Place` (ubitricity and Chargy charge points),
+  `No. 2 Anjou Boulevard`, glued unit codes (`U5B Foss Islands Retail
+  Park`).
+- **Road numbers and motorway junctions**: `A43 North Bound`, `M6 Jct
+  36, Carnforth`.

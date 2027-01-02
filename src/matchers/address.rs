@@ -71,6 +71,7 @@ pub(crate) use side::{base as street_base, directions, only_directions, side as 
 // AllThePlaces spells otherwise than OSM.
 mod australian;
 mod benelux;
+mod british;
 mod colombian;
 mod cyrillic;
 mod czech;
@@ -104,6 +105,7 @@ pub(crate) use australian::{
 pub(crate) use benelux::{
     BELGIAN_BOX_WORDS, BeneluxKey, benelux_house_number, benelux_splits, bilingual_names,
 };
+pub(crate) use british::british_splits;
 pub(crate) use colombian::{colombian_street_names, split_colombian};
 pub(crate) use cyrillic::{block_number, estate_key, osm_house_number, village_key};
 pub(crate) use czech::{

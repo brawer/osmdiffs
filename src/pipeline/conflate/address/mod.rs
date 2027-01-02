@@ -154,7 +154,7 @@ use crate::matchers::address::is_dotted_letter;
 use crate::matchers::address::same_latvian_street;
 use crate::matchers::address::{
     AustralianSplit, IrishSplit, australian_house_number, australian_splits,
-    australian_unit_number, irish_splits,
+    australian_unit_number, british_splits, irish_splits,
 };
 use crate::matchers::address::{
     BELGIAN_BOX_WORDS, BeneluxKey, benelux_house_number, benelux_splits, bilingual_names,
@@ -498,6 +498,10 @@ pub(super) struct Counts {
     /// Irish streets found by [Self::find_irish_street], without an
     /// apostrophe or with `Upper` or `Lower` first.
     irish_respelled: AtomicU64,
+    /// Addresses found in the United Kingdom by [british_splits].
+    british_split: AtomicU64,
+    /// ... of these, those without a house number.
+    british_street_only: AtomicU64,
     /// Found in Malaysia, Singapore, Brunei or Indonesia from a line
     /// that the general rules don't take apart (`No. 5, Jalan Sejambak
     /// 14`, `Blk 26 Teck Whye Lane, #01-180`, `Jalan Sambu, Pandau
@@ -3002,6 +3006,8 @@ impl<'a> Streets<'a> {
             irish_split = get(&c.irish_split),
             irish_street_only = get(&c.irish_street_only),
             irish_respelled = get(&c.irish_respelled),
+            british_split = get(&c.british_split),
+            british_street_only = get(&c.british_street_only),
             malay = get(&c.malay),
             malay_street = get(&c.malay_street),
             benelux_street = get(&c.benelux_street),

@@ -72,6 +72,25 @@ const DIRECTIONS: &[&str] = &[
     "east", "lower", "lwr", "middle", "north", "south", "upper", "upr", "west",
 ];
 
+/// Words that make a street's name with the words after them, and
+/// that [Rules::suffixes] doesn't cut off: `North Station Road`, `Old
+/// Kent Road`, `St Mary Street`, `The Green Lane`.
+const MODIFIERS: &[&str] = &[
+    "east", "great", "high", "little", "lower", "lwr", "middle", "new", "north", "old", "saint",
+    "south", "st", "the", "upper", "upr", "west",
+];
+
+/// Words that start the ends of sites' names, which [Rules::suffixes]
+/// doesn't try as streets: `Retail Park`, `Shopping Centre`.
+const SITE_WORDS: &[&str] = &[
+    "business",
+    "industrial",
+    "leisure",
+    "retail",
+    "shopping",
+    "trading",
+];
+
 /// Words that give a unit before its code: `Unit 4`, `Units 23-25`,
 /// `Shop 2`. The number after them is the unit's, not the house's.
 const UNIT_WORDS: &[&str] = &["block", "kiosk", "shop", "store", "suite", "unit", "units"];
@@ -98,6 +117,39 @@ pub(crate) struct IrishSplit<'a> {
 /// Eircode and the like. Whether the street exists is up to the
 /// caller's lookup.
 pub(crate) fn irish_splits(line: &str) -> Vec<IrishSplit<'_>> {
+    splits_by(line, &IRISH)
+}
+
+/// What sets apart the addresses of one country for [splits_by].
+pub(super) struct Rules {
+    /// Whether a part between commas needs no tag: a county, a
+    /// postcode, the country.
+    pub(super) understood: fn(&str) -> bool,
+    /// Whether a part names a place whose street may not be the one
+    /// it's on, and isn't tried as a street: `BRIDGE STREET POST
+    /// OFFICE`.
+    pub(super) skipped: fn(&str) -> bool,
+    /// Last words of street names besides [STREET_TYPES], lowercase.
+    pub(super) street_types: &'static [&'static str],
+    /// Whether to try, once all else has been tried, the ends of a part
+    /// from a word on that end with a street type: `Lombard Street` of
+    /// `Tannery Retail Park Lombard Street`.
+    pub(super) suffixes: bool,
+}
+
+const IRISH: Rules = Rules {
+    understood: is_understood,
+    skipped: is_office_name,
+    street_types: &[],
+    suffixes: false,
+};
+
+/// The ways to read `line` under `rules`, as [irish_splits] gives them
+/// for Ireland.
+pub(super) fn splits_by<'a>(line: &'a str, rules: &Rules) -> Vec<IrishSplit<'a>> {
+    let is_understood = rules.understood;
+    let is_street_type =
+        |w: &str| is_street_type(w) || rules.street_types.contains(&lower(w).trim_end_matches('.'));
     let parts: Vec<&str> = line
         .split([',', ';'])
         .map(str::trim)
@@ -107,6 +159,7 @@ pub(crate) fn irish_splits(line: &str) -> Vec<IrishSplit<'_>> {
     let mut typed = Vec::new();
     let mut prefixes = Vec::new();
     let mut untyped = Vec::new();
+    let mut suffixes = Vec::new();
     // The last part that needs a tag is mostly the town: `Ennis` in
     // `CLONROADMORE POST OFFICE, CLONROAD MORE, ENNIS, CO. CLARE`.
     let town = parts
@@ -114,7 +167,7 @@ pub(crate) fn irish_splits(line: &str) -> Vec<IrishSplit<'_>> {
         .rposition(|p| !is_understood(p))
         .filter(|_| parts.iter().filter(|p| !is_understood(p)).count() >= 2);
     for (i, &part) in parts.iter().enumerate() {
-        if is_understood(part) || is_office_name(part) {
+        if is_understood(part) || (rules.skipped)(part) {
             continue;
         }
         let (number, rest) = strip_head(part);
@@ -154,6 +207,23 @@ pub(crate) fn irish_splits(line: &str) -> Vec<IrishSplit<'_>> {
                 prefixes.push((street, number));
             }
         }
+        // `Tannery Retail Park Lombard Street`: `Lombard Street`, and
+        // any other end of the part from its second word on.
+        if rules.suffixes
+            && let Some(&(_, last)) = words.last()
+            && is_street_type(last)
+        {
+            for k in 1..words.len().saturating_sub(1) {
+                // Not `Station Road` of `North Station Road`, nor `Mary
+                // Street` of `St Mary Street`.
+                // Nor `Shopping Park` of `Liverpool Shopping Park`.
+                if !MODIFIERS.contains(&lower(words[k - 1].1).trim_end_matches('.'))
+                    && !SITE_WORDS.contains(&lower(words[k].1).as_str())
+                {
+                    suffixes.push((&rest[words[k].0..], number));
+                }
+            }
+        }
         // `The Square`, `The Mall`, `The Diamond`.
         if !whole_typed && words.len() == 2 && lower(words[0].1) == "the" {
             typed.push((rest, number));
@@ -179,6 +249,7 @@ pub(crate) fn irish_splits(line: &str) -> Vec<IrishSplit<'_>> {
         .chain(bare)
         .chain(numbered_prefixes)
         .chain(bare_prefixes)
+        .chain(suffixes.iter())
         .chain(untyped.iter())
     {
         if splits
@@ -200,7 +271,7 @@ pub(crate) fn irish_splits(line: &str) -> Vec<IrishSplit<'_>> {
 /// number, if any, and the rest. `Unit 13 Opera Lane` is `(None, "Opera
 /// Lane")`, `8 Lower Castle Street` is `(Some("8"), "Lower Castle
 /// Street")`, `Units 1 + 2` is `(None, "")`.
-fn strip_head(part: &str) -> (Option<&str>, &str) {
+pub(super) fn strip_head(part: &str) -> (Option<&str>, &str) {
     let mut rest = part.trim();
     let mut unit = false;
     while let Some((first, tail)) = split_first_word(rest)
@@ -235,7 +306,7 @@ fn strip_head(part: &str) -> (Option<&str>, &str) {
 /// Whether `part` names a post office or a delivery office, as An
 /// Post gives them first: `BRIDGE STREET POST OFFICE`, `CLONAKILTY
 /// DELIVERY SERVICE UNIT`. Its street may not be the one it's on.
-fn is_office_name(part: &str) -> bool {
+pub(super) fn is_office_name(part: &str) -> bool {
     let l = lower(part);
     l.ends_with("post office")
         || l.ends_with("delivery service unit")
@@ -273,7 +344,7 @@ fn word_spans(s: &str) -> Vec<(usize, &str)> {
     out
 }
 
-fn lower(s: &str) -> String {
+pub(super) fn lower(s: &str) -> String {
     s.to_lowercase()
 }
 
@@ -293,7 +364,7 @@ fn is_unit_code(word: &str) -> bool {
 }
 
 /// Whether `word` is an Irish house number: `8`, `21A`, `48-49`, `1/2`.
-fn is_house_number(word: &str) -> bool {
+pub(super) fn is_house_number(word: &str) -> bool {
     let w = word.trim();
     let mut pieces = w.split(['-', '/']);
     let ok = |p: &str| {
