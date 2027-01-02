@@ -474,6 +474,393 @@ pub(crate) fn georgian_house_number(housenumber: &str) -> Option<String> {
         .then(|| format!("{number}{letter}"))
 }
 
+/// Whether `part` names a street, by a street type at its start or
+/// end: `ქუჩა ვარძია`, `მე-2 ქუჩის I ჩიხი`, `რუსთაველის ქ.`.
+pub(crate) fn is_georgian_street(part: &str) -> bool {
+    georgian_key(part).kind.is_some() && is_street(part)
+}
+
+/// Words before the name of a village or settlement: `სოფელი შრომა`,
+/// `სოფ. ბაში`, `ახმეტის რაიონის სოფელ ქვემო ალვანი`, `დაბა ჩაქვი`,
+/// `დასახლება ორხევი`, and Lukoil's Russian `с. Квитири`. Lowercase,
+/// without a trailing dot.
+const VILLAGE_WORDS: &[&str] = &[
+    "სოფელი",
+    "სოფელ",
+    "სოფ",
+    "დაბა",
+    "დასახლება",
+    "с",
+    "село",
+    "пос",
+    "поселок",
+    "посёлок",
+];
+
+/// Words of a district or municipality: `ქარელის რაიონი`, `რაიონი
+/// ხონი`, `საჩხერის მუნიციპალიტეტი`. Lowercase, without a trailing dot.
+const DISTRICT_WORDS: &[&str] = &[
+    "რაიონი",
+    "რაიონის",
+    "რ-ნი",
+    "მუნიციპალიტეტი",
+    "მუნიციპალიტეტის",
+    "მუნ",
+    "район",
+];
+
+/// A village of a Georgian one-line address without a street: see
+/// [georgian_village].
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct GeorgianVillage<'a> {
+    /// The names to look up, in order, as slices of the line: the name
+    /// without its [VILLAGE_WORDS], then the whole part with them
+    /// (`აეროპორტის დასახლება`, as OSM's addresses name it).
+    pub(crate) names: Vec<&'a str>,
+    /// The part of the line that names the village.
+    pub(crate) part: &'a str,
+    /// The parts of the line that name its district or municipality.
+    pub(crate) districts: Vec<&'a str>,
+}
+
+/// The lowercase form of `word` without a trailing dot.
+fn bare(word: &str) -> String {
+    word.trim_end_matches('.').to_lowercase()
+}
+
+/// The village that a Georgian one-line address names, if it names
+/// one by a word of [VILLAGE_WORDS]: `კაზრეთი` of `ბოლნისის რაიონი,
+/// სოფელი კაზრეთი`, `ქვემო ალვანი` of `ახმეტის რაიონის სოფელ ქვემო
+/// ალვანი`, `ორხევი` of `ქალაქი თბილისი, დასახლება ორხევი`, `Квитири`
+/// of `с. Квитири`. A note in parentheses is left out, and so are the
+/// parts after the village, such as `საბაჟო გამშვები პუნქტი` (the
+/// customs post). For a line that gives no street with a house
+/// number, as [georgian_streets] tells. `None` if no part names a
+/// village.
+pub(crate) fn georgian_village(line: &str) -> Option<GeorgianVillage<'_>> {
+    let line = match line.find('(') {
+        Some(i) => &line[..i],
+        None => line,
+    };
+    let mut districts = Vec::new();
+    let mut village = None;
+    for part in line.split([',', ';']).map(str::trim) {
+        if part.is_empty() {
+            continue;
+        }
+        let words: Vec<&str> = part.split_whitespace().collect();
+        let marker = words[..words.len() - 1]
+            .iter()
+            .position(|w| VILLAGE_WORDS.contains(&bare(w).as_str()))
+            // `с.Мисакциели`, glued.
+            .or_else(|| (words.first()?.starts_with("с.") && words[0].len() > 3).then_some(0));
+        if let Some(at) = marker
+            && village.is_none()
+        {
+            let start = if words[at].starts_with("с.") && words[at].len() > 3 {
+                words[at].as_ptr() as usize - part.as_ptr() as usize + "с.".len()
+            } else {
+                words[at + 1].as_ptr() as usize - part.as_ptr() as usize
+            };
+            let name = part[start..].trim();
+            if !name.chars().any(char::is_alphabetic) || name.chars().any(|c| c.is_ascii_digit()) {
+                continue;
+            }
+            // `ახმეტის რაიონის სოფელ ...`: the district first.
+            if at > 0
+                && words[..at]
+                    .iter()
+                    .any(|w| DISTRICT_WORDS.contains(&bare(w).as_str()))
+            {
+                districts.push(part);
+            }
+            let mut names = vec![name];
+            if at == 0 && !words[at].starts_with("с.") {
+                names.push(part);
+            }
+            village = Some((names, part));
+            continue;
+        }
+        if words
+            .iter()
+            .any(|w| DISTRICT_WORDS.contains(&bare(w).as_str()))
+            && village.is_none()
+        {
+            districts.push(part);
+        }
+        // `აეროპორტის დასახლება`: the word after the name.
+        if village.is_none() && words.len() > 1 && bare(words[words.len() - 1]) == "დასახლება"
+        {
+            village = Some((vec![part], part));
+        }
+    }
+    let (names, part) = village?;
+    Some(GeorgianVillage {
+        names,
+        part,
+        districts,
+    })
+}
+
+/// Words for a microdistrict (`მ/რ`, `მკრ.`, `მიკრორაიონი`, `მიკრო
+/// რაიონი`) and for a quarter (`კვ.`, `კვარტალი`), lowercase, without a
+/// trailing dot: see [georgian_microdistrict].
+const MICRODISTRICT_WORDS: &[&str] = &[
+    "მ/რ",
+    "მკრ",
+    "მიკრორაიონი",
+    "მიკრორაიონის",
+    "მიკრო",
+    "microdistrict",
+    "mikroraioni",
+    "мкр",
+    "микрорайон",
+];
+const QUARTER_WORDS: &[&str] = &[
+    "კვ",
+    "კვარტალი",
+    "კვარტალის",
+    "kvartali",
+    "kvartalshi",
+    "kvartal",
+    "квартал",
+];
+
+/// The ordinal that `word` writes, as digits and maybe a letter: `4`
+/// for `IV`, `მე-4`, `მე–4-ე`, `4-ე` or `4`; `1` for `1-ლი`; `3ა` for
+/// `IIIა` or `3ა`; `4ბ` for `4B`. `None` if it isn't one.
+fn ordinal(word: &str) -> Option<String> {
+    let word = word.replace('–', "-").to_lowercase();
+    let word = word.trim_matches(|c: char| matches!(c, '.' | ',' | '#' | '№'));
+    let word = word.strip_prefix("მე-").unwrap_or(word);
+    let word = ["-ე", "-ლი", "-ის", "-ი"]
+        .iter()
+        .find_map(|end| word.strip_suffix(end))
+        .unwrap_or(word);
+    let mut chars: Vec<char> = word.chars().collect();
+    let letter = match chars.last() {
+        Some(&c) if chars.len() > 1 && (is_georgian(c) || c == 'a' || c == 'b') => {
+            chars.pop();
+            Some(match c {
+                'a' => 'ა',
+                'b' => 'ბ',
+                c => c,
+            })
+        }
+        _ => None,
+    };
+    let body: String = chars.iter().collect();
+    let number = if !body.is_empty() && body.bytes().all(|b| b.is_ascii_digit()) {
+        body.parse::<u32>().ok()?
+    } else {
+        roman(&body)?
+    };
+    if number == 0 || number > 40 {
+        return None;
+    }
+    Some(match letter {
+        Some(l) => format!("{number}{l}"),
+        None => number.to_string(),
+    })
+}
+
+/// The value of the Roman numeral `s`, in lowercase, from `i` to `xl`.
+fn roman(s: &str) -> Option<u32> {
+    if s.is_empty() || !s.chars().all(|c| matches!(c, 'i' | 'v' | 'x' | 'l')) {
+        return None;
+    }
+    let value = |c| match c {
+        'i' => 1,
+        'v' => 5,
+        'x' => 10,
+        _ => 50,
+    };
+    let digits: Vec<u32> = s.chars().map(value).collect();
+    let mut total = 0;
+    for (i, &d) in digits.iter().enumerate() {
+        if digits.get(i + 1).is_some_and(|&n| n > d) {
+            total -= d as i64;
+        } else {
+            total += d as i64;
+        }
+    }
+    u32::try_from(total).ok()
+}
+
+/// A microdistrict or quarter as Georgian addresses and OSM's
+/// `addr:place` name it: its number, the number of its quarter, and
+/// the stems of the other words, such as the district (`გლდან` of
+/// `გლდანის მე-7 მიკრო რაიონი`).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct MicrodistrictKey {
+    micro: Option<String>,
+    quarter: Option<String>,
+    words: Vec<String>,
+}
+
+/// The words of `s` for [microdistrict_key]: split at spaces, commas
+/// and `-` between letters, lowercase, without the dots at their ends.
+fn micro_words(s: &str) -> Vec<String> {
+    s.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '(' | ')' | '"' | '\''))
+        .map(|w| w.trim_matches('.').to_lowercase())
+        .filter(|w| !w.is_empty())
+        .collect()
+}
+
+/// The [MicrodistrictKey] of `s`, a whole line or OSM's name, or
+/// `None` if it names no numbered microdistrict or quarter: the number
+/// is the [ordinal] just before the word (`IV მ/რ`, `მე-3 კვარტალი`), or
+/// else a Roman or Georgian ordinal just after it (`მ/რ I`).
+/// `გლდანის მე-7 მიკრო რაიონი` gives `7` and `[გლდან]`; `დიღმის მასივი,
+/// III კვარტალი` gives quarter `3` and `[დიღმ, მასივ]`; `ვაზისუბნის 3
+/// მ/რ, 2 კვ, კორპ #16` gives `3`, quarter `2`, and the stems of the
+/// words that are no number, type or building.
+pub(crate) fn microdistrict_key(s: &str) -> Option<MicrodistrictKey> {
+    let words = micro_words(s);
+    let mut key = MicrodistrictKey {
+        micro: None,
+        quarter: None,
+        words: Vec::new(),
+    };
+    let mut taken = vec![false; words.len()];
+    for (i, w) in words.iter().enumerate() {
+        let micro = MICRODISTRICT_WORDS.contains(&w.as_str());
+        let quarter = QUARTER_WORDS.contains(&w.as_str());
+        if !micro && !quarter {
+            continue;
+        }
+        taken[i] = true;
+        // `მიკრო რაიონი`
+        if w == "მიკრო"
+            && let Some(next) = words.get(i + 1)
+            && (next == "რაიონი" || next == "რაიონის")
+        {
+            taken[i + 1] = true;
+        }
+        let before = i.checked_sub(1).filter(|&j| !taken[j]).and_then(|j| {
+            let n = ordinal(&words[j])?;
+            Some((j, n))
+        });
+        let after = || {
+            let j = i + 1 + usize::from(taken.get(i + 1) == Some(&true));
+            let w = words.get(j)?;
+            let n = ordinal(w)?;
+            // A Roman or Georgian ordinal, not a building's number.
+            (!w.chars().next()?.is_ascii_digit()).then_some((j, n))
+        };
+        let Some((j, n)) = before.or_else(after) else {
+            continue;
+        };
+        taken[j] = true;
+        let slot = if micro {
+            &mut key.micro
+        } else {
+            &mut key.quarter
+        };
+        if slot.is_none() {
+            *slot = Some(n);
+        }
+    }
+    if key.micro.is_none() && key.quarter.is_none() {
+        return None;
+    }
+    let mut skip_next = false;
+    for (i, w) in words.iter().enumerate() {
+        if taken[i] || std::mem::take(&mut skip_next) {
+            continue;
+        }
+        if BUILDING_WORDS.contains(&w.as_str()) {
+            skip_next = true;
+            continue;
+        }
+        for piece in w.split('-') {
+            if piece.chars().count() > 2 && piece.chars().all(char::is_alphabetic) {
+                key.words.push(stem(piece));
+            }
+        }
+    }
+    Some(key)
+}
+
+/// Whether `written`, the [MicrodistrictKey] of a line, names the
+/// microdistrict or quarter `osm`, OSM's: the same numbers, and each
+/// other word of OSM's name, such as its district, in the line, by
+/// its first four letters (`ვაზისუბნის` and `ვაზისუბანი`). Words of
+/// the line that OSM's name doesn't have are the town and such.
+pub(crate) fn same_microdistrict(written: &MicrodistrictKey, osm: &MicrodistrictKey) -> bool {
+    let head = |w: &str| w.chars().take(4).collect::<String>();
+    written.micro == osm.micro
+        && written.quarter == osm.quarter
+        && osm
+            .words
+            .iter()
+            .all(|o| written.words.iter().any(|w| head(w) == head(o)))
+}
+
+/// Whether `part`, a part of a line, only names the district of `osm`,
+/// as `გლდანი` in `გლდანი, IV მ/რ, კორპუსი #99` for `გლდანის მე-4 მიკრო
+/// რაიონი`: it has words, and each is one of OSM's other words, by its
+/// first four letters.
+pub(crate) fn names_district(part: &str, osm: &MicrodistrictKey) -> bool {
+    let head = |w: &str| w.chars().take(4).collect::<String>();
+    let words: Vec<String> = micro_words(part).iter().map(|w| stem(w)).collect();
+    !words.is_empty()
+        && words
+            .iter()
+            .all(|w| osm.words.iter().any(|o| head(o) == head(w)))
+}
+
+/// The number of the building of a Georgian microdistrict address, as
+/// a slice of `line`: `99` of `გლდანი, IV მ/რ, კორპუსი #99`, `93` of
+/// `გლდანი, მე-4 მკრ. კორპ. 93`, `17/5` of `გლდანი, ა მ/რ, 17/5`, `310` of
+/// `Тбилиси, 3А Микрорайон 310`. `None` if no number follows a
+/// [BUILDING_WORDS] word or stands alone at the end, or if the line
+/// says the place is only near it (`მიმდებარედ`, `მიმდ.`), or the
+/// number is a plot's (`ნაკვეთი 14/430`).
+pub(crate) fn microdistrict_building(line: &str) -> Option<&str> {
+    let line = match line.find('(') {
+        Some(i) => &line[..i],
+        None => line,
+    };
+    if line.contains("მიმდ") || line.contains("ნაკვეთ") {
+        return None;
+    }
+    let tokens: Vec<&str> = line
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|t| !t.is_empty())
+        .collect();
+    fn number(t: &str) -> Option<&str> {
+        let n = t
+            .trim_end_matches('.')
+            .trim_start_matches(['#', '№'])
+            .trim_start_matches('N');
+        is_house_number(n).then_some(n)
+    }
+    for (i, t) in tokens.iter().enumerate() {
+        let word = bare(t);
+        if BUILDING_WORDS.contains(&word.as_str()) {
+            let next = tokens.get(i + 1)?;
+            let next = if NUMBER_SIGNS.contains(next) {
+                tokens.get(i + 2)?
+            } else {
+                next
+            };
+            return number(next);
+        }
+    }
+    // A number at the end, after the microdistrict.
+    let last = tokens.last()?;
+    let n = number(last)?;
+    let before = tokens.get(tokens.len().checked_sub(2)?)?;
+    let after_type = |w: &str| {
+        MICRODISTRICT_WORDS.contains(&w) || QUARTER_WORDS.contains(&w) || ordinal(w).is_some()
+    };
+    (after_type(&bare(before))
+        || bare(before).ends_with("microdistrict")
+        || NUMBER_SIGNS.contains(before))
+    .then_some(n)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -574,5 +961,130 @@ mod tests {
         assert_eq!(georgian_house_number("24 გ"), Some("24გ".to_string()));
         assert_eq!(georgian_house_number("148 g"), Some("148g".to_string()));
         assert_eq!(georgian_house_number("24"), None);
+    }
+
+    #[test]
+    fn test_georgian_village() {
+        let village = |line| georgian_village(line).map(|v| (v.names, v.districts));
+        assert_eq!(
+            village("ბოლნისის რაიონი, სოფელი კაზრეთი"),
+            Some((vec!["კაზრეთი", "სოფელი კაზრეთი"], vec!["ბოლნისის რაიონი"]))
+        );
+        assert_eq!(
+            village("რაიონი ხონი, სოფელი კონტუათი"),
+            Some((vec!["კონტუათი", "სოფელი კონტუათი"], vec!["რაიონი ხონი"]))
+        );
+        assert_eq!(
+            village("ახმეტის რაიონის სოფელ ქვემო ალვანი"),
+            Some((
+                vec!["ქვემო ალვანი"],
+                vec!["ახმეტის რაიონის სოფელ ქვემო ალვანი"]
+            ))
+        );
+        assert_eq!(
+            village(
+                "დმანისის რაიონი, სოფელი გუგუთი, საბაჟო გამშვები პუნქტი (საქართველო-სომხეთის საზღვარი)"
+            ),
+            Some((vec!["გუგუთი", "სოფელი გუგუთი"], vec!["დმანისის რაიონი"]))
+        );
+        assert_eq!(
+            village("თბილისი, აეროპორტის დასახლება"),
+            Some((vec!["აეროპორტის დასახლება"], vec![]))
+        );
+        assert_eq!(village("с. Квитири"), Some((vec!["Квитири"], vec![])));
+        assert_eq!(village("с.Мисакциели"), Some((vec!["Мисакциели"], vec![])));
+        assert_eq!(village("რუსთაველის ქ. 28"), None);
+        assert!(is_georgian_street("ქუჩა ვარძია"));
+        assert!(is_georgian_street("მე-2 ქუჩის I ჩიხი"));
+        assert!(!is_georgian_street("სოფელი ჭალა"));
+        assert_eq!(village("სოფელი"), None);
+    }
+
+    #[test]
+    fn test_ordinal() {
+        assert_eq!(ordinal("IV").as_deref(), Some("4"));
+        assert_eq!(ordinal("მე-4").as_deref(), Some("4"));
+        assert_eq!(ordinal("მე–5").as_deref(), Some("5"));
+        assert_eq!(ordinal("მე-4-ე").as_deref(), Some("4"));
+        assert_eq!(ordinal("1-ლი").as_deref(), Some("1"));
+        assert_eq!(ordinal("IIIა").as_deref(), Some("3ა"));
+        assert_eq!(ordinal("4B").as_deref(), Some("4ბ"));
+        assert_eq!(ordinal("XII").as_deref(), Some("12"));
+        assert_eq!(ordinal("მე-4ბ").as_deref(), Some("4ბ"));
+        assert_eq!(ordinal("გლდანი"), None);
+    }
+
+    #[test]
+    fn test_microdistrict() {
+        let same = |line: &str, osm: &str| {
+            same_microdistrict(
+                &microdistrict_key(line).unwrap(),
+                &microdistrict_key(osm).unwrap(),
+            )
+        };
+        assert!(same(
+            "გლდანი, IV მ/რ, კორპუსი #99",
+            "გლდანის მე-4 მიკრო რაიონი"
+        ));
+        assert!(same(
+            "გლდანი, მ/რ I, კორპუსი #20ა",
+            "გლდანის 1-ლი მიკრო რაიონი"
+        ));
+        assert!(same("გლდანის 1-ლი მ/რ", "გლდანის 1-ლი მიკრო რაიონი"));
+        assert!(same(
+            "დიღმის მასივი, მე–5 კვ, კორპ. N1ა",
+            "დიღმის მასივი, V კვარტალი"
+        ));
+        assert!(same(
+            "თბილისი, დასახლება ვარკეთილი 3, IV მ/რ",
+            "ვარკეთილი-3 IV მიკრო რაიონი"
+        ));
+        assert!(same("ვაზისუბანი, მე-3 მ/რ", "ვაზისუბნის III მიკრორაიონი"));
+        assert!(same("XII მ/რ. #23", "მე-12 მიკრორაიონი"));
+        assert!(!same("გლდანი, IV მ/რ", "გლდანის მე-5 მიკრო რაიონი"));
+        assert!(!same("გლდანი, IV მ/რ", "მუხიანის მე-4 მიკრო რაიონი"));
+        assert!(!same(
+            "ვაზისუბნის 3 მ/რ, 2 კვ, კორპ #16",
+            "ვაზისუბნის III მიკრორაიონი"
+        ));
+        assert_eq!(microdistrict_key("რუსთაველის ქ. 28"), None);
+        assert_eq!(
+            microdistrict_key("თბილისი, მოსკოვის გამზირი, კორპუსი №44"),
+            None
+        );
+    }
+
+    #[test]
+    fn test_microdistrict_building() {
+        assert_eq!(
+            microdistrict_building("გლდანი, IV მ/რ, კორპუსი #99"),
+            Some("99")
+        );
+        assert_eq!(
+            microdistrict_building("გლდანი, მე-4 მკრ. კორპ. 93"),
+            Some("93")
+        );
+        assert_eq!(
+            microdistrict_building("მუხიანი, მე-2 მ/რ, კორპუსი 8"),
+            Some("8")
+        );
+        assert_eq!(microdistrict_building("გლდანი, ა მ/რ, 17/5"), Some("17/5"));
+        assert_eq!(
+            microdistrict_building("Tbilisi, III Microdistrict 10"),
+            Some("10")
+        );
+        assert_eq!(
+            microdistrict_building("დიღმის მასივი, მე–5 კვ, კორპ. N1ა"),
+            Some("1ა")
+        );
+        assert_eq!(microdistrict_building("ვაზისუბანი, მე-3 მ/რ"), None);
+        assert_eq!(
+            microdistrict_building("გლდანის 1-ლი მ/რ, მე-13 და მე-14 კორპ. მიმდ."),
+            None
+        );
+        assert_eq!(
+            microdistrict_building("XII მ/რ. #23 სკოლის მიმდ. ტერ."),
+            None
+        );
     }
 }
