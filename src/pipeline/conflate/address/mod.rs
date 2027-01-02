@@ -1815,6 +1815,26 @@ impl<'a> Streets<'a> {
         atp: &'p Place,
         used: &mut Vec<&'p str>,
     ) -> (Lookup, Option<&'p str>, Vec<&'static str>) {
+        // Every path of [Self::lookup_any] may have put a warning among
+        // the tags, also the ones for a single country that return
+        // early, so take them out here, where no path can miss it: in
+        // v0.10.3, `\0warning` leaked into `address.tags` of ten rows.
+        let (mut lookup, line, mut codes) = self.lookup_any(atp, used);
+        for code in Self::take_warnings(&mut lookup) {
+            if !codes.contains(&code) {
+                codes.push(code);
+            }
+        }
+        (lookup, line, codes)
+    }
+
+    /// [Self::lookup_used], but the tags of what it found may still
+    /// hold warnings under [WARNING_TAG].
+    fn lookup_any<'p>(
+        &self,
+        atp: &'p Place,
+        used: &mut Vec<&'p str>,
+    ) -> (Lookup, Option<&'p str>, Vec<&'static str>) {
         if in_country(atp, "JP") {
             let line = one_line(atp);
             return (self.lookup_japanese(line, atp, used), line, Vec::new());
