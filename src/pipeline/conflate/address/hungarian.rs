@@ -29,6 +29,46 @@ impl<'a> Streets<'a> {
             }
         }
         used.clear();
+        self.lookup_hungarian_street_only(atp, line, used)
+    }
+
+    /// The street of `atp` in Hungary from a line that names one
+    /// without a house number, as [hungarian_street_only] finds it:
+    /// `Kossuth Lajos utca` for `Kossuth u.`, as `addr:street` alone.
+    /// The first that is found nearby wins, with the rules of
+    /// [Self::find_hungarian_type] and [Self::find_hungarian_street].
+    /// `None` if none is found, with `used` left empty.
+    fn lookup_hungarian_street_only<'p>(
+        &self,
+        atp: &Place,
+        line: &'p str,
+        used: &mut Vec<&'p str>,
+    ) -> Option<Lookup> {
+        for street in hungarian_street_only(line) {
+            let mut found = self.find_street(atp, street);
+            // `Petőfi u.` is `Petőfi utca`, not `Petőfi út`.
+            if match found {
+                Err(Lookup::Ambiguous) => true,
+                Ok(name) => other_hungarian_type(street, name),
+                Err(_) => false,
+            } && let Ok(name) = self.find_hungarian_type(atp, street)
+            {
+                found = Ok(name);
+            }
+            if matches!(found, Err(Lookup::NoStreet)) {
+                found = self.find_hungarian_street(atp, street);
+            }
+            if let Ok(name) = found {
+                self.counts
+                    .hungarian_street_only
+                    .fetch_add(1, Ordering::Relaxed);
+                used.push(street);
+                return Some(Lookup::Found(vec![(
+                    "addr:street".to_string(),
+                    name.to_string(),
+                )]));
+            }
+        }
         None
     }
 
@@ -242,6 +282,24 @@ mod tests {
             )),
             found("Váci út", "19")
         );
+        // A street without a house number.
+        let street = |name: &str| tags(&[("addr:street", name)]);
+        assert_eq!(
+            lookup("Kossuth Lajos utca", "HU"),
+            street("Kossuth Lajos utca")
+        );
+        assert_eq!(lookup("Kossuth u.", "HU"), street("Kossuth Lajos utca"));
+        assert_eq!(lookup("Petőfi u.", "HU"), street("Petőfi utca"));
+        assert_eq!(
+            lookup("8000 Székesfehérvár, Farkasvermi köz", "HU"),
+            street("Farkasvermi köz")
+        );
+        assert_eq!(lookup("Váci út, Budapest", "HU"), street("Váci út"));
+        assert!(!matches!(lookup("Ismeretlen utca", "HU"), Lookup::Found(_)));
+        assert!(!matches!(
+            lookup("Kossuth Lajos utca", "AT"),
+            Lookup::Found(_)
+        ));
         // Not outside Hungary.
         assert_eq!(lookup("Szent Imre utca 55.", "AT"), Lookup::NoStreet);
         assert_eq!(

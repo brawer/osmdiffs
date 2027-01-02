@@ -172,9 +172,10 @@ use crate::matchers::address::{
     without_particles, without_street_type, without_thousands_dot,
 };
 use crate::matchers::address::{
-    HUNGARIAN_EXTRA_WORDS, czech_numbers, hungarian_tails, number_then_village,
-    other_hungarian_type, polish_flat, polish_postcode, polish_street_head, same_czech_street,
-    same_hungarian_street, same_hungarian_type, same_polish_street, strip_conscription_marker,
+    HUNGARIAN_EXTRA_WORDS, czech_numbers, hungarian_street_only, hungarian_tails,
+    number_then_village, other_hungarian_type, polish_flat, polish_postcode, polish_street_head,
+    same_czech_street, same_hungarian_street, same_hungarian_type, same_polish_street,
+    strip_conscription_marker,
 };
 use crate::matchers::address::{
     IsraeliFit, IsraeliSplit, israeli_house_number, israeli_street, israeli_street_part,
@@ -675,6 +676,10 @@ pub(super) struct Counts {
     /// Found in Hungary once the first parts of the line, such as
     /// `8000 Székesfehérvár`, were left out.
     hungarian_tail: AtomicU64,
+    /// Found in Hungary as a street without a house number, as in
+    /// `Kossuth Lajos utca` or `2045 Törökbálint, Tópark u.`; see
+    /// [hungarian_street_only].
+    hungarian_street_only: AtomicU64,
     /// Found in Finland with a staircase or apartment after the house
     /// number, as in `Pengerkatu 11 A 2`; see [finnish_apartment].
     finnish_apartment: AtomicU64,
@@ -2977,6 +2982,7 @@ impl<'a> Streets<'a> {
             hungarian_street = get(&c.hungarian_street),
             hungarian_type = get(&c.hungarian_type),
             hungarian_tail = get(&c.hungarian_tail),
+            hungarian_street_only = get(&c.hungarian_street_only),
             finnish_apartment = get(&c.finnish_apartment),
             two_streets = get(&c.two_streets),
             two_streets_corner = get(&c.two_streets_corner),

@@ -278,9 +278,66 @@ pub(crate) fn hungarian_tails(line: &str) -> Vec<&str> {
     tails
 }
 
+/// The streets that a Hungarian line may name without a house number,
+/// as slices of `line`, in the order to try them: `Kossuth Lajos utca`
+/// in `Kossuth Lajos utca`, `Tópark u.` in `2045 Törökbálint, Tópark
+/// u.`, `Fő tér` in `Fő tér, Szentendre`. Each is the whole line, one
+/// of its [hungarian_tails], or the first part of one of these, cut at
+/// a comma; it ends with a Hungarian street type and has a name before
+/// it, and neither it nor anything after it in the line has a digit,
+/// which might be its house number.
+pub(crate) fn hungarian_street_only(line: &str) -> Vec<&str> {
+    let line = line.trim();
+    let mut out: Vec<&str> = Vec::new();
+    let base = line.as_ptr() as usize;
+    let mut starts = vec![line];
+    starts.extend(hungarian_tails(line));
+    for start in starts {
+        let first = start.split(',').next().unwrap_or(start);
+        for candidate in [first, start] {
+            let candidate = candidate.trim();
+            let end = candidate.as_ptr() as usize - base + candidate.len();
+            let digit = |s: &str| s.bytes().any(|b| b.is_ascii_digit());
+            if candidate.is_empty()
+                || candidate.contains(',')
+                || digit(candidate)
+                || digit(&line[end..])
+                || street_words(candidate).1.is_none()
+                || out.iter().any(|c| std::ptr::eq(*c, candidate))
+            {
+                continue;
+            }
+            out.push(candidate);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_hungarian_street_only() {
+        assert_eq!(
+            hungarian_street_only("Kossuth Lajos utca"),
+            vec!["Kossuth Lajos utca"]
+        );
+        assert_eq!(hungarian_street_only("Tópark u."), vec!["Tópark u."]);
+        assert_eq!(
+            hungarian_street_only("2045 Törökbálint, Tópark u."),
+            vec!["Tópark u."]
+        );
+        assert_eq!(hungarian_street_only("Fő tér, Szentendre"), vec!["Fő tér"]);
+        assert_eq!(hungarian_street_only("Budapest, Váci út"), vec!["Váci út"]);
+        // A number that may be the house number.
+        assert!(hungarian_street_only("Váci út, 12").is_empty());
+        assert!(hungarian_street_only("Váci út 12/A épület").is_empty());
+        assert!(hungarian_street_only("Május 1. utca").is_empty());
+        // No street type, or nothing but one.
+        assert!(hungarian_street_only("Duna Pláza").is_empty());
+        assert!(hungarian_street_only("utca").is_empty());
+    }
 
     #[test]
     fn test_same_hungarian_street() {
