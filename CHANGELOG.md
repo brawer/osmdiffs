@@ -1,5 +1,69 @@
 # Changelog
 
+## [0.10.3](https://github.com/brawer/osmdiffs/compare/v0.10.2...v0.10.3) (2027-01-02)
+
+
+### 🆕 Enhancements
+
+* **address:** find localities and villages in Indian one-line addresses ([#1433](https://github.com/brawer/osmdiffs/issues/1433)) ([1b58e36](https://github.com/brawer/osmdiffs/commit/1b58e36b62a89e8f9b8d6763a31a552e826100b6))
+* **address:** find more Hungarian streets ([#1420](https://github.com/brawer/osmdiffs/issues/1420)) ([23c0640](https://github.com/brawer/osmdiffs/commit/23c064010fb62e1e00d11575f7944a88645950c5))
+* **address:** find streets in Indian one-line addresses ([#1421](https://github.com/brawer/osmdiffs/issues/1421)) ([1b2e902](https://github.com/brawer/osmdiffs/commit/1b2e9028cf782b54b641144ab8dc7deb124076be))
+* **address:** Georgian villages and microdistricts as addr:place ([#1465](https://github.com/brawer/osmdiffs/issues/1465)) ([57c2bbd](https://github.com/brawer/osmdiffs/commit/57c2bbddbae23b51c2d0faff4e5cde7e05ed8477)), refs [#1452](https://github.com/brawer/osmdiffs/issues/1452)
+* **address:** Hungarian roads and kilometres ([#1464](https://github.com/brawer/osmdiffs/issues/1464)) ([6d29662](https://github.com/brawer/osmdiffs/commit/6d29662097f63e760043bbcf0bd6222d41745138))
+* **address:** Hungarian streets without a house number ([#1463](https://github.com/brawer/osmdiffs/issues/1463)) ([b80d5b5](https://github.com/brawer/osmdiffs/commit/b80d5b5c2febe16dd1368959a1e429ef96b036a5))
+* **address:** Nigerian and Ghanaian streets among landmarks ([#1467](https://github.com/brawer/osmdiffs/issues/1467)) ([9c500f9](https://github.com/brawer/osmdiffs/commit/9c500f9da8093141b05f04c994e28c98876e0451))
+* **address:** parse Australian address lines ([#1432](https://github.com/brawer/osmdiffs/issues/1432)) ([d9104ed](https://github.com/brawer/osmdiffs/commit/d9104ed4360f2d7cbf61c1d2f78f8ac923fc9868))
+* **address:** parse Danish spellings, floors and postal districts ([#1450](https://github.com/brawer/osmdiffs/issues/1450)) ([2722938](https://github.com/brawer/osmdiffs/commit/27229386904ba91e4dd8e5c3bcac7ac1e6ab075d))
+* **address:** parse Georgian one-line addresses ([#1446](https://github.com/brawer/osmdiffs/issues/1446)) ([e7de096](https://github.com/brawer/osmdiffs/commit/e7de09613ef5468ccbff9e93e5fbe879d80d7306))
+* **address:** parse Greek kilometres, towns after the number, and Cyprus ([#1407](https://github.com/brawer/osmdiffs/issues/1407)) ([35feeb0](https://github.com/brawer/osmdiffs/commit/35feeb0834b9eb5610554f3a46f98b65b699a5c6)), refs [#1311](https://github.com/brawer/osmdiffs/issues/1311)
+* **address:** parse Icelandic streets in the dative case ([#1418](https://github.com/brawer/osmdiffs/issues/1418)) ([27f7e0c](https://github.com/brawer/osmdiffs/commit/27f7e0c3dac3adf9ffbd764cb5aebd8aa061677e))
+* **address:** parse Iranian address lines ([#1444](https://github.com/brawer/osmdiffs/issues/1444)) ([7756972](https://github.com/brawer/osmdiffs/commit/775697201097a49498122566e63f9c65202e460d))
+* **address:** parse Irish address lines ([#1453](https://github.com/brawer/osmdiffs/issues/1453)) ([3602a03](https://github.com/brawer/osmdiffs/commit/3602a0301e33806ca40ecf5fcc0d9e6cfa57086c))
+* **address:** parse Korean road-name addresses ([#1405](https://github.com/brawer/osmdiffs/issues/1405)) ([cd67352](https://github.com/brawer/osmdiffs/commit/cd673527d5d9aa542e6c866b135bb33d00c0a0d8))
+* **address:** parse Latvian streets, municipalities and parishes ([#1447](https://github.com/brawer/osmdiffs/issues/1447)) ([8b4f2e9](https://github.com/brawer/osmdiffs/commit/8b4f2e9b0732a25613fb3e4a421c293991055c2a))
+* **address:** parse Malaysian, Singaporean and Indonesian address lines ([#1430](https://github.com/brawer/osmdiffs/issues/1430)) ([0720dbc](https://github.com/brawer/osmdiffs/commit/0720dbc8c7e4db3f893b41a3cd31d7aa8e448adb))
+* **address:** parse more Dutch, Belgian and Luxembourg address lines ([#1425](https://github.com/brawer/osmdiffs/issues/1425)) ([e6793c0](https://github.com/brawer/osmdiffs/commit/e6793c091f2fd16b8763aedc2d2ef6a6cb4fb1e2))
+* **address:** parse more of the Brazilian and Portuguese address lines ([#1417](https://github.com/brawer/osmdiffs/issues/1417)) ([d0d994e](https://github.com/brawer/osmdiffs/commit/d0d994ec35b864e1f9311036c32ec27d07bc4a8a))
+* **address:** parse more of the Polish address lines ([#1424](https://github.com/brawer/osmdiffs/issues/1424)) ([0359418](https://github.com/brawer/osmdiffs/commit/0359418fd6d544cbf02c932ec07c1d1f0f7adc9f))
+* **address:** parse more of the Swedish and Norwegian address lines ([#1422](https://github.com/brawer/osmdiffs/issues/1422)) ([9c829f2](https://github.com/brawer/osmdiffs/commit/9c829f2bc791333a11227fb4911fdcc46f941540))
+* **address:** parse Romanian address lines ([#1423](https://github.com/brawer/osmdiffs/issues/1423)) ([19d98be](https://github.com/brawer/osmdiffs/commit/19d98bec59a8909dfdb285242890f266a74aa138))
+* **address:** read mainland Chinese addresses ([#1466](https://github.com/brawer/osmdiffs/issues/1466)) ([40318dc](https://github.com/brawer/osmdiffs/commit/40318dcf21db0f3c344ed0825bce7b5c20f3a8ce))
+* **address:** split Colombian addresses such as `Calle 5 # 10-20` ([#1445](https://github.com/brawer/osmdiffs/issues/1445)) ([526f98c](https://github.com/brawer/osmdiffs/commit/526f98c35a2a5e685233722f38d511bf6cad65ba))
+* **address:** suggest contact:pobox from post office boxes ([#1403](https://github.com/brawer/osmdiffs/issues/1403)) ([b2bcefa](https://github.com/brawer/osmdiffs/commit/b2bcefacf453d93241a2899d912ff1806869243b))
+* **address:** use host names before the street, and old province codes ([#1406](https://github.com/brawer/osmdiffs/issues/1406)) ([ee30fd1](https://github.com/brawer/osmdiffs/commit/ee30fd154731b8a721f71daaf379e30e4ef8dd48))
+* **atp:** count features by country, class and Wikidata ID ([#1439](https://github.com/brawer/osmdiffs/issues/1439)) ([39f257b](https://github.com/brawer/osmdiffs/commit/39f257b76df4e9affcac70e958acf4ae87c2ad6d))
+* **conflate:** parse Israeli addresses ([#1448](https://github.com/brawer/osmdiffs/issues/1448)) ([060df6c](https://github.com/brawer/osmdiffs/commit/060df6cba0e1181b3b14bbf1fd91eeeaa2ba407b))
+* **edits:** suggest addresses in Switzerland, Germany, France and the UK ([#1419](https://github.com/brawer/osmdiffs/issues/1419)) ([fa39c83](https://github.com/brawer/osmdiffs/commit/fa39c834f397b7ee8a298c43bb38d72b2d60605e))
+* **metrics:** add located_in to the sparklines of metrics-history.zip ([#1457](https://github.com/brawer/osmdiffs/issues/1457)) ([2c35a24](https://github.com/brawer/osmdiffs/commit/2c35a244f672c3b70322a5041c76cb3c740c637a))
+* **metrics:** add regions of the world to metrics-history.zip ([#1449](https://github.com/brawer/osmdiffs/issues/1449)) ([3b8802b](https://github.com/brawer/osmdiffs/commit/3b8802b77ce45f9273e5a3469cccddfaedfe6c82))
+* **metrics:** publish metrics-history.zip for the dashboard ([#1441](https://github.com/brawer/osmdiffs/issues/1441)) ([a48268f](https://github.com/brawer/osmdiffs/commit/a48268f3b1bc8440fbe6f629f9cec298326f1b62))
+* **metrics:** write a weekly metrics cube to the internal bucket ([#1440](https://github.com/brawer/osmdiffs/issues/1440)) ([6b447f3](https://github.com/brawer/osmdiffs/commit/6b447f3ffffa6443e3d47311a936ab7a118b7176))
+* suggest a post office box's own postcode and CEDEX city ([#1415](https://github.com/brawer/osmdiffs/issues/1415)) ([0a69bfd](https://github.com/brawer/osmdiffs/commit/0a69bfda04939ef31ddb070eb0de726d461c7bab))
+* suggest French CS and zoned BP boxes, tell US PMB apart ([#1413](https://github.com/brawer/osmdiffs/issues/1413)) ([6cbd59e](https://github.com/brawer/osmdiffs/commit/6cbd59e0ebb34d17bb1ec390609194225ac7b8c7))
+* suggest shared phones, faxes and websites with a warning ([#1412](https://github.com/brawer/osmdiffs/issues/1412)) ([a80218d](https://github.com/brawer/osmdiffs/commit/a80218d692ca213d290f322a39ba55b9a1d15a6f)), refs [#1411](https://github.com/brawer/osmdiffs/issues/1411)
+
+
+### 🐞 Bug Fixes
+
+* **address:** small Hungarian, Latvian, Israeli, Danish and Benelux fixes ([#1462](https://github.com/brawer/osmdiffs/issues/1462)) ([21b29ab](https://github.com/brawer/osmdiffs/commit/21b29ab744be6dc2b293a46225d6adfac8826d0c))
+* **conflate:** write New Brunswick's addr:province by its name:en ([#1402](https://github.com/brawer/osmdiffs/issues/1402)) ([b40fa69](https://github.com/brawer/osmdiffs/commit/b40fa691baccb3c47ce8cb492d83556d08bb4b46))
+* don't read "и" in "бл.38 и 39" as a block letter ([#1401](https://github.com/brawer/osmdiffs/issues/1401)) ([5e1a636](https://github.com/brawer/osmdiffs/commit/5e1a6364ad83c0b8b085db21ea25df31f9f1186f))
+* give "19 et 21" as 19;21, not a range ([#1399](https://github.com/brawer/osmdiffs/issues/1399)) ([d79dba3](https://github.com/brawer/osmdiffs/commit/d79dba352428aedb9e828b31dab232c101086d1c))
+* give "19 et 21" as 19;21, not a range ([#1410](https://github.com/brawer/osmdiffs/issues/1410)) ([d79dba3](https://github.com/brawer/osmdiffs/commit/d79dba352428aedb9e828b31dab232c101086d1c))
+
+
+### 📚 Documentation
+
+* measurements from the v0.10.2 planet run ([#1416](https://github.com/brawer/osmdiffs/issues/1416)) ([4e5e1c6](https://github.com/brawer/osmdiffs/commit/4e5e1c6eb765d6567b9ab787bfa11edf53d364ae))
+
+
+### 🚧 Maintenance
+
+* **address:** share text helpers and group the module root ([#1460](https://github.com/brawer/osmdiffs/issues/1460)) ([d96884d](https://github.com/brawer/osmdiffs/commit/d96884d61873f5748be6eb3fe53bc764dd00b295))
+* **conflate:** split address lookups by country ([#1461](https://github.com/brawer/osmdiffs/issues/1461)) ([fea8c15](https://github.com/brawer/osmdiffs/commit/fea8c15f130db9390c6ced201afd046f72f8a0aa))
+* **deps:** Bump the cargo group with 81 updates ([#1443](https://github.com/brawer/osmdiffs/issues/1443)) ([14ec1d1](https://github.com/brawer/osmdiffs/commit/14ec1d1213a43942dff9c602adfc174cbc14ca04))
+* **deps:** Bump the uv group in /scripts with 2 updates ([#1442](https://github.com/brawer/osmdiffs/issues/1442)) ([7d2c22f](https://github.com/brawer/osmdiffs/commit/7d2c22f87962bd13945cb8408937e33f68bf5ecf))
+
 ## [0.10.2](https://github.com/brawer/osmdiffs/compare/v0.10.1...v0.10.2) (2026-12-30)
 
 
